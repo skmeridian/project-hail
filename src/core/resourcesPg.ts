@@ -250,13 +250,22 @@ export class PgResourceStore implements ResourceStore {
     );
   }
 
-  async extend(id: string, expiresAt: Date): Promise<void> {
-    if (!isId(id)) return;
-    await this.db.query(
+  async extend(id: string, expiresAt: Date): Promise<boolean> {
+    if (!isId(id)) return false;
+    return this.change(
       `UPDATE resource SET expires_at = $2, last_used_at = $3, updated_at = $3, version = version + 1
        WHERE id = $1::bigint AND state = 'active'`,
       [id, expiresAt, this.now()],
     );
+  }
+
+  async isNeeded(id: string): Promise<boolean> {
+    if (!isId(id)) return false;
+    const result = await this.db.query(
+      "SELECT 1 FROM resource WHERE depends_on = $1::bigint AND state <> 'released' LIMIT 1",
+      [id],
+    );
+    return result.rows.length > 0;
   }
 
   async get(id: string): Promise<ResourceRecord | null> {
@@ -395,11 +404,12 @@ export class PgResourceStore implements ResourceStore {
     );
   }
 
+  /** On the database's clock: other hosts compare it, and this host's clock may be wrong. */
   async heartbeatHost(host: string): Promise<void> {
     await this.db.query(
-      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, $2)
+      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, clock_timestamp())
        ON CONFLICT (host) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
-      [host, this.now()],
+      [host],
     );
   }
 
@@ -414,13 +424,20 @@ export class PgResourceStore implements ResourceStore {
     }));
   }
 
+  async hostClock(): Promise<Date> {
+    const { rows } = await this.db.query("SELECT clock_timestamp() AS now");
+    const [row] = rows;
+    if (row === undefined) throw new TypeError("the database's clock could not be read");
+    return date(row, "now");
+  }
+
   async setDiskBlocked(host: string, reason: string | null): Promise<boolean> {
     const now = this.now();
     // Make sure the row exists, then flip the flag in one conditional update:
     // of any number of concurrent callers, exactly one sees a change.
     await this.db.query(
-      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, $2) ON CONFLICT (host) DO NOTHING`,
-      [host, now],
+      `INSERT INTO resource_host (host, last_seen_at) VALUES ($1, clock_timestamp()) ON CONFLICT (host) DO NOTHING`,
+      [host],
     );
     return this.change(
       `UPDATE resource_host SET disk_blocked = $2, disk_changed_at = $3

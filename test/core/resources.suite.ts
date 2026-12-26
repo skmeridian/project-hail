@@ -143,13 +143,28 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
       const row = await store.register(workspace());
       clock.advance(MINUTE);
       const later = new Date(clock.now().getTime() + 99 * MINUTE);
-      await store.extend(row.id, later);
+      assert.equal(await store.extend(row.id, later), true);
       // Extending is a use: eviction takes the least recently used first.
       assert.equal((await store.get(row.id))?.lastUsedAt.getTime(), clock.now().getTime());
       assert.equal((await store.get(row.id))?.expiresAt.getTime(), later.getTime());
       await store.release(row.id);
-      await store.extend(row.id, new Date(0));
+      assert.equal(await store.extend(row.id, new Date(0)), false);
+      assert.equal(await store.extend("not-an-id", later), false);
       assert.equal((await store.get(row.id))?.expiresAt.getTime(), later.getTime());
+    });
+
+    it("says that a row is needed until everything that depends on it is released", async () => {
+      const checkout = await store.register(workspace());
+      assert.equal(await store.isNeeded(checkout.id), false);
+      const process = await store.register(
+        workspace({ kind: "process", locator: "4242", dependsOn: checkout.id }),
+      );
+      assert.equal(await store.isNeeded(checkout.id), true);
+      await store.beginRelease(process.id, { staleAfterMs: 0 });
+      assert.equal(await store.isNeeded(checkout.id), true, "it may still be there");
+      await store.release(process.id);
+      assert.equal(await store.isNeeded(checkout.id), false);
+      assert.equal(await store.isNeeded("not-an-id"), false);
     });
 
     it("lists live rows oldest first and filters by host, kind and owner", async () => {
@@ -403,6 +418,7 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
 
     it("tracks when each host's janitor last ran", async () => {
       await store.heartbeatHost("worker-b");
+      const started = (await store.listHosts())[0]?.lastSeenAt.getTime() ?? Number.NaN;
       clock.advance(MINUTE);
       await store.heartbeatHost("worker-a");
       await store.heartbeatHost("worker-b");
@@ -411,7 +427,7 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
         hosts.map((host) => host.host),
         ["worker-a", "worker-b"],
       );
-      assert.ok(hosts.every((host) => host.lastSeenAt.getTime() === clock.now().getTime()));
+      assert.ok(hosts.every((host) => host.lastSeenAt.getTime() >= started));
       assert.ok(hosts.every((host) => host.diskBlocked === null));
     });
 

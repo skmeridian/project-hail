@@ -1,6 +1,7 @@
 import { HostError, isHostError } from "../types.js";
 import type { Checks, Comments, Identity, PrRef, PullRequests } from "../types.js";
 import type { RepoMeta, RepoRef, ReviewThreads, Reviews, Target } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
 import { approvalSummaryOf, reviewsOf } from "./approvals.js";
 import { actorOf, changedFileOf, checkRunsOf, commentOf, commentsOfDiscussions } from "./map.js";
@@ -159,7 +160,7 @@ export function gitlabThreadReads(api: GitLabApi): ThreadReads {
 export function gitlabChecks(api: GitLabApi): Checks {
   return {
     atCommit: async (repo, sha) => {
-      if (!/^[0-9a-f]{40,64}$/u.test(sha)) throw new HostError("validation", "not a commit id");
+      if (!isFullCommitId(sha)) throw new HostError("validation", "not a commit id");
       return checkRunsOf(
         await api.all({ path: api.project(repo, `/repository/commits/${sha}/statuses`), repo }),
       );

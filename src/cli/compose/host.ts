@@ -62,6 +62,9 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     effect: days(retention.effects),
     audit: days(retention.audit),
     shadowCommit: days(retention.shadow_commits),
+    shadowPatch: days(retention.shadow_patches),
+    usage: days(retention.usage),
+    preservedWork: days(retention.preserved_work),
   };
 }
 
@@ -85,17 +88,23 @@ export function toRetryPolicy(config: HailConfig): RetryPolicy {
 }
 
 /**
+ * How a configured repository is named in the queue, which is the way thread
+ * keys name it: in the forge's canonical letter case, with the forge id
+ * unless it is the default forge.
+ */
+export function claimKeyOf(config: HailConfig, slug: string, forge: string): string {
+  const name = foldRepoSlug(slug, "insensitive");
+  return forge === config.default_forge ? name : `${name}@${forge}`;
+}
+
+/**
  * Maps `jobs.max_heavy_jobs` and each repository's `queue` section onto the
- * limits of a claim. Repositories are named the way thread keys name them:
- * in the forge's canonical letter case, with the forge id unless it is the
- * default forge.
+ * limits of a claim, by {@link claimKeyOf}.
  */
 export function toClaimLimits(config: HailConfig): ClaimLimits {
   const perRepo: Record<string, RepoClaimLimits> = {};
   for (const [slug, { forge, queue }] of Object.entries(config.repos)) {
-    const name = foldRepoSlug(slug, "insensitive");
-    const key = forge === config.default_forge ? name : `${name}@${forge}`;
-    perRepo[key] = { heavy: queue.max_working, sync: queue.max_sync };
+    perRepo[claimKeyOf(config, slug, forge)] = { heavy: queue.max_working, sync: queue.max_sync };
   }
   // A job for a repository that is no longer configured ends at once in its handler.
   return {

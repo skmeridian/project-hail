@@ -5,8 +5,12 @@ const LENGTH = 25_000;
 const TIMES = 4;
 /** In proportion is 4 and with the square is 16; what lies between is noise. */
 const MAX_GROWTH = 9;
-/** Below this many milliseconds a time says nothing. */
-const TOO_SHORT = 60;
+/**
+ * The least that a short time counts for, in milliseconds. On some systems
+ * the processor time moves in steps of about this length, so a time near zero
+ * says nothing about how much longer another one is.
+ */
+const STEP = 16;
 const HOPELESS = 5_000;
 
 /** The least processor time of three runs in milliseconds: other programs on the machine do not count. */
@@ -45,7 +49,7 @@ export function assertLinear(
       const short = time(length);
       const long = short > HOPELESS ? Infinity : time(length * TIMES);
       last = `${short.toFixed(1)} ms, then ${long.toFixed(1)} ms`;
-      return long > TOO_SHORT && long > MAX_GROWTH * short;
+      return long > MAX_GROWTH * Math.max(short, STEP);
     };
     // Measured again before it counts: a pause of the runtime can hit one side.
     assert.ok(!grows() || !grows(), `${JSON.stringify(unit)}: ${last}`);

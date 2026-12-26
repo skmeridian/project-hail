@@ -198,6 +198,26 @@ describe("fair claims", () => {
     assert.ok(most > 2, "the claimers did run at the same time");
   });
 
+  it("reads why nothing is claimed while another claimer holds the lock", async () => {
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+    for (const entry of jobsOf(BUSY, 3, "run.internal-review")) await store.enqueue(entry);
+    const limits = { heavyTotal: 1, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} };
+    assert.ok((await store.claim({ workerId: "host-a:1", limits })) !== null);
+    let claimed = false;
+    let waiting: Promise<unknown> = Promise.resolve();
+    await testDb.db.transaction(async (tx) => {
+      await tx.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('hail.claim:' || current_schema(), 0))",
+      );
+      waiting = store.claim({ workerId: "host-a:2", limits }).then(() => (claimed = true));
+      const [row, ...rest] = await store.dueJobs(["run.internal-review"]);
+      assert.deepEqual([row?.due, row?.busy, row?.running, rest.length], [2, 0, 1, 0]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(claimed, false, "the claim itself does wait for the lock");
+    });
+    await waiting;
+  });
+
   it("follows a job to its repository's new name", async () => {
     const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const { jobId } = await store.enqueue({

@@ -43,11 +43,13 @@ const ALL_KINDS: NoticeKind[] = [
   "limit-parked",
   "runner-unavailable",
   "runner-paused",
+  "approval-needed",
   "config-invalid",
   "job-failed",
   "wait-expired",
   "merged",
   "resumed",
+  "step-waiting",
 ];
 
 describe("buildNotice", () => {
@@ -135,7 +137,8 @@ describe("renderNotice", () => {
     for (const notice of notices) {
       const text = render(notice);
       for (const tag of commandTags) assert.equal(mentionsTag(text, tag), false);
-      assert.ok(text.includes("`bot:retry`"));
+      // At a limit a plain retry would only reach the limit again.
+      assert.equal(text.includes("`bot:retry`"), notice.kind !== "limit-reached");
     }
     const hostile = buildNotice({
       kind: "job-failed",

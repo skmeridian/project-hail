@@ -94,6 +94,8 @@ export interface MergeConfig {
    * merge by itself. Default false; without it such a merge is refused.
    */
   readonly allowUnreviewed?: boolean;
+  /** The configured word of the retry command, for the advice in a notice. */
+  readonly retryTag: string;
 }
 
 /** What the forge and the repository allow. */
@@ -216,6 +218,8 @@ export interface MergePlan {
   /** null in `manual` mode: the person who merges chooses. */
   readonly strategy: MergeStrategy | null;
   readonly expectedHead: string;
+  /** The branch the gate judged this merge into. */
+  readonly baseBranch: string;
   /** Idempotency key for the effect store: one merge per thread and head. */
   readonly effectKey: string;
   /** null when the strategy writes no new commit message (`rebase`, `fast-forward`) or the mode is `manual`. */

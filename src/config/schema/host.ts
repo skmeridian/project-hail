@@ -71,7 +71,11 @@ export const retention = z
     audit: duration.default("365d"),
     /** Commits a fix made in shadow mode. They hold content of the repository. */
     shadow_commits: duration.default("7d"),
+    /** The patches of those commits, for a person, counted from the time the pull request closed. */
+    shadow_patches: duration.default("14d"),
     usage: duration.default("400d"),
+    /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
+    preserved_work: duration.default("30d"),
   })
   .prefault({});
 
@@ -101,6 +105,10 @@ export const jobs = z
     max_deferrals: positiveInt.default(200),
     backoff_base: duration.default("45s"),
     backoff_max: duration.default("5m"),
+    /** A step waits this long while no worker that can run it is running before the pull request says so. */
+    notify_no_worker_after: duration.default("30m"),
+    /** The same while such workers run and none is free. An agent may work for more than an hour. */
+    notify_busy_after: duration.default("2h"),
   })
   .prefault({});
 

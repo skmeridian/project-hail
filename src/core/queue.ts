@@ -10,7 +10,7 @@ import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome }
 import type { JobRow } from "./jobRow.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
-import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
+import { deadHolder, endRetired, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
@@ -19,8 +19,18 @@ import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ClaimStopReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
+import { readDueJobs } from "./unclaimed.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
-import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
+import type {
+  DueJobs,
+  Job,
+  JobFilter,
+  JobKind,
+  JobState,
+  Lease,
+  NewDelivery,
+  NewJob,
+} from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
 import type { FailOptions, IngestAdmission, RequeueResult, SupersedeGuard } from "./types.js";
 
@@ -201,7 +211,7 @@ export class PgJobStore implements JobStoreExt {
     const excluded = new Set(options.excludeKinds);
     const kinds = (options.includeKinds ?? JOB_KINDS).filter((kind) => !excluded.has(kind));
     if (kinds.length === 0) return null;
-    const { workerId, priorityThreads = [], limits } = options;
+    const { workerId, priorityThreads = [], limits, excludeRepos = [] } = options;
     const token = this.newToken();
 
     return this.db.retry("replay-safe", async (attempt) => {
@@ -212,7 +222,7 @@ export class PgJobStore implements JobStoreExt {
       for (let race = 0; race < MAX_CLAIM_RACES; race += 1) {
         try {
           return await this.db.transaction((tx) =>
-            claimNext(tx, { workerId, kinds, priorityThreads, token, limits }),
+            claimNext(tx, { workerId, kinds, priorityThreads, token, limits, excludeRepos }),
           );
         } catch (err) {
           if (!isUniqueViolation(err, CLAIMED_THREAD_INDEX)) throw err;
@@ -371,18 +381,21 @@ export class PgJobStore implements JobStoreExt {
         countReleased(
           this.db,
           releasing(`UPDATE job
-           SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
+           SET state = 'queued', attempts = GREATEST(attempts - 1, 0),
+               requeues = requeues + CASE WHEN $7::boolean THEN 0 ELSE 1 END,
                error = $4, wait_reason = $4, available_at = $5::timestamptz,
                updated_at = now()
-           WHERE ${FENCE} AND requeues < $6`),
-          [...fence, reason, options.availableAt, this.maxRequeues],
+           WHERE ${FENCE} AND ($7::boolean OR requeues < $6)`),
+          [...fence, reason, options.availableAt, this.maxRequeues, options.uncounted === true],
         ),
       );
       if (requeued === true) return "requeued";
       if (requeued === "twin") return "superseded";
       // Either the lease is gone or the bound is reached; only the second
       // still matches the fence, and then the job stops here.
-      if (await this.stopDeferred(fence, options.reason)) return "exhausted";
+      if (options.uncounted !== true && (await this.stopDeferred(fence, options.reason))) {
+        return "exhausted";
+      }
       if (attempt === 1) return "lease-lost";
       const released = await this.releasedBy(fence);
       if (released === null) return "lease-lost";
@@ -478,8 +491,10 @@ export class PgJobStore implements JobStoreExt {
     });
   }
 
-  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
-    return this.recover(staleOrIdle(staleSeconds, idleSeconds));
+  async reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
+    const result = await this.recover(staleOrIdle(staleSeconds, idleSeconds));
+    const retired = await this.db.retry("replay-safe", () => endRetired(this.db));
+    return retired.length === 0 ? result : { ...result, retired };
   }
 
   reapDeadHolders(
@@ -492,6 +507,10 @@ export class PgJobStore implements JobStoreExt {
 
   reapSilent(idleSeconds: number, kinds: readonly JobKind[]): Promise<ReapResult> {
     return this.recover(silentWork(idleSeconds, kinds));
+  }
+
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]> {
+    return this.db.retry("replay-safe", () => readDueJobs(this.db, kinds));
   }
 
   async stats(): Promise<QueueStats> {

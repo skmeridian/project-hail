@@ -18,6 +18,7 @@ import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
@@ -30,6 +31,7 @@ import { world } from "../../pipeline/handlers/support.js";
 import type { World } from "../../pipeline/handlers/support.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/harness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
@@ -96,11 +98,15 @@ describe("composeAgentStep", () => {
     options: {
       readonly fence?: WriteFence;
       readonly budget?: number;
+      /** The `budgets.limits` section, instead of `budget`. */
+      readonly limits?: readonly Record<string, unknown>[];
+      readonly log?: MemoryLogger;
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
+      readonly instructions?: { readonly file: string };
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -141,12 +147,14 @@ describe("composeAgentStep", () => {
         },
         fix: { enabled: options.fix === true },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
+        ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
       },
       budgets: {
         limits:
-          options.budget === undefined
+          options.limits ??
+          (options.budget === undefined
             ? []
-            : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }],
+            : [{ scope: "thread", window: "per_pr", unit: "tokens", limit: options.budget }]),
       },
     });
     const { forges } = w.deps;
@@ -161,7 +169,8 @@ describe("composeAgentStep", () => {
         query: (text, values) => db.query(text, values as readonly SqlParam[]),
       }),
       clock: systemClock,
-      log: new MemoryLogger(),
+      log: options.log ?? new MemoryLogger(),
+      metrics: { inc: () => undefined },
       hostname: "host-a",
       platform: process.platform,
       env: {
@@ -181,7 +190,8 @@ describe("composeAgentStep", () => {
   const realWorld = async (): Promise<World> => {
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, "work");
+    // Named after the branch: equal commits of the same second would have the same id, and one review.
+    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, branch);
     return world({ head: { branch, sha: head, cloneUrl: origin.url } });
   };
   const review = (w: World, ports: AgentStepPorts) =>
@@ -217,16 +227,34 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("gives an agent the repository's own rules from the base branch when they are set", async () => {
+    const w = await realWorld();
+    const pull = await w.host.prs.get(w.pr);
+    const base = (await w.host.repo.branchHead(pull.ref.repo, pull.baseBranch)) ?? "";
+    w.host.setFile(pull.ref.repo, base, "AGENTS.md", "Name every widget in lower case.");
+    const given = async (instructions?: { readonly file: string }) => {
+      const set = instructions === undefined ? {} : { instructions };
+      return (await compose(w, ["review"], set)).instructionsFor(pull);
+    };
+    const { overlay } = await given({ file: "AGENTS.md" });
+    assert.equal(overlay?.text, "Name every widget in lower case.");
+    assert.deepEqual(overlay.source, { kind: "base-branch", sha: base });
+    assert.equal((await given()).overlay, undefined);
+  });
+
   it("keeps the log of the run where its row says, and in the ledger", async () => {
     const w = await realWorld();
     await review(w, await compose(w, ["review"]));
-    const [run] = await rows("SELECT id, transcript_path FROM agent_run");
+    const [run] = await rows("SELECT id, job_id, transcript_path FROM agent_run");
     const file = String(run?.["transcript_path"]);
     assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
     const text = await readFile(file, "utf8");
     assert.match(
       text,
-      new RegExp(`# hail transcript run=${String(run?.["id"])} .*role=review`, "u"),
+      new RegExp(
+        `# hail transcript run=${String(run?.["id"])} job=${String(run?.["job_id"])} .*role=review .*disk_free=[0-9.]+[KMGT]iB mem_free=[0-9.]+[KMGT]iB`,
+        "u",
+      ),
     );
     assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
     assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
@@ -289,6 +317,34 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("kills a running agent when the label is taken off, and keeps nothing of the run", async () => {
+    const w = await realWorld();
+    const step = stoppableStep(createReviewHandler)({
+      ...w.deps,
+      agentStep: await compose(w, ["hang"]),
+    });
+    const ended = Promise.resolve(step(w.context(KIND)));
+    while ((await seen()).length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+    w.revokeConsent();
+    await w.harness.store.enqueue(w.harness.jobFor("pr.unlabeled", w.pr));
+    // Two looks: a label may be back at the second one.
+    const looks = setInterval(() => {
+      w.clock.advance(RUN_LOOK_MS);
+    }, 200);
+    assert.equal((await ended).reason, "no-consent");
+    clearInterval(looks);
+    const [agent] = await seen();
+    assert.ok(agent !== undefined);
+    assert.throws(() => process.kill(agent.pid, 0), /ESRCH/u);
+    assert.deepEqual(await rows("SELECT state, ended FROM agent_run"), [
+      { state: "killed", ended: "stopped" },
+    ]);
+    assert.deepEqual(await rows("SELECT state FROM usage_ledger"), [{ state: "settled" }]);
+    assert.deepEqual(await rows("SELECT head_sha FROM verdict"), []);
+    assert.deepEqual(w.posted(), []);
+    await assertNothingLeft();
+  });
+
   it("starts nothing when the budget is too small or the ownership fence refuses", async () => {
     const small = await realWorld();
     const stopped = await review(small, await compose(small, ["review"], { budget: 10 }));
@@ -301,6 +357,37 @@ describe("composeAgentStep", () => {
     assert.deepEqual(await rows("SELECT run_id FROM usage_ledger"), []);
   });
 
+  it("pauses everything once when the global budget is used up, and goes on after the reset", async () => {
+    const limits = [{ scope: "global", window: "per_day", unit: "agent_runs", limit: 1 }];
+    const log = new MemoryLogger();
+    const w = await realWorld();
+    const ports = await compose(w, ["review"], { limits, log });
+    assert.equal((await review(w, ports)).reason, "review-changes");
+
+    const others = [await realWorld(), await realWorld(), await realWorld()];
+    const waits = await Promise.allSettled(others.map((other) => review(other, ports)));
+    for (const wait of waits) {
+      assert.ok(wait.status === "rejected" && wait.reason instanceof RunnersPausedError);
+      assert.equal(wait.reason.untilReset, true);
+      assert.ok(wait.reason.retryAt !== undefined && wait.reason.retryAt > new Date());
+    }
+    assert.ok(others.every((other) => other.posted().length === 0));
+    assert.equal((await seen()).length, 1, "no other agent was started");
+    const open = await rows(
+      "SELECT scope, scope_id, reason, until IS NOT NULL AS ends FROM breaker",
+    );
+    assert.deepEqual(open, [{ scope: "global", scope_id: "", reason: "budget", ends: true }]);
+    assert.equal(log.events.filter(({ name }) => name === "breaker.opened").length, 1);
+
+    // The next day: yesterday's spend and the pause are behind, also for the handler's own clock.
+    await testDb.db.query("UPDATE breaker SET opened_at = '2025-01-01', until = '2025-01-02'");
+    await testDb.db.query("TRUNCATE usage_ledger, verdict");
+    const [next] = others;
+    assert.ok(next);
+    assert.equal((await review(next, ports)).reason, "review-changes");
+    await assertNothingLeft();
+  });
+
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
   const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
@@ -311,7 +398,11 @@ describe("composeAgentStep", () => {
     };
     await ports.verdicts.record({
       ...{ threadKey: "octo-org/widgets#7", headSha: w.head(), source: "internal" },
-      ...{ verdict: "changes", cycle: 1, detail: verdictDetail("A problem.", [finding], false) },
+      ...{
+        verdict: "changes",
+        cycle: 1,
+        detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
+      },
     });
     return createFixHandler({ ...w.deps, agentStep: ports })(w.context("run.fixer"));
   };
@@ -391,9 +482,9 @@ describe("composeAgentStep", () => {
   });
 
   it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
-    /** Fails unless the widget has this value. */
+    /** Fails unless the widget has this value, or the one it had before any fix. */
     const wants = (name: string, value: string) => {
-      const code = `process.exit(require("fs").readFileSync("src/widget.ts", "utf8").includes("= ${value};") ? 0 : 1)`;
+      const code = `process.exit(/= (1|${value});/.test(require("fs").readFileSync("src/widget.ts", "utf8")) ? 0 : 1)`;
       return { name, run: [process.execPath, "-e", code] };
     };
     const checksOf = (w: World) =>
@@ -433,6 +524,7 @@ describe("composeAgentStep", () => {
 
   it("gives the fixer the failing required checks of the pull request's own code host", async () => {
     const w = await realWorld();
+    w.harness.mode = "shadow";
     const ports = await compose(w, ["fix"], { fix: true, mode: "shadow" });
     const settings = ports.fixSettingsFor(w.pr.repo);
     assert.ok(settings !== null);
@@ -448,6 +540,11 @@ describe("composeAgentStep", () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    // The answer is the write guard's as it is now, not what the configuration said at start.
+    w.harness.mode = "shadow";
+    assert.equal(live.fixUnsupported(w.pr.repo), false);
+    w.harness.mode = "live";
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
@@ -455,6 +552,7 @@ describe("composeAgentStep", () => {
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

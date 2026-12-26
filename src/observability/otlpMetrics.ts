@@ -1,5 +1,6 @@
 import { OTLP_SCOPE, otlpResource, sendOtlp, unixNanos } from "./otlp.js";
 import type { OtlpDeps, OtlpKeyValue, OtlpTarget } from "./otlp.js";
+import { outageLog } from "./outage.js";
 import type {
   LabelValues,
   MetricFamily,
@@ -124,18 +125,39 @@ export interface OtlpMetricsOptions {
  * Because values are cumulative per process, every reporting process needs
  * its own `service.instance.id`; otherwise a backend sees one series being
  * reset again and again.
+ *
+ * A receiver that is down or refuses is logged at the first failed flush and
+ * when a flush succeeds again, never at the tries between.
  */
 export function createOtlpMetricsExporter(
   deps: OtlpDeps,
   options: OtlpMetricsOptions,
 ): MetricsExporter {
+  const signal = "metrics";
+  const outage = outageLog(
+    deps.log,
+    { failed: "otlp.export.failed", recovered: "otlp.export.recovered" },
+    { signal },
+  );
+  const refused = outageLog(
+    deps.log,
+    { failed: "otlp.export.rejected", recovered: "otlp.export.accepted" },
+    { signal },
+  );
   return {
     flush: async () => {
       try {
         const body = encodeOtlpMetrics(options.reader.collect(), options.resource);
-        await sendOtlp(deps, options.target, "metrics", body);
+        const sent = await sendOtlp({ ...deps, log: undefined }, options.target, signal, body);
+        if (!sent.ok) {
+          outage.failed({ status: sent.status, attempts: sent.attempts });
+          return;
+        }
+        outage.succeeded();
+        if (sent.rejected > 0) refused.failed({ rejected: sent.rejected });
+        else refused.succeeded();
       } catch {
-        deps.log?.event("otlp.export.failed", { signal: "metrics", status: null, attempts: 0 });
+        outage.failed({ status: null, attempts: 0 });
       }
     },
   };

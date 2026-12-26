@@ -27,6 +27,17 @@ describe("agents", () => {
     assert.equal(agent.repair_turns, 1);
   });
 
+  it("takes a program by name or full path, and refuses a relative one", () => {
+    const withCommand = (command: string): Raw =>
+      minimal({ agents: { helper: { ...helper, command } } });
+    for (const command of ["agent", "/opt/agent", "C:\\tools\\agent.exe"]) {
+      assert.ok(parseConfig(withCommand(command)));
+    }
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      assertIssue(withCommand(command), "agents.helper.command", /not a relative one/u);
+    }
+  });
+
   it("accepts api-key mode by variable name for either family", () => {
     const keyed = {
       type: "direct",
@@ -143,6 +154,25 @@ describe("budgets and exhaustion", () => {
     );
     assert.equal(config.budgets.soft_ratio, 0.8);
     assert.equal(config.budgets.limits.length, 6);
+  });
+
+  it("refuses to forget usage that a budget still counts", () => {
+    const kept = (usage: string, window: string, over: object = {}) => ({
+      ...limits({ scope: "global", window, unit: "tokens", limit: 1, ...over }),
+      retention: { usage },
+    });
+    const shorter = /shorter than the window of budgets\.limits\[0\]/u;
+    assertIssue(kept("30d", "per_month"), "retention.usage", shorter);
+    assertIssue(kept("23h", "per_day"), "retention.usage", shorter);
+    assertIssue(kept("2d", "rolling", { hours: 49 }), "retention.usage", shorter);
+    for (const good of [
+      kept("31d", "per_month"),
+      kept("1d", "per_day"),
+      kept("2d", "rolling", { hours: 48 }),
+      kept("1d", "per_pr", { scope: "thread" }),
+    ]) {
+      parseConfig(good);
+    }
   });
 
   it("rejects limits that cannot be evaluated", () => {

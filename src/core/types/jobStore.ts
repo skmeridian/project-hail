@@ -46,6 +46,11 @@ export interface ClaimOptions {
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
   /**
+   * Repositories whose jobs stay in the queue, as `job.repo_key` names them.
+   * They get no turn, so leaving them costs the others nothing.
+   */
+  readonly excludeRepos?: readonly string[];
+  /**
    * Threads to serve first within their repository; among equals the order is
    * first in, first out. Never across repositories: a priority thread does
    * not take another repository's turn. Every other turn of the repository is
@@ -91,6 +96,8 @@ export interface RequeueOptions {
   readonly availableAt: Date;
   /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
   readonly reason: string;
+  /** The wait says nothing about the job: it does not count as a deferral, and the bound on them does not end it. */
+  readonly uncounted?: boolean;
 }
 
 /**
@@ -105,12 +112,20 @@ export interface RequeueOptions {
  */
 export type RequeueResult = "requeued" | "exhausted" | "superseded" | "lease-lost";
 
+/** A waiting job that was ended because its kind is one of `RETIRED_JOB_KINDS`. */
+export interface RetiredJob {
+  readonly jobId: string;
+  readonly kind: string;
+}
+
 /** What {@link JobStore.reap} and {@link JobStore.reapDeadHolders} did. */
 export interface ReapResult {
   /** Jobs put back in the queue. */
   readonly requeued: readonly string[];
   /** Jobs ended as superseded because a queued twin already holds their dedupe key. */
   readonly superseded: readonly string[];
+  /** From `reap` only, and only when there were any. The caller logs each as `job.retired`. */
+  readonly retired?: readonly RetiredJob[];
 }
 
 /** Queue counters for health and `hail jobs`. Never used to make a decision. */
@@ -119,6 +134,22 @@ export interface QueueStats {
   /** Queued jobs per kind (kinds with none may be absent). */
   readonly queuedByKind: Readonly<Partial<Record<JobKind, number>>>;
   readonly oldestQueuedAt: Date | null;
+}
+
+/** The due and the running jobs of one kind in one repository. For logs, never for a decision. */
+export interface DueJobs {
+  readonly repo: string;
+  readonly kind: JobKind;
+  /** Queued jobs whose time has come. */
+  readonly due: number;
+  /** How many of them wait because another job of their thread is claimed. */
+  readonly busy: number;
+  /** Claimed jobs, counted over every worker. */
+  readonly running: number;
+  /** Queued jobs of later that were put back because their agents are paused; not part of `due`. */
+  readonly agentsPaused: number;
+  /** How long the longest waiting due job that is not `busy` has been due; 0 without one. */
+  readonly waitedSeconds: number;
 }
 
 /** Filter for {@link JobStore.list}. All conditions are combined with AND. */
@@ -286,6 +317,12 @@ export interface JobStore {
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;
+
+  /**
+   * Counts the due jobs of the given kinds and the running jobs of every kind,
+   * by repository and kind. It takes no part in claiming and holds no claim back.
+   */
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]>;
 
   /** Lists jobs for operators and tests. */
   list(filter?: JobFilter): Promise<Job[]>;

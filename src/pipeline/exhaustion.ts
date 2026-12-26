@@ -100,6 +100,9 @@ export interface ExhaustionConfig {
   readonly webhook?: boolean;
 }
 
+/** The reason code on every breaker that one of Hail's own budgets opened. */
+export const BUDGET_PAUSE = "budget";
+
 const RESET: ExhaustionStep = { do: "pause", until: { kind: "reset" } };
 const MANUAL: ExhaustionStep = { do: "pause", until: { kind: "manual" } };
 
@@ -255,6 +258,8 @@ function pause(
   const { scope, scopeId } = scopeOf(event);
   // A single run cannot be paused: its budget is spent.
   if (scope === "run") return null;
+  // Nothing was spent and the run still does not fit: no pause makes it fit, and others may.
+  if (event.kind === "budget" && event.status.used <= 0) return null;
   const now = state.now.getTime();
   let end: Date | null = null;
   let probeAt: Date | null = null;
@@ -277,7 +282,7 @@ function pause(
     breaker: {
       ...(scope === "repo" ? { scope, threadKey: state.threadKey } : { scope }),
       scopeId,
-      reason: event.kind === "budget" ? "budget" : event.reason,
+      reason: event.kind === "budget" ? BUDGET_PAUSE : event.reason,
       until: end,
       nextProbeAt: probeAt,
       detail: { code: reasonCode(event), probeAttempts: state.probeAttempts },
@@ -322,7 +327,7 @@ function exhaustedRunnerBreaker(
   return {
     scope: "runner",
     scopeId: runner,
-    reason: event.kind === "budget" ? "budget" : event.reason,
+    reason: event.kind === "budget" ? BUDGET_PAUSE : event.reason,
     until,
     nextProbeAt: until === null ? nextProbeAt(state.now, state.probeAttempts, probe) : null,
     detail,

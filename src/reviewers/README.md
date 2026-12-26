@@ -34,4 +34,4 @@
 
 See [docs/reviewers.md](../../docs/reviewers.md) for the behaviour in full.
 
-Status: the files above are implemented and unit-tested. Nothing calls them yet: the pipeline handler for `run.external-review` and the configuration loader are not in the tree.
+Status: the files above are implemented and unit-tested. The worker builds the reviewers from the configuration (`src/cli/compose/externalReviewers.ts`) and reads them in `run.external-review`. In shadow mode it posts no request.

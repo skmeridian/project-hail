@@ -3,7 +3,7 @@
  * facts the host has already read: no model call, no IO, no clock.
  */
 import type { z } from "zod";
-import type { ApprovalSummary, ChangedFile, PullRequest } from "../../forge/types.js";
+import type { ApprovalSummary, BotAccounts, ChangedFile, PullRequest } from "../../forge/types.js";
 import type { ApproverRole } from "../../pipeline/types.js";
 import type { RuleId, RuleParams } from "./params.js";
 
@@ -31,8 +31,8 @@ export interface RuleContext {
   readonly approverRoles: readonly ApproverRole[];
   readonly files: readonly ChangedFile[];
   readonly commits: readonly RuleCommit[];
-  /** Logins of Hail's own accounts, for forges that do not flag bots. Always present. */
-  readonly botLogins: readonly string[];
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. Always present. */
+  readonly bots: BotAccounts;
 }
 
 /** One way a pull request does not meet a rule. */
@@ -81,6 +81,11 @@ export interface RuleDefinition<Id extends RuleId = RuleId> {
   /** True when the fixer could address a finding by changing files. A rule about the title, labels, approvals or history is never fixable: agents do not touch those. */
   readonly fixable: boolean;
   readonly waivableBy: RuleWaivableBy;
+  /**
+   * True when only the approval of a person can meet the rule. Its finding is
+   * then a quiet wait that an approval ends, not a stop. Absent: a stop.
+   */
+  readonly waitsForApproval?: true;
   readonly notice: RuleNoticeText;
   check(context: RuleContext, params: RuleParams<Id>): readonly RuleFinding[] | RuleUnread;
 }

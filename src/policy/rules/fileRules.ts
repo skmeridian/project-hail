@@ -132,6 +132,7 @@ export const dependencyAddedNeedsApproval = defineRule({
   needs: ["pr", "approval", "approverRoles", "files"],
   fixable: false,
   waivableBy: "maintainer",
+  waitsForApproval: true,
   notice: {
     what: "A dependency manifest changed without a human approval of the current commit.",
     why: "This repository requires a person who may approve merges to approve every change to its dependencies.",
@@ -139,10 +140,10 @@ export const dependencyAddedNeedsApproval = defineRule({
       "Ask somebody other than the author who may approve merges (a maintainer by default) to check the dependency change and approve the current head commit.",
     ],
   },
-  check({ pr, approval, approverRoles, files, botLogins }, params) {
+  check({ pr, approval, approverRoles, files, bots }, params) {
     const manifests = matching(files, params.manifests);
     if (manifests.length === 0) return [];
-    const have = humanApprovalsAtHead(pr, approval, approverRoles, botLogins);
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, bots);
     const state = approvalState(have, params.approvals);
     if (state === "unread") return { unread: APPROVER_ROLE };
     return state === "met"

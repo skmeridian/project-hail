@@ -11,10 +11,9 @@ import { LONG_KINDS } from "../../src/core/types.js";
 import { FakeClock } from "../fakes/clock.js";
 
 describe("the disk gate", () => {
-  it("holds back what needs a checkout, and never the job that removes one", () => {
+  it("holds back what needs a checkout, and nothing else", () => {
     for (const kind of LONG_KINDS) assert.ok(CHECKOUT_KINDS.includes(kind), kind);
     assert.ok(CHECKOUT_KINDS.includes("run.scan"));
-    assert.ok(!CHECKOUT_KINDS.includes("run.cleanup-workspace"));
     assert.ok(!CHECKOUT_KINDS.includes("run.notice"));
   });
 

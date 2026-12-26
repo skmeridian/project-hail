@@ -60,6 +60,7 @@ const TABLES = [
   "verdict",
   "step_budget",
   "shadow_commit",
+  "shadow_patch",
   "shadow_decision",
   "conflict_try",
   "scan_result",
@@ -296,6 +297,7 @@ const CASES: Readonly<Record<string, Case>> = {
           ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
           bundle: new Uint8Array([1]),
         },
+        { files: [], patch: null },
         PAST,
       ),
   },
@@ -327,9 +329,10 @@ async function contents(): Promise<string> {
 }
 
 async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
-  const claim = await createRepoOwnershipStore({
-    query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(repo, instanceId, 600_000);
+  const claim = await createRepoOwnershipStore(
+    { query: async (text, values) => testDb.db.query(text, values as string[]) },
+    "process-1",
+  ).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }

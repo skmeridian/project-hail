@@ -49,7 +49,7 @@ const never = (): never => {
 
 describe("core contracts", () => {
   it("lists the stable job kinds and derives the long lane from needs", () => {
-    assert.equal(JOB_KINDS.length, 23);
+    assert.equal(JOB_KINDS.length, 22);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
       "run.fixer",
@@ -134,6 +134,7 @@ describe("core contracts", () => {
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),
       reapDeadHolders: () => Promise.resolve({ requeued: [], superseded: [] }),
+      dueJobs: () => Promise.resolve([]),
       stats: () =>
         Promise.resolve({
           byState: { queued: 0, claimed: 1, done: 0, failed: 0 },
@@ -187,7 +188,8 @@ describe("core contracts", () => {
     const resources: ResourceTracker = {
       register: never,
       release: () => Promise.resolve(),
-      extend: () => Promise.resolve(),
+      extend: () => Promise.resolve(true),
+      isNeeded: () => Promise.resolve(false),
     };
     const breakers: BreakerStore = {
       listOpen: () => Promise.resolve([]),

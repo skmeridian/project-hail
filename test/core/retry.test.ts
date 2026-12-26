@@ -11,6 +11,7 @@ import {
   AccountBusyError,
   LeaseLostError,
   RateLimitedError,
+  RepositoryNotListedError,
   RunnersPausedError,
   SupersededError,
   TransientError,
@@ -71,6 +72,13 @@ describe("decideAfterError", () => {
     assert.equal(decision.action === "fail" && decision.outcome.reason, "retries-exhausted");
   });
 
+  it("a transient error may name the reason its last attempt ends with", () => {
+    const error = new TransientError("unread", { spentReason: "switch-unread" });
+    assert.equal(decideAfterError(error, { ...fresh, attempt: 5 }).action, "retry");
+    const last = decideAfterError(error, { ...fresh, attempt: 6 });
+    assert.equal(last.action === "fail" && last.outcome.reason, "switch-unread");
+  });
+
   it("re-queues a rate-limited job past the reset and refunds the attempt", () => {
     const resetAt = new Date(now.getTime() + 90_000);
     const decision = decideAfterError(new RateLimitedError("slow down", resetAt), {
@@ -118,6 +126,23 @@ describe("decideAfterError", () => {
     assert.equal(decision.action === "requeue" && decision.reason, "runners-paused");
   });
 
+  it("a wait that names its own end counts against no bound before it, and against all after it", () => {
+    const old = new Date(0);
+    const input = { attempt: 6, createdAt: old, now, notNowCount: 9_999 };
+    const until = (ms: number) =>
+      decideAfterError(
+        new RepositoryNotListedError(
+          new Date(now.getTime() + 300_000),
+          new Date(now.getTime() + ms),
+        ),
+        input,
+      );
+    const waiting = until(1);
+    assert.equal(waiting.action === "requeue" && waiting.uncounted, true);
+    assert.equal(waiting.action === "requeue" && waiting.reason, "repository-not-listed");
+    assert.equal(until(0).action, "fail");
+  });
+
   it("stops refunding once the job is older than the not-now budget", () => {
     const old = new Date(now.getTime() - DEFAULT_RETRY_POLICY.notNowBudgetSeconds * 1000);
     const spent = decideAfterError(new RunnersPausedError("paused"), {
@@ -132,6 +157,19 @@ describe("decideAfterError", () => {
       now,
     });
     assert.equal(last.action === "fail" && last.outcome.reason, "runners-paused-too-long");
+  });
+
+  it("lets a job wait for a budget to open again, however old it is and however often it waited", () => {
+    const month = 31 * 24 * 3600 * 1000;
+    const opens = new Date(now.getTime() + 60_000);
+    const input = { attempt: 6, createdAt: new Date(now.getTime() - month), now, notNowCount: 500 };
+    const budget = new RunnersPausedError("used up", opens, { untilReset: true });
+    const decision = decideAfterError(budget, input);
+    assert.equal(decision.action, "requeue");
+    assert.equal(decision.action === "requeue" && decision.availableAt.getTime(), opens.getTime());
+    // Without a time at which it opens it is a pause like any other.
+    const endless = new RunnersPausedError("used up", undefined, { untilReset: true });
+    assert.equal(decideAfterError(endless, input).action, "fail");
   });
 
   it("stops refunding once the scope used up its counted re-queues", () => {

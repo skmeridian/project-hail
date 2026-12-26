@@ -1,6 +1,7 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
+import type { CheckAnnotation, MergeMethod, PrRef, RepoRef } from "../types.js";
+import type { Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
@@ -87,7 +88,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
-  const ref: PrRef = { repo, number };
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(json, "base.repo.id", WHAT);
+  const ref: PrRef = {
+    repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+    number,
+  };
   return withoutUndefined<GitHubPullRequest>({
     ref,
     hostId: reqString(json, "node_id", WHAT),
@@ -113,7 +119,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
+    // Neither is in the REST answer. `editHistory.bodyHistory` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });
@@ -213,6 +219,25 @@ export function mapReview(json: unknown): Review {
   });
 }
 
+/**
+ * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
+ * made the review stale; the actor is then whoever pushed, not a decision.
+ */
+export function mapDismissal(json: unknown): ReviewDismissal {
+  const state = optString(json, "dismissed_review.state", WHAT)?.toLowerCase();
+  const actor = at(json, "actor");
+  const id = at(json, "dismissed_review.review_id");
+  return {
+    // Documented as text, sent as a number.
+    reviewId:
+      typeof id === "string" ? id : String(reqInt(json, "dismissed_review.review_id", WHAT)),
+    by: isRecord(actor) ? restActor(actor) : null,
+    previous:
+      state === "approved" || state === "changes_requested" || state === "commented" ? state : null,
+    stale: optString(json, "dismissed_review.dismissal_commit_id", WHAT) !== undefined,
+  };
+}
+
 /** Maps the status of a check run or workflow run. */
 export function checkStatus(value: string): CheckStatus {
   if (value === "completed") return "completed";
@@ -281,6 +306,7 @@ export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubChe
       status === "completed" ? conclusion(optString(json, "conclusion", WHAT)) : undefined,
     source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
+    annotationsId: String(reqInt(json, "id", WHAT)),
     url: optString(json, "html_url", WHAT) ?? optString(json, "details_url", WHAT),
     completedAt: optString(json, "completed_at", WHAT),
     headSha: reqSha(json, "head_sha", WHAT),
@@ -292,6 +318,20 @@ export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubChe
     startedAt: optString(json, "started_at", WHAT),
     runAttempt: workflow?.runAttempt,
     required: undefined,
+  });
+}
+
+const ANNOTATION_LEVELS = ["failure", "warning", "notice"] as const;
+
+/** One entry of "List check run annotations". A level GitHub adds later is `unknown`. */
+export function mapAnnotation(json: unknown): CheckAnnotation {
+  const level = optString(json, "annotation_level", WHAT);
+  return withoutUndefined<CheckAnnotation>({
+    path: reqString(json, "path", WHAT),
+    line: optInt(json, "start_line", WHAT),
+    level: ANNOTATION_LEVELS.find((known) => known === level) ?? "unknown",
+    title: optString(json, "title", WHAT),
+    message: optString(json, "message", WHAT),
   });
 }
 
@@ -314,6 +354,7 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
           : "unknown",
     source: optString(json, "creator.login", WHAT),
     pipelineId: undefined,
+    annotationsId: undefined,
     url: optString(json, "target_url", WHAT),
     completedAt: pending ? undefined : updatedAt,
     headSha,
@@ -352,6 +393,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
             : "unknown",
       source: creator?.login,
       pipelineId: undefined,
+      annotationsId: undefined,
       url: optString(node, "targetUrl", WHAT),
       completedAt: undefined,
       headSha,
@@ -369,6 +411,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
   const appId = optInt(node, "checkSuite.app.databaseId", WHAT);
   const slug = optString(node, "checkSuite.app.slug", WHAT);
   const suite = optInt(node, "checkSuite.databaseId", WHAT);
+  const annotationsId = optInt(node, "databaseId", WHAT);
   const run = at(node, "checkSuite.workflowRun");
   const workflow: WorkflowOrigin | undefined = isRecord(run)
     ? withoutUndefined<WorkflowOrigin>({
@@ -385,6 +428,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
         : undefined,
     source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
+    annotationsId: annotationsId === undefined ? undefined : String(annotationsId),
     url: optString(node, "permalink", WHAT),
     completedAt: optString(node, "completedAt", WHAT),
     headSha,

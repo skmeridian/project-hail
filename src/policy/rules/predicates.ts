@@ -1,4 +1,4 @@
-import type { ChangedFile } from "../../forge/types.js";
+import type { BotAccounts, ChangedFile } from "../../forge/types.js";
 import type {
   AdvisoryPredicate,
   Blocker,
@@ -35,8 +35,8 @@ export interface RuleFacts {
   readonly commits: Readable<readonly RuleCommit[]>;
   /** Waivers in force for this pull request. Unreadable: no rule counts as waived. */
   readonly waivers: Readable<readonly RuleWaiver[]>;
-  /** Logins of Hail's own accounts, for forges that do not flag bots. */
-  readonly botLogins: readonly string[];
+  /** Hail's own accounts and the other listed bots, for bots the forge does not flag. */
+  readonly bots: BotAccounts;
 }
 
 /** Thrown for a `rules:` map that names an unknown rule, mode or parameter. Configuration loading refuses the same things first. */
@@ -64,7 +64,10 @@ export type AdvisoryRulePredicate = AdvisoryPredicate & {
 
 /** The predicates built from one repository's rules. */
 export interface RulePredicates {
-  /** Blocking predicates, in catalogue order. They go after the built-in predicates and before plugin predicates. */
+  /**
+   * Blocking predicates in catalogue order, those that wait for an approval
+   * last. They go after the built-in predicates and before plugin predicates.
+   */
   readonly required: readonly InvariantPredicate[];
   readonly advisory: readonly AdvisoryRulePredicate[];
 }
@@ -124,7 +127,7 @@ function judge(
   }
   const stale = facts.head !== head;
   const values: { -readonly [Key in keyof RuleFactValues]: RuleFactValues[Key] } = {
-    botLogins: facts.botLogins,
+    bots: facts.bots,
   };
   const sources: Readonly<Record<RuleNeed, Readable<unknown>>> = {
     pr,
@@ -160,7 +163,8 @@ function requiredPredicate(
   facts: RuleFacts,
 ): InvariantPredicate {
   const id = rulePredicateId(rule.id);
-  const block = (reason: string, message: string, stop: "wait" | "refuse"): Blocker => ({
+  const waits = rule.waitsForApproval === true;
+  const block = (reason: string, message: string, stop: "wait" | "refuse" | "park"): Blocker => ({
     predicate: id,
     reason,
     message,
@@ -170,7 +174,7 @@ function requiredPredicate(
     id,
     inputs: ["pr", ...SNAPSHOT_NEEDS.filter((need) => need !== "pr" && rule.needs.includes(need))],
     onUnreadable: "wait",
-    onFail: "refuse",
+    onFail: waits ? "park" : "refuse",
     recheckAtMerge: true,
     check(snapshot) {
       const judged = judge(rule, params, facts, snapshot);
@@ -196,7 +200,11 @@ function requiredPredicate(
         case "findings": {
           const [first, ...rest] = judged.findings;
           const more = rest.length === 0 ? "" : ` (and ${String(rest.length)} more)`;
-          return block(id, `${rule.notice.what} ${first?.message ?? ""}${more}`.trim(), "refuse");
+          const message = `${rule.notice.what} ${first?.message ?? ""}${more}`.trim();
+          if (!waits) return block(id, message, "refuse");
+          const paths = judged.findings.flatMap((finding) => finding.paths ?? []);
+          const ask = { id, ...(paths.length === 0 ? {} : { paths }) };
+          return { ...block(id, message, "park"), asks: [ask] };
         }
       }
     },
@@ -244,6 +252,9 @@ function advisoryPredicate(
  *   snapshot shows, and it is checked again at the merge point. Anything it
  *   could not read is a `wait` (the gate bounds the attempts), never a pass;
  *   a rule that fails to run is a `refuse`.
+ * - A required rule that only an approval can meet is a `park`. It comes after
+ *   every rule that refuses, because the first blocker decides: a quiet wait
+ *   must not hide something the author can put right now.
  * - `advisory` yields a predicate that always passes. Its `advise` reports
  *   findings for one notice per head and is silent on anything unreadable.
  * - An unknown rule id, mode or parameter throws {@link RuleConfigError}.
@@ -255,7 +266,8 @@ export function toRulePredicates(config: RulesConfig, facts: RuleFacts): RulePre
   for (const key of Object.keys(config)) {
     if (!isRuleId(key)) throw new RuleConfigError(`unknown rule "${key}"`);
   }
-  const required: InvariantPredicate[] = [];
+  const refusing: InvariantPredicate[] = [];
+  const waiting: InvariantPredicate[] = [];
   const advisory: AdvisoryRulePredicate[] = [];
   for (const id of RULE_IDS) {
     const setting = config[id];
@@ -269,10 +281,13 @@ export function toRulePredicates(config: RulesConfig, facts: RuleFacts): RulePre
       const where = parsed.error.issues.map((issue) => issue.path.join(".") || "(parameters)");
       throw new RuleConfigError(`rule "${id}": invalid parameter(s): ${where.join(", ")}`);
     }
-    if (mode === "required") required.push(requiredPredicate(rule, parsed.data, facts));
-    else advisory.push(advisoryPredicate(rule, parsed.data, facts));
+    if (mode === "advisory") advisory.push(advisoryPredicate(rule, parsed.data, facts));
+    else {
+      const list = rule.waitsForApproval === true ? waiting : refusing;
+      list.push(requiredPredicate(rule, parsed.data, facts));
+    }
   }
-  return { required, advisory };
+  return { required: [...refusing, ...waiting], advisory };
 }
 
 /** What the advisory rules have to say about this snapshot, in catalogue order. Empty when there is nothing to post. */
@@ -292,17 +307,18 @@ export function ruleAdvisories(
 export function ruleNoticePolicy(waiveCommand?: string): LoadedPolicy {
   const noticeTemplates: Record<string, NoticeTemplate> = {};
   for (const id of RULE_IDS) {
-    const rule = RULE_CATALOGUE[id];
+    const rule = RULE_CATALOGUE[id] as unknown as RuleDefinition;
     const waive =
       waiveCommand === undefined || rule.waivableBy === "nobody"
         ? []
         : [
             `${rule.waivableBy === "operator" ? "An operator" : "A maintainer"} can waive this rule for the current commit by commenting \`${waiveCommand} ${id}\`.`,
           ];
-    noticeTemplates[rulePredicateId(id)] = {
-      why: rule.notice.why,
-      actions: [...rule.notice.actions, ...waive],
-    };
+    const reason = rulePredicateId(id);
+    const wording = { why: rule.notice.why, actions: [...rule.notice.actions, ...waive] };
+    noticeTemplates[reason] = wording;
+    // A wait for an approval says something only when it ends.
+    if (rule.waitsForApproval === true) noticeTemplates[`${reason}-expired`] = wording;
   }
   return {
     name: "rules",

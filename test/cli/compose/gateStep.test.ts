@@ -20,6 +20,8 @@ import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
+import { passingInputs } from "../../pipeline/gate/fixtures.js";
+import { snapshot } from "../../policy/fixtures.js";
 
 const SLUG = "octo-org/widgets";
 const REPO = { forgeId: "main", slug: SLUG };
@@ -74,15 +76,6 @@ describe("asksForApproval", () => {
 });
 
 describe("uncomposedConditions", () => {
-  it("names required approvals by people, which nothing counts yet", () => {
-    const missing = (human_approvals: number) => {
-      const config = configured({ approval: { human_approvals } });
-      return uncomposedConditions(config, repoOf(config));
-    };
-    assert.deepEqual(missing(1), ["approval.human_approvals"]);
-    assert.deepEqual(missing(0), []);
-  });
-
   it("names an unreadable input that must refuse at once, which Hail waits for instead", () => {
     const missing = (action: string) => {
       const config = configured({ gate: { on_unreadable: { "checks-green": action } } });
@@ -96,7 +89,8 @@ describe("uncomposedConditions", () => {
     assert.deepEqual(uncomposedConditions(configured(), repoOf(configured())), []);
     const config = configured(
       {
-        rules: { "linked-issue": "advisory", "description-not-empty": "required" },
+        rules: { "linked-issue": "required", "commit-signoff": "required" },
+        approval: { human_approvals: 1 },
         security: {
           risky_changes: [{ id: "ci", paths: [".github/**"], action: "require-approval" }],
         },
@@ -105,7 +99,7 @@ describe("uncomposedConditions", () => {
     );
     assert.deepEqual(uncomposedConditions(config, repoOf(config)), [
       "policy.plugins",
-      "rules.description-not-empty",
+      "rules.commit-signoff",
       "security.risky_changes",
     ]);
   });
@@ -138,6 +132,24 @@ describe("checksInputOf", () => {
     assert.equal(failed.verdict, "unreadable");
   });
 
+  it("names who reported a check that is bound to nobody, at this head only", () => {
+    const named = { checks: { required: ["build", "deploy"] } };
+    const runs = [
+      run({ sourceId: "user:77" }),
+      run({ sourceId: "app:4242" }),
+      run({ sourceId: "app:4242", conclusion: "failure" }),
+      run({ sourceId: "app:9", headSha: "b".repeat(40) }),
+      { name: "build", status: "completed", conclusion: "success", headSha: HEAD } as const,
+    ];
+    const read = verdict(named, { ok: true, value: runs });
+    assert.deepEqual([read.verdict, read.reason], ["missing", "required-unbound"]);
+    assert.deepEqual(read.unbound, [
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.equal(verdict(bound, { ok: true, value: runs }).unbound, undefined);
+  });
+
   it("adds a check the forge says its branch protection requires", () => {
     const red = run({ name: "audit", conclusion: "failure", required: true });
     assert.equal(verdict(bound, { ok: true, value: [run(), red] }).verdict, "red");
@@ -147,10 +159,16 @@ describe("checksInputOf", () => {
 });
 
 describe("bodyTrustOf", () => {
-  const trust = (patch: Parameters<typeof pull>[0]) => {
-    const config = configured({ commands: { hold: "bot-hold" } });
+  const trust = (patch: Parameters<typeof pull>[0], commands: object = {}) => {
+    const config = configured({ commands: { hold: "bot-hold", ...commands } });
     return bodyTrustOf(config, repoOf(config), pull({ author: ALICE, ...patch }));
   };
+
+  it("counts the default hold word beside a renamed one, unless it is switched off", () => {
+    const body = "bot-hold ours\nbot:hold-merge theirs";
+    assert.deepEqual(trust({ body }).holds, ["ours", "theirs"]);
+    assert.deepEqual(trust({ body }, { default_hold_words: false }).holds, ["ours"]);
+  });
 
   it("trusts a body by the id of its last editor, and never without an edit history", () => {
     const body = "Spec: keep it small";
@@ -191,6 +209,39 @@ describe("composeGateStep", () => {
     const unlisted = { forgeId: "main", slug: "octo-org/other" };
     assert.throws(() => gateFor(unlisted, rules), GatePartUnavailableError);
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
+  });
+
+  it("puts the optional rules and the required approvals in the gate, after what is always on", () => {
+    const { gateFor, facts } = step(
+      configured({ rules: { "linked-issue": "required" }, approval: { human_approvals: 1 } }),
+    );
+    const unread = { ok: false, why: "unreadable" } as const;
+    const rules = { head: HEAD, files: unread, commits: unread, waivers: unread };
+    const setup = gateFor(REPO, rules);
+    const result = setup?.gate.evaluate(snapshot(), passingInputs());
+    assert.ok(result?.kind === "blocked");
+    const reasons = result.blockers.map(({ reason }) => reason);
+    assert.deepEqual(reasons.slice(-2), ["rule-linked-issue", "rule-human-approvals"]);
+    assert.ok(!reasons.includes("condition-not-composed"));
+    assert.equal(facts.rulesReadFiles?.(REPO), false);
+  });
+
+  it("tells the gate which accounts are bots: Hail's own and the listed ones", () => {
+    const base = configured();
+    const main = { ...base.forges["main"], bot_login: "hail-bot" } as HailConfig["forges"][string];
+    const foreign_bots = ["9100", { id: "9200", login: "helper" }];
+    const { facts } = step({ ...base, forges: { main: { ...main, foreign_bots } } });
+    assert.deepEqual(facts.bots(REPO), {
+      ids: ["4000", "9100", "9200"],
+      logins: ["hail-bot", "helper"],
+    });
+    assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
+  });
+
+  it("tells the gate which branches the operator listed, and none unless configured", () => {
+    const listed = configured({ merge: { base_branches: ["release/1.x"] } });
+    assert.deepEqual(step(listed).facts.baseBranches(REPO), ["release/1.x"]);
+    assert.deepEqual(step(configured()).facts.baseBranches(REPO), []);
   });
 
   it("answers the configured external reviewers, and null when none is configured", () => {

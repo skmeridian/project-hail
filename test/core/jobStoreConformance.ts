@@ -46,7 +46,7 @@ export const POISON_FIELD = "conformancePoison";
 /**
  * The per-kind mergers every factory is asked to install:
  * `run.merge` drops the head-bound `verdictId` when the head changes, and
- * `run.cleanup-workspace` rejects a merge whose incoming payload is poisoned.
+ * `run.update-branch` rejects a merge whose incoming payload is poisoned.
  */
 export const CONFORMANCE_MERGERS: PayloadMergers = {
   "run.merge": (queued, incoming) => {
@@ -57,7 +57,7 @@ export const CONFORMANCE_MERGERS: PayloadMergers = {
     const { verdictId, ...rest } = queued;
     return { ...(moved || verdictId === undefined ? rest : queued), ...incoming };
   },
-  "run.cleanup-workspace": (queued, incoming) => {
+  "run.update-branch": (queued, incoming) => {
     if (incoming[POISON_FIELD] === true) throw new Error("conformance: merge refused");
     return { ...queued, ...incoming };
   },
@@ -311,6 +311,80 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.equal(await store.claim({ workerId: WORKER_B, limits }), null);
       }));
 
+    it("counts due, busy and running jobs by repository and kind, and changes nothing", () =>
+      withStore(async (h) => {
+        const { store } = h;
+        const kind = "run.internal-review";
+        for (const n of [1, 2]) await store.enqueue(job(kind, {}, `octo-org/widgets#${String(n)}`));
+        assert.equal((await store.claim({ workerId: WORKER_A }))?.job.kind, kind);
+        await store.enqueue(job("comment", {}, "octo-org/widgets#1"));
+        await store.enqueue(job("run.scan", {}, "octo-org/tools#1"));
+        const later = new Date((await h.now()).getTime() + 3_600_000);
+        await store.enqueueAt(job("comment", {}, "octo-org/gadgets#1"), later);
+        await h.advance(5_000);
+
+        const before = await store.list();
+        const found = await store.dueJobs([kind, "comment"]);
+        const rows = found.map(({ waitedSeconds, ...row }) => ({
+          ...row,
+          waited: waitedSeconds >= 5,
+        }));
+        assert.deepEqual(
+          rows.sort((a, b) => a.kind.localeCompare(b.kind)),
+          [
+            {
+              ...{ repo: "octo-org/widgets", kind: "comment" },
+              ...{ due: 1, busy: 1, running: 0, agentsPaused: 0, waited: false },
+            },
+            {
+              ...{ repo: "octo-org/widgets", kind },
+              ...{ due: 1, busy: 0, running: 1, agentsPaused: 0, waited: true },
+            },
+          ],
+          "neither the kind that was not asked for nor the job of later",
+        );
+        assert.deepEqual(await store.list(), before);
+      }));
+
+    it("counts the jobs that were put back because their agents are paused", () =>
+      withStore(async (h) => {
+        const availableAt = new Date((await h.now()).getTime() + 3_600_000);
+        for (const [n, reason] of ["runners-paused", "rate-limited"].entries()) {
+          await h.store.enqueue(job("run.fixer", {}, `octo-org/widgets#${String(n)}`));
+          const claimed = await h.store.claim({ workerId: WORKER_A });
+          assert.ok(claimed !== null);
+          await h.store.requeueWithoutAttempt(claimed.lease, { availableAt, reason });
+        }
+        const [row, ...rest] = await h.store.dueJobs(["run.fixer"]);
+        assert.deepEqual([row?.due, row?.agentsPaused, rest.length], [0, 1, 0]);
+      }));
+
+    it("gives an excluded repository no turn, so it is served first once it may be", () =>
+      withStore(async ({ store }) => {
+        const ours = "octo-org/widgets";
+        const foreign = "octo-org/gadgets@forge-b";
+        for (const n of [1, 2, 3]) {
+          await store.enqueue(job("run.fixer", {}, `octo-org/gadgets#${String(n)}@forge-b`));
+          await store.enqueue(job("comment", {}, `octo-org/gadgets#${String(n + 10)}@forge-b`));
+          await store.enqueue(job("run.fixer", {}, `${ours}#${String(n)}`));
+        }
+        const next = async (excludeRepos: readonly string[]): Promise<string | undefined> =>
+          (await store.claim({ workerId: WORKER_A, excludeRepos }))?.job.threadKey;
+        assert.equal(await next([foreign]), `${ours}#1`);
+        assert.equal(await next([foreign]), `${ours}#2`);
+        const untouched = (await store.list()).filter((found) =>
+          found.threadKey.endsWith("@forge-b"),
+        );
+        assert.ok(untouched.every((found) => found.state === "queued" && found.attempts === 0));
+        const both = [await next([]), await next([])];
+        assert.ok(
+          both.every((thread) => thread?.endsWith("@forge-b")),
+          "both of its lanes kept their place in front",
+        );
+        assert.equal(await next([foreign]), `${ours}#3`);
+        assert.equal(await next([foreign]), undefined);
+      }));
+
     it("serves the rest of a repository beside a priority thread that always has work", () =>
       withStore(async ({ store }) => {
         const busy = "octo-org/widgets#9";
@@ -423,8 +497,8 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
     it("finishes with follow-ups as one write: a follow-up that cannot be stored undoes the finish", () =>
       withStore(async ({ store }) => {
         // A queued row the poisoned follow-up will try to merge into.
-        const cleanup = job("run.cleanup-workspace", { keep: true }, OTHER_THREAD);
-        await store.enqueue(cleanup);
+        const other = job("run.update-branch", { keep: true }, OTHER_THREAD);
+        await store.enqueue(other);
         await store.enqueue(job("run.internal-review"));
         const claimed = await store.claim({
           workerId: WORKER_A,
@@ -432,7 +506,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         });
         assert.ok(claimed !== null);
         const good = job("run.merge", { headSha: "h1" });
-        const poisoned = { ...cleanup, payload: { [POISON_FIELD]: true } };
+        const poisoned = { ...other, payload: { [POISON_FIELD]: true } };
         await assert.rejects(
           store.finish(claimed.lease, { kind: "done", summary: "ok" }, [good, poisoned]),
         );
@@ -495,12 +569,12 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
 
     it("fails with its notice as one write", () =>
       withStore(async ({ store }) => {
-        const cleanup = job("run.cleanup-workspace", { keep: true }, OTHER_THREAD);
-        await store.enqueue(cleanup);
+        const other = job("run.update-branch", { keep: true }, OTHER_THREAD);
+        await store.enqueue(other);
         await store.enqueue(job("run.fixer"));
         const claimed = await store.claim({ workerId: WORKER_A, includeKinds: ["run.fixer"] });
         assert.ok(claimed !== null);
-        const poisoned = { ...cleanup, payload: { [POISON_FIELD]: true } };
+        const poisoned = { ...other, payload: { [POISON_FIELD]: true } };
         await assert.rejects(
           store.fail(claimed.lease, { error: "broken", retry: false, followUps: [poisoned] }),
         );

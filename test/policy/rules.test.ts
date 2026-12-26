@@ -148,6 +148,8 @@ describe("riskyChanges", () => {
   });
 });
 
+const BOTS = { ids: ["u-hail-bot[bot]"], logins: ["hail-bot[bot]"] };
+
 describe("riskyChangePredicate", () => {
   const hit = {
     rule: "p/ci",
@@ -155,7 +157,7 @@ describe("riskyChangePredicate", () => {
     requires: "human-approval",
     assumed: false,
   } as const;
-  const gate = [riskyChangePredicate([hit], ["hail-bot[bot]"])];
+  const gate = [riskyChangePredicate([hit], BOTS)];
   const everybody = rolesOf(["bob", "alice", "carol", "Hail-Bot[bot]"]);
   const withApprovers = (...approvers: ReturnType<typeof approvalBy>[]) =>
     snapshot({
@@ -180,7 +182,7 @@ describe("riskyChangePredicate", () => {
 
   it("counts nobody who may not approve a merge, and waits for a role that was not read", () => {
     const by = (approverRoles: PrSnapshot["approverRoles"]) =>
-      riskyChangePredicate([hit], []).check(
+      riskyChangePredicate([hit], BOTS).check(
         {
           ...withApprovers(approvalBy("bob", HEAD)),
           approverRoles,
@@ -191,7 +193,7 @@ describe("riskyChangePredicate", () => {
       answer === "pass" ? answer : [answer.reason, answer.stop];
     assert.deepEqual(reasonOf(by(readable(rolesOf(["bob"], "no")))), [
       "risky-change-unapproved",
-      "refuse",
+      "park",
     ]);
     for (const roles of [rolesOf(["bob"], "unread"), []]) {
       const answer = by(readable(roles));
@@ -202,7 +204,7 @@ describe("riskyChangePredicate", () => {
 
   it("passes when nothing requires an approval, and is re-checked at merge", () => {
     const finding = { ...hit, requires: "finding" } as const;
-    assert.equal(firstBlocker([riskyChangePredicate([finding], [])], s), null);
+    assert.equal(firstBlocker([riskyChangePredicate([finding], BOTS)], s), null);
     assert.equal(gate[0]?.recheckAtMerge, true);
   });
 });

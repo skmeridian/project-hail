@@ -154,6 +154,14 @@ export async function verifyGitHubReads(
       return "null";
     },
   );
+  await step("repo.fileAt", "GET /repos/{owner}/{repo}/contents/{path}", async () => {
+    const at = await host.repo.branchHead(repo, defaultBranch);
+    if (at === null || host.repo.fileAt === undefined) throw new Error("nothing to read a file at");
+    const missing = await host.repo.fileAt(repo, `hail-verify/${randomUUID()}`, at, 1);
+    if (missing !== null) throw new Error("a missing file did not read as null");
+    const readme = await host.repo.fileAt(repo, "README.md", at, 1_000_000);
+    return `null for a missing file; README.md: ${readme?.kind ?? "none"}`;
+  });
   await step("identity.whoami", "GraphQL query viewer", async () => {
     const me = await host.identity.whoami();
     if (!host.identity.isSelf(me.login)) throw new Error("whoami is not recognised as self");
@@ -270,6 +278,16 @@ export async function verifyGitHubReads(
       async () => count(await host.reviews.list(pr), "reviews"),
     ],
     [
+      "reviews.texts",
+      "GraphQL query pullRequest { reviews { body lastEditedAt editor } }",
+      async () => count((await host.reviews.texts?.(pr)) ?? [], "review texts"),
+    ],
+    [
+      "reviews.dismissals",
+      "GET /repos/{owner}/{repo}/issues/{n}/events",
+      async () => count((await host.reviews.dismissals?.(pr)) ?? [], "dismissals"),
+    ],
+    [
       "reviews.approvals",
       "GraphQL query pullRequest { reviewDecision latestOpinionatedReviews }",
       async () => {
@@ -291,6 +309,17 @@ export async function verifyGitHubReads(
       async () => {
         const checks = await host.checks.atCommit(repo, headSha);
         return `${count(checks, "results")}, ${String(checks.filter((c) => c.sourceId !== undefined).length)} with a stable source id, ${String(checks.filter((c) => c.workflowPath !== undefined).length)} bound to a workflow`;
+      },
+    ],
+    [
+      "checks.annotations",
+      "GET .../check-runs/{id}/annotations",
+      async () => {
+        const id = (await host.checks.atCommit(repo, headSha)).find(
+          (check) => check.annotationsId !== undefined,
+        )?.annotationsId;
+        if (id === undefined) return "no check run at the head";
+        return count(await host.checks.annotations(repo, id), "annotations");
       },
     ],
     [

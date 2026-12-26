@@ -26,6 +26,7 @@ import {
 } from "../../../src/pipeline/merge/index.js";
 import type { GateConfig } from "../../../src/pipeline/gate/inputs.js";
 import { refusal } from "../../../src/pipeline/merge/refusal.js";
+import { mentionsRetry, withoutRetry } from "../../../src/pipeline/notices.js";
 import * as contract from "../../../src/pipeline/types.js";
 import type { StopKind } from "../../../src/pipeline/types.js";
 import {
@@ -114,6 +115,34 @@ function refused(decision: MergeDecision): MergeRefusal {
   return decision;
 }
 
+describe("planMerge: the advice to try again", () => {
+  const retryTag = "own:again";
+  const cases: Readonly<Record<string, () => MergeDecision>> = {
+    "queue-failed-at-head": () =>
+      plan(
+        { queueFailure: ok({ head: HEAD, reason: "queue-evicted" }) },
+        { mode: "queue", retryTag },
+      ),
+    "budget-exhausted": () => plan({ budget: { stopped: true } }, { retryTag }),
+    "queue-unreadable": () => plan({ queueFailure: UNREADABLE }, { mode: "queue", retryTag }),
+    "head-unknown": () => {
+      const config = { ...CONFIG, retryTag };
+      return planMerge({ ...factsFor(GOOD, config), expectedHead: "" }, config, CAPS, NOW);
+    },
+  };
+  for (const [name, decide] of Object.entries(cases)) {
+    it(`names the configured word, in a sentence of its own: ${name}`, () => {
+      const { notice } = refused(decide());
+      assert.ok(notice);
+      assert.ok(mentionsRetry(notice.actions, retryTag), notice.actions.join(" "));
+      const kept = withoutRetry(notice.actions, retryTag, "A limit was reached.");
+      assert.equal(mentionsRetry(kept, retryTag), false);
+      assert.doesNotMatch(kept.join(" "), /retry|comment|again from/iu);
+      if (name !== "head-unknown") assert.ok(kept.length > 1, "the other advice stays");
+    });
+  }
+});
+
 describe("planMerge: the happy path", () => {
   it("plans a direct squash merge for the expected head", () => {
     assert.deepEqual(plan(), {
@@ -125,6 +154,7 @@ describe("planMerge: the happy path", () => {
       commitTitle: "Make widgets faster (#7)",
       commitBody: "Reviewed at aaaaaaa.",
       deleteBranch: { wouldDelete: true, reason: "safe" },
+      baseBranch: "main",
       headGuard: "native",
     });
   });
@@ -408,6 +438,25 @@ describe("planMerge: refusals", () => {
       assert.equal(r.routeTo, routeTo);
     });
   }
+});
+
+describe("planMerge: a check that ran with another version of its workflow file", () => {
+  it("is refused with one notice now, and says what helps for each reason", () => {
+    for (const [why, helps] of [
+      ["outdated", /^Merge the base branch into this branch \(do not rebase\)/u],
+      ["changed", /^Look at the change to the workflow file/u],
+      ["differs", /^Bring the default branch's version/u],
+    ] as const) {
+      const otherWorkflow = { paths: ["ci/`x`.yml"], branch: "main", why };
+      const r = refused(plan({ checks: { ...checks("missing"), otherWorkflow } }));
+      assert.deepEqual(
+        [r.reason, r.stop, r.expiresAt],
+        [`checks-workflow-${why}`, "refuse", undefined],
+      );
+      assert.match(r.notice?.actions[0] ?? "", helps);
+      assert.match(r.notice?.why ?? "", /than the default branch \(`main`\) has now/u);
+    }
+  });
 });
 
 describe("planMerge: every unreadable precondition is a refusal, never a plan", () => {

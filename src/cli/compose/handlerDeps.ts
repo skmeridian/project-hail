@@ -1,14 +1,24 @@
+import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
+import {
+  externalReviewerIds,
+  optInByRole,
+  ownAccountIds,
+  toAuthzOptions,
+  trustedPeople,
+} from "./access.js";
 import { listedRepo } from "./forges.js";
+import { stricterMode } from "./jobModes.js";
+import type { JobModes } from "./jobModes.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -35,6 +45,14 @@ export interface HandlerDepsInput {
   /** Already wrapped by the write guard; see `composeForges`. */
   readonly forges: ForgeRegistry;
   readonly stores: HandlerStores;
+  /**
+   * The configuration as its file says now ({@link followStops}). It can
+   * only stop work on a repository or its writes; every setting comes from
+   * `config`. Absent: a repository is served as `config` says until the process ends.
+   */
+  readonly configNow?: () => Promise<HailConfig>;
+  /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
+  readonly modes?: Pick<JobModes, "outlived">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -57,20 +75,36 @@ export interface HandlerDepsInput {
  * Invariant: the one place the composed process decides ownership. The
  * handlers' `mayAct` and the worker's check before a handler runs both ask
  * here, so they can never disagree. A forge that is not composed, a throw
- * and an unreadable lease are all "not allowed".
+ * and an unreadable lease are all "not allowed". So is a repository that was
+ * taken out of the configuration file, or switched off there, after this
+ * process started (`dropped`): that is how a person stops Hail for it. Work
+ * for it waits, because it may come back; see `ownedOrNotNow`.
  */
 export async function ownershipOf(
-  input: Pick<HandlerDepsInput, "config" | "forges" | "ownership" | "identities" | "instanceId">,
+  input: Pick<
+    HandlerDepsInput,
+    "config" | "configNow" | "forges" | "ownership" | "identities" | "instanceId"
+  >,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
   const settings = listedRepo(input.config, repo);
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
+  let { mode, owned } = settings;
+  if (input.configNow !== undefined && owned && mode !== "off") {
+    const now = listedRepo(await input.configNow(), repo);
+    // Routed to another instance is not dropped: the work is that instance's.
+    if (now === undefined || (now.owned && now.mode === "off")) {
+      return { allowed: false, reason: "dropped" };
+    }
+    mode = stricterMode(mode, now.mode);
+    ({ owned } = now);
+  }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: { mode: settings.mode, owned: settings.owned },
+    repo: { mode, owned },
   });
 }
 
@@ -86,11 +120,11 @@ export async function ownershipOf(
  *   done for it.
  * - Consent is read fresh on every call, through the guarded code host.
  * - Identity is account ids: the trusted-author list, the bot's own accounts
- *   and who may opt in are compared by id, never by login.
- *
- * Not composed yet, and therefore closed: there is no live permission lookup
- * (`permissions` answers undefined, so a role comes only from the configured
- * account lists).
+ *   and who may opt in are compared by id, never by login. Who else may opt in
+ *   by a role on the code host is asked there on every read of the consent.
+ * - The permission lookup is the forge's own and is there whatever the
+ *   configuration says. Whether its answers grant a role is decided by
+ *   `authz.forge_permission` and the configured teams.
  */
 export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   const { config, forges, stores, clock, log } = input;
@@ -103,26 +137,37 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);
     const authz = toAuthzOptions(config, settings);
-    const trusted = new Set(settings.authz.roles.maintainer.users.map((account) => account.id));
+    const trusted = trustedPeople(config, settings);
+    const byRole = optInByRole(authz.command, host.permissionLookup);
     return {
       consent: toConsentPolicy(settings, host.capabilities),
       consentContext: {
-        isTrustedAuthor: (actor) => trusted.has(actor.id),
+        isTrustedAuthor: trusted,
         selfAccountIds: ownAccountIds(forge),
-        mayOptIn: (actor) => trusted.has(actor.id),
+        mayOptIn: trusted,
       },
+      ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
-        ...DEFAULT_COMMAND_TAG_SET,
+        // Every word by name, so that a new command without a key here does not compile.
+        hold: settings.commands.default_hold_words
+          ? DEFAULT_COMMAND_TAG_SET.hold
+          : settings.commands.hold,
+        ...consentWords(settings.consent),
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
+        extend: settings.commands.extend,
+        unhold: settings.commands.unhold,
+        clearReview: settings.commands.clear_review,
         approve: settings.commands.approve,
       },
-      holdMarker: settings.commands.hold,
+      holdMarkers: holdWords(settings.commands.hold, settings.commands.default_hold_words),
+      holdEndsWithLine: settings.trust.body_trust !== "none",
+      requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
     };
@@ -131,7 +176,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   return {
     forges,
     ...stores,
-    permissions: () => undefined,
+    permissions: (forgeId) => forges.get(forgeId).permissionLookup,
     readConsent: (pr) => {
       const settings = settingsFor(pr.repo);
       if (settings === null) {
@@ -148,6 +193,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       return createConsentReader({
         ...settings.consentContext,
+        ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
         policy: settings.consent,
         getPr: (ref) => host.prs.get(ref),
         threadKeyOf,
@@ -157,7 +203,11 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     },
     mayAct: async (repo) => {
       const decision = await ownershipOf(input, repo);
-      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+      if (decision.allowed) {
+        // A job that was told `live` must not go on in shadow mode: it starts over there.
+        if (input.modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+        return { allowed: true, epoch: decision.epoch };
+      }
       // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
       return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
     },

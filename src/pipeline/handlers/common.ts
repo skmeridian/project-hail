@@ -1,10 +1,11 @@
-import type { Account } from "../../authz/types.js";
+import { askedOnce } from "../../authz/roleReader.js";
+import type { Account, PermissionLookup } from "../../authz/types.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
-import type { NoticeKind } from "../types.js";
+import type { Notice, NoticeKind } from "../types.js";
 
 import type { AccountRole } from "./accountRole.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
@@ -17,7 +18,9 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
-  /** Roles known in this job, by account id: only `accountRole()` uses it. */
+  /** What the forge says about accounts, asked once per account in this job. Undefined: it cannot say. */
+  readonly permissions: PermissionLookup | undefined;
+  /** Roles known in this job, by account id or by review and account id: only `accountRole()` uses it. */
   readonly roles: Map<string, AccountRole>;
 }
 
@@ -45,6 +48,18 @@ export async function ownership(deps: HandlerDeps, repo: RepoRef): Promise<Owner
  */
 export function ownershipLost(): RunnersPausedError {
   return new RunnersPausedError("the repository's ownership changed during the job", new Date(0));
+}
+
+/**
+ * The error for a job that has more to do than fits before its worker has to
+ * end: it is queued again like {@link ownershipLost}, for a worker with time.
+ * The one that gave it back must not claim its kind any more.
+ */
+export function outOfTime(): RunnersPausedError {
+  return new RunnersPausedError(
+    "another fix round does not fit into this worker's time limit",
+    new Date(0),
+  );
 }
 
 /** An `ignored` outcome with a stable reason code, logged as `<event>` with that reason. */
@@ -107,7 +122,8 @@ export async function scopeOf(
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
   const host = deps.forges.get(repo.forgeId);
-  return { host, repo, pr, settings, epoch: grant.epoch, roles: new Map() };
+  const permissions = askedOnce(deps.permissions(repo.forgeId));
+  return { host, repo, pr, settings, epoch: grant.epoch, permissions, roles: new Map() };
 }
 
 function unconfigured(
@@ -152,6 +168,10 @@ export interface NoticeRequest {
   readonly head: string;
   /** Host-written sentence saying why; still passed through the outbound guard when posted. */
   readonly detail: string;
+  /** What stopped, in the words of the stop. Absent: the notice handler's sentence for the kind. */
+  readonly what?: string;
+  /** What a person can do about it. Absent: the notice handler's advice for the kind. */
+  readonly actions?: readonly string[];
 }
 
 /**
@@ -159,7 +179,8 @@ export interface NoticeRequest {
  *
  * Invariant: the dedupe key is `(thread, kind, reason, head)`, the same
  * identity the effect ledger keys the post by: a stop that recurs at one
- * head yields one job, and the same stop at a new head is a new notice.
+ * head yields one job, and the same stop at a new head is a new notice. What
+ * the notice says is not part of it.
  */
 export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
   return {
@@ -171,8 +192,21 @@ export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
       reason: request.reason,
       headSha: request.head,
       detail: request.detail,
+      ...(request.what === undefined ? {} : { what: request.what }),
+      ...(request.actions === undefined ? {} : { actions: [...request.actions] }),
     },
   };
+}
+
+/**
+ * The job that posts the one notice of a stop, with everything the stop wrote.
+ *
+ * Invariant: whoever built a notice queues it with this function, so what a
+ * person can do about a stop is never lost on the way to the pull request.
+ */
+export function stopJob(notice: Notice): NewJob {
+  const { threadKey, kind, reason, head, why, what, actions } = notice;
+  return noticeJob(threadKey, { kind, reason, head, detail: why, what, actions });
 }
 
 /** The effect kind of a posted notice; the key is `noticeKey` and the row is bound to the head. */

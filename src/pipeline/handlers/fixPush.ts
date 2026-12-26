@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
@@ -20,9 +21,12 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
+import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
+import type { ShownText } from "./threadVoices.js";
+import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import type { StoredFinding } from "./reviewPrompt.js";
@@ -32,9 +36,11 @@ import {
   ownershipLost,
   stopNotice,
   stopWith,
+  withAdvice,
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
+import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
 
@@ -54,13 +60,6 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-expectation-changed",
 ]);
 
-/** Why the checks could not be carried out, for the notice. */
-const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"], string>> = {
-  "not-started": "could not be started",
-  stopped: "did not finish within its limits",
-  "setup-failed": "is a setup command and failed",
-};
-
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
 const shownPath = (path: string): string =>
   // eslint-disable-next-line no-control-regex -- replacing control characters is the point
@@ -76,14 +75,16 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
@@ -102,6 +103,8 @@ export interface Pushed {
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
   readonly kept?: "kept" | "too-large";
+  /** What failed in the host's checks and did not hold the fix back. */
+  readonly checks?: CheckNotes;
 }
 
 /** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
@@ -125,11 +128,19 @@ export interface FixScene {
   readonly internalIds: readonly string[];
   /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
+  /** What the fixer was shown of each of these threads, by thread id. */
+  readonly shown: Readonly<Record<string, readonly ShownText[]>>;
   /**
    * The lines this round may change, added plus removed, as the governor
    * computed them and the fixer was told. Null when no limit gave a number.
    */
   readonly lineAllowance: number | null;
+}
+
+/** A round whose agent has answered. */
+export interface AnsweredRound extends FixScene {
+  /** The number of this round among those that started from `startSha`, from 1. */
+  readonly round: number;
 }
 
 /**
@@ -187,6 +198,9 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - The operator's checks run on it, and only a
  *   pass (or nothing configured) goes on to the push. They take time, so
  *   consent, ownership, the head and the holds are read again after them.
+ * - The size of the round, and of all fixes together, is judged before the
+ *   push and before a commit of shadow mode is stored (`judgeFixSize`). It is
+ *   recorded before a push is sent, and counts once the commit arrived.
  * - Before every push the diff that would leave is scanned for secrets, and
  *   the host's diff policy runs inside `push`. A hit refuses the push.
  * - The holds are read again before the push. A hold, or holds that cannot
@@ -213,18 +227,18 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  */
 export async function finishInCheckout(
   deps: AgentStepDeps,
-  scene: FixScene,
+  scene: AnsweredRound,
   checkout: FixCheckout,
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
+  failure: FailureVerdict,
 ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
   const headSha = scene.startSha;
   const unpushed = headSha !== pull.headSha;
-  const at = { threadKey, head: pull.headSha };
-  const context = { ...at, retryTag: settings.retryTag };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   const usable = parsed.ok && parsed.value.startHead === headSha;
   if (!parsed.ok || !usable) {
     const key = { threadKey, headSha, step: FIX_STEP };
@@ -246,7 +260,10 @@ export async function finishInCheckout(
     const notice = stopNotice("fix-failed", at, {
       reason,
       what: "The fixer produced no usable result.",
-      why: "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+      why: withAdvice(
+        "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+        failure,
+      ),
     });
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }
@@ -300,7 +317,14 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  const checks = await checkout.runChecks(commit);
+  const proofs = result.dispositions.filter((one) => one.kind === "fixed");
+  // The commands may take minutes, so a stop ends them. Nothing below them gets that signal.
+  const watched = await watchRuns(
+    deps.kit,
+    ctx,
+  )((signal) => checkout.runChecks(commit, proofs, signal));
+  if (watched.stopped !== null) throw watched.stopped;
+  const checks = watched.value;
   if (checks.kind !== "none") {
     ctx.log.event("fix.checks", {
       ...{ outcome: checks.kind, head: headSha },
@@ -310,19 +334,16 @@ export async function finishInCheckout(
     if (since !== null) return since;
   }
   if (checks.kind === "failed") return { failedCheck: checks };
-  if (checks.kind === "unknown") {
-    const notice = stopNotice(
-      "fix-rejected",
-      at,
-      {
-        reason: "checks-not-run",
-        what: "The fix could not be checked, so it was not pushed.",
-        why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
-      },
-      ["Repair the command (checks.setup, checks.commands) or the host it runs on."],
-    );
-    return stopWith(notice, "the checks could not be run; nothing was pushed");
+  if (checks.kind !== "none" && checks.kind !== "passed") {
+    if (isHostFault(checks)) {
+      await markUnjudged(deps, scope, { threadKey, startSha: headSha, round: scene.round });
+    }
+    return noAnswerStop(checks, at);
   }
+  const notes: CheckNotes = checks.kind === "passed" ? checks : {};
+
+  const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
+  if (size !== null && "stopped" in size) return size.stopped;
 
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
@@ -338,9 +359,10 @@ export async function finishInCheckout(
     if (commit !== headSha) {
       await recordAuthors(deps, scope, threadKey, commit, authors);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
-      const { internalIds, threadIds } = scene;
-      const kept = { result, internalIds, threadIds, unanswered };
+      const { internalIds, threadIds, shown } = scene;
+      const kept = { result, internalIds, threadIds, shown, unanswered };
       await keepAnswer(deps, scope, threadKey, commit, kept);
+      await size?.record(null);
     }
   }
   // The ownership is asked again inside the send, after the lease and right before the commits leave.
@@ -348,6 +370,8 @@ export async function finishInCheckout(
     checkout.push(live ? "send" : "dry-run", commit),
   );
   ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  // An unknown outcome stays unknown: whoever adds up the rounds asks the code host.
+  if (live && push.kind !== "unknown") await size?.record(push.kind === "pushed");
   switch (push.kind) {
     case "would-push": {
       keep.work = false;
@@ -364,15 +388,23 @@ export async function finishInCheckout(
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       // The reviewer of this commit is chosen as after a push, so its authors are known too.
       await recordAuthors(deps, scope, threadKey, push.head, authors);
+      await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };
+      return {
+        newHead: push.head,
+        result,
+        judged: await judge(),
+        mode: "shadow",
+        kept,
+        checks: notes,
+      };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
       await pushed(push.head, push.files);
-      return { newHead: push.head, result, judged: await judge(), mode: "pushed" };
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed", checks: notes };
     }
     case "nothing-to-push": {
       keep.work = false;
@@ -406,7 +438,7 @@ export async function finishInCheckout(
       keep.work = !rules.includes("secret-literal");
       const cleanRules = rules.map((rule) => rule.replace(/[^a-z-]/gu, "")).join(", ");
       const notice = fixRejectedNotice(
-        context,
+        at,
         "push-refused",
         `The host's push policy refused the change (${cleanRules}).` +
           (rules.some((rule) => JUDGED_BY.has(rule))
@@ -424,7 +456,7 @@ export async function finishInCheckout(
     case "tampered": {
       keep.work = false; // Nothing in an untrusted git directory is read again.
       const notice = fixRejectedNotice(
-        context,
+        at,
         "workspace-tampered",
         "The host's git directory changed during the run, so nothing in it was used or pushed.",
       );

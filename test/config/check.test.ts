@@ -171,7 +171,16 @@ describe("checkConfig", () => {
       ],
     );
     const full = checkConfig(example("full.yaml"));
-    assert.deepEqual(full.warnings, []);
+    // Its conditions that this version does not check, one line for each outcome.
+    const widgets = 'repos["octo-org/widgets"]';
+    assert.deepEqual(
+      full.warnings.map((warning) => warning.path),
+      [
+        `${widgets}.security.risky_changes.ci-config`,
+        `${widgets}.security.risky_changes.lockfile-only`,
+        `${widgets}.authz.roles.maintainer.teams`,
+      ],
+    );
     assert.deepEqual(
       full.notes.map((note) => note.path),
       ['repos["octo-group/tools/gears"].review.external', 'repos["octo-group/tools/gears"].forge'],
