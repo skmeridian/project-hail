@@ -8,6 +8,7 @@ import { identifySpecLines } from "../protocol/claims.js";
 import type { Finding } from "../types.js";
 import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
 
 /** A configured check that failed on commits the fixer already made. */
@@ -110,6 +111,7 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     });
   }
   data.push({ kind: "diff", text: fitted.text, files: fitted.shown, omittedFiles: fitted.omitted });
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
@@ -118,9 +120,10 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     run: {
       head: input.headSha,
       startHead: input.headSha,
+      ...rules.run,
       ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
     },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }

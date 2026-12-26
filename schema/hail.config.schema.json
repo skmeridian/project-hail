@@ -499,14 +499,15 @@
         "checks": { "$ref": "#/$defs/__schema74" },
         "security": { "$ref": "#/$defs/__schema79" },
         "merge": { "$ref": "#/$defs/__schema86" },
-        "sync": { "$ref": "#/$defs/__schema92" }
+        "sync": { "$ref": "#/$defs/__schema92" },
+        "instructions": { "$ref": "#/$defs/__schema93" }
       },
       "additionalProperties": false
     },
     "repos": {
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/__schema93" },
-      "additionalProperties": { "$ref": "#/$defs/__schema94" }
+      "propertyNames": { "$ref": "#/$defs/__schema94" },
+      "additionalProperties": { "$ref": "#/$defs/__schema95" }
     }
   },
   "required": ["version", "forges", "agents", "repos"],
@@ -2075,8 +2076,17 @@
       },
       "additionalProperties": false
     },
-    "__schema93": { "type": "string" },
-    "__schema94": {
+    "__schema93": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "file": { "$ref": "#/$defs/__schema2" },
+        "max_size": { "default": "32KB", "$ref": "#/$defs/__schema33" }
+      },
+      "additionalProperties": false
+    },
+    "__schema94": { "type": "string" },
+    "__schema95": {
       "type": "object",
       "properties": {
         "forge": { "$ref": "#/$defs/__schema7" },
@@ -2099,7 +2109,8 @@
         "checks": { "$ref": "#/$defs/__schema74" },
         "security": { "$ref": "#/$defs/__schema79" },
         "merge": { "$ref": "#/$defs/__schema86" },
-        "sync": { "$ref": "#/$defs/__schema92" }
+        "sync": { "$ref": "#/$defs/__schema92" },
+        "instructions": { "$ref": "#/$defs/__schema93" }
       },
       "additionalProperties": false
     }

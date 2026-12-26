@@ -1,0 +1,1 @@
+Added: `instructions.file` names one file of a repository, such as `AGENTS.md`, whose rules the reviewer and the fixer get with every run. It is off by default, read from the base branch only, and limited by `instructions.max_size` (`32KB`). A review says when the file was not used and when the pull request changes it. GitHub only.

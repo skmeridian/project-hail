@@ -201,8 +201,9 @@ describe("renderPrompt", () => {
     assert.ok(
       rendered.text
         .slice(0, rendered.stablePrefixChars)
-        .endsWith("## Repository instructions\n\nPay attention to migrations."),
+        .endsWith("\n\n```text\nPay attention to migrations.\n```"),
     );
+    assert.ok(!plain.text.includes("## Repository instructions"));
     assert.notEqual(rendered.version, plain.version);
     assert.equal(plain.version, promptVersion(load("reviewer")));
     assert.match(plain.version, /^[0-9a-f]{12}$/u);
@@ -217,7 +218,7 @@ describe("renderPrompt", () => {
         run: runOver,
         overlay: { text, source: { kind: "base-branch", sha } } as PromptOverlay,
       });
-    assert.ok(renderPrompt(at(base)).text.includes(`## Repository instructions\n\n${text}`));
+    assert.ok(renderPrompt(at(base)).text.includes(`\n\n\`\`\`text\n${text}\n`));
     // A SHA-256 repository, and a commit id written in upper case.
     const long = "c".repeat(64);
     assert.ok(renderPrompt(at(long, { head, base: long })).text.includes(text));

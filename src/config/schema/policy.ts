@@ -12,9 +12,11 @@ import {
   size,
   tag,
   text,
+  tryParseSize,
 } from "./primitives.js";
 import { fillHead } from "../../util/headPlaceholder.js";
 import { isLineAnchored } from "../../util/lineAnchor.js";
+import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -60,6 +62,26 @@ export const consent = z
     z.strictObject({ mode: z.literal("branch"), pattern: glob }),
   ])
   .prefault({ mode: "auto" });
+
+/** The largest rules file that may be allowed: it is sent with every run of every agent. */
+const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
+
+/**
+ * The repository's own rules for changes, given to the agents that review and
+ * fix. They guide an agent; nothing Hail decides by itself reads them.
+ */
+export const instructions = z
+  .strictObject({
+    /** A text file of the repository, such as `AGENTS.md`, always read from the base branch. Omitted: none. */
+    file: text
+      .refine(isRepoFilePath, "must be the path of a file inside the repository, with /")
+      .optional(),
+    /** A larger file is not used and not cut; the review says so. */
+    max_size: size
+      .refine((value) => (tryParseSize(value) ?? 0) <= MAX_INSTRUCTIONS_BYTES, "is at most 256KB")
+      .default("32KB"),
+  })
+  .prefault({});
 
 /** Command words. Tags are plain text in comments, so they work on every forge. */
 export const commands = z
