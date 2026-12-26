@@ -7,7 +7,7 @@
     "test/cli/compose/cloneProbe.test.ts",
     "test/cli/onlineCheck.test.ts",
     "test/cli/run.test.ts",
-    "test/config/bot-roles.test.ts",
+    "test/config/botsAsPeople.test.ts",
     "test/config/check.test.ts",
     "test/config/stages.test.ts",
     "test/config/workerStart.test.ts"

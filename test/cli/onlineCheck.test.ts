@@ -122,6 +122,12 @@ describe("what the code host says about a trial", () => {
     const bot = goodHost();
     bot.addAccount({ id: "1001", login: "alice", isBot: true });
     assert.match(texts((await ask(bot)).problems), /names nobody who can opt/u);
+
+    // One that only the configuration calls a bot, by its login.
+    const { main } = minimal()["forges"] as { main: Raw };
+    const foreign_bots = [{ id: "7007", login: "Alice" }];
+    const listed = await ask(goodHost(), { patch: { forges: { main: { ...main, foreign_bots } } } });
+    assert.match(texts(listed.problems), /names nobody who can opt/u);
   });
 
   it("says what the gate says about rules that stop every merge", async () => {

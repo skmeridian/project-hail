@@ -24,6 +24,7 @@ import type {
   RateBudget,
   RepoRef,
   RequiredChecks,
+  EditState,
   Review,
   ReviewThread,
   Sha,
@@ -35,7 +36,7 @@ export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
-  | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
+  | `reviews.${"list" | "texts" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.requiredFor"
@@ -101,6 +102,8 @@ export interface PrRecord {
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
+  /** Who changed a review's text, by review id. Without an entry nobody did. */
+  reviewEdits: Map<string, EditState>;
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
@@ -366,6 +369,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
     mergeBlock: null,
     reviews: [],
+    reviewEdits: new Map(),
     threads: [],
     queue: null,
     queueRemoval: null,

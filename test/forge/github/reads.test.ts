@@ -178,6 +178,28 @@ describe("GitHub labels and reviews", () => {
     ]);
   });
 
+  it("reads each review's text with who changed it", async () => {
+    const { transport, api } = setup();
+    const bob = { __typename: "User", login: "bob", databaseId: 5 };
+    const node = (id: string, lastEditedAt: string | null, editor: unknown): unknown => ({
+      ...{ fullDatabaseId: id, author: bob, body: "Text.", lastEditedAt, editor },
+    });
+    const at = "2026-01-03T00:00:00Z";
+    transport.onGraphql("reviews(first", ({ after }) => {
+      const nodes =
+        after === null ? [node("1", null, null), node("2", at, bob)] : [node("3", at, null)];
+      const reviews = page(nodes, after === null ? "c1" : null);
+      return data({ repository: { pullRequest: { reviews } } });
+    });
+    const author = { login: "bob", id: "5", isBot: false };
+    const base = { author, body: "Text." };
+    assert.deepEqual(await createReviewReads(api).texts(pr), [
+      { ...base, reviewId: "1", edited: false },
+      { ...base, reviewId: "2", edited: true, lastEditor: author },
+      { ...base, reviewId: "3", edited: true, lastEditor: null },
+    ]);
+  });
+
   it("rejects a review state it does not know", async () => {
     const { transport, api } = setup();
     transport.on("GET", /\/reviews/u, {
