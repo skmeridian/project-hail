@@ -1,0 +1,9 @@
+{
+  "item": "`hail repo list` and `hail repo confirm`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/repo.dbtest.ts", "test/e2e/shadowOnce.dbtest.ts"],
+  "limits": "Works against Postgres 17 in tests: a worker holds a name that another repository took over, and serves it after the confirmation. Polling leaves a held name alone. Webhook events of a held repository are harmless: the worker puts each back without doing anything, and drops it after `jobs.max_deferrals` tries (about six hours with the defaults). The first start after an upgrade stores the ids it finds without asking.",
+  "covers": ["command:repo list", "command:repo confirm"]
+}

@@ -1,0 +1,1 @@
+Security: a repository that takes over a configured name is no longer served by itself. Hail stores which repository each name stood for and holds the name when it belongs to another one, also after a restart: no job runs and nothing is written there. `hail repo list` shows it, and `hail repo confirm` serves the new repository.

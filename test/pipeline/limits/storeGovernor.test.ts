@@ -549,10 +549,11 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
+      const limit = DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max;
+      const s = await setup({ measure: () => Promise.resolve(sized(2 * limit - 100)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
+      assert.equal(s.grants.rows[0]?.use?.amount, limit);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 

@@ -188,7 +188,9 @@ describe("composeAgentStep", () => {
     createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
   const assertNothingLeft = async (): Promise<void> => {
     assert.deepEqual(
-      await rows("SELECT kind, locator FROM resource WHERE state <> 'released'"),
+      await rows(
+        "SELECT kind, locator FROM resource WHERE state <> 'released' AND kind <> 'transcript'",
+      ),
       [],
     );
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -213,6 +215,26 @@ describe("composeAgentStep", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("keeps the log of the run where its row says, and in the ledger", async () => {
+    const w = await realWorld();
+    await review(w, await compose(w, ["review"]));
+    const [run] = await rows("SELECT id, job_id, transcript_path FROM agent_run");
+    const file = String(run?.["transcript_path"]);
+    assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
+    const text = await readFile(file, "utf8");
+    assert.match(
+      text,
+      new RegExp(
+        `# hail transcript run=${String(run?.["id"])} job=${String(run?.["job_id"])} .*role=review .*disk_free=[0-9.]+[KMGT]iB mem_free=[0-9.]+[KMGT]iB`,
+        "u",
+      ),
+    );
+    assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
+    assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
+      { locator: file, state: "active" },
+    ]);
   });
 
   it("gives the agent its own key and nothing else of the host's environment", async () => {
@@ -429,6 +451,9 @@ describe("composeAgentStep", () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
@@ -436,6 +461,7 @@ describe("composeAgentStep", () => {
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

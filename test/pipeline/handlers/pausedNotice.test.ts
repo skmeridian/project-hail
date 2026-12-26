@@ -4,9 +4,11 @@ import { test } from "node:test";
 import { RunnersPausedError } from "../../../src/core/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { pausedNotice } from "../../../src/pipeline/handlers/pausedNotice.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
+import { bundled } from "../../runners/adapters/support.js";
 import { answer, fakeRunner, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
@@ -48,6 +50,35 @@ test("a wait only a person can end is announced once per head, with the agent, c
   w.host.pushHead(w.pr, "9".repeat(40));
   await waits(w);
   assert.equal(w.posted().length, 2, "a new head is told once too");
+});
+
+test("a signed-out agent's notice names its tool's own command", () => {
+  const breaker = (scopeId: string, reason: "auth" | "outdated") => ({
+    ...{ scope: "runner" as const, scopeId, reason, detail: {}, until: null, nextProbeAt: null },
+    openedAt: new Date(Date.UTC(2026, 0, 1)),
+  });
+  const actions = (held: ReturnType<typeof breaker>[], mode: "subscription" | "api-key") =>
+    pausedNotice(THREAD, "9".repeat(40), held, (id) => {
+      const help = bundled(id).signIn?.[mode];
+      return { key: mode === "api-key", ...(help === undefined ? {} : { help }) };
+    }).actions;
+
+  const [codex = "", codexNext = ""] = actions([breaker("codex", "auth")], "subscription");
+  assert.match(codex, /run `codex login` on the machine where Hail runs it/u);
+  assert.match(codexNext, /`hail breaker clear runner:codex`/u);
+  const [claude = ""] = actions([breaker("claude-code", "auth")], "subscription");
+  assert.match(claude, /`claude auth login`.*a token, make a new one with `claude setup-token`/u);
+  assert.match(actions([breaker("aider", "auth")], "subscription")[0] ?? "", /^Sign aider in/u);
+  assert.equal(actions([breaker("codex", "auth")], "api-key")[0], "Give codex a valid API key.");
+  assert.match(actions([breaker("codex", "outdated")], "subscription")[0] ?? "", /^Fix the cause/u);
+});
+
+test("the posted notice asks the agent's own settings", async () => {
+  const signIn = { subscription: { command: "example-agent login" } };
+  const w = world({ runners: [{ ...fakeRunner("alpha"), signIn }], authMode: "subscription" });
+  await pause(w, "alpha");
+  await waits(w);
+  assert.match(w.posted()[0] ?? "", /Sign alpha in again: run `example-agent login`/u);
 });
 
 test("a review and a fix that wait at one head share the notice, whoever else is paused meanwhile", async () => {

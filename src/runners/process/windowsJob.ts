@@ -203,11 +203,11 @@ export function wrapInWindowsJob(
 
   const marker = plan.env[RUN_MARKER_ENV];
   const tag = marker !== undefined && isRunMarker(marker) ? markerLine(marker) : "";
-  const systemRoot = hostEnv["SystemRoot"] ?? hostEnv["SYSTEMROOT"];
-  const shell =
-    systemRoot === undefined
-      ? "powershell.exe"
-      : path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  // A full path always: the bare name would first be looked for in the child's working directory.
+  const systemRoot = hostEnv["SystemRoot"] ?? hostEnv["SYSTEMROOT"] ?? "C:\\Windows";
+  const shell = path.win32.join(
+    ...[systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"],
+  );
   return {
     file: shell,
     args: [

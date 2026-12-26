@@ -65,7 +65,8 @@ export const codex: AdapterSpecInput = {
   auth: {
     api_key_env: ["OPENAI_API_KEY", "CODEX_API_KEY"],
     config_home_env: "CODEX_HOME",
-    subscription: {},
+    // ChatGPT sign-ins are renewed in `auth.json`; the vendor allows no concurrent use of one file.
+    subscription: { renews_sign_in: true, sign_in: { command: "codex login" } },
     "api-key": { isolate_config_home: true },
   },
   output: {
@@ -90,7 +91,7 @@ export const codex: AdapterSpecInput = {
       {
         when: { type: "item.completed", "item.type": "command_execution" },
         emit: "tool-result",
-        fields: { id: "item.id", output: "item.aggregated_output" },
+        fields: { id: "item.id", exitCode: "item.exit_code", output: "item.aggregated_output" },
       },
       {
         when: { type: "item.completed", "item.type": "file_change" },

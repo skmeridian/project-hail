@@ -21,7 +21,11 @@ import type { TestDb } from "../core/support/testDb.js";
 import { age, exists, linkDir, useTempRoot, writeFile } from "../util/fsRemove.support.js";
 import { testContext } from "./support.js";
 
-const MINIMAL = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
+/** The example without its directories: each test gives its own, or none. */
+const MINIMAL = readFileSync(
+  new URL("../../examples/minimal.yaml", import.meta.url),
+  "utf8",
+).replace(/^workspace:\r?\n(?: .*\r?\n)+/mu, "");
 const HOUR = 3_600_000;
 const HOST = "host-a";
 
@@ -180,7 +184,10 @@ describe("hail gc against Postgres and real directories", () => {
     await withRoots(async () => {
       const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
-      assert.match(missing.err, /gc cannot start: workspace\.root and workspace\.host_root must/u);
+      assert.match(
+        missing.err,
+        /gc cannot start: workspace\.host_root: the directory does not exist/u,
+      );
     });
   });
 

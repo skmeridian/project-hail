@@ -250,13 +250,22 @@ export class PgResourceStore implements ResourceStore {
     );
   }
 
-  async extend(id: string, expiresAt: Date): Promise<void> {
-    if (!isId(id)) return;
-    await this.db.query(
+  async extend(id: string, expiresAt: Date): Promise<boolean> {
+    if (!isId(id)) return false;
+    return this.change(
       `UPDATE resource SET expires_at = $2, last_used_at = $3, updated_at = $3, version = version + 1
        WHERE id = $1::bigint AND state = 'active'`,
       [id, expiresAt, this.now()],
     );
+  }
+
+  async isNeeded(id: string): Promise<boolean> {
+    if (!isId(id)) return false;
+    const result = await this.db.query(
+      "SELECT 1 FROM resource WHERE depends_on = $1::bigint AND state <> 'released' LIMIT 1",
+      [id],
+    );
+    return result.rows.length > 0;
   }
 
   async get(id: string): Promise<ResourceRecord | null> {
