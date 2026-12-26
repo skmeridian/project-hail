@@ -1,0 +1,1 @@
+Changed: The push policy lets a lockfile through without a manifest change when it holds exactly what the host's own rebuild left there, in the same checkout. The conflict markers git writes into a file no longer count as removed lines once they are gone, so a settled conflict in a test may keep both sides. One that drops a line still needs a person.

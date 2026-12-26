@@ -1,4 +1,6 @@
 import { findSecrets } from "../util/redact.js";
+import type { MergedPair } from "./conflict.js";
+import { countRemovedMarkers } from "./conflict.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
 import { comparisonTree, readTestFacts } from "./ownChange.js";
@@ -24,6 +26,10 @@ export interface PushFactsInput {
   readonly remoteHead: string;
   /** The commit to push; its objects are already verified and in the host's git directory. */
   readonly newHead: string;
+  /** Set for a push that is one merge of the base: what it is compared with holds git's markers for this pair. */
+  readonly merge?: MergedPair;
+  /** The blob ids of the lockfiles the host itself rebuilt in this workspace, by path. */
+  readonly rebuilt?: ReadonlyMap<string, string>;
   /** Which files are tests, by the policy. */
   isTest(file: string): boolean;
   /** Whether to look for changed files the tests rely on. It reads the imports of the whole tree. */
@@ -66,6 +72,21 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
       added: added === "-" ? null : Number(added),
       deleted: deleted === "-" ? null : Number(deleted),
     });
+  }
+
+  if (input.merge !== undefined) {
+    for (const [file, counts] of numstat) {
+      if (counts.deleted === null || counts.deleted === 0) continue;
+      const read = async (tree: string): Promise<string> =>
+        (
+          await git.run(["cat-file", "blob", `${tree}:${file}`], {
+            ...local,
+            okExitCodes: [0, 128],
+          })
+        ).stdout;
+      const markers = countRemovedMarkers(await read(before), await read(newHead), input.merge);
+      counts.deleted = Math.max(0, counts.deleted - markers);
+    }
   }
 
   const pending: { file: Omit<PushedFile, "bytes">; blob: string | null }[] = [];
@@ -132,6 +153,9 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
       bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
       ...(tests.onlyNewTests.has(file.path) ? { onlyNewTests: true } : {}),
     })),
+    rebuiltByHost: pending.flatMap(({ file, blob }) =>
+      blob !== null && input.rebuilt?.get(file.path) === blob ? [file.path] : [],
+    ),
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
     testScripts: tests.testScripts,

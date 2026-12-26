@@ -37,6 +37,7 @@ const facts = (overrides: Partial<PushFacts> = {}): PushFacts => ({
   expectedBranch: "topic",
   files: [file("src/widget.ts")],
   secrets: [],
+  rebuiltByHost: [],
   disableMarkers: [],
   testScripts: [],
   testHelpers: [],
@@ -47,6 +48,16 @@ const rules = (input: PushFacts): string[] =>
   evaluatePushPolicy(input, POLICY).map((violation) => `${violation.rule}:${violation.action}`);
 
 describe("evaluatePushPolicy", () => {
+  it("lets a lockfile through that the host rebuilt, and only that one", () => {
+    const files = [file("a/pnpm-lock.yaml"), file("b/pnpm-lock.yaml")];
+    assert.deepEqual(
+      evaluatePushPolicy(facts({ files, rebuiltByHost: ["a/pnpm-lock.yaml"] }), POLICY).map(
+        ({ rule, path }) => [rule, path],
+      ),
+      [["lockfile-without-manifest", "b/pnpm-lock.yaml"]],
+    );
+  });
+
   it("allows an ordinary change", () => {
     assert.deepEqual(rules(facts()), []);
     assert.deepEqual(rules(facts({ files: [file("test/new.test.ts", { status: "added" })] })), []);
