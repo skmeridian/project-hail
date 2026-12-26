@@ -1,6 +1,7 @@
+import { isFullCommitId } from "../../util/commitId.js";
 import { HostError, isHostError } from "../types.js";
 import type { ChangedFile, PrFilter, PrRef, PrSize } from "../types.js";
-import type { PullRequests, RepoRef } from "../types.js";
+import type { PullRequests, RepoRef, Sha } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString, reqBool, reqInt, reqSha, reqString } from "./json.js";
@@ -16,7 +17,7 @@ const FILES_CAP = 3000;
 /** The pull request read operations, with GitHub's richer return types. */
 export interface GitHubPullRequestReads extends Pick<
   PullRequests,
-  "list" | "size" | "files" | "diff"
+  "list" | "size" | "files" | "diff" | "mergedWith"
 > {
   get(pr: PrRef): Promise<GitHubPullRequest>;
   list(repo: RepoRef, filter?: PrFilter): Promise<GitHubPullRequest[]>;
@@ -186,6 +187,22 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
         throw new HostError("truncated", "the pull request changes more files than GitHub lists");
       }
       return raw.map(mapChangedFile);
+    },
+
+    async mergedWith(repo: RepoRef, commit: Sha, baseBranch: string): Promise<number | null> {
+      if (!isFullCommitId(commit)) {
+        throw new HostError("validation", "a commit is named by its full id");
+      }
+      // Outside the default branch GitHub lists open pull requests too: only a merged one counts.
+      const raw = await api.paginate({
+        method: "GET",
+        path: `${repoPath(repo)}/commits/${commit}/pulls`,
+        repo,
+      });
+      const merged = raw
+        .map((item) => mapPullRequest(item, repo))
+        .filter((pull) => pull.state === "merged" && pull.baseBranch === baseBranch);
+      return merged.length === 1 ? (merged[0]?.ref.number ?? null) : null;
     },
 
     async diff(pr: PrRef): Promise<string> {
