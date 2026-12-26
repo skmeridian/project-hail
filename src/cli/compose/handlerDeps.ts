@@ -43,8 +43,8 @@ export interface HandlerDepsInput {
    * `config`. Absent: a repository is served as `config` says until the process ends.
    */
   readonly configNow?: () => Promise<HailConfig>;
-  /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
-  readonly modes?: Pick<JobModes, "outlived" | "isLast" | "holds">;
+  /** The mode source the write guard of `forges` asks. Required: without it a running agent would never hear of a stop. */
+  readonly modes: Pick<JobModes, "outlived" | "isLast" | "holds">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -120,11 +120,10 @@ export async function grantOf(
   repo: RepoRef,
 ): Promise<OwnershipGrant> {
   const { modes } = input;
-  const decision =
-    modes?.isLast(repo) === true
-      ? await ownershipAtStart(input, repo)
-      : await ownershipOf(input, repo);
-  if (modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+  const decision = modes.isLast(repo)
+    ? await ownershipAtStart(input, repo)
+    : await ownershipOf(input, repo);
+  if (modes.outlived(repo)) return { allowed: false, notNow: true };
   if (decision.allowed) return { allowed: true, epoch: decision.epoch };
   // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
   return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
@@ -212,7 +211,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),
-    modeHolds: (repo) => input.modes?.holds(repo) ?? Promise.resolve(true),
+    modeHolds: (repo) => input.modes.holds(repo),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

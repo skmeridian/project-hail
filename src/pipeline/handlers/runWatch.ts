@@ -22,6 +22,8 @@ export const CONSENT_RETRY_MS = 60_000;
 export interface RunStop {
   /** A stable code for the log: why, such as `consent-withdrawn`. */
   readonly reason: string;
+  /** For the log too: what was read about consent, when that is the reason. */
+  readonly consent?: ConsentDecision["reason"];
   /**
    * What the step ends with, as if it had failed there. Its class decides about
    * the job: `RunnersPausedError` puts it back without spending an attempt, a
@@ -125,7 +127,11 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
         due = 0;
         return null;
       }
-      return { reason: "consent-withdrawn", error: new ConsentWithdrawnError(consent) };
+      const { reason } = consent;
+      return {
+        ...{ reason: "consent-withdrawn", consent: reason },
+        error: new ConsentWithdrawnError(consent),
+      };
     } catch (error) {
       if (error instanceof RateLimited) notBefore = Math.max(notBefore, error.resetAt.getTime());
       throw error;
@@ -190,9 +196,10 @@ export function watchRuns(
           const stop = await check();
           if (run.over) return;
           if (stop === null) continue;
-          run.stopped = stop.error;
-          ctx.log.event("run.stopped", { reason: stop.reason });
-          controller.abort(stop.error);
+          const { error, ...why } = stop;
+          run.stopped = error;
+          ctx.log.event("run.stopped", why);
+          controller.abort(error);
           return;
         } catch (error) {
           const name = error instanceof Error ? error.name : "unknown";
