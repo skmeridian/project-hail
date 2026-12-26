@@ -53,7 +53,7 @@ describe("example configurations", () => {
     const config = parseConfigText(read("examples", "minimal.yaml"));
     assert.deepEqual(Object.keys(config.agents), ["helper"]);
     const repo = configFor(config, "octo-org/widgets");
-    assert.deepEqual(repo?.consent, { mode: "auto", label: "bot" });
+    assert.deepEqual(repo?.consent, { mode: "auto", label: "bot", on: "bot:on", off: "bot:off" });
     assert.equal(repo?.merge.mode, "direct");
     assert.deepEqual(repo?.roles.fix?.agents, ["helper"]);
   });
@@ -71,7 +71,7 @@ describe("example configurations", () => {
     assert.equal(gadgets?.merge.strategy, "squash", "inherited from defaults");
     const gears = configFor(config, "octo-group/tools/gears");
     assert.equal(gears?.forge, "internal");
-    assert.deepEqual(gears?.consent, { mode: "reviewer" });
+    assert.deepEqual(gears?.consent, { mode: "reviewer", on: "bot:on", off: "bot:off" });
   });
 });
 
