@@ -7,7 +7,7 @@ import { HostError, RateLimited } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
-import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { MERGE_EFFECT, QUEUED_BASE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { QueueEntryChange } from "../../fakes/fakeCodeHost.js";
 import { BOB, MONA } from "./harness.js";
@@ -267,6 +267,73 @@ describe("a hold on a pull request in the merge queue", () => {
           listed.length > 0 ? "gate-pass" : "base-not-allowed",
         );
       }
+    });
+
+    /** Hail merges into both branches, and both have a merge queue. The pull request is queued for `main`. */
+    const queuedForMain = async (): Promise<Scene> => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
+      await s.merge();
+      return s;
+    };
+    const retarget = (s: Scene) => s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+    const queuedFor = async (s: Scene): Promise<unknown> =>
+      (await s.h.effects.get(s.key, QUEUED_BASE_EFFECT, s.pr.headSha))?.detail?.["branch"];
+
+    it("is queued again at the same head for the new branch, and that entry stays", async () => {
+      const s = await queuedForMain();
+      assert.equal(await queuedFor(s), "main");
+      retarget(s);
+      assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
+      assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+      assert.equal(await queuedFor(s), "release");
+      for (let look = 0; look < 3; look += 1) {
+        assert.equal((await s.merge()).job.outcome?.reason, "merge-queued");
+      }
+      assert.notEqual(await s.queue(), null);
+      assert.equal(s.sent("mergeQueue.dequeue"), 1);
+    });
+
+    it("while nobody knows whether Hail's request to queue arrived: the entry comes out", async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
+      const mark = s.h.effects.markAttempted.bind(s.h.effects);
+      s.h.effects.markAttempted = async (threadKey, kind, ...rest) => {
+        const marked = await mark(threadKey, kind, ...rest);
+        if (kind !== MERGE_EFFECT) return marked;
+        // The request arrives, its answer gets lost, and so does the read after it.
+        await s.h.host.need("mergeQueue").enqueue(s.pr.ref, s.pr.headSha);
+        s.h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
+        s.h.host.fail("prs.get", "transient", { times: 1 });
+        return marked;
+      };
+      await s.merge();
+      s.h.effects.markAttempted = mark;
+      const open = await s.h.effects.get(s.key, MERGE_EFFECT, s.pr.headSha);
+      assert.equal(open?.state, "attempted");
+      assert.notEqual(await s.queue(), null);
+
+      retarget(s);
+      assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("while nobody knows whether the removal arrived: Hail looks again until it is out", async () => {
+      const s = await queuedForMain();
+      s.h.host.editPr(s.pr.ref, { body: HELD });
+      s.h.host.fail("mergeQueue.dequeue", "transient", { times: 1 });
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-queue-unknown");
+      // The hold is gone and the base is another one: the removal still goes through.
+      await lift(s);
+      retarget(s);
+      assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
+      assert.equal(await s.queue(), null);
+      assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+      assert.equal(await queuedFor(s), "release");
     });
 
     it("takes the entry out when the operator no longer lists the branch", async () => {
