@@ -311,6 +311,26 @@ describe("hail decisions show against Postgres and real files", () => {
     }
   });
 
+  it("says which commit was searched for known security problems", async () => {
+    await thread();
+    const scanned = (commit: string, outcome: string) =>
+      decide({ vulnerabilities: { commit, outcome } });
+    await scanned(HEAD, "clean");
+    assert.match(
+      (await hail("10")).out,
+      /problems found nothing that counts\. It looked at the pushed commit c07dc07dc07d\. The fix changes no file/u,
+    );
+    await scanned(FIX, "blocked");
+    assert.match(
+      (await hail("10")).out,
+      /problems found something that counts\. It looked at the fix 66ab66ab66ab\./u,
+    );
+    const { heads } = JSON.parse((await hail("10", "--json")).out) as {
+      heads: { decision: Record<string, unknown> }[];
+    };
+    assert.deepEqual(heads[0]?.decision["vulnerabilities"], { commit: FIX, outcome: "blocked" });
+  });
+
   it("says why there is nothing to show, and what to do", async () => {
     const missing = await hail("10");
     assert.equal(missing.code, EXIT_FAILURE);

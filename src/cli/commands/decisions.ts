@@ -123,19 +123,28 @@ export function columnsOf(entry: ShadowListEntry): string[] {
 /** A decision in `--json`, of this command and of `hail decisions show`. Pure. */
 export function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
   const { because, onlyIf, resolvedByFix, review, external, notice, outcome } = decision;
+  const { vulnerabilities = null } = decision;
   return {
     ...{ head: decision.headSha, commit: decision.commitSha },
     /** `pushed-head`, or `stored-fix`: `commit` was never on the code host. */
     judged: isStoredFix(decision) ? "stored-fix" : "pushed-head",
     ...{ outcome, because, onlyIf },
-    ...{ resolvedByFix, review, external, notice, firstAt: decision.firstAt },
+    ...{ resolvedByFix, review, external, vulnerabilities, notice, firstAt: decision.firstAt },
     ...{ decidedAt: decision.decidedAt, decisions: decision.decisions },
   };
 }
 
 const NO_DECISION = {
   ...{ commit: null, judged: null, outcome: null, because: [], onlyIf: [], resolvedByFix: 0 },
-  ...{ review: null, external: null, notice: null, firstAt: null, decidedAt: null, decisions: 0 },
+  ...{
+    review: null,
+    external: null,
+    vulnerabilities: null,
+    notice: null,
+    firstAt: null,
+    decidedAt: null,
+    decisions: 0,
+  },
 };
 
 /** One entry of `--json`. Pure. The shape is a contract with scripts. */

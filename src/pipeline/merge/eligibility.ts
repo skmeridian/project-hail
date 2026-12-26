@@ -151,7 +151,7 @@ const UNREAD_ACTIONS: readonly string[] = [
 const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   hold: ["Remove the hold from the description when the pull request may merge."],
   "changes-requested": [
-    "Address the reviewer's request and push, or ask the reviewer to withdraw it.",
+    "Address the request and ask the same reviewer to approve, or clear the review with the command shown above.",
   ],
   "budget-exhausted": ["Raise the budget or resume the pull request, then ask for a retry."],
   "external-stalled": ["Ask the external reviewer again, or change the reviewer configuration."],
