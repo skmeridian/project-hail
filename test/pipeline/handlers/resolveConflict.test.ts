@@ -459,8 +459,9 @@ test("a merge whose checks give no pass is one notice, counted, and not pushed",
   const obstacle = { name: "install", why: "setup-failed" } as const;
   const cases: readonly (readonly [string, CheckRun])[] = [
     ["check-failed", { kind: "failed", name: "unit-tests", output: "PRINTED-TEXT" }],
-    ["check-failed", { kind: "not-the-fix", name: "unit-tests" }],
-    ["check-failed", { kind: "held", why: "unproven", old }],
+    ["check-fails-on-base", { kind: "not-the-fix", name: "unit-tests" }],
+    ["check-fails-on-base", { kind: "held", why: "unproven", old }],
+    ["check-fails-on-base", { kind: "passed", old }],
     ["check-failed", { kind: "undecided", name: "unit-tests", obstacle }],
     ["checks-not-run", { kind: "unknown", name: "install", why: "not-started" }],
   ];
@@ -475,6 +476,10 @@ test("a merge whose checks give no pass is one notice, counted, and not pushed",
         const said = reasons(outcome).join();
         assert.match(said, new RegExp(`"${reason}"`, "u"));
         assert.doesNotMatch(said, /PRINTED-TEXT/u);
+        // A person repairs another branch when the base fails by itself.
+        const onBase = reason === "check-fails-on-base";
+        assert.equal(/repair the base branch first/u.test(said), onBase);
+        assert.equal(/passes on the base branch/u.test(said), checks.kind === "failed");
         assert.deepEqual(pushes(), []);
         assert.deepEqual(counted(), ["started"]);
         // A duplicate says the same and runs neither a model nor a check.
