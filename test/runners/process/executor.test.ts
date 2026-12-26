@@ -322,6 +322,40 @@ describe("agent executor (CLI runners)", () => {
     assert.deepEqual(preserved, []);
   });
 
+  it("reports a process that could not be ended also when the host then fails", async () => {
+    for (const killFailed of [true, false]) {
+      const { fs, preserved, run } = setup();
+      fs.readResult = () => Promise.reject(new Error("disk is gone"));
+      let left = 0;
+      const onProcessLeft = () => void (left += 1);
+      const result = await run(
+        (child) => child.end({ exitCode: null, ...(killFailed ? { killFailed } : {}) }),
+        request({ onProcessLeft }),
+      );
+      assert.equal(result.ok, false);
+      assert.match(result.failure.detail ?? "", /disk is gone/u);
+      assert.equal(left, killFailed ? 1 : 0);
+      assert.equal(result.processLeft, killFailed ? true : undefined);
+      assert.equal(preserved.length, killFailed ? 0 : 1, "work is taken only from a still tree");
+    }
+  });
+
+  it("fails a run whose process answered and then could not be killed", async () => {
+    const { host, preserved, run } = setup();
+    let left = 0;
+    const result = await run(
+      (child) => {
+        child.kill = () => Promise.reject(new Error("no answer from the system"));
+        child.printOut("FINAL done");
+        child.end();
+      },
+      request({ onProcessLeft: () => void (left += 1) }),
+    );
+    assert.equal(host.spawned.length, 1);
+    assert.deepEqual([result.ok, result.processLeft, left], [false, true, 1]);
+    assert.deepEqual(preserved, []);
+  });
+
   it("keeps the run's result when the preserve hook fails", async () => {
     const { log, run } = setup({ preserveWork: () => Promise.reject(new Error("no git")) });
     const result = await run((child) => child.end({ exitCode: null, idleKilled: true }));

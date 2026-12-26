@@ -3,7 +3,7 @@ import type { ChangedFile, Mergeability, PrFilter, PrRef, PrSize } from "../type
 import type { PullRequest, PullRequests, RepoRef } from "../types.js";
 import type { BitbucketClient } from "./client.js";
 import { prPath, repoPath } from "./config.js";
-import { asRecord, asString, dig, digString, needId, needRecord } from "./wire.js";
+import { accountIdOf, asRecord, asString, dig, digString, needId, needRecord } from "./wire.js";
 import { needString, toActor, toPrState } from "./wire.js";
 import type { Wire } from "./wire.js";
 
@@ -37,6 +37,8 @@ export async function toPullRequest(
   const state = toPrState(raw["state"]);
   const sourceSlug = digString(raw, "source", "repository", "full_name");
   const destinationSlug = digString(raw, "destination", "repository", "full_name") ?? repo.slug;
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = accountIdOf(digString(raw, "destination", "repository", "uuid"));
   const headSha = await client.fullSha(
     sourceSlug ?? repo.slug,
     needString(dig(raw, "source", "commit", "hash"), "pullrequest.source.commit.hash"),
@@ -46,7 +48,7 @@ export async function toPullRequest(
   const mergedAt = asString(raw["closed_on"]);
   const reviewers = Array.isArray(raw["reviewers"]) ? raw["reviewers"] : [];
   return {
-    ref: { repo, number },
+    ref: { repo: repoId === undefined ? repo : { ...repo, id: repoId }, number },
     hostId: String(number),
     state,
     draft: raw["draft"] === true,
