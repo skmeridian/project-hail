@@ -1,6 +1,5 @@
 import type { Logger, NewJob } from "../../core/types.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
-import { isHostError } from "../../forge/types.js";
+import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { GateDecision } from "../gate/evaluate.js";
