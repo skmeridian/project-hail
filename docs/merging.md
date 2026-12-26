@@ -192,7 +192,9 @@ The same accounts decide which comment threads on the changes block the merge. W
 | Any other person                                                                           | No, unless somebody who counts replied in it.    |
 
 - **To make a stranger's thread count, reply in it.** The reply of a person with write access or a role, or of a configured external reviewer, is enough, whatever it says. From then on the thread has to be resolved. In the merge queue such a reply takes Hail's entry out.
-- **People are told before the merge.** The one comment per account also names its open threads, with links. Threads that come later are named together in one further comment for each look at the pull request, at most three times. After that Hail names no more, and the merge goes on.
+- **People are told before the merge.** The one comment per account also names its open threads, with links. Threads that come later are named together, in one further comment for each look at the pull request. After the first comment at most three more name later threads; the rest are only logged, and the merge goes on.
+- **The comment informs, it does not delay the merge.** Hail does not wait for an answer to it. When you want time to look, comment `bot:hold`.
+- **A scanner that runs as an ordinary user account counts as a stranger,** when it has neither write access nor a role in Hail. Its threads block only when it is listed as an [external reviewer](reviewers.md) or, as a bot of somebody else, in [`foreign_bots`](coexistence.md).
 - **Every thread counts** with `change_requests: everyone`, where the code host requires resolved conversations, and where Hail cannot read whether it does. Only the GitHub adapter reads that rule, so on every other code host every thread counts.
 
 ### What the fixer gets of such a request
