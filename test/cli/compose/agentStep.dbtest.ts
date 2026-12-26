@@ -421,7 +421,11 @@ describe("composeAgentStep", () => {
     const pausesAll = async (agents: string[]): Promise<boolean> => {
       const ports = await compose(w, ["review", "pass"], { reviewers: { one: { agents } } });
       const limit = {
-        ...{ scope: "runner", scopeId: "pass", unit: "tokens", limit: 1e9, softRatio: 0.8 },
+        scope: "runner",
+        scopeId: "pass",
+        unit: "tokens",
+        limit: 1e9,
+        softRatio: 0.8,
         window: { kind: "per_day" },
       } as const;
       const resetsAt = new Date(Date.now() + 60_000);
