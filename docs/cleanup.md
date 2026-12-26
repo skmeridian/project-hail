@@ -147,6 +147,8 @@ Two limits: a budget for everything under the managed directories together, and 
 | `usage_ledger`    | the budgets                                                                                                                      | age decides                              |
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
+**An act whose outcome Hail does not know is never deleted.** Such an `effect` row says `attempted`: the request may have reached the code host, and without the row Hail could do the same thing a second time. `hail gc` says how many of them are past the limit.
+
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 
 ## Commits of shadow mode

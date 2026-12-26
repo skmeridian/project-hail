@@ -5,7 +5,9 @@ import { after, before, describe, it } from "node:test";
 
 import type { SqlParam } from "../../src/core/db.js";
 import type { Queryable } from "../../src/core/resourcesPg.js";
+import { retentionLines } from "../../src/core/janitorReport.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
+import type { RetentionResult } from "../../src/core/retention.js";
 import { PgRuntimeConfigStore } from "../../src/core/runtimeConfig.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
@@ -48,6 +50,41 @@ it("deletes the audit rows of runtime settings after their time, and not before"
   assert.equal(await pass(keep + 1), 1);
   assert.equal((await store.audit()).length, 0);
   assert.equal(await store.get("worker.max_jobs"), 2, "the setting itself stays");
+});
+
+it("keeps an effect of unknown outcome however old it is, counts it, and deletes a confirmed one", async () => {
+  const { db: pg } = testDb;
+  const old = "now() - interval '3 years'";
+  const key = "octo-org/widgets#41";
+  await pg.query(
+    `INSERT INTO thread (thread_key, repo, pr, created_at, closed_at)
+     VALUES ($1, 'octo-org/widgets', 41, ${old}, ${old})`,
+    [key],
+  );
+  for (const state of ["reserved", "attempted", "confirmed"]) {
+    await pg.query(
+      `INSERT INTO effect (thread_key, kind, key, state, created_at) VALUES ($1, 'merge', $2, $2, ${old})`,
+      [key, state],
+    );
+  }
+  const expected = { table: "effect", rows: 2, status: "done", kept: 1 };
+  for (const dryRun of [true, false]) {
+    const results = await runRetention(db, rules, { dryRun });
+    assert.deepEqual(
+      results.find(({ table }) => table === "effect"),
+      expected,
+    );
+    const [line] = retentionLines([expected as RetentionResult], dryRun);
+    assert.match(
+      line ?? "",
+      /2 rows from effect; 1 kept past the limit, because the outcome is not known$/u,
+    );
+  }
+  const { rows } = await pg.query("SELECT state FROM effect WHERE thread_key = $1", [key]);
+  assert.deepEqual(rows, [{ state: "attempted" }]);
+  for (const table of ["effect", "thread"]) {
+    await pg.query(`DELETE FROM ${table} WHERE thread_key = $1`, [key]);
+  }
 });
 
 describe("what limits and earlier-work checks read about a pull request", () => {
