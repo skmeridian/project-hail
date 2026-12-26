@@ -14,8 +14,9 @@ const OWN = `thread_key = $1 AND kind = '${MERGE_LINE_EFFECT}' AND key = '${LINE
 
 /**
  * The merge line in the effect ledger. Changes to one line run one at a time
- * and the time is taken under that lock, so the order of `since` is the order
- * in which the joins committed: whoever joins later sees everyone before.
+ * and the time is taken under that lock, and never before the newest one of
+ * the line, also when the clock steps back. So the order of `since` is that in
+ * which the joins committed: whoever joins later sees everyone before.
  */
 export class PgMergeLineStore implements MergeLineStore {
   constructor(
@@ -27,9 +28,11 @@ export class PgMergeLineStore implements MergeLineStore {
     return this.locked(threadKey, async (tx): Promise<readonly LineEntry[]> => {
       await tx.query(
         `INSERT INTO effect AS e (thread_key, kind, key, state, detail)
-         VALUES ($1, '${MERGE_LINE_EFFECT}', '${LINE_KEY}', 'confirmed', jsonb_build_object(
+         SELECT $1, '${MERGE_LINE_EFFECT}', '${LINE_KEY}', 'confirmed', jsonb_build_object(
            'base', $2::text, 'head', $3::text, 'paths', $4::jsonb,
-           'since', extract(epoch FROM clock_timestamp()), 'turn', extract(epoch FROM clock_timestamp())))
+           'turn', extract(epoch FROM clock_timestamp()), 'since', GREATEST(
+             extract(epoch FROM clock_timestamp()), max((detail->>'since')::numeric) + 0.000001))
+         FROM effect WHERE ${IN_REPO} AND detail->>'base' = $2
          ON CONFLICT (thread_key, kind, key) DO UPDATE SET updated_at = now(),
            detail = EXCLUDED.detail || CASE WHEN e.detail->>'base' IS DISTINCT FROM $2 THEN '{}'
              WHEN e.detail ? 'behind' THEN jsonb_build_object('since', e.detail->'since')
@@ -58,7 +61,8 @@ export class PgMergeLineStore implements MergeLineStore {
            'behind', $2::text, 'front', $3::int, 'shared', $4::boolean, 'paths', $5::jsonb)
          WHERE ${OWN} AND EXISTS (SELECT 1 FROM effect f
            WHERE f.thread_key = $2 AND f.kind = '${MERGE_LINE_EFFECT}' AND f.key = '${LINE_KEY}'
-             AND f.detail ? 'since')`,
+             AND ${repoOf("f.thread_key")} = ${repoOf("$1::text")}
+             AND f.detail->>'base' = effect.detail->>'base')`,
         [
           ...[threadKey, behind.threadKey, behind.number, behind.shared],
           paths === null ? null : JSON.stringify(paths),

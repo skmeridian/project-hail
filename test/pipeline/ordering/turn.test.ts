@@ -71,6 +71,25 @@ it("joins to merge or to be updated, and leaves for a fix or a refusal", () => {
   assert.equal(move("skip", "no-consent"), "leave");
 });
 
+it("leaves when one of several reasons needs a person, whichever the gate acts on", () => {
+  const by = (reason: string, stop: Blocker["stop"], routeTo?: Blocker["routeTo"]): Blocker => ({
+    ...{ predicate: "x", reason, message: "invented", stop },
+    ...(routeTo === undefined ? {} : { routeTo }),
+  });
+  const all = (...blockers: Blocker[]) => lineMove(decideStop({ kind: "blocked", blockers }));
+  const pending = by("checks-pending", "park");
+  const approval = by("approvals-missing", "park");
+  const behind = by("behind-base", "route", "run.update-branch");
+  const review = by("review-missing", "route", "run.internal-review");
+  assert.equal(all(pending, approval), "leave");
+  assert.equal(all(review, approval), "leave");
+  assert.equal(all(behind, approval), "leave");
+  assert.equal(all(pending, by("threads-open", "refuse")), "leave");
+  assert.equal(all(pending, by("findings-open", "route", "run.fixer")), "leave");
+  assert.equal(all(review, pending, by("external-pending", "park"), behind), "keep");
+  assert.equal(all(behind, by("mergeability-unknown", "wait")), "turn");
+});
+
 const QUIET = ["wait", "retry", "park"];
 const SRC = fileURLToPath(new URL("../../../src/", import.meta.url));
 
