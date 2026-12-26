@@ -46,20 +46,35 @@ export function spanOf(from: Date, to: Date): string {
   return hours > 0 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(minutes)} min`;
 }
 
-/** Whether a worker is at work, from what the listed pull requests show. An idle worker leaves no trace. Pure. */
-export function workerOf({ entries, readAt }: StatusList) {
+/** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. Pure. */
+export function workerOf({ entries, readAt, workers }: StatusList) {
+  const { running, withAgent, stoppedCleanly } = workers;
   const signs = entries.flatMap(({ facts: { job } }) =>
-    job?.claimed === true ? [(job.lastSign ?? job.since).getTime()] : [],
+    job?.claimed === true ? [job.lastSign ?? job.since] : [],
   );
-  const last = signs.length === 0 ? null : new Date(Math.max(...signs));
-  const alive = last !== null && readAt.getTime() - last.getTime() <= SILENT_WORKER_MS;
-  return {
-    state: alive ? "at-work" : "unknown",
-    lastSign: last,
-    note: alive
-      ? "A worker is at work."
-      : "Unknown: no worker is at work on these pull requests, and an idle worker leaves no trace.",
-  };
+  const held = signs.filter((sign) => readAt.getTime() - sign.getTime() <= SILENT_WORKER_MS);
+  const lastSign = [
+    ...signs,
+    ...(workers.lastSign === null ? [] : [workers.lastSign]),
+  ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const say = (state: "running" | "stopped" | "lost" | "unknown", note: string) => ({
+    ...{ state, running, lastSign, note },
+  });
+  if (running > 0) {
+    const agents = withAgent ? "" : " None of them can run an AI agent, so reviews and fixes wait.";
+    return say("running", `${String(running)} worker(s) running.${agents}`);
+  }
+  if (held.length > 0) return say("running", "A worker is at work.");
+  if (workers.lastSign === null) {
+    return say("unknown", "Unknown: no worker has signed in. One of an older version does not.");
+  }
+  const ago = `${spanOf(workers.lastSign, readAt)} ago`;
+  return stoppedCleanly
+    ? say(
+        "stopped",
+        `No worker is running. The last one was stopped or was done ${ago}. That is normal when Hail runs on a schedule.`,
+      )
+    : say("lost", `No worker is running. The last one fell silent ${ago} without stopping.`);
 }
 
 /** One pull request for `--json`. Pure. The shape is a contract with scripts and assistants. */
@@ -79,6 +94,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
   if (status.state === "not-opted-in") return base;
   return {
     ...base,
+    doing: status.doing,
     next: status.next,
     command: status.command,
     ...(status.defaultWord ? { commandNote: COMMAND_NOTE } : {}),
@@ -110,6 +126,7 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   if (status.state === "not-opted-in") return `${lines[0] ?? ""}\n`;
   if (status.defaultWord) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
+  if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;
   if (next !== null) lines.push(`Next: ${next.step}${at}`);
   if (gate !== null) {
@@ -250,8 +267,9 @@ export const statusCommand: Command = {
           ...{ schema: 1, readAt, total, shown: shown.length },
           access: reader === undefined ? "full" : "read-only",
           ...(threadKey === null
-            ? { counts: Object.fromEntries(list.counts), worker: workerOf(list) }
+            ? { counts: Object.fromEntries(list.counts) }
             : { asked: threadKey, found: shown.length > 0 }),
+          worker: workerOf(list),
           pullRequests: shown.map(jsonOf),
         };
         context.stdout(`${safeJson(answer)}\n`);

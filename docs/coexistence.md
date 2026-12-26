@@ -221,7 +221,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 ```
 
 - **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
-- **`would-merge-if` is not a yes.** What follows `open:` is not answered. One case reads `would-merge-if (a person merges)`: everything passed, and `merge.mode: manual` leaves the merge to you.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered. One case reads `would-merge-if (a person merges)`: everything passed, and `merge.mode: manual` leaves the merge to you. On a code host whose rules about a merge Hail cannot read (every one but GitHub, Gitea and Forgejo) `host-rules: unchecked-on-this-forge` is always open: live, the code host itself refuses a merge against them; in shadow mode nobody asked it.
 - **A row is about the configuration of its time.** Nothing marks a row that was made before you changed the configuration. Comment `bot:retry` on the pull request to have it decided again.
 - **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
 - `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
@@ -238,7 +238,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 
 - `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
   - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added. `closedAt` and `due` are as in `hail decisions --json`.
-  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, and `writes`.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, `writes`, and `keptWork` with `id`, `commit`, `bytes` and `at`.
   - **`writes` is what Hail would have done on the code host besides posting a comment,** in the order of time, each with `kind`, `at` and `target`. `push` has the commit as its `target`, and `ask-reviewer` the configured name of the reviewer. For `answer-thread`, `resolve-thread`, `merge`, `enqueue` and `dequeue` (the merge queue) and `delete-branch` the `target` is null. The text of an `answer-thread`, and of a request that is a comment, is in `comments` too.
   - Hail sets no label and no check itself, so there is no kind for them. Taking its own entry out of the merge queue after a stop is not in the list, because Hail [really does that](decisions/0010-leaving-the-merge-queue-after-a-stop.md) in shadow mode too.
   - Each write stands once, in the entry of its commit, with the time when it was first due. A `merge` stays in the list when a later decision about the same commit is another one. `bot:retry` clears some of them for the current commit, so that they can be due again.
@@ -247,6 +247,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
   - The patch is not in it. `patchCommand` names the command that writes it.
   - A comment that a version before the stored texts held back is missing, so do not count comments across that change.
 - `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
+- **Work that became no fix is named too,** with its id, for example when a check failed and Hail stopped. [`hail patch export <id>`](cleanup.md#patches-of-interrupted-runs) writes it to a file. Hail did not accept it as a fix, so `--fix` does not write it.
 - `--all` also shows the earlier commits of the pull request.
 - Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.
 - When there is nothing to show, it says why and what to do.
