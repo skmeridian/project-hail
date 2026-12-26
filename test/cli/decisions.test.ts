@@ -70,6 +70,17 @@ describe("hail decisions", () => {
     ]);
   });
 
+  it("says of a wait for approvals how many are missing and who can give them", () => {
+    const { decision } = entry();
+    assert.ok(decision);
+    const reason = "rule-human-approvals";
+    const missing = "0 of 2 required approval(s) by people who may approve merges.";
+    const waits = entry({
+      decision: { ...decision, onlyIf: [{ condition: reason, reason, missing }] },
+    });
+    assert.equal(columnsOf(waits)[4], `open: ${reason} (${missing})`);
+  });
+
   it("tells a stored fix from the pushed head, in the line and in JSON", () => {
     const { decision } = entry();
     assert.ok(decision);

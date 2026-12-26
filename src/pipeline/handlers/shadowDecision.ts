@@ -13,6 +13,7 @@ import type {
   ShadowReviewUsed,
 } from "../../core/shadowDecisions.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, NoticeKind, PrSnapshot } from "../types.js";
 import type { Scope } from "./common.js";
@@ -61,6 +62,9 @@ export class UndecidedError extends TransientError {
  * A notice that only announces a wait (people have to approve again after
  * Hail's own push) has the reason of that wait, which stays an open condition.
  *
+ * A wait for approvals says how many are missing and who can give them, so
+ * that a quiet wait is no riddle.
+ *
  * Invariant: `would-merge` only without any blocker and any notice.
  */
 export function judge(
@@ -73,7 +77,10 @@ export function judge(
   if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
   }
-  const onlyIf = blockers.filter(quiet).map(code);
+  const onlyIf = blockers.filter(quiet).map((blocker) => ({
+    ...code(blocker),
+    ...(APPROVAL_WAITS.includes(blocker.reason) ? { missing: blocker.message } : {}),
+  }));
   const outcome =
     because.length > 0 ? "would-not-merge" : onlyIf.length > 0 ? "would-merge-if" : "would-merge";
   return { outcome, because, onlyIf };

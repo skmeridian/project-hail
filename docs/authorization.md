@@ -173,7 +173,7 @@ Hail learns since when a pull request is at a commit when it handles the push. W
 | Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
 | Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
 
-Some settings ask for the approval of a person: `approval.human_approvals`, a risky change with `require-approval`, and the rules `human-approvals` and `dependency-added-needs-approval`. **`hail worker` does not count approvals for them yet**, neither reviews nor commands. While such a setting is on (a rule: in mode `required`), it blocks every merge with a notice that names the setting.
+Some settings ask for the approval of a person. For `approval.human_approvals` and the rules `human-approvals` and `dependency-added-needs-approval`, `hail worker` counts approving reviews, never the command. **For a risky change with `require-approval` it counts nothing yet:** while one is configured, it blocks every merge with a notice that names the setting.
 
 The command is meant for code hosts whose approvals are not bound to a commit.
 

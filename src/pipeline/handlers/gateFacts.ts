@@ -118,6 +118,8 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /** Whether an optional rule of the repository reads the changed files. False saves the request. Absent: true. */
+  rulesReadFiles?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /** Hail and the other bots the installation lists. None of them counts as a person. */
@@ -408,7 +410,9 @@ export async function readGateFacts(
   const sources = deps.facts;
   const readRules = async (): Promise<GateRuleFacts> => {
     const [files, commits, waivers] = await Promise.all([
-      attempt(() => host.prs.files(ref)),
+      (sources.rulesReadFiles?.(repo) ?? true)
+        ? attempt(() => host.prs.files(ref))
+        : unreadable("unreadable", "not-asked"),
       wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
       wired(
         sources.ruleWaivers &&

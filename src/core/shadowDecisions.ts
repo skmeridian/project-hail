@@ -21,6 +21,8 @@ export interface ShadowReason {
   readonly reason: string;
   /** Who would be asked, for an external review: reviewer names of the configuration. */
   readonly names?: readonly string[];
+  /** What a wait for approvals lacks and who can give it, in the host's own wording. */
+  readonly missing?: string;
 }
 
 /** The notice a live run would have posted, in the host's own wording. It was not posted. */

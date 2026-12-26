@@ -41,8 +41,9 @@ const plain = (text: string): string => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?
 const time = (at: Date): string => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const short = (sha: string | null): string => (sha === null ? "-" : sha.slice(0, 12));
 
-function named({ condition, reason, names }: ShadowReason): string {
-  const who = names === undefined || names.length === 0 ? "" : ` (${names.join(", ")})`;
+function named({ condition, reason, names, missing }: ShadowReason): string {
+  const said = missing ?? names?.join(", ") ?? "";
+  const who = said === "" ? "" : ` (${said})`;
   return `${condition === "stop" || condition === reason ? "" : `${condition}: `}${reason}${who}`;
 }
 
