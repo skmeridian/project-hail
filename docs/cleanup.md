@@ -78,7 +78,7 @@ The second way ends the agent as soon as a worker starts again. It is not used w
 
 A worker that runs keeps its agent, even when its claim ran out, for example because the database did not answer for some minutes. It learns that at its next heartbeat and stops the agent itself. The ledger row names that worker by process id and start time, and the cleaning pass keeps to the same rule: it leaves the process, and the files of ended jobs wait for the next pass. The protection ends with the expiry of the row, so a worker that hangs does not keep an agent for ever.
 
-The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone` or `owner-gone`. A process that would not end stays in the ledger and is tried again by the cleaning pass.
+The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone`, `owner-gone` or `expired`. `expired` is no crash: the worker still runs, but the time limit of the row has passed, for example because the worker hangs or the machine slept. The cleaning pass uses the same word for every row past its time limit. A process that would not end stays in the ledger and is tried again by the cleaning pass.
 
 The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
 
