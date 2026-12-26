@@ -125,6 +125,7 @@ describe("core contracts", () => {
       ingest: (delivery) =>
         Promise.resolve({ duplicate: false, deliveryId: delivery.deliveryId, jobs: [] }),
       enqueue: () => Promise.resolve({ jobId: "1", created: true }),
+      enqueueIfIdle: () => Promise.resolve(true),
       enqueueAt: () => Promise.resolve({ jobId: "1", created: true }),
       claim: () => Promise.resolve({ job, lease }),
       heartbeat: () => Promise.resolve(true),

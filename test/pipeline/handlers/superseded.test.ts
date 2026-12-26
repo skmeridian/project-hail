@@ -101,7 +101,7 @@ test("a base with no commit in common is a doubt that the review says, never a b
   await run(w);
   assert.doesNotMatch(promptOf(w), QUESTION, "there is nothing to show, so nothing is asked");
   assert.match(w.posted()[0] ?? "", /could not tell whether the base branch changed files/u);
-  assert.ok(w.log.events.some(({ name }) => name === "review.base-unknown"));
+  assert.ok(w.log.events.some(({ name }) => name === "review.no-common-commit"));
   assert.doesNotMatch(JSON.stringify(w.verdicts.rows[0]?.detail), /stillNeededGiven/u);
 });
 

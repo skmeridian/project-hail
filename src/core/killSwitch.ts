@@ -110,8 +110,9 @@ export function setKillSwitch(
     await tx.query(
       `DELETE FROM effect WHERE state = 'confirmed'
          AND ((kind = $1 AND key = 'gate-blocked:' || $3 || ':' || head)
-           OR (kind = $2 AND detail->>'reason' = $3))`,
-      [stops.notice, stops.terminal, KILL_SWITCH_REASON],
+           OR (kind = $2 AND detail->>'reason' = $3)
+           OR (kind = $4 AND starts_with(key, 'gate-blocked:' || $3 || ':')))`,
+      [stops.notice, stops.terminal, KILL_SWITCH_REASON, stops.mention],
     );
     const woken = await tx.query(WAKE, [KILL_SWITCH_REASON]);
     return { changed, woken: woken.rowCount };

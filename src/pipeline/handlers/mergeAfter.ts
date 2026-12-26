@@ -1,5 +1,6 @@
 import { EffectNotSentError, TransientError } from "../../core/types.js";
 import type { EffectRecord, JsonObject } from "../../core/types.js";
+import { isHostError } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { decideBranchDeletion, forecastBranchDeletion } from "../merge/plan.js";
 import { nextQueueStep } from "../merge/queue.js";
@@ -42,8 +43,8 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
     return;
   }
   const branch = now.value.headBranch;
-  // Last, because the code host deletes whatever is there: that nobody pushed to the branch, and
-  // that nothing else uses it. Both can change at any time.
+  // Last, because both can change at any time: that nobody pushed to the branch, and that nothing
+  // else uses it. The deletion names the commit too, but not every code host compares it itself.
   const [still, use] = await Promise.all([
     unmoved(run, branch),
     attempt(() => readBranchUse(host, now.value)),
@@ -53,14 +54,24 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const kept = !decided.delete ? decided.reason : still ? "no-consent" : "branch-moved";
   ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
   if (!remove) return;
-  await effect(
-    deps,
-    ctx,
-    scope,
-    { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
-    () => host.repo.deleteBranch(repo, branch),
-    async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
-  );
+  try {
+    await effect(
+      deps,
+      ctx,
+      scope,
+      { threadKey, kind: BRANCH_DELETE_EFFECT, key: head, head },
+      // The commit goes with the request: somebody may push until it arrives.
+      () =>
+        host.repo.deleteBranch(repo, branch, head).catch((error: unknown) => {
+          if (!isHostError(error, "head_moved")) throw error;
+          throw new EffectNotSentError("the branch moved before its deletion");
+        }),
+      async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
+    );
+  } catch (error) {
+    if (!(error instanceof EffectNotSentError)) throw error;
+    ctx.log.event("merge.branch", { head, delete: false, reason: "branch-moved" });
+  }
 }
 
 /**

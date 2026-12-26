@@ -5,9 +5,10 @@ import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
@@ -403,6 +404,39 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(s.sent("repo.deleteBranch"), 1);
   });
 
+  it("an ending that leaves the pull request open with nothing queued counts as finished", async () => {
+    const endings: [string, Partial<MergeConfig>, ((s: Scene) => unknown)?][] = [
+      ["merge-dry-run", { mode: "dry-run" }],
+      ["merge-marked-ready", { mode: "manual" }],
+      ["merge-shadowed", {}, ({ h }) => (h.mode = "shadow")],
+      [
+        "already-armed",
+        { mode: "auto-merge" },
+        // Somebody else asked the code host to merge it.
+        ({ h, pr }) => h.host.editPr(pr.ref, { autoMerge: true }),
+      ],
+    ];
+    for (const [reason, config, prepare] of endings) {
+      const s = scene(config);
+      prepare?.(s);
+      const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+      const finished = () => finishedAt(s.h.deps, at, s.key, s.pr.headSha);
+      assert.equal(await finished(), false, reason);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.reason, queued.length], [reason, 0]);
+      assert.equal(await finished(), true, reason);
+      // What was only held back in shadow mode is not finished for a live run.
+      s.h.mode = "live";
+      assert.equal(await finished(), reason !== "merge-shadowed", reason);
+    }
+    // Whoever reopens it may count on a look, also when that event is lost.
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { state: "closed" });
+    assert.equal((await s.merge()).job.outcome?.reason, "closed");
+    const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+    assert.equal(await finishedAt(s.h.deps, at, s.key, s.pr.headSha), false, "closed");
+  });
+
   describe("a branch that changes while its deletion is prepared", () => {
     /** Merges, and runs `change` when consent is read before the deletion. */
     async function mergeAndChange(change: (s: Scene) => void): Promise<Scene> {
@@ -432,6 +466,23 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("repo.deleteBranch"), 0);
     });
 
+    it("is kept when somebody pushes to it after the last read", async () => {
+      const s = scene();
+      const once = s.h.effects.once.bind(s.h.effects);
+      // The deletion is recorded as the next thing to do: every read before it is over.
+      s.h.effects.once = (threadKey, kind, ...rest) => {
+        if (kind === BRANCH_DELETE_EFFECT) {
+          s.h.host.setBranch(s.pr.ref.repo, s.pr.headBranch, "f".repeat(40));
+        }
+        return once(threadKey, kind, ...rest);
+      };
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      assert.equal(s.sent("repo.deleteBranch"), 1, "the code host refused it");
+      const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.headBranch);
+      assert.equal(tip, "f".repeat(40));
+      assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+
     it("is read last, its tip and who uses it together", async () => {
       const s = await mergeAndChange(() => undefined);
       assert.equal(s.sent("repo.deleteBranch"), 1);
@@ -454,7 +505,7 @@ describe("run.merge handler: the merge executor", () => {
     }
   });
 
-  it("dry run: plans, logs, and records and sends nothing", async () => {
+  it("dry run: plans, logs, records no merge and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();
     assert.equal(job.outcome?.reason, "merge-dry-run");
@@ -742,11 +793,18 @@ describe("run.merge handler: the merge executor", () => {
       it("is followed; when it leaves without a merge, one notice says so and Hail does not queue the head", async () => {
         const s = await foreign();
         drop(s);
+        const at = s.h.clock.now().toISOString();
+        s.h.host.setQueueRemoval(s.pr.ref, { at, reason: "conflict" });
         const once = await s.merge();
         assert.equal(once.job.outcome?.reason, "merge-queue-unknown");
         assert.deepEqual(notices(once.queued), []);
         s.h.clock.advance(60_000);
-        assert.deepEqual(notices((await s.merge()).queued), ["queue-entry-gone"]);
+        const told = (await s.merge()).queued;
+        assert.deepEqual(notices(told), ["queue-entry-gone"]);
+        assert.match(
+          JSON.stringify(told),
+          /conflict.*No request on Hail's record had put it there/,
+        );
         assert.deepEqual((await s.row(QUEUE_FAILURE_EFFECT))?.detail, {
           reason: "queue-entry-gone",
         });

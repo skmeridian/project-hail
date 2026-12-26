@@ -7,7 +7,7 @@ import type { PrRef } from "../../forge/types.js";
 import { deriveCommandConsent, refreshCommandConsent, withCommanders } from "../consent/index.js";
 import type { ConsentDecision, StandingOff } from "../consent/index.js";
 
-import { isOutcome, prOf, scopeOf } from "./common.js";
+import { isOutcome, ownershipLost, prOf, scopeOf } from "./common.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
 import { commentJob } from "./newComments.js";
 import { endAfterOff, noteOptedIn, recordOff, saidIn } from "./offCommand.js";
@@ -29,6 +29,8 @@ export const CONSENT_RETRY_MS = 60_000;
 export interface RunStop {
   /** A stable code for the log: why, such as `consent-withdrawn`. */
   readonly reason: string;
+  /** For the log too: what was read about consent, when that is the reason. */
+  readonly consent?: ConsentDecision["reason"];
   /**
    * What the step ends with, as if it had failed there. Its class decides about
    * the job: `RunnersPausedError` puts it back without spending an attempt, a
@@ -210,7 +212,10 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
         const job = commentJob({ repo: pr.repo }, threadKey, off.comment);
         // Before the run ends: by then the comment may be gone.
         const act = await noteOff(deps, ctx, threadKey, off, job);
-        return { reason: "consent-withdrawn", error: new OffFoundError(stopped, act, job) };
+        return {
+          ...{ reason: "consent-withdrawn", consent: stopped.reason },
+          error: new OffFoundError(stopped, act, job),
+        };
       }
       news.forEach((mark) => seen.add(mark));
       notBefore = 0;
@@ -232,7 +237,11 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
           error: new RunnersPausedError("a comment says off", retryAt),
         };
       }
-      return { reason: "consent-withdrawn", error: new ConsentWithdrawnError(consent) };
+      const { reason } = consent;
+      return {
+        ...{ reason: "consent-withdrawn", consent: reason },
+        error: new ConsentWithdrawnError(consent),
+      };
     } catch (error) {
       if (error instanceof RateLimited) notBefore = Math.max(notBefore, error.resetAt.getTime());
       const stop = overdue();
@@ -242,8 +251,20 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
   };
 };
 
+/**
+ * Whether the repository still has the mode the job began in. If not, the
+ * answer of the agent could not be used any more. The job goes back to the
+ * queue: in shadow mode it starts over, for a repository that is switched off
+ * or gone the worker drops it.
+ */
+export const modeCheck: RunCheckFactory = (deps, ctx) => async () => {
+  const pr = prOf(deps, ctx.job);
+  if (pr === null || (await deps.modeHolds(pr.repo))) return null;
+  return { reason: "mode-changed", error: ownershipLost() };
+};
+
 /** What is asked while an agent or a check command of a fix runs. */
-export const RUN_CHECKS: readonly RunCheckFactory[] = [consentCheck];
+export const RUN_CHECKS: readonly RunCheckFactory[] = [modeCheck, consentCheck];
 
 /** How a watched run ended: what it gave back, and the stop that ended it, if one did. */
 export interface Watched<T> {
@@ -287,9 +308,10 @@ export function watchRuns(
           const stop = await check();
           if (run.over) return;
           if (stop === null) continue;
-          run.stopped = stop.error;
-          ctx.log.event("run.stopped", { reason: stop.reason });
-          controller.abort(stop.error);
+          const { error, ...why } = stop;
+          run.stopped = error;
+          ctx.log.event("run.stopped", why);
+          controller.abort(error);
           return;
         } catch (error) {
           const name = error instanceof Error ? error.name : "unknown";

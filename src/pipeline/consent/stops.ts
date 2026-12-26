@@ -30,6 +30,11 @@ export function stopIdOf(commentId: string, saidAt: Date | null, again: boolean)
   return `${PREFIX}${commentId}${again && saidAt !== null ? `@${String(saidAt.getTime())}` : ""}`;
 }
 
+/** The id of the comment that asked for the stop `id`: the reverse of {@link stopIdOf}. Pure. */
+export function commentOfStop(id: string): string {
+  return id.slice(PREFIX.length).replace(/@\d+$/u, "");
+}
+
 /**
  * Whether an opt-in that was given at `optedInAt` outlives the stop. Pure.
  *
