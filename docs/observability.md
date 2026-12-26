@@ -212,16 +212,17 @@ The path is in the database (`agent_run.transcript_path`):
 
 **What it holds.** Every line starts with the time.
 
-| Line                  | Meaning                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `# hail transcript`   | The run, pull request, runner, role, model, effort, head commit, workspace and a hash of the prompt. Never the prompt itself                                             |
-| `say`, `think`        | What the agent said, shortened                                                                                                                                           |
-| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took. The output is shortened                                                                              |
-| `usage`               | Tokens, as the agent reports them                                                                                                                                        |
-| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                          |
-| `answer`              | The final answer                                                                                                                                                         |
-| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                         |
-| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration and the tokens |
+| Line                  | Meaning                                                                                                                                                                                                        |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `# hail transcript`   | The run, job, pull request, runner, role, model, effort, head commit, workspace, a hash of the prompt, and the free disk and memory at the start. Never the prompt itself                                      |
+| `say`, `think`        | What the agent said, shortened                                                                                                                                                                                 |
+| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took, the size of its output and, where the agent reports it, the exit code. The output is shortened                                             |
+| `usage`               | Tokens, as the agent reports them                                                                                                                                                                              |
+| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                                                                |
+| `answer`              | The final answer                                                                                                                                                                                               |
+| `process`             | Only when Hail ended the run for its silence: each process of the agent with its name and the processor time it had used, children indented. Never a command line. On Windows it can be 30 seconds old         |
+| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                                                               |
+| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration, the tokens, and the free disk and memory at the end |
 
 A log without an `# end` line belongs to a run that is still going, or whose worker was killed. What was written until then stays.
 

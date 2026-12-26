@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 import type { Logger, UsageAmount } from "../../core/types.js";
+import { formatBytes } from "../../util/diskSpace.js";
 import type { Runner } from "../types.js";
 import type { ExecutorDeps, HostRunRequest, RunEnding } from "./executorTypes.js";
 import { isInsideDir } from "./strays.js";
@@ -56,6 +57,7 @@ export function transcriptPathProblem(
 function headerOf(runner: Runner, request: HostRunRequest): Record<string, string | null> {
   return {
     run: request.runId,
+    job: request.jobId ?? null,
     thread: request.threadKey,
     runner: runner.id,
     family: runner.family,
@@ -66,6 +68,16 @@ function headerOf(runner: Runner, request: HostRunRequest): Record<string, strin
     head: request.headSha ?? null,
     brief: createHash("sha256").update(request.prompt, "utf8").digest("hex").slice(0, 16),
     workspace: request.cwd,
+  };
+}
+
+/** What is free on the host, as facts for a log line. What cannot be read is left out. */
+async function freeFacts(deps: Pick<ExecutorDeps, "freeSpace">): Promise<Record<string, string>> {
+  const { disk, memory } = await deps.freeSpace().catch(() => ({ disk: null, memory: null }));
+  const text = (bytes: number): string => formatBytes(bytes).replace(" ", "");
+  return {
+    ...(disk === null ? {} : { disk_free: text(disk) }),
+    ...(memory === null ? {} : { mem_free: text(memory) }),
   };
 }
 
@@ -118,7 +130,7 @@ export async function openRunLog(
   return new Transcript({
     sink: { append },
     now: () => deps.clock.now(),
-    header: headerOf(runner, request),
+    header: { ...headerOf(runner, request), ...(await freeFacts(deps)) },
     maxBytes: deps.transcriptMaxBytes,
     scrub: deps.scrub,
   });
@@ -136,16 +148,30 @@ export function endedBecause(
   return ending.failure.class === "launch" ? "not-started" : "exited";
 }
 
-/** Writes the answer and the closing line: why the run ended, how, how long it took and what it used. */
-export function closeRunLog(transcript: Transcript, ending: RunEnding, usage: UsageAmount): void {
+/**
+ * Writes the answer, the processes of a run that was ended for its silence, and
+ * the closing line: why the run ended, how, how long it took and what it used.
+ */
+export async function closeRunLog(
+  deps: Pick<ExecutorDeps, "freeSpace">,
+  transcript: Transcript,
+  ending: RunEnding,
+  usage: UsageAmount,
+): Promise<void> {
   if (ending.finalMessage !== "") transcript.line("answer", ending.finalMessage, ANSWER_LIMIT);
+  for (const { name, cpuMs, depth } of ending.processes ?? []) {
+    const cpu = cpuMs === null ? "unknown" : `${(cpuMs / 1000).toFixed(1)}s`;
+    transcript.line("process", `${"  ".repeat(depth)}${name} cpu=${cpu}`);
+  }
   const { inputTokens, outputTokens, cachedInputTokens, estimated } = usage;
+  const free = Object.entries(await freeFacts(deps)).map(([name, value]) => ` ${name}=${value}`);
   transcript.close(
     `ok=${String(ending.ok)} failure=${ending.failure.class} exit=${String(ending.exitCode)} ` +
       `ended=${endedBecause(ending)} duration_ms=${String(ending.durationMs)} ` +
       `in=${String(inputTokens)} out=${String(outputTokens)}` +
       (cachedInputTokens === undefined ? "" : ` cached=${String(cachedInputTokens)}`) +
       (estimated ? " tokens=estimated" : "") +
+      free.join("") +
       (ending.failure.detail === undefined ? "" : ` detail=${ending.failure.detail}`),
   );
 }

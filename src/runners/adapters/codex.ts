@@ -91,7 +91,7 @@ export const codex: AdapterSpecInput = {
       {
         when: { type: "item.completed", "item.type": "command_execution" },
         emit: "tool-result",
-        fields: { id: "item.id", output: "item.aggregated_output" },
+        fields: { id: "item.id", exitCode: "item.exit_code", output: "item.aggregated_output" },
       },
       {
         when: { type: "item.completed", "item.type": "file_change" },
