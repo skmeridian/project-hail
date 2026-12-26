@@ -3,6 +3,7 @@ import type { BodyRevision } from "../../../src/forge/types.js";
 import type {
   Actor,
   ChangedFile,
+  CheckAnnotation,
   CheckRun,
   Comment,
   ForgeCapabilities,
@@ -41,6 +42,7 @@ export type FakeOp =
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
+  | "checks.annotations"
   | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
@@ -142,6 +144,8 @@ export interface RepoRecord {
   readonly checks: Map<Sha, CheckRun[]>;
   /** What each branch requires; a branch without an entry requires nothing. */
   readonly requiredChecks: Map<string, RequiredChecks>;
+  /** Remarks by `CheckRun.annotationsId`. */
+  readonly annotations: Map<string, readonly CheckAnnotation[]>;
   readonly commits: Map<Sha, { parents: readonly Sha[]; committedAt: string }>;
   readonly behind: Map<string, number>;
   readonly compare: Map<string, ChangedFile[]>;
@@ -407,6 +411,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     comments: new Map(),
     checks: new Map(),
     requiredChecks: new Map(),
+    annotations: new Map(),
     commits: new Map(),
     behind: new Map(),
     compare: new Map(),
