@@ -1,3 +1,4 @@
+import { COMMIT_ID } from "../../util/commitId.js";
 import { isListedBot } from "../../forge/types.js";
 import type { Actor, EditState, ReviewThread, ThreadReply } from "../../forge/types.js";
 import { decideThreadResolution } from "../protocol/claims.js";
@@ -5,7 +6,7 @@ import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import type { GateInputs } from "./inputs.js";
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
+const FIXED_IN = new RegExp(`^\\s*fixed in\\s+\`?(${COMMIT_ID})\\b`, "iu");
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -203,4 +204,35 @@ export function standOf(
   const remarks = by.openRemarks ?? [];
   const ended = later.some(({ id = "" }) => remarks.includes(id));
   return answered && !ended ? "answered" : "unanswered";
+}
+
+/** The threads that hold a merge, by what is wrong with them. */
+export interface BlockingThreads {
+  /** Not resolved, or resolved while an objection stands. */
+  readonly open: readonly ReviewThread[];
+  /** Those of `open` in which somebody objects (`standOf`). */
+  readonly objected: readonly ReviewThread[];
+  /** Those of `objected` whose newest objection has no author any more. */
+  readonly orphaned: readonly ReviewThread[];
+  /** Resolved without an answer that stands. A thread the code host calls outdated needs none. */
+  readonly silent: readonly ReviewThread[];
+}
+
+/** The one rule for which threads hold a merge, for the gate and for an entry in the merge queue. Pure. */
+export function blockingThreads(
+  threads: readonly ReviewThread[],
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): BlockingThreads {
+  const stands = new Map(threads.map((thread) => [thread, standOf(thread, by, reviewed)]));
+  const objected = threads.filter((thread) => stands.get(thread) === "objected");
+  const orphaned = objected.filter(
+    (thread) => commentAfterAnswer(thread, by, reviewed)?.author === null,
+  );
+  const open = threads.filter((thread) => !thread.resolved || objected.includes(thread));
+  const silent = threads.filter(
+    (thread) =>
+      !open.includes(thread) && thread.outdated !== true && stands.get(thread) !== "answered",
+  );
+  return { open, objected, orphaned, silent };
 }

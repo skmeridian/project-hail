@@ -20,7 +20,7 @@ const decision = (headSha: string, commitSha: string, at: number): StoredShadowD
 });
 const NONE: StoryRows = {
   ...{ currentHead: "new", decisions: [], reviews: [], rounds: [], patches: [], comments: [] },
-  writes: [],
+  ...{ writes: [], kept: [] },
 };
 const said = (rows: Partial<StoryRows>) =>
   storiesOf({ ...NONE, ...rows }).map(({ head, decision: made, steps, comments }) => ({

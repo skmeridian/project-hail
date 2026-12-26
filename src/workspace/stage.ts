@@ -98,8 +98,15 @@ export function parseDiffFiles(text: string): TreeChanges {
   return { present, gone, nested };
 }
 
-/** Lists what differs, without entering a repository that lies in the tree. */
-async function readChanges(git: GitRunner, target: StageTarget): Promise<TreeChanges> {
+/**
+ * Lists what differs from the index, ignored files aside, without entering a
+ * repository that lies in the tree. Git ends the name of such a one in
+ * `others` with a slash and does not list what is in it.
+ */
+export async function readDifferences(
+  git: GitRunner,
+  target: StageTarget,
+): Promise<{ readonly changed: TreeChanges; readonly others: readonly string[] }> {
   // Exit code 1 says that some file differs, which the next command names.
   await git.run(["update-index", "-q", "--ignore-submodules", "--refresh"], {
     ...target,
@@ -117,7 +124,11 @@ async function readChanges(git: GitRunner, target: StageTarget): Promise<TreeCha
     (await git.run(["ls-files", "--others", "--exclude-standard", "-z"], target)).stdout,
     "nul",
   );
-  // Git ends the name of another repository with a slash and does not list what is in it.
+  return { changed, others };
+}
+
+async function readChanges(git: GitRunner, target: StageTarget): Promise<TreeChanges> {
+  const { changed, others } = await readDifferences(git, target);
   const files = others.filter((name) => !name.endsWith("/"));
   return {
     present: [...changed.present, ...files],

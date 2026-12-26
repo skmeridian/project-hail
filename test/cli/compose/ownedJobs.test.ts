@@ -46,6 +46,7 @@ async function setup() {
       owner: () =>
         Promise.resolve({
           ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 3 },
+          share: { process: "process-1", since: "then" },
           ...{ claimedAt: clock.now(), expiresAt: new Date(clock.now().getTime() + MINUTE) },
         }),
     },

@@ -13,7 +13,7 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/threadAnswers.js";
-import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
@@ -82,6 +82,11 @@ export interface GateRuleFacts {
   readonly files: Readable<readonly ChangedFile[]>;
   readonly commits: Readable<readonly unknown[]>;
   readonly waivers: Readable<readonly unknown[]>;
+  /**
+   * Whether the change touches a script that CI calls ({@link ScanReading}).
+   * Absent: nobody looked, which is never "no".
+   */
+  readonly scripts?: ScanInput;
 }
 
 /**
@@ -358,7 +363,10 @@ export async function readGateFacts(
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(async () => {
         const list = await host.threads.list(ref);
-        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
       }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
@@ -373,13 +381,14 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
+        const shadow = writeModeOf(host, repo) === "shadow";
+        return reviewAtHead(deps.verdicts, scope, pull, threadKey, shadow);
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const threads = talk.ok ? readable(talk.value.list) : talk;
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag, fixTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -414,10 +423,11 @@ export async function readGateFacts(
     ]);
     return { head, files, commits, waivers };
   };
-  const rules = kept?.rules ?? (await readRules());
   const readStored = () =>
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
+  const { scripts } = scans;
+  const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
   const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
     deps.facts.checks(pull, checks),

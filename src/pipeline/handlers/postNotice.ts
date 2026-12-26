@@ -95,15 +95,20 @@ function comparable(body: string): string {
  *   key: when a retry command makes the same stop happen again at the same
  *   head, the new notice mentions nobody. A row recorded in shadow mode,
  *   where nothing is posted, does not count.
+ * - With `once`, that key takes the place of the notice's own: the notice is
+ *   then posted once whatever the commit, and a retry command does not clear
+ *   it. If the head moves while the outcome of a post is unknown, it may be
+ *   posted twice; it is never taken for posted without proof.
  */
 export async function postNotice(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "lease">,
   scope: Scope,
   notice: Notice,
+  once?: string,
 ): Promise<PostResult> {
   const namespace = scope.settings.markerNamespace;
-  const key = noticeKey(notice);
+  const key = once ?? noticeKey(notice);
   const mention = { threadKey: notice.threadKey, kind: MENTION_EFFECT, key };
   const wanted = INFORMATIONAL_NOTICES.includes(notice.kind) ? [] : mentionsOf(scope);
   const mentions = wanted.length > 0 && !(await isDone(deps, scope, mention)) ? wanted : [];
@@ -121,7 +126,7 @@ export async function postNotice(
     threadKey: notice.threadKey,
     effectKind: NOTICE_EFFECT,
     effectKey: key,
-    head: notice.head,
+    ...(once === undefined ? { head: notice.head } : {}),
     body,
     isThisPost,
     ...(notice.step === undefined ? {} : { earlier: withoutStep(notice, body, namespace) }),

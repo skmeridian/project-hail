@@ -9,6 +9,7 @@ import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
   optInByRole,
@@ -237,6 +238,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
           policy: { mode: "label", label: "" },
           getPr: (ref) => forges.get(ref.repo.forgeId).prs.get(ref),
           threadKeyOf,
+          stopsOf: () => Promise.resolve([]),
         })(pr);
       }
       const host = forges.get(pr.repo.forgeId);
@@ -248,6 +250,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         getPr: (ref) => host.prs.get(ref),
         threadKeyOf,
         commandStore: stores.commandConsent,
+        stopsOf: (ref) => activeStops(stores, threadKeyOf(ref)),
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },

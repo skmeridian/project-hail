@@ -23,6 +23,8 @@ import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { countsOnBase } from "./reviewedBase.js";
+import type { PresentBase } from "./reviewedBase.js";
 import { firstStage, stageAfter } from "./stages.js";
 import type { FirstStep } from "./stages.js";
 
@@ -38,6 +40,14 @@ export const SIZE_CATEGORY = "size";
 /** True for a finding the fixer must never be asked to act on. */
 export function isSizeFinding(finding: { readonly category?: string }): boolean {
   return finding.category?.trim().toLowerCase() === SIZE_CATEGORY;
+}
+
+/** The category of the finding that the base branch already does what the change is for. */
+export const SUPERSEDED_CATEGORY = "superseded";
+
+/** True for a finding that only a person can settle. While one blocks, no fixer works on the change at all. */
+export function isSuperseded(finding: { readonly category?: string }): boolean {
+  return finding.category?.trim().toLowerCase() === SUPERSEDED_CATEGORY;
 }
 
 /**
@@ -276,13 +286,17 @@ export async function governRound(
   return { stopped: stopWith(notice, summary) };
 }
 
-/** The internal reviewer's records at one head, newest last. */
+/** The internal reviewer's records at one head that count on its base now, newest last. */
 export function internalAt(
   history: readonly VerdictRecord[],
   headSha: string,
+  present: PresentBase,
 ): readonly VerdictRecord[] {
   return history.filter(
-    (record) => record.source === INTERNAL_SOURCE && record.headSha === headSha,
+    (record) =>
+      record.source === INTERNAL_SOURCE &&
+      record.headSha === headSha &&
+      countsOnBase(record, present),
   );
 }
 
@@ -296,16 +310,19 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
     });
     return stopWith(notice, "no configured runner can take the role");
   }
-  const limit = refusal.status.limit;
+  const { limit, used } = refusal.status;
+  const never = used <= 0 && limit.window.kind !== "per_run";
   const notice = stopNotice(
     "budget-exhausted",
     at,
     {
       reason: "budget-exhausted",
       what: "The step was not run: a budget would be exceeded.",
-      why: `The ${limit.scope} budget in ${limit.unit} is used up (${String(refusal.status.used)} of ${String(limit.limit)}).`,
+      why: never
+        ? `One run needs more than the whole ${limit.scope} budget in ${limit.unit} (${String(limit.limit)}), so waiting does not help.`
+        : `The ${limit.scope} budget in ${limit.unit} is used up (${String(used)} of ${String(limit.limit)}).`,
     },
-    ["Raise the budget, or wait for its window to roll over."],
+    [never ? "Raise the budget." : "Raise the budget, or wait for its window to roll over."],
   );
   return stopWith(notice, "a budget would be exceeded; nothing was run");
 }

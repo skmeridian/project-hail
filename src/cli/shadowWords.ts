@@ -118,6 +118,7 @@ const WHY: Readonly<Record<string, string>> = {
   "mergeability-unknown": "the code host is still computing that",
   manual: "merging is left to people",
   "dry-run": "merging is a dry run",
+  "unchecked-on-this-forge": "Hail cannot read them on this code host, which checks them itself",
 };
 
 /** The code or codes of a reason, as `hail decisions` prints them. */

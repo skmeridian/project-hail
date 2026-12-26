@@ -191,7 +191,7 @@ describe("run.external-review handler", () => {
     const rows = await s.h.verdicts.history(s.key);
     assert.deepEqual(
       rows.map((row) => row.detail["base"]),
-      [{ branch, tip }],
+      [{ branch, diff: null, tip }],
     );
   });
 

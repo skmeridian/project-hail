@@ -126,6 +126,7 @@ describe("universalGate", () => {
       {
         changeRequests: readable({
           clearTag: "bot:clear-review",
+          fixTag: "bot:fix",
           standing: [
             {
               reviewId: "7",
@@ -1023,6 +1024,10 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(`Fixed in ${long}. Test: x`, [long]), "merge", "a SHA-256 commit id");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
+    for (const sha of ["ab".repeat(20), "ab".repeat(32)]) {
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [sha]), "merge", String(sha.length));
+      assert.equal(answered(`Fixed in ${sha}. Test: x`, [HEAD]), unanswered);
+    }
   });
 });
 

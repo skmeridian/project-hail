@@ -51,7 +51,7 @@ reviewers:
     summon_marker: none
     approve_pattern: "^No issues found"
     # The service's own words around the commit it reviewed. Never a bare commit id.
-    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})"
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,64})"
     changes_pattern: "^Found [0-9]+ issues?"
     decline_pattern: "^Review skipped"
     # Many hosted reviewers ignore a request that a bot posts.

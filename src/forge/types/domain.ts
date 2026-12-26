@@ -336,6 +336,7 @@ export interface ReviewDismissal {
 export interface ThreadReply extends EditState {
   /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
   readonly id?: string;
+  /** Null when the forge says there is no author any more: a deleted account, a removed app. A read that failed throws. */
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
@@ -396,6 +397,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -414,6 +417,16 @@ export interface CheckRun {
   readonly sourceId?: string;
   /** The forge's branch protection requires this check. Undefined: not reported. */
   readonly required?: boolean;
+}
+
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
 }
 
 /**

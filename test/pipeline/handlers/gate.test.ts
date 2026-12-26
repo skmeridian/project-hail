@@ -30,6 +30,7 @@ import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const MINUTE = 60_000;
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
@@ -132,7 +133,7 @@ describe("run.merge handler: the gate", () => {
       source: "internal",
       verdict: "changes",
       cycle: 1,
-      detail: {},
+      detail: ON_MAIN,
     });
     const second = await s.run();
     assert.deepEqual(kinds(second.queued), ["run.fixer", "run.internal-review"]);
@@ -147,7 +148,7 @@ describe("run.merge handler: the gate", () => {
         source,
         verdict,
         cycle: 1,
-        detail,
+        detail: { ...detail, ...ON_MAIN },
       });
     await record("internal", "changes");
     assert.ok(kinds((await s.run()).queued).includes("run.fixer"));
@@ -177,7 +178,7 @@ describe("run.merge handler: the gate", () => {
       source: "internal",
       verdict: "pass",
       cycle: 1,
-      detail: {},
+      detail: ON_MAIN,
     });
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
     s.h.host.pushHead(s.pr.ref);
@@ -500,7 +501,7 @@ describe("run.merge handler: the gate", () => {
       if (reviewed) {
         await s.h.verdicts.record({
           ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
-          ...{ verdict: "pass", cycle: 1, detail: {} },
+          ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
         });
       }
       const { job, queued } = await s.run();
@@ -681,6 +682,34 @@ describe("run.merge handler: the gate", () => {
     const again = { resolved: true, resolvedBy: BOT, replies: [said, nameless] };
     s.h.host.changeThread(s.pr.ref, thread.id, again);
     assert.equal(await reason(), "threads-unresolved", "a comment without an id");
+  });
+
+  it("a comment after Hail's answer without an author holds the merge, unless a stranger is on record for it", async () => {
+    for (const seen of [false, true]) {
+      const s = scene();
+      const said = { author: BOT, body: "Declined. Spec: caching is opt-in", published: true };
+      const eve: Actor = { login: "eve", id: "u-eve" };
+      const thread = s.h.host.addThread(s.pr.ref, {
+        ...{ author: BOT, resolved: true, resolvedBy: BOT },
+        replies: [said, { author: seen ? eve : null, body: "No, wrong.", published: true }],
+      });
+      const [answer, comment] = thread.replies;
+      assert.ok(answer !== undefined && comment !== undefined);
+      const settled = `${thread.id}:${answer.id ?? ""}`;
+      await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+      if (seen) {
+        assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+        const replies = [answer, { ...comment, author: null }];
+        s.h.host.changeThread(s.pr.ref, thread.id, { replies });
+        assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+        continue;
+      }
+      const { job, queued } = await s.run();
+      assert.equal(job.outcome?.reason, "threads-unresolved");
+      assert.match(JSON.stringify(notices(queued)), /author of this comment no longer exists/u);
+      s.h.host.changeThread(s.pr.ref, thread.id, { resolved: true, resolvedBy: MONA });
+      assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    }
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {

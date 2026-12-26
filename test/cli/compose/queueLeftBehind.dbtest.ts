@@ -120,7 +120,7 @@ describe("entries left behind in a merge queue, against Postgres", () => {
     } as unknown as ForgeRegistry;
     const ending = await readEnding(db, config);
     const leases = endingLeases(ending, {
-      ...{ config, db, forges, ownership: createRepoOwnershipStore(db) },
+      ...{ config, db, forges, ownership: createRepoOwnershipStore(db, "process-1") },
       lease: { instanceId: "one", ttlMs: 60_000 },
       ...{ agree: () => Promise.resolve(true), now: () => new Date(), log: new MemoryLogger() },
     });
