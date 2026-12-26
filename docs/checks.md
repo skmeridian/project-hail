@@ -1,6 +1,6 @@
 # Checks
 
-Project Hail (HAIL: Human AI Loop) treats the checks on a pull request as a typed model, not as a single "CI is green" flag. This page describes that model and the rules Hail applies to it. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/checks`](../src/pipeline/checks). The handlers that read checks from a code host and act on the decisions are not built yet.
+Project Hail (HAIL: Human AI Loop) treats the checks on a pull request as a typed model, not as a single "CI is green" flag. This page describes that model and the rules Hail applies to it. Hail is pre-alpha: what is described here is the pure decision logic in [`src/pipeline/checks`](../src/pipeline/checks). The merge gate of `hail worker` applies it to the checks it reads from the code host, in shadow mode only.
 
 Everything on this page is decided by rule. No model is asked whether checks passed, whether to wait, or what kind of failure something is.
 
@@ -161,7 +161,7 @@ The prefix is configurable. Descriptions are built from fixed words, counts and 
 
 ## Configuration keys
 
-These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
+These are the keys the logic expects. [configuration.md](configuration.md) is the reference: it has the defaults and marks each key that has no effect yet.
 
 | Key                                | Meaning                                                            |
 | ---------------------------------- | ------------------------------------------------------------------ |

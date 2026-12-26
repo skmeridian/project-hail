@@ -19,6 +19,10 @@ export interface Bench {
   makeBranch(name: string, from: Sha | null): Promise<Sha>;
   /** Puts one more commit on a branch of the run. */
   addCommit(branch: string): Promise<Sha>;
+  /** Makes the two branches of a pull request change one file differently. Returns the new head. */
+  makeConflict(pr: PrRef, branches: { readonly base: string; readonly head: string }): Promise<Sha>;
+  /** The account the code host names as the author of a commit, or null. */
+  authorOf(commit: Sha): Promise<string | null>;
   /** Opens a review thread on the pull request's change. */
   openThread(pr: PrRef, head: Sha): Promise<void>;
 }
@@ -38,6 +42,10 @@ export interface RunContext {
   headSha?: Sha;
   /** The commit that came onto the head branch after the merge. */
   movedSha?: Sha;
+  /** The commits the code host wrote itself, by what they are. Who it names as their author is printed. */
+  readonly hostCommits: Map<string, Sha>;
+  /** The pull request that conflicts with its base, and its head. */
+  conflict?: { readonly pr: PrRef; readonly head: Sha };
   pr?: PrRef;
   threadId?: string;
 }
@@ -70,7 +78,7 @@ export const branchesOf = (run: string) => ({
 export const labelOf = (run: string): string => `${OWN_PREFIX}${run}`;
 
 // Everything a run writes may be public: fixed, neutral and invented.
-const TITLE = `${OWN_TITLE} an invented change`;
+export const TITLE = `${OWN_TITLE} an invented change`;
 const NEW_TITLE = `${OWN_TITLE} an invented change, with a new title`;
 const NEW_BODY = "A second text.\n\nIt replaces the first one.";
 const COMMENT = "An invented comment of the live check.";

@@ -1,5 +1,5 @@
 import type { Queryable } from "./db.js";
-import type { JobNeed, WorkerMode } from "./types.js";
+import type { JobNeed, JsonValue, WorkerMode } from "./types.js";
 
 /** What a worker process says about itself. */
 export interface WorkerSelf {
@@ -11,6 +11,8 @@ export interface WorkerSelf {
   /** What it offers. It claims only the kinds of jobs whose needs are covered. */
   readonly capabilities: ReadonlySet<JobNeed>;
   readonly version: string;
+  /** Hashes of the settings that all workers of the instance must share. Absent: it did not say. */
+  readonly settings?: JsonValue;
 }
 
 /** One worker process as stored. All times are the database's. */
@@ -56,6 +58,7 @@ interface Row {
   readonly mode: string;
   readonly capabilities: readonly string[];
   readonly version: string;
+  readonly settings: JsonValue | null;
   readonly started_at: Date;
   readonly last_seen_at: Date;
   readonly ended_at: Date | null;
@@ -72,6 +75,7 @@ function presenceOf(row: Row): WorkerPresence | null {
   return {
     ...{ workerId: row.worker_id, instanceId: row.instance_id, host: row.host, mode: row.mode },
     ...{ capabilities: new Set(row.capabilities.filter(isNeed)), version: row.version },
+    ...(row.settings === null ? {} : { settings: row.settings }),
     ...{ startedAt: row.started_at, lastSeenAt: row.last_seen_at, endedAt: row.ended_at },
     alive: row.alive,
   };
@@ -96,10 +100,13 @@ export class PgWorkerPresenceStore implements WorkerPresenceStore {
 
   async announce(self: WorkerSelf): Promise<void> {
     await this.db.query(
-      `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version)
-       VALUES ($1, $2, $3, $4, $5::text[], $6)
+      `INSERT INTO worker_presence (worker_id, instance_id, host, mode, capabilities, version, settings)
+       VALUES ($1, $2, $3, $4, $5::text[], $6, $7::jsonb)
        ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = now(), ended_at = NULL`,
-      [self.workerId, self.instanceId, self.host, self.mode, needsOf(self), self.version],
+      [
+        ...[self.workerId, self.instanceId, self.host, self.mode, needsOf(self), self.version],
+        self.settings === undefined ? null : JSON.stringify(self.settings),
+      ],
     );
     if (this.swept) return;
     await this.db.query(
@@ -129,7 +136,7 @@ export class PgWorkerPresenceStore implements WorkerPresenceStore {
 
   async list(): Promise<WorkerPresence[]> {
     const { rows } = await this.db.query<Row>(
-      `SELECT worker_id, instance_id, host, mode, capabilities, version,
+      `SELECT worker_id, instance_id, host, mode, capabilities, version, settings,
               started_at, last_seen_at, ended_at,
               ended_at IS NULL
                 AND last_seen_at > now() - $1::double precision * interval '1 millisecond' AS alive

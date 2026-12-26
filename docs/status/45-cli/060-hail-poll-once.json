@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-24",
   "evidence": ["test/e2e/pollOnce.dbtest.ts", "test/cli/poll.test.ts"],
-  "limits": "One polling pass over served GitHub repositories, for an external timer; there is no loop. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+  "limits": "One polling pass over served GitHub repositories, for an external timer. `hail worker` polls by itself, so it needs neither. Tested against Postgres 17 with an in-memory network. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made.",
   "covers": ["command:poll"]
 }
