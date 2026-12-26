@@ -184,7 +184,7 @@ describe("statusOf", () => {
     ]) {
       const own = statusOf(given, NOW, words);
       assert.ok(own.command?.includes(`: ${word}`), own.command ?? "none");
-      assert.deepEqual([own.command.includes("bot:"), own.defaultWord], [false, false]);
+      assert.deepEqual([own.command?.includes("bot:"), own.defaultWord], [false, false]);
       const other = statusOf(given, NOW);
       assert.deepEqual([other.command?.includes(": bot:"), other.defaultWord], [true, true]);
     }
