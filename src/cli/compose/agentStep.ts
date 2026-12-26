@@ -41,7 +41,7 @@ import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
-import { assertAgentReading } from "./agentReading.js";
+import { assertAgentReading, createReadingLook } from "./agentReading.js";
 import { toTrustPolicy } from "./access.js";
 import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -403,6 +403,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
+    readingRefusal: createReadingLook({
+      ...{ config, registry: runners.registry, platform: input.platform, forges },
+    }),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates, metrics: input.metrics },

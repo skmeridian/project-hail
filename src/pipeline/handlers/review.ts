@@ -43,6 +43,7 @@ import {
   internalAt,
   isSuperseded,
   nextStageKind,
+  refusalReason,
   refusalStop,
   stopWith,
   stopNotice,
@@ -398,7 +399,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
-      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
     const ran = await runReview(deps, scene, turn, ticket, subject, internal, render, nonce);

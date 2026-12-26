@@ -20,7 +20,7 @@ import type {
   RunResult,
   Runner,
 } from "../../runners/types.js";
-import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import type { AgentStepDeps, ReadingRefusal, RoleSettings } from "./ports.js";
 import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
@@ -87,9 +87,10 @@ export interface Ticket {
   readonly effort?: string;
 }
 
-/** Why no run may start. Both are stops that need one notice. A budget whose policy pauses is not one. */
+/** Why no run may start. Each is a stop that needs one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
   | { readonly kind: "halt"; readonly reason: string }
+  | { readonly kind: "reads-outside"; readonly refusal: ReadingRefusal }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
 
 /** What one run is given beyond the ticket. */
@@ -115,6 +116,7 @@ type TurnDeps = Pick<
   | "runnerAuth"
   | "accountOf"
   | "leftCheckouts"
+  | "readingRefusal"
   | "runs"
   | "budget"
   | "agents"
@@ -138,6 +140,9 @@ type TurnDeps = Pick<
  * - While `MAX_LEFT_CHECKOUTS` checkouts of the pull request could not be
  *   removed from this machine, no run starts: `onCheckoutsLeft` is called and
  *   the job waits (`CheckoutsLeftError`, no attempt spent).
+ * - Whether an agent that may read outside its checkout may work here is asked
+ *   again before every run: a private repository can become public. When it
+ *   may not, no other agent is tried and the refusal is returned.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded. The exhaustion
@@ -171,6 +176,12 @@ export async function openTicket(
         kind: "halt",
         reason: `Runner ${decision.runnerId} is assigned but not configured.`,
       };
+    }
+    const { profile } = input;
+    const refusal = await deps.readingRefusal({ threadKey, role, profile, runner: runner.id });
+    if (refusal !== null) {
+      input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
+      return { kind: "reads-outside", refusal };
     }
     const model = decision.model ?? runner.defaults.model;
     const transcriptPath = deps.transcriptFor({ threadKey, role });

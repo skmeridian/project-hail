@@ -34,6 +34,7 @@ import type {
   Checkout,
   CheckoutRequest,
   NoncedRunRequest,
+  ReadingRefusal,
   RoleSettings,
   TrustedInstructions,
   StepLedger,
@@ -511,6 +512,8 @@ export interface AgentFakes {
   readonly fullAccounts: Set<string>;
   /** Checkouts of the pull request that are still there. */
   leftCheckouts: number;
+  /** What `ports.readingRefusal` answers. */
+  readingRefusal: ReadingRefusal | null;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -582,6 +585,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     runs,
     fullAccounts: new Set(),
     leftCheckouts: 0,
+    readingRefusal: null,
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -613,6 +617,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
       leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),
+      readingRefusal: () => Promise.resolve(fakes.readingRefusal),
       runs: {
         startWithin: async (run, { account }) =>
           fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),

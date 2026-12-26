@@ -7,12 +7,17 @@ import { describe, it } from "node:test";
 import {
   agentReadingFindings,
   assertAgentReading,
+  createReadingLook,
   readableSignIns,
 } from "../../../src/cli/compose/agentReading.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import type { ForgeRegistry, RepoMeta } from "../../../src/forge/types.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
 import { createRunnerRegistry } from "../../../src/runners/registry.js";
+import { MemoryLogger } from "../../fakes/logger.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 
@@ -160,6 +165,62 @@ describe("agents that read outside their checkout, in a live repository", () => 
     await assert.rejects(start({}), ComposeError);
     await start(BOTH);
     assert.equal(warned.length, 2);
+  });
+});
+
+describe("the look before each run", () => {
+  /** A guarded host in a mode, whose repository answers as told. */
+  const ask = async (
+    isPublic: () => Promise<boolean>,
+    more: {
+      readonly mode?: "live" | "shadow";
+      readonly entry?: Raw;
+      readonly runner?: string;
+      readonly signIns?: readonly string[];
+      readonly version?: string;
+    } = {},
+  ): Promise<string | null> => {
+    const fake = new FakeCodeHost({ forgeId: "main" });
+    fake.addRepo("octo-org/widgets");
+    const host = guardWrites(
+      { ...fake, repo: { ...fake.repo, isPublic } },
+      () => more.mode ?? "live",
+      { log: new MemoryLogger() },
+    );
+    const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const look = createReadingLook({
+      ...{ config: configOf(more.entry ?? BOTH), platform: "linux", forges },
+      registry: registryWith(more.version ?? TRIED),
+      signIns: () => Promise.resolve(more.signIns ?? []),
+    });
+    const runner = more.runner ?? "codex";
+    const [role, profile] =
+      runner === "claude"
+        ? (["review", "read-only"] as const)
+        : (["fix", "workspace-write"] as const);
+    return look({ threadKey: "octo-org/widgets#7", role, profile, runner });
+  };
+  const no = (): Promise<boolean> => Promise.resolve(false);
+  const yes = (): Promise<boolean> => Promise.resolve(true);
+
+  it("lets an accepted agent run while the repository is private, and not once it is public", async () => {
+    assert.equal(await ask(no), null);
+    assert.equal(await ask(yes), "public");
+    assert.equal(await ask(yes, { mode: "shadow" }), null);
+    assert.equal(await ask(yes, { runner: "claude" }), null, "it stays inside its checkout");
+  });
+
+  it("notices another version of the CLI, a role nobody accepted and a readable sign-in", async () => {
+    assert.equal(await ask(no, { runner: "claude", version: "2.0.0" }), "not-accepted");
+    assert.equal(await ask(no, { entry: {} }), "not-accepted");
+    assert.equal(await ask(no, { signIns: ["SSH"] }), "sign-ins");
+  });
+
+  it("takes a refused question for public, and brings the job back when there was no answer", async () => {
+    const failing = (kind: "forbidden" | "transient") => () =>
+      Promise.reject(new HostError(kind, "no answer"));
+    assert.equal(await ask(failing("forbidden")), "public");
+    await assert.rejects(ask(failing("transient")), (error) => isHostError(error, "transient"));
   });
 });
 

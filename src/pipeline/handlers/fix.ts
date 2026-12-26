@@ -51,6 +51,7 @@ import {
   internalAt,
   nextStageKind,
   ownershipLost,
+  refusalReason,
   refusalStop,
   stopNotice,
   stopWith,
@@ -400,7 +401,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
-      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
     const scene: FixScene = {

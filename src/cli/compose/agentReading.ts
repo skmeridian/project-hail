@@ -5,12 +5,16 @@ import path from "node:path";
 
 import { formatPath, issueLines } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
-import { routeRepo } from "../../config/resolve.js";
+import { configFor, routeRepo } from "../../config/resolve.js";
 import type { AGENT_ROLES } from "../../config/schema/agents.js";
 import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { isHostError } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import type { AgentStepPorts } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RunnerRegistry } from "../../runners/types.js";
 import { readsOutsideHere } from "../../runners/readsOutside.js";
+import { parseThreadKey } from "../../util/threadKey.js";
 import { ComposeError } from "./runtime.js";
 import { servedRepos } from "./startChecks.js";
 
@@ -90,17 +94,22 @@ interface Reader {
   readonly what: string;
 }
 
+/** The version an agent's CLI names now, or null. */
+async function versionNow(registry: RunnerRegistry, id: string): Promise<string | null> {
+  try {
+    const answer = await registry.get(id)?.probe?.();
+    return answer?.ok === true ? (answer.version ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readersOf(input: AgentReadingInput): Promise<Reader[]> {
   const { config, registry, platform, forges } = input;
   const found: Reader[] = [];
   const versions = new Map<string, Promise<string | null>>();
   const versionOf = (id: string): Promise<string | null> => {
-    const asked =
-      versions.get(id) ??
-      Promise.resolve(registry.get(id)?.probe?.()).then(
-        (answer) => (answer?.ok === true ? (answer.version ?? null) : null),
-        () => null,
-      );
+    const asked = versions.get(id) ?? versionNow(registry, id);
     versions.set(id, asked);
     return asked;
   };
@@ -224,4 +233,44 @@ export async function assertAgentReading(
   throw new ComposeError(
     `agents could read files of the worker for a live repository\n${issueLines(problems)}`,
   );
+}
+
+/**
+ * The look before each run, behind the port `readingRefusal`. It asks what
+ * the start asked, again: the version of the CLI and the visibility of the
+ * repository can have changed under a running worker.
+ *
+ * Invariants:
+ * - Only a repository that is in shadow mode NOW, by the answer of the write
+ *   guard, is let through without a look.
+ * - No answer of the code host is no permission: it throws, so the job comes
+ *   back. A refusal to answer counts as public.
+ */
+export function createReadingLook(
+  input: AgentReadingInput & { readonly forges: ForgeRegistry },
+): AgentStepPorts["readingRefusal"] {
+  const { config, registry, platform, forges } = input;
+  return async ({ threadKey, role, profile, runner }) => {
+    const thread = parseThreadKey(threadKey);
+    if (thread === null) return "not-accepted";
+    const repo: RepoRef = { forgeId: thread.forgeId ?? forges.defaultForgeId, slug: thread.repo };
+    const host = forges.get(repo.forgeId);
+    if (writeModeOf(host, repo) === "shadow") return null;
+    const { reads } = await readsOutsideHere(registry.get(runner), profile, platform, () =>
+      versionNow(registry, runner),
+    );
+    if (reads === "no") return null;
+    try {
+      if ((await host.repo.isPublic?.(repo)) ?? true) return "public";
+    } catch (error) {
+      if (isHostError(error, "transient") || isHostError(error, "rate_limited")) throw error;
+      return "public";
+    }
+    const settings = configFor(config, repo.slug);
+    const accepted: readonly string[] =
+      settings?.forge === repo.forgeId ? settings.accept_agents_read_worker_files : [];
+    if (!accepted.includes(role)) return "not-accepted";
+    if (platform === "win32") return null;
+    return (await (input.signIns ?? readableSignIns)()).length === 0 ? null : "sign-ins";
+  };
 }

@@ -335,13 +335,13 @@ Every adapter states this per profile as `reads_outside`, and `no` only where it
 | Direct runner                 | `no`: Hail's own file tools check every path                 | `no` without `tools.commands`, `unknown` with a command |
 | `examples/adapters/grok.yaml` | `unknown`                                                    | `yes`                                                   |
 
-The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. No other version was tried, nor macOS, nor Windows. A worker asks the CLI for its version at the start; an exchange of the CLI under a running worker is not noticed.
+The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. No other version was tried, nor macOS, nor Windows. A worker asks the CLI for its version at the start and before each run.
 
 **What Hail does with it.** In shadow mode nothing. For a `live` repository a worker refuses to start when the agent of a role is `yes` or `unknown`, and names the agent. `hail config check --here` says the same beforehand, but asks neither the code host nor the CLI, and says so.
 
 - **Public repository:** no setting changes that. A repository whose visibility cannot be read counts as public. Only the GitHub adapter reads it.
 - **Private repository:** [`accept_agents_read_worker_files`](configuration.md) accepts it, for each repository and each role. Even then the start is refused while the worker's user can read a sign-in of another program in its home directory (a code host's command line, SSH, a cloud, a package registry). Hail asks only whether it may open the files and names the program; it opens nothing. The list of programs is not complete, and an agent's own sign-in stays readable to it. On Windows Node cannot tell who may read a file, so there it is a warning.
-- The visibility is read at the start. A repository that becomes public later is noticed at the next start.
+- **Before each run** Hail looks again: the visibility, the version of the CLI and the sign-ins. When the agent may not run any more, the step stops with one notice on the pull request (`agent-reads-outside`). When the code host gives no answer, the step is tried again later.
 
 **The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.
 

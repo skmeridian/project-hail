@@ -99,6 +99,13 @@ export interface AgentStepSettings extends AgentRepoSettings {
  */
 export type HandlerHost = CodeHost;
 
+/**
+ * Why an agent that may read outside its checkout does not start: anybody can
+ * read the repository (or nobody could say), nobody accepted it for the role,
+ * or the worker's user can open the sign-in of another program.
+ */
+export type ReadingRefusal = "public" | "not-accepted" | "sign-ins";
+
 /** A checkout request: one pull request at one exact commit, for one job. */
 export interface CheckoutRequest {
   readonly pull: PullRequest;
@@ -254,6 +261,17 @@ export interface AgentStepPorts {
   runnerAuth(runnerId: string): RunnerAuth;
   /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
   accountOf(runnerId: string): AgentAccount | null;
+  /**
+   * Looks, now, whether this agent may work on the pull request although it
+   * may read files outside its checkout. Null: it may. Otherwise why not.
+   * Throws when the code host gave no answer, so the job comes back.
+   */
+  readingRefusal(run: {
+    readonly threadKey: string;
+    readonly role: string;
+    readonly profile: CapabilityProfile;
+    readonly runner: string;
+  }): Promise<ReadingRefusal | null>;
   /** How many checkouts of a pull request are still on this machine although no job uses them. */
   leftCheckouts(threadKey: string): Promise<number>;
   /**
