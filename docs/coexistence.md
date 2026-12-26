@@ -2,11 +2,11 @@
 
 How Hail shares a code host with another bot, how two Hail instances are kept off the same repository, and how to move a repository to Hail without a day on which two systems both act on it.
 
-**Status.** Hail is pre-alpha and none of this runs end to end yet. On `main` today:
+**Status.** Hail is pre-alpha: `hail worker` runs in shadow mode only, and nobody has run two instances against a real code host yet. On `main` today:
 
 - The configuration keys ([`routing.owned_repos`](configuration.md#routing), a repository's `mode`, a forge's `foreign_bots`) are parsed and validated.
-- The ownership lease exists as a library: the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). **Nothing calls it yet**, so today two instances are kept apart by configuration only.
-- The forge write guard exists as a library too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. **Nothing composes it yet.** Until the worker wraps every client in it, treat `mode: shadow` as a statement of intent, not a guarantee.
+- The ownership lease is in use: `hail worker` takes one for each repository it serves, renews it, and asks it again before each job and each write. It consists of the contract, a Postgres store with its migrations (`113_repo_ownership.sql`, `114_repo_ownership_epoch.sql`), a fence for write transactions (`src/core/ownershipFence.ts`), and the pure decision `mayActOn` (`src/core/ownership.ts`). It keeps two Hail instances apart only when they share a database; another bot, or an instance with its own database, is kept apart by configuration.
+- The forge write guard is in use too (`guardWrites` in [`src/forge/writeGuard.ts`](../src/forge/writeGuard.ts)): it wraps the code-host client and holds every write back in `shadow`. The `git push`, the credential for it and a reviewer's summon actions go through the same guard. `composeForges` wraps every code-host client in it, and only the wrapped client leaves that function.
 
 ## Three layers, each fails closed
 
@@ -23,7 +23,8 @@ Routing is a promise the operator makes. The lease is how Hail checks that promi
 Another bot here means any other automation that comments, labels, pushes or merges: an older system that Hail is replacing, or a different tool altogether.
 
 - **Give each repository to one system.** List under `repos` only the repositories Hail should serve, or list them all and name Hail's share in `routing.owned_repos`. An event for any other repository is dropped before any work.
-- **Name the other bot's accounts** in the forge's `foreign_bots`. A write by one of those accounts never starts work and is never trusted as a human's or as Hail's own. Without this, two bots can answer each other without end.
+- **Name the other bot's accounts** in the forge's `foreign_bots`. Their comments are never commands, and nothing they write is trusted as a person's or as Hail's own. A push by one of them is a new commit and is reviewed like any other. Without this, two bots can answer each other without end.
+- **Give the other bot an account of its own.** If it works from the account of a person, that account counts as a bot from the moment it is in `foreign_bots`, even when it is a maintainer too: the person can no longer opt a pull request in, approve a merge or give a command. On one account nobody can tell the person's word from the program's. `hail config check` and the start of the worker warn about it. Where the bot cannot move, the person has to act from another account.
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 
@@ -54,7 +55,7 @@ The guard covers every way out, not only the code-host API. A `git push` runs it
 Credentials are held back as well, so that no code Hail runs through the guard is given a token that could push. This is a rule about what is handed out, not about what exists: the forge adapter still holds the credentials it was configured with and could mint a write token, so for a stronger guarantee give the instance credentials that cannot write. The credential for pushing is released only in `live`, and the push accepts only the credential that was released to it. The credential for cloning is handed out in shadow only when it is read-only:
 
 - **GitHub App:** always. Hail asks GitHub for a token of its own for each clone, limited to reading the contents of one repository.
-- **GitHub with a token:** only when `auth.read_token` is set. Hail believes the setting and cannot check it, so give it a token that really can only read.
+- **GitHub with a token:** only when `auth.read_token` is set. The worker [checks that token at its start](forges/github.md#a-token-that-can-only-read) and does not start with one that can write, or that nothing proves to be read-only unless you accept that.
 - **GitLab, Gitea, Bitbucket and Azure DevOps:** never. Their adapters have one kind of token, and `read_token` changes nothing there. `hail worker` does not serve these forges yet.
 
 Where Hail withholds the credential it logs `credential.withheld` and clones anonymously, which works for a public repository only. [A private repository](deployment.md#a-private-repository) shows both ways for GitHub.

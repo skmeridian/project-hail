@@ -1,8 +1,8 @@
 import path from "node:path";
 
+import { startWarnings } from "../../config/check.js";
 import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
-import { unboundCheckWarnings } from "../../config/checks/unboundChecks.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
 import type { CliContext, Command } from "../commands.js";
@@ -135,7 +135,7 @@ export const workerCommand: Command = {
           context.stderr(`hail: WARNING: this worker takes no agent jobs. ${advice}\n`);
         }
       }
-      for (const { path: setting, message } of unboundCheckWarnings(config)) {
+      for (const { path: setting, message } of startWarnings(config)) {
         context.stderr(`hail: WARNING: ${setting}: ${message}\n`);
       }
       const summary = await worker.run();

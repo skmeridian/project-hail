@@ -151,6 +151,11 @@ export interface JanitorInput {
   /** Every non-released ledger row, from every host. */
   readonly resources: readonly ResourceRecord[];
   readonly owners: OwnerLiveness;
+  /**
+   * The pull request of each run that belongs to an open one, by run id. Null
+   * when it could not be read: then no log goes for its age.
+   */
+  readonly openRuns: ReadonlyMap<string, string> | null;
   readonly hosts: readonly HostRecord[];
   /** Measurements of this host's path resources, by resource id. */
   readonly measured: ReadonlyMap<string, PathFacts>;

@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { isInside, safeDirName } from "../../src/workspace/paths.js";
+import { assertLinear } from "../util/growth.js";
 import { clearStaleGitLocks, pathExists, removeTree } from "../../src/workspace/remove.js";
 import type { TempRoot } from "./support/harness.js";
 import { makeTempRoot, memoryAdvisory } from "./support/harness.js";
@@ -89,6 +90,10 @@ describe("paths", () => {
     assert.notEqual(safeDirName("t", "Octo/Widgets#1"), safeDirName("t", "octo/widgets#1"));
     assert.notEqual(safeDirName("t", "a/b#1"), safeDirName("t", "a_b#1"));
     assert.match(safeDirName("t", "///"), /^t-[0-9a-f]{12}$/u);
+  });
+
+  it("makes a name in time that grows with the text", () => {
+    assertLinear((text) => safeDirName("t", `a${text}a`), ["-", "_", "-/", "a-"]);
   });
 
   it("judges containment on resolved paths", () => {

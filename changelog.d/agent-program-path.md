@@ -1,0 +1,1 @@
+Security: `command` of an agent, in the configuration or in an adapter file, must be a program name on `PATH` or a full path. Hail refuses a relative path. `git` and the other programs Hail starts in a checkout are always started by their full path. If you set a relative `command`, write the full path.
