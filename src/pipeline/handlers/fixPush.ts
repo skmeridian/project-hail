@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
@@ -35,6 +36,7 @@ import {
   ownershipLost,
   stopNotice,
   stopWith,
+  withAdvice,
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
@@ -73,7 +75,7 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
@@ -230,6 +232,7 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
+  failure: FailureVerdict,
 ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
@@ -257,7 +260,10 @@ export async function finishInCheckout(
     const notice = stopNotice("fix-failed", at, {
       reason,
       what: "The fixer produced no usable result.",
-      why: "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+      why: withAdvice(
+        "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+        failure,
+      ),
     });
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }

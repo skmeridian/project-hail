@@ -87,10 +87,12 @@ async function applyOverlay(
   const changed: string[] = [];
   for (const file of new Set([...own.keys(), ...theirs.keys()])) {
     const wanted = theirs.get(file);
-    if (wanted === own.get(file)) continue;
+    const present = own.get(file);
+    if (wanted === present) continue;
     changed.push(file);
-    // Mode 0 removes the entry.
-    lines.push(`${wanted ?? `0 ${"0".repeat(40)}`}\t${file}\0`);
+    // Mode 0 removes the entry. Its object id is all zeros, as long as every id of the repository.
+    const removal = `0 ${"0".repeat((present ?? "").split(" ")[1]?.length ?? 40)}`;
+    lines.push(`${wanted ?? removal}\t${file}\0`);
   }
   if (lines.length > 0) {
     await git.run(["update-index", "-z", "--replace", "--index-info"], {

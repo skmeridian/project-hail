@@ -203,7 +203,7 @@ export async function runFixRound(
     }
     const { lineAllowance } = prompted;
     const answered = { ...scene, lineAllowance, round: number };
-    return finishInCheckout(deps, answered, checkout, parsed, keep, authors);
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors, answer.failure);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;

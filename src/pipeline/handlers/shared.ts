@@ -7,6 +7,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
@@ -39,6 +40,14 @@ export function isSizeFinding(finding: { readonly category?: string }): boolean 
   return finding.category?.trim().toLowerCase() === SIZE_CATEGORY;
 }
 
+/** The category of the finding that the base branch already does what the change is for. */
+export const SUPERSEDED_CATEGORY = "superseded";
+
+/** True for a finding that only a person can settle. While one blocks, no fixer works on the change at all. */
+export function isSuperseded(finding: { readonly category?: string }): boolean {
+  return finding.category?.trim().toLowerCase() === SUPERSEDED_CATEGORY;
+}
+
 /**
  * The stage that follows a step under the stage policy: after a fix the
  * first enabled stage, after the internal review the first enabled stage
@@ -64,6 +73,11 @@ export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps 
     blockers: [{ id: notice.reason, detail: notice.why }],
     followUps: [stopJob(notice)],
   };
+}
+
+/** The reason of a stop, and what the adapter says about the failed run. Never what its program printed. */
+export function withAdvice(why: string, failure: FailureVerdict): string {
+  return failure.advice === undefined ? why : `${why} ${failure.advice}`;
 }
 
 /** Builds a stop notice. What always helps for the kind follows the stop's own actions. */
@@ -290,16 +304,19 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
     });
     return stopWith(notice, "no configured runner can take the role");
   }
-  const limit = refusal.status.limit;
+  const { limit, used } = refusal.status;
+  const never = used <= 0 && limit.window.kind !== "per_run";
   const notice = stopNotice(
     "budget-exhausted",
     at,
     {
       reason: "budget-exhausted",
       what: "The step was not run: a budget would be exceeded.",
-      why: `The ${limit.scope} budget in ${limit.unit} is used up (${String(refusal.status.used)} of ${String(limit.limit)}).`,
+      why: never
+        ? `One run needs more than the whole ${limit.scope} budget in ${limit.unit} (${String(limit.limit)}), so waiting does not help.`
+        : `The ${limit.scope} budget in ${limit.unit} is used up (${String(used)} of ${String(limit.limit)}).`,
     },
-    ["Raise the budget, or wait for its window to roll over."],
+    [never ? "Raise the budget." : "Raise the budget, or wait for its window to roll over."],
   );
   return stopWith(notice, "a budget would be exceeded; nothing was run");
 }
