@@ -25,6 +25,11 @@ describe("hail config check, beside another bot", () => {
       .filter((message) => /default word|no effect yet/u.test(message));
   };
 
+  it("works also where a branch pattern gives consent", () => {
+    const consent = { mode: "branch", pattern: "hail/*" };
+    assert.deepEqual(warned({ consent, commands: OWN }), []);
+  });
+
   it("names every word that is still the default", () => {
     const [message, ...more] = warned({});
     assert.deepEqual(more, []);

@@ -380,6 +380,9 @@ describe("run.merge handler: the merge executor", () => {
     "that the configuration protects": ({ h }) => {
       h.mergeConfig = { ...h.mergeConfig, protectedBranches: ["feature/*"] };
     },
+    "that the configuration merges into": ({ h, pr }) => {
+      h.mergeConfig = { ...h.mergeConfig, baseBranches: [pr.headBranch] };
+    },
   };
   for (const [what, arrange] of Object.entries(kept)) {
     it(`merges and keeps a branch ${what}`, async () => {
@@ -398,6 +401,27 @@ describe("run.merge handler: the merge executor", () => {
     s.h.host.addPr({ headBranch: s.pr.headBranch, headIsFork: true });
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
     assert.equal(s.sent("repo.deleteBranch"), 1);
+  });
+
+  it("keeps a branch that another pull request is pointed at between the first read and the deletion", async () => {
+    const s: Scene = scene({}, (h) => ({
+      // Consent is read after the first read of the pull request.
+      readConsent: async (pr) => {
+        const consent = await h.deps.readConsent(pr);
+        if (h.host.peekPr(pr).state === "merged") {
+          h.host.editPr(other.ref, { baseBranch: s.pr.headBranch });
+        }
+        return consent;
+      },
+    }));
+    const other = s.h.host.addPr({ baseBranch: "main" });
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(s.h.host.peekPr(other.ref).baseBranch, s.pr.headBranch);
+    assert.equal(s.sent("repo.deleteBranch"), 0);
+    const ops = s.h.host.calls.map(({ op }) => op);
+    const use = ops.lastIndexOf("repo.defaultBranch");
+    assert.ok(ops.lastIndexOf("prs.get") < use, "who uses the branch is read last");
+    assert.deepEqual(ops.slice(use + 1), ["prs.list", "prs.list"]);
   });
 
   it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {

@@ -6,16 +6,27 @@ import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { bodyHolds } from "../trust.js";
 
-import { baseTipOf, ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
+import {
+  baseTipOf,
+  ignore,
+  isOutcome,
+  noticeJob,
+  otherLiveJobs,
+  readPr,
+  scopeOf,
+} from "./common.js";
 import type { Scope } from "./common.js";
 import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
+import { noteBase } from "./baseSeen.js";
 import { arriveAtHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
+import { requestsThatStart } from "./requestStart.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
+import { voidStops } from "./startOver.js";
 import { liftStops } from "./stops.js";
 
 /** The event kinds the router handles: everything ingest enqueues about one pull request except comments. */
@@ -246,6 +257,13 @@ async function routeConsented(
     ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
   const moved = await arriveAtHead(deps, scope, threadKey, thread.headSha, pr, allowed);
+  // Another base branch is another change: the thread starts over at the same commit.
+  const seen = { ...deps, verdicts: deps.agentStep.verdicts };
+  const rebased = await noteBase(seen, scope, threadKey, pr, async (askAgain) => {
+    await allowed();
+    await deps.waits.clear(threadKey);
+    await voidStops(deps, threadKey, head, askAgain);
+  });
   // Recorded at the first sight, so that it outlives its line. A hold only stops.
   await descriptionHold(deps, scope, threadKey, pr);
 
@@ -271,8 +289,8 @@ async function routeConsented(
 
   let followUps: NewJob[] = [];
   const before = await covered([]);
-  // A new head or a new opt-in always starts the loop; otherwise only a thread nothing carries.
-  if (moved || fresh || before === "uncovered") {
+  // A new head, a new base or a new opt-in always starts the loop; otherwise only a thread nothing carries.
+  if (moved || fresh || rebased || before === "uncovered") {
     const stage = firstStage(deps.stages(scope.repo));
     followUps = await planStep(deps, ctx, threadKey, head, stage, allowed, () =>
       baseTipOf(scope, pr),
@@ -282,6 +300,13 @@ async function routeConsented(
   if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
+  if (ctx.job.kind === "review" && followUps.length === 0) {
+    // A request may start the fixer. The gate decides that, unless a job of the thread leads there anyway.
+    const idle = (await otherLiveJobs(deps, ctx.job)).length === 0;
+    if (idle && (await requestsThatStart(deps, scope, threadKey, pr)).length > 0) {
+      followUps = [stepJob("run.merge", threadKey, head)];
+    }
+  }
   const state = await covered(followUps);
   if (state === "uncovered") {
     // Every opted-in open pull request is carried by a job, a wait with an expiry or a terminal notice.
@@ -289,7 +314,7 @@ async function routeConsented(
   }
   // The follow-ups are stored with this job's ending: the last look before they exist.
   await allowed();
-  ctx.log.event("route.done", { head, state, moved, fresh, resumed });
+  ctx.log.event("route.done", { head, state, moved, fresh, rebased, resumed });
   return {
     kind: "done",
     summary:

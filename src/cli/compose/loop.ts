@@ -4,7 +4,7 @@ import type { BudgetWindow, PauseUntil } from "../../core/types.js";
 import type { ConsentPolicy, ForgeCapabilities } from "../../forge/types.js";
 import type { BudgetRule } from "../../pipeline/budget.js";
 import type { ChecksConfig } from "../../pipeline/checks/types.js";
-import { CONSENT_DEFAULTS, defaultConsentPolicy } from "../../pipeline/consent/policy.js";
+import { defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
 import { parseDuration } from "../../util/duration.js";
@@ -12,15 +12,25 @@ import { fillHead } from "../../util/headPlaceholder.js";
 
 /**
  * The consent policy of a repository. `auto` is settled here against what the
- * forge can do, with the configured label; every other mode is passed on as
- * written. Consent itself is still read fresh before every side effect.
+ * forge can do, with the configured label and words; every other mode is passed
+ * on as written. The words are part of the policy only where they give
+ * consent; elsewhere they are tags like any other. Consent itself is still
+ * read fresh before every side effect.
  */
 export function toConsentPolicy(repo: RepoConfig, capabilities: ForgeCapabilities): ConsentPolicy {
   const { consent } = repo;
-  if (consent.mode === "auto") {
-    return defaultConsentPolicy(capabilities, { ...CONSENT_DEFAULTS, label: consent.label });
+  switch (consent.mode) {
+    case "auto":
+      return defaultConsentPolicy(capabilities, consent);
+    case "label":
+      return { mode: "label", label: consent.label };
+    case "reviewer":
+      return { mode: "reviewer" };
+    case "command":
+      return { mode: "command", on: consent.on, off: consent.off };
+    case "branch":
+      return { mode: "branch", pattern: consent.pattern };
   }
-  return consent;
 }
 
 /**
@@ -142,6 +152,7 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     strategy: merge.strategy,
     deleteBranch: merge.delete_branch,
     protectedBranches: merge.protected_branches,
+    baseBranches: merge.base_branches,
     titleTemplate: template(merge.title_template, "{title} (#{number})", repo),
     bodyTemplate: template(merge.body_template, "", repo),
     trailers: [],

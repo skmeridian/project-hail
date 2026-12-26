@@ -128,5 +128,7 @@ export const notices = z
     quote_limit: size.default("4KB"),
     /** Retries when a notice could not be posted. */
     post_attempts: count.default(3),
+    /** After how long people are reminded once of a hold by comment that still stands. `0`: never. */
+    stop_reminder: z.union([z.literal(0), z.literal("0"), duration]).default("3d"),
   })
   .prefault({});

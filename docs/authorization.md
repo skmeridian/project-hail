@@ -103,8 +103,6 @@ Hail cannot recognise an account of its own that you did not list. If it also po
 
 A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
 
-**`hail worker` does not check risky changes yet.** While one that needs an approval is configured, it blocks every merge with a notice that names the setting.
-
 A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
 An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
@@ -160,6 +158,7 @@ A comment can be handled long after it was written: polling, a worker that was d
 
 - `approve` counts for the commit it names: `bot:approve <commit>`, with at least 7 characters. Without a commit, or with one that is not the current one, nothing is recorded. One answer per comment names the current commit and holds the line to copy. Look at that commit before you copy it.
 - `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
+- A hold by comment that still stands on an open, opted-in pull request after `notices.stop_reminder` (three days) gets one reminder there, which names the word that lifts it. The hold stays as it is. A hold in the description gets none.
 - `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so. A hold that Hail finds only after the `unhold` was handled follows the same rule: an older one is over, a newer one or one from the same second holds.
 - `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
 - The newest of `on` and `off` counts, in every kind of consent. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
@@ -174,7 +173,7 @@ Hail learns since when a pull request is at a commit when it handles the push. W
 | Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
 | Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
 
-Some settings ask for the approval of a person. For `approval.human_approvals` and the rules `human-approvals` and `dependency-added-needs-approval`, `hail worker` counts approving reviews, never the command. **For a risky change with `require-approval` it counts nothing yet:** while one is configured, it blocks every merge with a notice that names the setting.
+Some settings ask for the approval of a person. For `approval.human_approvals`, the rules `human-approvals` and `dependency-added-needs-approval`, and risky changes with `require-approval`, `hail worker` counts approving reviews, never the command.
 
 The command is meant for code hosts whose approvals are not bound to a commit.
 

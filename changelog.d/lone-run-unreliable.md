@@ -1,0 +1,1 @@
+Changed: The run that finds out whether a test that failed in a merge queue also fails with the pull request alone runs a failing test twice. A test that fails once and passes once is unreliable, and the pull request is not blamed for it. Nothing uses this run yet.

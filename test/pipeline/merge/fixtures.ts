@@ -182,6 +182,7 @@ export const CONFIG: MergeConfig = {
   strategy: "squash",
   deleteBranch: true,
   protectedBranches: ["main", "release/*"],
+  baseBranches: [],
   titleTemplate: "{title} (#{number})",
   bodyTemplate: "Reviewed at {short_head}.",
   trailers: [],
