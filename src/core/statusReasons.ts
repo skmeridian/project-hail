@@ -357,6 +357,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "unchecked-on-this-forge":
     "Hail cannot read the merge rules of this code host, so nobody has checked them.",
   "uncovered-files": "The review did not cover every changed file.",
+  "conflict-protected": "A file that only a person may change is in conflict with the base branch.",
   undecided:
     "The AI agent could not settle the conflict. Somebody has to choose between the two sides.",
   "unknown-scope": "The review named something outside this change.",
@@ -372,6 +373,8 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "agent-reads-outside":
     "The AI agent may be able to read files outside its checkout, so it was not started.",
   "agent-paused": "The AI agent for this step is paused.",
+  "external-agent-waits":
+    "The external review keeps waiting for a budget or a usage limit that opens again by itself.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",
   "budget-agent_runs": "The budget for runs of AI agents ran out.",

@@ -434,6 +434,7 @@ export async function readGateFacts(
         ...{ clearTag, fixTag },
       })
     : standing;
+  let externalPausedUntil: Date | null = null;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -446,6 +447,7 @@ export async function readGateFacts(
       headSince: since,
       baseChange: await baseChange(deps, scope, threadKey, pull),
     });
+    externalPausedUntil = reading.pausedUntil;
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
@@ -549,7 +551,7 @@ export async function readGateFacts(
         openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
         ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
       },
-      headSince: since,
+      ...{ headSince: since, externalPausedUntil },
     },
     rules,
     scans,

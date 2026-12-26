@@ -5,6 +5,7 @@
  */
 import type { CodeHost, PrRef, RepoRef, Sha } from "../../src/forge/types.js";
 import type { ServiceKey, WriteMethod } from "../../src/forge/writeOps.js";
+import type { AnswerLoser } from "./answerLoser.js";
 import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
 
 /** The name of a write of the code host contract, such as `prs.merge`. */
@@ -23,6 +24,8 @@ export interface Bench {
   makeConflict(pr: PrRef, branches: { readonly base: string; readonly head: string }): Promise<Sha>;
   /** The account the code host names as the author of a commit, or null. */
   authorOf(commit: Sha): Promise<string | null>;
+  /** Loses the answer of the next merge, as {@link AnswerLoser} says. */
+  readonly answers: Pick<AnswerLoser, "start" | "end">;
   /** Opens a review thread on the pull request's change. */
   openThread(pr: PrRef, head: Sha): Promise<void>;
 }
