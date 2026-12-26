@@ -243,6 +243,8 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(winter.strategy, "squash");
     assert.equal(winter.deleteBranch, true);
     assert.deepEqual(winter.protectedBranches, ["develop", "release/*"]);
+    const listing = { ...widgets, merge: { ...widgets.merge, base_branches: ["next"] } };
+    assert.deepEqual(toMergeConfig(config, listing, new Date(0)).baseBranches, ["next"]);
     assert.equal(winter.titleTemplate, "{title} (#{number})");
     assert.deepEqual(winter.sync, { policy: "merge-base", requireUpToDate: true });
     assert.deepEqual(winter.windows, [

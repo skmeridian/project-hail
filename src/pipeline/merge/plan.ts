@@ -21,19 +21,20 @@ export function mergeEffectKey(threadKey: string, head: string): string {
  *
  * Invariants: a branch that another open pull request merges into or comes
  * from is never deleted, and "could not find out" counts as "it is used"; a
- * fork's branch, the default branch, the base branch and protected branches
- * are never deleted. The answer permits nothing: only
- * {@link decideBranchDeletion} does.
+ * fork's branch, the default branch, the base branch, every branch Hail
+ * merges into (`baseBranches`, exact names) and protected branches are never
+ * deleted. The answer permits nothing: only {@link decideBranchDeletion} does.
  */
 export function forecastBranchDeletion(
   pr: Pick<MergePrFacts, "headBranch" | "baseBranch" | "headIsFork">,
   use: MergeFacts["branchUse"],
-  config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
+  config: Pick<MergeConfig, "deleteBranch" | "protectedBranches" | "baseBranches">,
 ): BranchForecast {
   const keep = (reason: string): BranchForecast => ({ wouldDelete: false, reason });
   if (!config.deleteBranch) return keep("not-configured");
   if (pr.headIsFork) return keep("fork-branch");
   if (pr.headBranch === pr.baseBranch) return keep("is-base-branch");
+  if (config.baseBranches.includes(pr.headBranch)) return keep("listed-base-branch");
   if (matchesAny(config.protectedBranches, pr.headBranch)) return keep("protected-branch");
   if (!use.ok) return keep("branch-use-unreadable");
   if (use.value.isDefault) return keep("is-default-branch");
@@ -55,7 +56,7 @@ export function decideBranchDeletion(
   pr: MergeFacts["pr"],
   expectedHead: string,
   use: MergeFacts["branchUse"],
-  config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
+  config: Pick<MergeConfig, "deleteBranch" | "protectedBranches" | "baseBranches">,
 ): BranchDeletion {
   if (!pr.ok) return { delete: false, reason: "pull-request-unreadable" };
   if (pr.value.state !== "merged") return { delete: false, reason: "not-merged" };
