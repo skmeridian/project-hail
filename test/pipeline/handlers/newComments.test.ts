@@ -287,7 +287,10 @@ describe("consent by command, for an account that may opt in only by its role", 
     s.h.clock.advance(50 * MINUTE);
     const [notice] = (await s.run()).queued.filter(({ kind }) => kind === "run.notice");
     assert.equal(notice?.payload["reason"], "command-role-unread-expired");
-    assert.match(String(notice.payload["detail"]), /role of an account .* could not be read/u);
+    assert.match(
+      JSON.stringify(notice.payload["detail"]),
+      /role of an account .* could not be read/u,
+    );
     // The role says now that this account may not stop anything.
     s.answer = () => Promise.resolve(false);
     assert.equal(reason(await s.run()), "gate-pass");
