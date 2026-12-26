@@ -163,7 +163,12 @@ describe("azure devops mappers", () => {
         author: { login: "bob", id: BOB.id },
         body: "Rename this.",
         createdAt: "2026-03-01T11:00:00Z",
-        replies: [{ author: { login: "alice", id: ALICE.id }, body: "Done.", published: true }],
+        replies: [
+          {
+            ...{ id: "10-2", body: "Done.", published: true },
+            author: { login: "alice", id: ALICE.id },
+          },
+        ],
       },
     ]);
   });

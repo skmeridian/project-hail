@@ -275,11 +275,15 @@ Then decide who merges:
 The merge gate looks at every review thread, also when the review is `advisory`. A thread lets the merge through when both of these hold:
 
 1. **It is resolved.** Hail does not resolve threads that others opened. The reviewer does, or a person.
-2. **It has an answer.** An answer is a reply from a trusted account, or Hail's own reply to a fix it verified, to a decline on a maintainer's instruction, or to a deferral with an issue number. A thread that the code host marks as outdated needs no answer.
+2. **It has an answer.** An answer is a reply from a trusted account that is not hidden and that nobody but trusted accounts changed since ([not on every code host](#a-reply-that-somebody-changed)), or Hail's own reply to a fix it verified, to a decline on a maintainer's instruction, or to a deferral with an issue number. A thread that the code host marks as outdated needs no answer.
 
 So a thread that the external reviewer resolved by itself still needs a reply from a trusted account when the fix is `unproven`. Without [`checks.claim_tests`](configuration.md#checks) every fix is. With it, Hail runs the test the fix names and answers the thread itself when the claim is `verified`, which avoids that step. The fixer must have answered the thread while it was still open, and named a test for it.
 
 A verified fix answers only the thread it was named for, at the head its test ran on. A later commit may undo the fix without the thread showing it. So after later commits the answer counts only when a review of the new head is `required` (Hail's own or the external one), because that review has to catch it, and the new head still contains the fix. When neither is required, a person has to reply. The host looks up what the head contains in a checkout of its own; a merge worker that has no workspace cannot, so there the answer counts only for the head the test ran on, and later a person has to reply.
+
+#### A reply that somebody changed
+
+Everybody with write access can edit somebody else's comment, and it then still stands under the first name. On GitHub such a reply answers a thread only when a trusted account made the change. GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps do not say who changed a comment, so **a changed reply cannot be recognised there and counts as an answer.** Give write access there only to accounts that you would let decide.
 
 ## When the reviewer does not answer
 
