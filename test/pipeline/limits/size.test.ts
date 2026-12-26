@@ -162,7 +162,8 @@ describe("evaluateSizeLimits", () => {
     };
     const result = evaluateSizeLimits(pr(file("a.ts", 1_000_000)), loose);
     assert.equal(result.outcome, "stop");
-    assert.equal(evaluateSizeLimits(pr(file("a.ts", 1000)), DEFAULT_SIZE_LIMITS).outcome, "ok");
+    const { max } = DEFAULT_SIZE_LIMITS.pr.maxChangedLines;
+    assert.equal(evaluateSizeLimits(pr(file("a.ts", max)), DEFAULT_SIZE_LIMITS).outcome, "ok");
   });
 
   describe("past a hard ceiling the action is always stop", () => {
