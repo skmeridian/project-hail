@@ -1,0 +1,100 @@
+# Project Hail: external review by agents that Hail runs itself, taking turns.
+#
+# WORKS TODAY: this file loads, and `hail config check` has nothing against it but
+# that no worker runs such a reviewer, and the choice that `workspace` leaves to you.
+# DOES NOT WORK YET: Hail is pre-alpha. No agent is run as an external reviewer
+# yet, so `hail worker` refuses to start with it. See docs/status.md.
+#
+# `alpha` fixes, `beta` reviews, and `gamma` and `delta` take turns giving the
+# second opinion. Adapter names are invented placeholders. What each setting
+# does is in docs/reviewers.md (Full setup).
+
+version: 1
+
+secrets:
+  app_key: file:/run/secrets/hail-app-key.pem
+  webhook_secret: env:HAIL_WEBHOOK_SECRET
+
+forges:
+  main:
+    kind: github
+    bot_id: "4000"
+    auth:
+      type: app
+      app_id: ${env:HAIL_APP_ID}
+      private_key: ${secret:app_key}
+    webhook:
+      secret: ${secret:webhook_secret}
+
+agents:
+  alpha:
+    type: cli
+    adapter: example-cli-a
+    auth: { mode: subscription }
+  beta:
+    type: cli
+    adapter: example-cli-b
+    auth: { mode: subscription }
+  gamma:
+    type: cli
+    adapter: example-cli-c
+    auth: { mode: subscription }
+  delta:
+    type: cli
+    adapter: example-cli-d
+    auth: { mode: subscription }
+
+reviewers:
+  second-opinion:
+    type: agent
+    agents: [gamma, delta]
+    # A different agent for every external review round.
+    rotate_every_rounds: 1
+    # Never the agent that wrote the commit, and never the one that did the
+    # internal review: without another agent there is no review, and no pass.
+    distinct_from_fixer: require
+    distinct_from_reviewer: require
+    max_summons_per_head: 2
+
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
+budgets:
+  limits:
+    - { scope: thread, window: per_pr, unit: agent_runs, limit: 18 }
+
+defaults:
+  trust:
+    maintainers:
+      - { id: "1001", login: alice }
+  roles:
+    review: { agents: [beta] }
+    fix: { agents: [alpha] }
+  review:
+    internal: required
+    external: required
+  external_review:
+    reviewers: [second-opinion]
+  merge:
+    mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
+
+repos:
+  # Decides and logs, and writes nothing to the code host.
+  octo-org/widgets:
+    mode: shadow
