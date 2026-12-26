@@ -1,0 +1,1 @@
+Fixed: a "Request changes" review whose author Hail cannot check for a moment, because of a rate limit or an error of the code host, no longer stops the merge until a person settles it. Hail checks again. In the merge queue, write access given to the author later now counts, and a request that arrives just before the merge is told to people first.

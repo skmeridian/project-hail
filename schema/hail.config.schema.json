@@ -1007,6 +1007,8 @@
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema41" },
         "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema41" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema41" },
+        "unhold": { "default": "bot:unhold", "$ref": "#/$defs/__schema41" },
+        "clear_review": { "default": "bot:clear-review", "$ref": "#/$defs/__schema41" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema41" }
       },
       "additionalProperties": false
@@ -1830,6 +1832,7 @@
         },
         "setup": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
         "commands": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
+        "recheck_timeout": { "default": "30m", "$ref": "#/$defs/__schema3" },
         "claim_tests": {
           "default": [],
           "type": "array",

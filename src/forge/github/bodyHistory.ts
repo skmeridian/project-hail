@@ -87,7 +87,11 @@ export function bodyRevisionsOf(
     const text = optString(edit, "diff", WHAT);
     if (text === undefined || optString(edit, "deletedAt", WHAT) !== undefined) return undefined;
     const editor = graphqlActor(at(edit, "editor"));
-    revisions.push({ body: text, editor: editor?.id === undefined ? null : editor });
+    const editedAt = optString(edit, "editedAt", WHAT);
+    revisions.push({
+      ...{ body: text, editor: editor?.id === undefined ? null : editor },
+      ...(editedAt === undefined ? {} : { editedAt }),
+    });
   }
   const opener = revisions.at(-1)?.editor?.id;
   if (opener === undefined || opener !== pull.author.id) return undefined;
