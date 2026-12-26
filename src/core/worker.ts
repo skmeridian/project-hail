@@ -333,7 +333,8 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
   }
 
   let ended = false;
-  let reaping: Promise<unknown> = Promise.resolve();
+  /** The last periodic look, and whether it left something new to claim. */
+  let reaping: Promise<boolean> = Promise.resolve(false);
   let reapTimer: { cancel(): void } | undefined;
   // The timer keeps no state: a process that dies with it loses nothing.
   const reapLater = (): void => {
@@ -341,7 +342,10 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     reapTimer = clock.setTimer(() => {
       reaping = say("announce")
         .then(() => upkeep("periodic"))
-        .then(reapLater);
+        .then((found) => {
+          reapLater();
+          return found;
+        });
     }, reapEveryMs(staleSeconds));
   };
 
@@ -368,11 +372,11 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
             priorityThreads: await priorityThreads(),
           });
         const claimed = await claim();
+        if (claimed !== null || options.mode === "loop") return claimed;
         // An empty queue ends these modes, so look once more for what a dead holder or a wait left.
-        if (claimed !== null || options.mode === "loop" || !(await upkeep("idle"))) {
-          return claimed;
-        }
-        return claim();
+        // A periodic look at the same moment may have found it first.
+        const found = await upkeep("idle");
+        return found || (await reaping) ? claim() : null;
       },
       runJob: (claimed) =>
         runJob(
