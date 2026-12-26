@@ -22,7 +22,7 @@
 
 `compose/checkouts.ts` joins the workspace module to the review and fix handlers' checkout ports (`composeCheckouts`). It asks for the push credential inside `push`, every time, and never at checkout time. Without a cross-process lock every checkout is ephemeral and fetched from the remote. Without `claimTests` no fix claim is verified; `composeAgentStep` passes it.
 
-`compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push. It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
+`compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push, and finds out whether a failure is there without the fix too. It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
 
 `compose/claimTests.ts` checks a fix claim by running the one test it names, as `checks.claim_tests` says, in a clean tree of the claimed commit outside everything the agent could write. What decides how tests run (`fix.harness_paths`) is the base branch's version. Only the named test's entry in the runner's report file counts (`compose/testReport.ts`), never the exit code or the console output. The test runs code from the pull request with the worker's account, so a pass is evidence and not proof.
 

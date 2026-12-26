@@ -10,6 +10,7 @@ import {
   CLEAN_UPDATE_STEP,
   ROUND_STEPS,
   UNANSWERED_STEP,
+  UNJUDGED_FIX_STEP,
 } from "../../../src/pipeline/limits/roundSteps.js";
 import { storeGovernor } from "../../../src/pipeline/limits/storeGovernor.js";
 import type { StoreGovernorDeps } from "../../../src/pipeline/limits/storeGovernor.js";
@@ -211,6 +212,20 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("external", "new"), "continue");
     await s.steps.spend({ threadKey: THREAD, headSha: "new", step: UNANSWERED_STEP });
     assert.equal(await s.may("external", "new"), parked, "one command buys one request");
+  });
+
+  it("takes off the rounds of the fixer whose commit the host could not judge", async () => {
+    const s = await setup();
+    const { max } = DEFAULT_LOOP_LIMITS.rounds.fix.perHead;
+    const unjudged = () => s.steps.spend({ threadKey: THREAD, headSha: "h1", step: UNJUDGED_FIX_STEP });
+    for (let i = 0; i < max; i += 1) await s.fix("h1");
+    assert.equal(await s.may("fix", "h1"), "stop limit-fix-max-rounds-per-head");
+    await unjudged();
+    assert.equal(await s.may("fix", "h1"), "continue");
+    await s.fix("h1");
+    assert.equal(await s.may("fix", "h1"), "stop limit-fix-max-rounds-per-head");
+    for (let i = 0; i < max + 5; i += 1) await unjudged();
+    assert.equal(await s.may("fix", "h1"), "continue");
   });
 
   it("counts the requests to external reviewers that ended without a verdict", async () => {

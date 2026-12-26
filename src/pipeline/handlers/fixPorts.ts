@@ -62,21 +62,48 @@ export type PushScan =
  * said.
  *
  * - `none`: no command is configured, or nothing was committed; nothing ran.
- * - `failed`: a command ran to its end and reported a failure. `output` is
- *   the end of what it printed, which is untrusted text.
+ * - `passed`: every command passed. `unstable` names those that failed first
+ *   and passed when they ran again on the same commit.
+ * - `failed`: a command ran to its end and reported a failure, twice, and it
+ *   passes on the commit the round started from: the fix broke it. `output`
+ *   is the end of what it printed, which is untrusted text.
+ * - `not-the-fix`: the command fails on the commit the round started from as
+ *   well. More than one test can hide behind an exit code, so this does not
+ *   say that the fix broke nothing.
+ * - `undecided`: the command failed with the fix, and `obstacle` kept the
+ *   host from finding out whether it fails without it.
  * - `unknown`: the checks could not be carried out, which is no failure of
  *   the fix: a command did not start or was stopped, a setup command failed,
  *   or the commit holds a link that leads out of its own files.
  */
 export type CheckRun =
   | { readonly kind: "none" }
-  | { readonly kind: "passed" }
-  | { readonly kind: "failed"; readonly name: string; readonly output: string }
+  | { readonly kind: "passed"; readonly unstable?: readonly string[] }
+  | {
+      readonly kind: "failed";
+      readonly name: string;
+      readonly output: string;
+      readonly unstable?: readonly string[];
+    }
+  | { readonly kind: "not-the-fix"; readonly name: string }
+  | {
+      readonly kind: "undecided";
+      readonly name: string;
+      readonly obstacle: { readonly name: string; readonly why: CheckObstacle };
+    }
   | {
       readonly kind: "unknown";
       readonly name: string;
-      readonly why: "not-started" | "stopped" | "setup-failed" | "link-leads-out";
+      readonly why: Exclude<CheckObstacle, "out-of-time">;
     };
+
+/** Why a command gave no answer. `out-of-time`: the time for the comparison (`checks.recheck_timeout`) was over. */
+export type CheckObstacle =
+  | "not-started"
+  | "stopped"
+  | "setup-failed"
+  | "link-leads-out"
+  | "out-of-time";
 
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =

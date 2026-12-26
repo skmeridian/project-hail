@@ -33,10 +33,12 @@ const PLANTED = "planted-value-nobody-may-see";
 const js = (name: string, code: string, timeoutMs = 60_000): HostCommand => ({
   ...{ name, run: [process.execPath, "-e", code], timeoutMs },
 });
+/** Passes only without the fix, so a failure is the fix's. */
+const UNFIXED = 'if (require("fs").readFileSync("src/a.txt", "utf8").startsWith("topic-")) process.exit(0);';
 /** Fails unless `src/a.txt` holds the fix. */
 const READS = js(
   "reads",
-  'const t = require("fs").readFileSync("src/a.txt", "utf8"); console.log("saw " + t.trim()); if (t !== "fixed\\n") process.exit(3);',
+  'const t = require("fs").readFileSync("src/a.txt", "utf8"); console.log("saw " + t.trim()); if (t !== "fixed\\n" && !t.startsWith("topic-")) process.exit(3);',
 );
 
 describe("the checks before a push", () => {
@@ -103,7 +105,12 @@ describe("the checks before a push", () => {
       },
       fixChecks: {
         ...{ processHost, tracker, platform: process.platform },
-        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 1_000, ...settings }),
+        settingsFor: () => ({ setup: [],
+          commands: [],
+          maxOutputChars: 1_000,
+          recheckMs: 600_000,
+          ...settings,
+        }),
       },
     });
     const branch = `topic-${String((branchNo += 1))}`;
@@ -176,13 +183,65 @@ describe("the checks before a push", () => {
 
   it("stops at the first command that fails and keeps the last whole lines of its output", async () => {
     const outputOf = async (code: string) => {
-      const noisy = js("noisy", `console.log("x".repeat(5000)); ${code} process.exitCode = 1;`);
+      const noisy = js("noisy", `${UNFIXED} console.log("x".repeat(5000)); ${code} process.exitCode = 1;`);
       const run = await check({ commands: [noisy, READS], maxOutputChars: 20 });
       return run.kind === "failed" && run.name === "noisy" ? run.output : run;
     };
     assert.equal(await outputOf('console.log("the end");'), "the end\n");
     assert.equal(await outputOf(""), "", "a line that does not fit is left out whole");
-    assert.equal(started.length, 2);
+    assert.equal(started.length, 6, "each time twice with the fix and once without it");
+  });
+
+  it("goes on after a command that fails once and passes on the same commit, and names it", async () => {
+    // The mark of the first run stands for the load or the clock that made it fail.
+    const once = js(
+      "once",
+      'const fs = require("fs"), at = "seen"; if (!fs.existsSync(at)) { fs.writeFileSync(at, ""); process.exit(1); }',
+    );
+    const run = await check({ commands: [once, READS] });
+    assert.deepEqual(run, { kind: "passed", unstable: ["once"] });
+    assert.equal(started.length, 3, "the start of the round is not looked at");
+    const broken = js("broken", `${UNFIXED} console.log("no"); process.exit(1)`);
+    assert.deepEqual(await check({ commands: [once, broken] }), {
+      ...{ kind: "failed", name: "broken", output: "no\n", unstable: ["once"] },
+    });
+  });
+
+  it("does not blame the fix for a command that fails without it too, whatever else it broke", async () => {
+    const setup = [js("install", 'require("fs").writeFileSync("installed", "")')];
+    const build = js("build", 'require("fs").renameSync("installed", "built")');
+    const old = js("old", 'require("fs").statSync("built"); process.exit(1)');
+    const run = await check({ setup, commands: [build, old, READS] });
+    assert.deepEqual(run, { kind: "not-the-fix", name: "old" });
+    const [first, , , , ...without] = started.map(({ cwd }) => cwd);
+    assert.equal(without.length, 3, "setup and every command up to the one that failed");
+    assert.ok(without.every((cwd) => cwd === without[0] && cwd !== first), "in a copy of its own");
+  });
+
+  it("is undecided when the second run or the run without the fix gives no answer", async () => {
+    const undecided = (name: string, at: string, why: string) => ({
+      ...{ kind: "undecided", name, obstacle: { name: at, why } },
+    });
+    const hangs = "setInterval(() => {}, 1000)";
+    const isFixed = 'require("fs").readFileSync("src/a.txt", "utf8") === "fixed\\n"';
+    const slow = js("slow", `if (${isFixed}) process.exit(1); ${hangs}`, 3_000);
+    assert.deepEqual(await check({ commands: [slow] }), undecided("slow", "slow", "stopped"));
+    const install = js("install", `if (!(${isFixed})) process.exit(1)`);
+    const broken = js("broken", "process.exit(1)");
+    assert.deepEqual(
+      await check({ setup: [install], commands: [broken] }),
+      undecided("broken", "install", "setup-failed"),
+    );
+    // The own limit of the command is a minute; the time for the comparison ends first.
+    const long = js("long", `if (${isFixed}) process.exit(1); ${hangs}`);
+    assert.deepEqual(
+      await check({ commands: [long], recheckMs: 3_000 }),
+      undecided("long", "long", "out-of-time"),
+    );
+    assert.deepEqual(
+      await check({ commands: [broken], recheckMs: 0 }),
+      undecided("broken", "broken", "out-of-time"),
+    );
   });
 
   it("cannot tell when a command does not start, runs too long, or the setup fails", async () => {
@@ -210,7 +269,7 @@ describe("the checks before a push", () => {
   });
 
   it("hands a command no credential of the host", async () => {
-    const dump = js("dump", "console.log(JSON.stringify(process.env)); process.exit(1)");
+    const dump = js("dump", `${UNFIXED} console.log(JSON.stringify(process.env)); process.exit(1)`);
     const run = await check({ commands: [dump], maxOutputChars: 100_000 });
     assert.equal(run.kind, "failed");
     assert.ok(run.kind === "failed" && run.output.includes("PATH"));
@@ -262,5 +321,6 @@ it("reads the commands from the configuration, and none when verify_checks is of
     ["install"],
   );
   assert.equal(on.maxOutputChars, 4_096);
+  assert.equal(on.recheckMs, 1_800_000);
   assert.deepEqual(settings({ verify_checks: false }).commands, []);
 });

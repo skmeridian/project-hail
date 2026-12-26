@@ -8,6 +8,7 @@ import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
+import { UNJUDGED_FIX_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -20,7 +21,8 @@ import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
-import type { CheckRun, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import { isNoAttempt, noAnswerStop } from "./fixCheckStop.js";
+import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
 import { judgeFixSize } from "./fixSize.js";
@@ -54,15 +56,6 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-disabled",
   "test-expectation-changed",
 ]);
-
-/** Why the checks could not be carried out, for the notice. */
-const NOT_CHECKED: Readonly<Record<Extract<CheckRun, { kind: "unknown" }>["why"], string>> = {
-  "not-started": "could not be started",
-  stopped: "did not finish within its limits",
-  "setup-failed": "is a setup command and failed",
-  "link-leads-out":
-    "was not run, because the commit holds a symbolic link that leads out of the repository",
-};
 
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
 const shownPath = (path: string): string =>
@@ -105,6 +98,8 @@ export interface Pushed {
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
   readonly kept?: "kept" | "too-large";
+  /** Configured commands that failed first and passed when they ran again on the same commit. */
+  readonly unstable?: readonly string[];
 }
 
 /** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
@@ -321,23 +316,13 @@ export async function finishInCheckout(
     if (since !== null) return since;
   }
   if (checks.kind === "failed") return { failedCheck: checks };
-  if (checks.kind === "unknown") {
-    const notice = stopNotice(
-      "fix-rejected",
-      at,
-      {
-        reason: "checks-not-run",
-        what: "The fix could not be checked, so it was not pushed.",
-        why: `The configured command "${checks.name}" ${NOT_CHECKED[checks.why]}. The fix could not be checked, so it was not pushed; this says nothing about the fix itself.`,
-      },
-      [
-        checks.why === "link-leads-out"
-          ? "Remove the link from the branch, or let it point to a path inside the repository."
-          : "Repair the command (checks.setup, checks.commands) or the host it runs on.",
-      ],
-    );
-    return stopWith(notice, "the checks could not be run; nothing was pushed");
+  if (checks.kind !== "none" && checks.kind !== "passed") {
+    if (isNoAttempt(checks)) {
+      await deps.steps.spend({ threadKey, headSha, step: UNJUDGED_FIX_STEP });
+    }
+    return noAnswerStop(checks, at);
   }
+  const unstable = checks.kind === "passed" ? (checks.unstable ?? []) : [];
 
   const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
   if (size !== null && "stopped" in size) return size.stopped;
@@ -388,13 +373,13 @@ export async function finishInCheckout(
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept };
+      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept, unstable };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
       await pushed(push.head, push.files);
-      return { newHead: push.head, result, judged: await judge(), mode: "pushed" };
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed", unstable };
     }
     case "nothing-to-push": {
       keep.work = false;
