@@ -105,7 +105,7 @@ Preventing that is a core requirement, because the earlier system did. Everythin
 
 ### What if my code host cannot reach my network with webhooks?
 
-Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has not been run against a real code host yet.
+Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has run against GitHub in shadow mode, where Hail sends nothing; the other code hosts have not been tried.
 
 ## Safety
 

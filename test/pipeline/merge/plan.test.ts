@@ -440,6 +440,25 @@ describe("planMerge: refusals", () => {
   }
 });
 
+describe("planMerge: a check that ran with another version of its workflow file", () => {
+  it("is refused with one notice now, and says what helps for each reason", () => {
+    for (const [why, helps] of [
+      ["outdated", /^Merge the base branch into this branch \(do not rebase\)/u],
+      ["changed", /^Look at the change to the workflow file/u],
+      ["differs", /^Bring the default branch's version/u],
+    ] as const) {
+      const otherWorkflow = { paths: ["ci/`x`.yml"], branch: "main", why };
+      const r = refused(plan({ checks: { ...checks("missing"), otherWorkflow } }));
+      assert.deepEqual(
+        [r.reason, r.stop, r.expiresAt],
+        [`checks-workflow-${why}`, "refuse", undefined],
+      );
+      assert.match(r.notice?.actions[0] ?? "", helps);
+      assert.match(r.notice?.why ?? "", /than the default branch \(`main`\) has now/u);
+    }
+  });
+});
+
 describe("planMerge: every unreadable precondition is a refusal, never a plan", () => {
   /** Facts the gate reads. Unreadable is a wait there, never a pass and never a guess. */
   const facts: readonly (readonly [field: keyof Scenario, predicate: string])[] = [

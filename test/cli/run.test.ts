@@ -51,6 +51,7 @@ async function capture(
       fetch: () => assert.fail("no network in this test"),
       probeClone: () => assert.fail("no git in this test"),
       clock: new FakeClock(),
+      startedAt: new FakeClock().now(),
       hostname: "host-a",
       pid: 1,
       platform: process.platform,

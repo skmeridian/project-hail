@@ -184,6 +184,15 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Check that the required checks are triggered for this branch, or correct the list of required checks.",
     "Hail continues by itself when the checks report.",
   ],
+  "checks-workflow-outdated": [
+    "Merge the base branch into this branch (do not rebase), then push. The checks run again with the current workflow file.",
+  ],
+  "checks-workflow-changed": [
+    "Look at the change to the workflow file, then merge this pull request by hand.",
+  ],
+  "checks-workflow-differs": [
+    "Bring the default branch's version of the workflow file into this branch, or merge by hand.",
+  ],
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
     `Comment ${RETRY} once it has answered.`,
