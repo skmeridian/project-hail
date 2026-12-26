@@ -427,6 +427,49 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
+  it("plans a review again whose job was lost, once, and leaves a stop that was told alone", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    await hail("worker", "--mode", "once", "--capabilities", "agent");
+    // That worker may have queued a look of its own. The test says when an hour has passed.
+    await scratch.db.query("DELETE FROM job WHERE kind = 'reconcile.repo'");
+    const lost = await scratch.db.query(
+      "DELETE FROM job WHERE kind = 'run.internal-review' AND state = 'queued'",
+    );
+    assert.equal(lost.rowCount, 1);
+    /** An hour passes: one worker queues the look at the repository, and the next one does it. */
+    const hourPasses = async (): Promise<string> => {
+      await scratch.db.query("DELETE FROM scheduled_task WHERE task = 'reconcile.enqueue'");
+      await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      return (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
+    };
+    const kinds = async () =>
+      (await jobs()).map((job) => {
+        const { kind, reason } = job as { kind: string; reason: string };
+        return `${kind} ${reason}`;
+      });
+
+    const text = await hourPasses();
+    const planned = eventsOf(text).filter(({ event }) => event === "reconcile.planned");
+    assert.deepEqual(
+      planned.map(({ thread_key, head: at }) => [thread_key, at]),
+      [[`${SLUG}#7`, head]],
+      text,
+    );
+    const looked = (await kinds()).filter((kind) => !kind.startsWith("run.notice"));
+    assert.deepEqual(looked.slice(-4), [
+      "reconcile.repo work-was-lost",
+      "pr.synchronize job",
+      "run.internal-review review-changes",
+      "run.fixer no-fixer",
+    ]);
+    assert.equal((await agentRuns()).length, 1, "one review");
+
+    const later = await hourPasses();
+    assert.equal((await kinds()).at(-1), "reconcile.repo all-carried", later);
+    assert.equal((await agentRuns()).length, 1, "and no second one");
+    assertNothingWritten(text + later);
+  });
+
   it("a repository taken out of the file during its review is left alone until it is back", async () => {
     const helper = path.join(root.dir, "helper.json");
     const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];

@@ -284,8 +284,20 @@ export interface RequiredChecks {
 
 /** Check results. */
 export interface Checks {
-  /** The current result per check name at a commit; superseded attempts are the adapter's problem. */
-  atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]>;
+  /**
+   * The current result per check name at a commit; superseded attempts are the adapter's problem.
+   *
+   * `baseBranch` names the branch whose workflow files say which results count
+   * (`CheckRun.otherWorkflow`), read as it is now. Without it that is the
+   * default branch. A caller gives only a branch the operator listed
+   * ({@link comparedBase}): anybody who may push can change another one.
+   * An adapter that compares no workflow files ignores it.
+   */
+  atCommit(
+    repo: RepoRef,
+    sha: Sha,
+    options?: { readonly baseBranch?: string },
+  ): Promise<CheckRun[]>;
   /**
    * The checks the host requires before a merge into `branch`, reported or
    * not. Optional: absent where `capabilities.requiredChecks` is false.

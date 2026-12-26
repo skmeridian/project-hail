@@ -299,6 +299,14 @@ export interface PushRequest {
    */
   readonly expectedRemoteHead?: Sha;
   /**
+   * The base commit the pushed commit merges in, as `mergeBase` returned it.
+   * The push must then be exactly one merge commit with the expected remote
+   * head and this commit as its parents, and the policy judges only what the
+   * merge commit changes beyond git's own merge of the two: what the base
+   * brings in was reviewed there and is nobody's change here.
+   */
+  readonly mergedBase?: Sha;
+  /**
    * The commit the caller examined. When the agent's head is another one by
    * now, the push is refused (`commit-changed`).
    */

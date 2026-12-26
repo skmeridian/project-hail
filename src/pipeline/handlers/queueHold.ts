@@ -1,6 +1,7 @@
 import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
 import { isLeaseNotHeld } from "../../core/types.js";
 import type { NewJob } from "../../core/types.js";
+import type { PullRequest } from "../../forge/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
@@ -14,11 +15,12 @@ import { executeJob } from "./gate.js";
 import { holdsInForce } from "./holds.js";
 import { readNewComments } from "./newComments.js";
 import { dequeueKey, leaveQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT } from "./mergeIo.js";
+import { MERGE_EFFECT, QUEUED_BASE_EFFECT } from "./mergeIo.js";
 import { threadsHoldNow } from "./queueThreads.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
+import { forgetEntry } from "./queueGone.js";
 import { isFollowed, mayHaveEntry, queuedAt, readAgain, readOwner } from "./queueEntry.js";
 import { stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -205,7 +207,8 @@ function heldByOther(run: MergeJob, hold: Held, lost: readonly NewJob[]): StageO
  * - The merge record is dropped only after the code host said that the queue
  *   holds no entry AND, read after that, that the pull request is still open
  *   at this head. So it proves that nothing was merged, and the head may be
- *   queued again once nothing holds it. Until then the entry is looked at
+ *   queued again once nothing holds it, unless the queue had thrown it out
+ *   (`forgetEntry`). Until then the entry is looked at
  *   again soon, and a removal that was asked for is carried through.
  * - When that lasts longer than two minutes, people are told once how to take
  *   it out, and Hail keeps trying.
@@ -242,7 +245,7 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
     free: "hold-lifted",
     unread: "hold-unreadable",
   }[typeof hold === "object" ? "unread" : hold];
-  let left = false;
+  let left: PullRequest | null = null;
   try {
     const owner = await readOwner(deps, scope, row);
     if (owner === "other" || owner === "unsure") {
@@ -251,14 +254,14 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
     if (owner === "hail") await leaveQueue(run, row);
     if ((await scope.host.mergeQueue.entry(scope.pr)) === null) {
       const now = await scope.host.prs.get(scope.pr);
-      left = now.state === "open" && now.headSha === head;
+      if (now.state === "open" && now.headSha === head) left = now;
     }
   } catch (error) {
     // A lease that is lost or cannot be read ends the job. Anything else leaves the entry where it was, or unknown.
     if (isLeaseNotHeld(error)) throw error;
   }
-  ctx.log.event("merge.held", { head, reason, left });
-  if (!left) {
+  ctx.log.event("merge.held", { head, reason, left: left !== null });
+  if (left === null) {
     deps.metrics.inc("hail_merge_queue_not_left_total", { reason });
     const lasted = await clockOf(run, NOT_LEFT_CLOCK, enqueuedAt);
     const notices = lasted < TELL_AFTER_MS ? [] : [stopJob(stillQueued(run, reason))];
@@ -270,7 +273,6 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
     );
   }
   await stopClock(run, NOT_LEFT_CLOCK);
-  await deps.effects.clearHead(threadKey, MERGE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+  await forgetEntry(run, row, left);
   return replan(run, head, reason);
 }

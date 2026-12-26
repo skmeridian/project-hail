@@ -120,7 +120,8 @@ function setupOf(config: HailConfig, repo: RepoConfig): ExternalReviewSetup {
     (id) => UNSEEN_BY_POLLING[config.reviewers[id]?.type ?? "status-check"],
   );
   const unreported = webhooks ? [] : unseen;
-  return { chain, reviewers, waitMs: externalWaitMs(config, repo), unreported };
+  const baseBranches = repo.merge.base_branches;
+  return { chain, reviewers, waitMs: externalWaitMs(config, repo), unreported, baseBranches };
 }
 
 /**
