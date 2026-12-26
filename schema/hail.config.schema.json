@@ -324,7 +324,8 @@
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
         "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
         "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
-        "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
+        "usage": { "default": "400d", "$ref": "#/$defs/__schema3" },
+        "preserved_work": { "default": "30d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
     },
@@ -1201,7 +1202,7 @@
         "allow": {
           "default": [],
           "type": "array",
-          "items": { "type": "string", "enum": ["harness-changes", "test-changes"] }
+          "items": { "type": "string", "enum": ["harness-changes", "test-changes", "test-helpers"] }
         },
         "max_changed_lines": { "type": "integer", "minimum": 1, "maximum": 5000 }
       },

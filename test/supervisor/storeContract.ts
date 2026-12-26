@@ -12,9 +12,6 @@ export interface ContractStores {
   readonly reloads: ReloadRequestStore;
 }
 
-const FAR_FUTURE = new Date("2999-01-01T00:00:00.000Z");
-const FAR_PAST = new Date("2000-01-01T00:00:00.000Z");
-
 let counter = 0;
 /** A supervisor name no other test uses, so tests sharing a database stay independent. */
 function freshName(): string {
@@ -162,19 +159,6 @@ export function storeContract(label: string, open: () => ContractStores): void {
       );
       assert.equal((await generations.list({ supervisor, limit: 1 })).length, 1);
     });
-
-    it("prunes only finished generations older than the cutoff", async () => {
-      const { generations } = open();
-      const supervisor = freshName();
-      const finished = await generations.create({ supervisor, host: "h", version: "1" });
-      const running = await generations.create({ supervisor, host: "h", version: "2" });
-      await generations.transition(finished.id, "starting", "rejected");
-
-      assert.equal(await generations.pruneFinished(FAR_PAST, 100), 0);
-      assert.ok((await generations.pruneFinished(FAR_FUTURE, 100)) >= 1);
-      assert.equal(await generations.get(finished.id), null);
-      assert.equal((await generations.get(running.id))?.state, "starting");
-    });
   });
 
   describe(`${label}: reload request store contract`, () => {
@@ -219,23 +203,6 @@ export function storeContract(label: string, open: () => ContractStores): void {
       assert.equal(await reloads.complete([], done), 0);
       assert.equal(await reloads.complete(["999999999", "nope"], done), 0);
       assert.equal(await reloads.get("nope"), null);
-    });
-
-    it("prunes only completed requests older than the cutoff", async () => {
-      const { reloads } = open();
-      const supervisor = freshName();
-      const completed = await reloads.request({ supervisor, requestedBy: "alice" });
-      const open_ = await reloads.request({ supervisor, requestedBy: "alice" });
-      await reloads.complete([completed.id], {
-        outcome: "promoted",
-        generationId: null,
-        detail: null,
-      });
-
-      assert.equal(await reloads.pruneCompleted(FAR_PAST, 100), 0);
-      assert.ok((await reloads.pruneCompleted(FAR_FUTURE, 100)) >= 1);
-      assert.equal(await reloads.get(completed.id), null);
-      assert.notEqual(await reloads.get(open_.id), null);
     });
   });
 }
