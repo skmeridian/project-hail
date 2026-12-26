@@ -1,5 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { Checks, PrRef, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
@@ -11,7 +12,6 @@ import type { MayWriteContents } from "./requiredChecks.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
 export interface GitHubChecks extends Required<Pick<Checks, "requiredFor">> {
@@ -196,9 +196,12 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   /**
    * Marks each workflow check with whether its workflow file at `head` is
    * identical to the one at the base commit, and withholds the `sourceId` of
-   * one that is not. A pull request run uses the pull request's copy of the
-   * workflow, so a workflow that the pull request added or edited proves
-   * nothing: its result must not satisfy a requirement bound to a source.
+   * one that is not. As far as GitHub documents it, a pull request run takes
+   * the workflow from the merge commit of head and base, and so with the pull
+   * request's edits: a workflow it added or edited proves nothing, and its
+   * result must not satisfy a requirement bound to a source. That has not been
+   * tried on a real repository. What is compared is the file at the head, so a
+   * difference says which version the branch holds, not which one ran.
    * Without a base the default branch's head is used. That is the rule on
    * purpose, also for a pull request into another branch: everybody who may
    * push can change a feature branch, and a workflow with it.
@@ -278,7 +281,7 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       options: { readonly baseSha?: Sha } = {},
     ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
-      if (!FULL_SHA.test(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
       }
       const base = `${repoPath(repo)}/commits/${commit}`;
@@ -306,7 +309,7 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
         workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
       const baseSha = options.baseSha?.toLowerCase();
-      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
+      if (baseSha !== undefined && !isFullCommitId(baseSha)) {
         throw new HostError("validation", "the base is a full commit id");
       }
       return [

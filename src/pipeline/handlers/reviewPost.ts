@@ -12,15 +12,24 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
+import { diffHash } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
-import { isSizeFinding, nextStageKind, ownershipLost, stopNotice, stopWith } from "./shared.js";
+import {
+  isSizeFinding,
+  isSuperseded,
+  nextStageKind,
+  ownershipLost,
+  stopNotice,
+  stopWith,
+} from "./shared.js";
+import { supersededStop } from "./superseded.js";
 import { stepJob } from "./stages.js";
 
 /** The effect kind under which a posted review is recorded: one per thread, head and reviewed diff. */
 export const REVIEW_POST_EFFECT = "review-post";
 
 /** The part of a review's base that its post names. */
-export type PostedBase = Pick<ReviewedBase, "branch" | "diff">;
+export type PostedBase = Pick<ReviewedBase, "branch" | "diff" | "branchOnly">;
 
 /** What a posted review says. Summary and findings are model text. */
 export interface ReviewPosting {
@@ -86,12 +95,13 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-/** Names one post: the head, and the diff that was reviewed there. */
+/** Names one post: the head, and the diff that was reviewed there, with its branch when the review is about that. */
 function postId({ headSha, base }: Pick<ReviewPosting, "headSha" | "base">): {
   readonly head: string;
   readonly diff: string;
 } {
-  return { head: headSha, diff: (base.diff ?? "").slice(0, 16) };
+  const branch = base.branchOnly === true ? `-${diffHash(base.branch ?? "").slice(0, 8)}` : "";
+  return { head: headSha, diff: `${(base.diff ?? "").slice(0, 16)}${branch}` };
 }
 
 function reviewMarker(posting: ReviewPosting, settings: AgentStepSettings): string | null {
@@ -151,6 +161,8 @@ export function postReview(
  * - The review is posted through the effect ledger, at most once per head and diff.
  * - A size finding is never handed to the fixer. When only size findings
  *   block, a human is told once instead.
+ * - While a finding says the change is superseded, nothing goes to the fixer,
+ *   whatever else was found: a person decides first.
  * - An advisory verdict is posted and then routed as a pass, unless the
  *   repository asks for advisory findings to be fixed.
  */
@@ -185,22 +197,38 @@ export async function publish(
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);
   if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
-  return sizeStop({ threadKey, head: headSha, retryTag: settings.retryTag }, findings);
+  return personStop(
+    routed.next,
+    { threadKey, head: headSha, retryTag: settings.retryTag },
+    findings,
+  );
 }
-/** Where a verdict sends the thread: past the review, to the fixer, or to a person because of the size. Pure. */
+
+/** The one notice of a verdict that only a person can settle. */
+export function personStop(
+  next: "size" | "superseded",
+  at: NoticeContext,
+  findings: readonly Finding[],
+): OutcomeWithFollowUps {
+  return next === "size" ? sizeStop(at, findings) : supersededStop(at);
+}
+
+/** Where a verdict sends the thread: past the review, to the fixer, or to a person. Pure. */
 export function afterVerdict(
   settings: Pick<AgentStepSettings, "stages">,
   verdict: "pass" | "changes",
   findings: readonly Finding[],
-): { readonly next: "onward" | "fix" | "size"; readonly reason: string } {
+): { readonly next: "onward" | "fix" | "size" | "superseded"; readonly reason: string } {
   if (verdict === "pass") return { next: "onward", reason: "review-pass" };
   const advisory = settings.stages.internal === "advisory";
-  const fixable = findings.some(
-    (finding) => finding.severity !== "MINOR" && !isSizeFinding(finding),
-  );
+  const superseded = findings.some(isSuperseded);
+  const fixable =
+    !superseded &&
+    findings.some((finding) => finding.severity !== "MINOR" && !isSizeFinding(finding));
   if (advisory && (settings.stages.advisoryFindings === "post-only" || !fixable)) {
     return { next: "onward", reason: "review-advisory" };
   }
+  if (superseded) return { next: "superseded", reason: "change-superseded" };
   return fixable
     ? { next: "fix", reason: "review-changes" }
     : { next: "size", reason: "size-limit" };

@@ -32,7 +32,16 @@ export interface StatusFacts {
     readonly until: Date | null;
   } | null;
   /** The stop that was announced at this head, in this mode. */
-  readonly stop: { readonly reason: string; readonly at: Date } | null;
+  readonly stop: {
+    readonly reason: string;
+    readonly at: Date;
+    /** The limit that would have stopped a retry at once when the notice was written. Null: none was found. */
+    readonly retryLimit: string | null;
+    /** No `extend` lifts that limit. */
+    readonly retryAtCeiling: boolean;
+    /** The newest `extend` given at this head, in this mode. */
+    readonly extendedAt: Date | null;
+  } | null;
   /** The newest look at the merge conditions, in live mode. */
   readonly gate: {
     readonly head: string | null;
@@ -158,11 +167,12 @@ const DEFAULT_WORDS: CommandWords = {
 /** The place of a word in a command, filled in by {@link statusOf}. */
 const WORD = /\{(retry|extend|unhold|clearReview)\}/u;
 const RETRY = "comment on the pull request: {retry}";
+const EXTEND = "comment on the pull request: {extend}";
 
 /** What a person can write for a stop, with a place for the word. */
 function commandFor(code: string): string {
   if (/^limit-|^no-progress-|^size-limit$/u.test(code)) {
-    return "comment on the pull request: {extend}";
+    return EXTEND;
   }
   if (code === "hold") return "comment on the pull request: {unhold}";
   // A second try does not lift a request for changes.
@@ -174,6 +184,25 @@ function commandFor(code: string): string {
     return "the operator runs: hail breaker list";
   }
   return RETRY;
+}
+
+/**
+ * What a person can write for the stop that was announced at this head. Where
+ * a limit ruled the retry out, it is what lifts that limit. That was a fact
+ * when the notice was written: an `extend` given afterwards makes it void.
+ */
+function commandForStop(stop: NonNullable<StatusFacts["stop"]>): string {
+  const usual = commandFor(stop.reason);
+  const { retryLimit, extendedAt } = stop;
+  if (usual !== RETRY || retryLimit === null || (extendedAt !== null && extendedAt > stop.at)) {
+    return usual;
+  }
+  if (!stop.retryAtCeiling) return EXTEND;
+  return retryLimit.endsWith("-per-head")
+    ? "push a new commit: no command lifts the limit at this one"
+    : /^limit-(?:pr|file)-|^size-/u.test(retryLimit)
+      ? "make the change smaller, as the notice says, and push: no command lifts the limit"
+      : "finish it by hand, or open a new pull request: no command lifts the limit that a retry would reach";
 }
 
 type Answer = Omit<
@@ -285,7 +314,7 @@ function answer(facts: StatusFacts, now: number): Answer {
   if (holds !== null) return because("held", "hold", holds.since, true);
   // Somebody asked for a step after the stop: `bot:fix` and `bot:review` leave its record standing.
   if (stop !== null && !(step !== null && step.since > stop.at)) {
-    return because("needs-you", stop.reason, stop.at, true);
+    return { ...because("needs-you", stop.reason, stop.at, true), command: commandForStop(stop) };
   }
   if (job !== null && jobRank(job.kind) < 2) return planned(job);
   const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;

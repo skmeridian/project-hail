@@ -29,6 +29,18 @@ export interface ClassifiedError {
   readonly retryAt?: Date;
   /** For `paused`: a stable code for what the job waits for, when it is not a pause of its agents. */
   readonly waitReason?: string;
+  /**
+   * Only with `paused` and `retryAt`: what is paused is a budget the operator
+   * set, and it opens again at `retryAt`. The job may wait for all of that
+   * time, so it uses up nothing that bounds other waiting.
+   */
+  readonly untilReset?: boolean;
+  /**
+   * For `paused`: until then waiting costs the job nothing, neither its age nor
+   * the number of its re-queues. For a wait that says nothing about the job.
+   * After that the usual bounds hold again.
+   */
+  readonly uncountedUntil?: Date;
 }
 
 /**
@@ -42,6 +54,8 @@ export type Classification =
       readonly retryClass: Exclude<RetryClass, "rate-limited">;
       readonly retryAt?: Date;
       readonly waitReason?: string;
+      readonly untilReset?: true;
+      readonly uncountedUntil?: Date;
     };
 
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
@@ -80,9 +94,15 @@ export class RateLimitedError extends Error implements ClassifiedError {
 export class RunnersPausedError extends Error implements ClassifiedError {
   readonly retryClass = "paused" as const;
   readonly retryAt?: Date;
-  constructor(message: string, retryAt?: Date, options?: ErrorOptions) {
+  readonly untilReset: boolean;
+  constructor(
+    message: string,
+    retryAt?: Date,
+    options?: ErrorOptions & Pick<ClassifiedError, "untilReset">,
+  ) {
     super(message, options);
     this.name = "RunnersPausedError";
+    this.untilReset = options?.untilReset === true;
     if (retryAt !== undefined) this.retryAt = retryAt;
   }
 }
@@ -114,6 +134,25 @@ export class CheckoutsLeftError extends RunnersPausedError {
   constructor(message: string, retryAt: Date, options?: ErrorOptions) {
     super(message, retryAt, options);
     this.name = "CheckoutsLeftError";
+  }
+}
+
+/** The `wait_reason` of a job whose repository the configuration file dropped while the worker runs. */
+export const REPOSITORY_NOT_LISTED = "repository-not-listed";
+
+/**
+ * The configuration file no longer lets this worker serve the job's
+ * repository. That says nothing about the job, and the repository may come
+ * back, so waiting costs the job nothing until `uncountedUntil`.
+ */
+export class RepositoryNotListedError extends RunnersPausedError {
+  readonly waitReason = REPOSITORY_NOT_LISTED;
+  constructor(
+    retryAt: Date,
+    readonly uncountedUntil: Date,
+  ) {
+    super("the configuration file no longer lists the repository", retryAt);
+    this.name = "RepositoryNotListedError";
   }
 }
 
@@ -182,7 +221,7 @@ const RETRY_CLASSES: readonly string[] = [
  */
 export function classifyError(err: unknown): Classification {
   if (typeof err !== "object" || err === null) return { retryClass: "fatal" };
-  const candidate = err as { retryClass?: unknown; retryAt?: unknown; waitReason?: unknown };
+  const candidate = err as Readonly<Partial<Record<keyof ClassifiedError, unknown>>>;
   const retryClass = candidate.retryClass;
   if (typeof retryClass !== "string" || !RETRY_CLASSES.includes(retryClass)) {
     return { retryClass: "fatal" };
@@ -192,10 +231,14 @@ export function classifyError(err: unknown): Classification {
   if (known === "rate-limited") {
     return retryAt instanceof Date ? { retryClass: known, retryAt } : { retryClass: "transient" };
   }
-  const { waitReason } = candidate;
+  const { waitReason, uncountedUntil } = candidate;
   return {
     retryClass: known,
     ...(retryAt instanceof Date ? { retryAt } : {}),
+    ...(known === "paused" && retryAt instanceof Date && candidate.untilReset === true
+      ? { untilReset: true }
+      : {}),
     ...(typeof waitReason === "string" && /^[a-z][a-z-]*$/u.test(waitReason) ? { waitReason } : {}),
+    ...(known === "paused" && uncountedUntil instanceof Date ? { uncountedUntil } : {}),
   };
 }

@@ -103,11 +103,12 @@ describe("the record of a shadow decision", () => {
       };
     });
     await s.run();
-    const open = [{ condition: "host-rules", reason: "approvals-missing" }];
     const seen = async (when: string): Promise<void> => {
       const row = await s.row();
-      const found = [row?.outcome, row?.because, row?.onlyIf];
-      assert.deepEqual(found, ["would-merge-if", [], open], when);
+      const open = row?.onlyIf.map(({ condition, reason }) => `${condition}:${reason}`);
+      const found = [row?.outcome, row?.because, open];
+      assert.deepEqual(found, ["would-merge-if", [], ["host-rules:approvals-missing"]], when);
+      assert.match(row?.onlyIf[0]?.missing ?? "", /requires an approval that commit/u);
     };
     await seen("told once, as a live run would after Hail's own push");
     assert.equal((await s.row())?.notice?.reason, "approvals-missing");
@@ -410,8 +411,8 @@ describe("a stop before the gate", () => {
       const s = scene();
       await stop(s, kind, "some-reason");
       const row = await s.row();
-      // While its agents are paused the pull request waits: no stop, though a person has to act.
-      const noStop = INFORMATIONAL_NOTICES.includes(kind) || kind === "runner-paused";
+      // While its agents are paused, or an approval is missing, it waits: no stop, though a person has to act.
+      const noStop = INFORMATIONAL_NOTICES.includes(kind) || STOP_OUTCOME[kind] === null;
       assert.equal(row === null, noStop, kind);
       if (row === null) continue;
       assert.equal(row.outcome, STOP_OUTCOME[kind]);
@@ -426,8 +427,10 @@ describe("a stop before the gate", () => {
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    // The recovery of a lost answer and a paused agent are told, and the pull request goes on: no stop.
-    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts", "pausedNotice.ts"]);
+    // A missing approval, the recovery of a lost answer and a paused agent are told, and the pull
+    // request goes on: no stop.
+    const noStop = ["approvalNotice.ts", "fixRecovery.ts", "pausedNotice.ts"];
+    assert.deepEqual(callers, [...noStop, "notice.ts"].sort());
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {
@@ -515,5 +518,14 @@ describe("judge", () => {
     assert.equal(mixed.outcome, "would-not-merge");
     assert.deepEqual(mixed.onlyIf, [{ condition: "p-a", reason: "a" }]);
     assert.equal(mixed.because.length, 2);
+  });
+
+  it("says of a wait for approvals what is missing, and of no other wait", () => {
+    const wait = blocker("rule-human-approvals", "park");
+    const { onlyIf } = judge([{ ...wait, message: "0 of 2 approvals." }, blocker("a", "park")]);
+    assert.deepEqual(
+      onlyIf.map(({ missing }) => missing),
+      ["0 of 2 approvals.", undefined],
+    );
   });
 });

@@ -18,7 +18,12 @@ export interface ClaimOptions {
   readonly includeKinds?: readonly JobKind[];
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
-  /** Threads to serve first; among equals the order is first in, first out. */
+  /**
+   * Threads to serve first within their repository; among equals the order is
+   * first in, first out. Never across repositories: a priority thread does
+   * not take another repository's turn. Every other turn of the repository is
+   * plain first in, first out, so its other threads are never starved.
+   */
   readonly priorityThreads?: readonly string[];
 }
 
@@ -57,6 +62,8 @@ export interface RequeueOptions {
   readonly availableAt: Date;
   /** Stable lowercase reason code for logs, such as `rate-limited` or `runners-paused`. */
   readonly reason: string;
+  /** The wait says nothing about the job: it does not count as a deferral, and the bound on them does not end it. */
+  readonly uncounted?: boolean;
 }
 
 /**

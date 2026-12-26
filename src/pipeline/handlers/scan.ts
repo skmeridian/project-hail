@@ -19,12 +19,19 @@ export const SCAN_TRY_EFFECT = "scan-try";
 /** When a scan that did not complete is tried again. After the last of these it has failed. */
 export const RETRY_AFTER_MS = [5 * 60_000, 15 * 60_000] as const;
 
-export const SCANS = ["secrets", "vulnerabilities"] as const;
+/** Every scan of a head. */
+export const SCANS = ["secrets", "vulnerabilities", "scripts"] as const;
 
-/** The outcomes of both scans of one head. */
+/** The outcomes of the scans of one head. */
 export interface ScanReading {
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
+  /**
+   * Whether the change touches a script that the CI definitions of the base
+   * branch call: `blocked` when it does, with the files as `found`. Those are
+   * untrusted. Absent when no rule asks, which is no answer to one that does.
+   */
+  readonly scripts?: ScanInput;
   /**
    * Names what has to be scanned: the base, the settings and, for a result
    * that is too old, which one. Equal for the reader and the scan of the same
@@ -33,7 +40,7 @@ export interface ScanReading {
   readonly request?: string;
 }
 
-/** What the gate knows about both scans, and the scan it has to ask for. */
+/** What the gate knows about the scans, and the scan it has to ask for. */
 export interface ScanFacts extends ScanReading {
   /** The job to queue: a result is missing, and no job for this head waits or runs to make it. */
   readonly ask: NewJob | null;
@@ -83,7 +90,7 @@ export const notNeededKey = (threadKey: string, head: string, request: string) =
 });
 
 /**
- * Reads the stored outcomes of both scans for the gate. Scans nothing.
+ * Reads the stored outcomes of the scans for the gate. Scans nothing.
  *
  * Invariants:
  * - A scan without a result is `pending`, or what its job recorded when it
@@ -101,7 +108,7 @@ export async function readScans(
   const head = pull.headSha;
   const reading = await deps.facts.scans(pull);
   const { request } = reading;
-  const isPending = (scan: ScanInput): boolean => scan.outcome === "pending";
+  const isPending = (scan: ScanInput | undefined): boolean => scan?.outcome === "pending";
   if (request === undefined || !SCANS.some((scan) => isPending(reading[scan]))) {
     return { ...reading, ask: null };
   }
@@ -118,9 +125,10 @@ export async function readScans(
   };
   const secrets = settled(reading.secrets, ended["secrets"]);
   const vulnerabilities = settled(reading.vulnerabilities, ended["vulnerabilities"]);
-  const missing = isPending(secrets) || isPending(vulnerabilities);
+  const scripts = reading.scripts && settled(reading.scripts, ended["scripts"]);
+  const missing = [secrets, vulnerabilities, scripts].some(isPending);
   const ask = missing && live === undefined ? scanJob(threadKey, head) : null;
-  return { secrets, vulnerabilities, request, ask };
+  return { secrets, vulnerabilities, ...(scripts && { scripts }), request, ask };
 }
 
 /**
@@ -165,7 +173,7 @@ export async function recordFailedScan(
   const head = target.pull.headSha;
   if (payload["scanFailed"] !== true || payload["headSha"] !== head) return;
   const reading = await deps.facts.scans(target.pull);
-  const missing = SCANS.filter((scan) => reading[scan].outcome === "pending");
+  const missing = SCANS.filter((scan) => reading[scan]?.outcome === "pending");
   if (missing.length === 0) return;
   if ((await liveScan(deps, threadKey, head)) !== undefined) return;
   const detail = Object.fromEntries(missing.map((scan) => [scan, "unreadable"]));

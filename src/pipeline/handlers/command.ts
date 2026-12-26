@@ -34,7 +34,7 @@ import type { Scope } from "./common.js";
 import { isLoopStep } from "./carried.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
-import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
+import { arriveAtHead, headBefore, liftedAlready, writtenAt } from "./commandTime.js";
 import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./commandRead.js";
 import type { CommandName } from "./commandRead.js";
 import type { HandlerDeps } from "./deps.js";
@@ -264,6 +264,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
       ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
+      await firstHead(a);
       return tryAgain(a);
     }
     case "off":
@@ -303,24 +304,39 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
   const jobs = [...(outcome.followUps ?? []), ...left.jobs];
   if (left.consented !== null) {
-    const { scope, threadKey } = left.consented;
-    jobs.push(...(await startUncarried(deps, ctx, scope, threadKey, jobs)));
+    const { scope, threadKey, reopened } = left.consented;
+    jobs.push(...(await startUncarried(deps, ctx, scope, { threadKey, reopened }, jobs)));
   }
   if (jobs.length === 0) return outcome;
   return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
 };
 
-/** When this pull request was opted in; recorded now when it was not yet. A failing store is tried again. */
-async function optInOf(
-  deps: HandlerDeps,
-  scope: Scope,
-  threadKey: string,
-): Promise<{ readonly at: string }> {
+/**
+ * Records the head when none is on record yet: a command is often the first
+ * thing Hail hears about a pull request. Without it, the next event would take
+ * the head for a new commit, and a check event would not find the pull request.
+ * A head on record stays: whether a commit is new is the router's to see.
+ */
+async function firstHead({ deps, scope, threadKey, pr, allowed }: Act): Promise<void> {
+  const { ref } = pr;
+  const thread = await deps.threads.ensure(threadKey, scope.repo.slug, ref.number, ref.repo.id);
+  if (thread.headSha === null) await arriveAtHead(deps, scope, threadKey, null, pr, allowed);
+}
+
+/** When and by whom a pull request was opted in. */
+interface OptIn {
+  readonly at: string;
+  readonly byId?: string;
+  /** False when the opt-in is closed: consent stands, and nothing is on record yet. */
+  readonly recorded: boolean;
+}
+
+/** The opt-in a command is judged by. Writes nothing. A failing store is tried again. */
+async function optInOf(deps: HandlerDeps, scope: Scope, threadKey: string): Promise<OptIn> {
   try {
     const known = await deps.optIns.get(threadKey);
-    if (known !== null) return known;
-    const { at, byId } = await optInFacts(deps, scope, threadKey);
-    return await deps.optIns.open(threadKey, at, byId);
+    if (known !== null) return { ...known, recorded: true };
+    return { ...(await optInFacts(deps, scope, threadKey)), recorded: false };
   } catch {
     throw new TransientError("the opt-in of the pull request could not be read");
   }
@@ -331,7 +347,12 @@ interface Left {
   /** What must run however the job ends, once consent is gone. */
   readonly jobs: NewJob[];
   /** Set where a command gives consent and it stands: then something has to carry the thread. */
-  consented: { readonly scope: Scope; readonly threadKey: string } | null;
+  consented: {
+    readonly scope: Scope;
+    readonly threadKey: string;
+    /** The opt-in was closed when the command was judged, so this one is new. */
+    readonly reopened: boolean;
+  } | null;
 }
 
 /** Handles one comment and fills in what it leaves. */
@@ -380,7 +401,7 @@ async function runComment(
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
     if ((await readConsentOrRetry(deps, scope.pr)).granted) {
-      left.consented = { scope, threadKey };
+      left.consented = { scope, threadKey, reopened: false };
     } else {
       const head = (await deps.threads.get(threadKey))?.headSha ?? null;
       left.jobs.push(...(await standDown(deps, threadKey, "consent-off", head)));
@@ -436,6 +457,8 @@ async function runComment(
     ok: true,
     value: granted ? await optInOf(deps, scope, threadKey) : null,
   } as const;
+  const reopened = optIn.value?.recorded === false;
+  if (left.consented !== null) left.consented = { ...left.consented, reopened };
 
   const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
   const sawHead = await headBefore(deps, scope, threadKey, pr.headSha, comment);
@@ -508,7 +531,13 @@ async function runComment(
       // Consent is re-read immediately before the command changes anything. `on` and `off`
       // are the commands that decide consent and read it themselves. A hold is only written
       // down: a later opt-in must find it.
-      if (name !== "on" && name !== "off" && name !== "hold") await allowed();
+      if (name !== "on" && name !== "off" && name !== "hold") {
+        await allowed();
+        // Only now, because this command may plan a step. Whatever plans none leaves the opt-in
+        // closed, so that the router still sees that it is new.
+        if (reopened) await deps.optIns.open(threadKey, optIn.value.at, optIn.value.byId);
+        await firstHead(a);
+      }
       followUps.push(...(await act(name, a)));
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;

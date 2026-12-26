@@ -748,3 +748,24 @@ test("a review that is switched on without an agent says so once and runs nothin
   assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
   assert.equal(w.agents.calls.length, 0);
 });
+
+for (const advice of ["Set the example setting.", undefined]) {
+  const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
+  test(`a run that failed is told with ${shown}`, async () => {
+    const w = world();
+    const failure = {
+      class: "failed",
+      detail: "printed by the tool",
+      ...(advice && { advice }),
+    } as const;
+    const failed: ScriptedStep = () => ({ ok: false, failure, finalMessage: "" });
+    w.agents.script(failed, failed);
+    assert.equal((await run(w)).reason, "review-unusable-retry");
+    const [notice, ...more] = notices(await run(w));
+    assert.equal(notice?.["notice"], "review-unusable");
+    assert.equal(more.length, 0);
+    const text = JSON.stringify(notice);
+    assert.equal(text.includes("Set the example setting."), advice !== undefined);
+    assert.ok(!text.includes("printed by the tool"));
+  });
+}

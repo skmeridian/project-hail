@@ -297,6 +297,10 @@ export class MemoryResourceStore implements ResourceStore {
     return Promise.resolve([...this.hosts.values()].sort((a, b) => a.host.localeCompare(b.host)));
   }
 
+  hostClock(): Promise<Date> {
+    return Promise.resolve(this.now());
+  }
+
   setDiskBlocked(host: string, reason: string | null): Promise<boolean> {
     const known = this.hosts.get(host) ?? { host, lastSeenAt: this.now(), diskBlocked: null };
     this.hosts.set(host, { ...known, diskBlocked: reason });

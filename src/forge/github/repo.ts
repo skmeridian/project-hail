@@ -1,9 +1,10 @@
+import { isFullCommitId } from "../../util/commitId.js";
 import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { HostError, isHostError } from "../types.js";
 import type { PrRef, RepoFile, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { isFullSha, reqInt, reqSha, reqString } from "./json.js";
+import { reqInt, reqSha, reqString } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { ProtectedBranchRefused } from "./types.js";
 
@@ -80,7 +81,7 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
       if (!isRepoFilePath(path)) {
         throw new HostError("validation", "a file is named by its path inside the repository");
       }
-      if (!isFullSha(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "a file is read at a full commit id");
       }
       let json: unknown;

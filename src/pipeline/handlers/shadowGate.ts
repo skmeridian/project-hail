@@ -156,7 +156,7 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
-  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
+  const { verifiedFixes, settledReplies, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
   // `requireFacts` ended the job when the pull request could not be read.
@@ -210,6 +210,11 @@ async function factsAt(
         ...(verifiedFixes === undefined
           ? {}
           : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+        ...(settledReplies === undefined
+          ? {}
+          : {
+              settledReplies: settledReplies.map((one) => ({ ...one, at: "contained" as const })),
+            }),
       },
       checks: {
         ...(checksHold ? inputs.checks : { verdict: "unreadable" }),

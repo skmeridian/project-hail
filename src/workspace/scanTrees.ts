@@ -58,7 +58,9 @@ export interface ScanFileKinds {
   isConfigFile(file: string): boolean;
 }
 
-const isFile = (entry: TreeEntry): boolean => entry.mode === "100644" || entry.mode === "100755";
+/** Whether an entry is a regular file: no link, no submodule. */
+export const isFile = (entry: TreeEntry): boolean =>
+  entry.mode === "100644" || entry.mode === "100755";
 
 /**
  * Which files of `tree` a scanner is given. Pure.

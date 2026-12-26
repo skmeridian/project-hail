@@ -34,6 +34,8 @@ export type FixPushOutcome =
         readonly helper?: {
           readonly path: string;
           readonly basis: "only-tests" | "unclear" | "limit";
+          /** It may hold what a test expects, so only `harness-changes` lifts the rule. */
+          readonly data: boolean;
           readonly importedBy?: string;
         };
       }[];
@@ -62,14 +64,20 @@ export type PushScan =
  * said.
  *
  * - `none`: no command is configured, or nothing was committed; nothing ran.
- * - `passed`: every command passed. `unstable` names those that failed first
- *   and passed when they ran again on the same commit.
+ * - `passed`: every command passed, or what failed in it fails without the
+ *   fix too, test by test, and the test of the fix passed (`old`). `unstable`
+ *   names the commands that failed first and passed when they ran again on
+ *   the same commit.
  * - `failed`: a command ran to its end and reported a failure, twice, and it
  *   passes on the commit the round started from: the fix broke it. `output`
- *   is the end of what it printed, which is untrusted text.
+ *   is the end of what it printed, which is untrusted text. `notItsFault`
+ *   are tests that failed besides, without the fix too or only now and then.
  * - `not-the-fix`: the command fails on the commit the round started from as
  *   well. More than one test can hide behind an exit code, so this does not
  *   say that the fix broke nothing.
+ * - `held`: as `passed` with `old`, but it is not to be pushed: `wait`, the
+ *   repository wants a person to look (`checks.known_failures`); `unproven`,
+ *   no report shows that the test of the fix ran and passed.
  * - `undecided`: the command failed with the fix, and `obstacle` kept the
  *   host from finding out whether it fails without it.
  * - `unknown`: the checks could not be carried out, which is no failure of
@@ -78,14 +86,20 @@ export type PushScan =
  */
 export type CheckRun =
   | { readonly kind: "none" }
-  | { readonly kind: "passed"; readonly unstable?: readonly string[] }
+  | ({ readonly kind: "passed" } & CheckNotes)
   | {
       readonly kind: "failed";
       readonly name: string;
       readonly output: string;
       readonly unstable?: readonly string[];
+      readonly notItsFault?: TestNames;
     }
   | { readonly kind: "not-the-fix"; readonly name: string }
+  | {
+      readonly kind: "held";
+      readonly why: "wait" | "unproven";
+      readonly old: readonly OldFailures[];
+    }
   | {
       readonly kind: "undecided";
       readonly name: string;
@@ -97,14 +111,6 @@ export type CheckRun =
       readonly why: CheckObstacle;
     };
 
-/**
- * Why a command gave no answer. Only a comparison knows the last two:
- * `out-of-time`, its time (`checks.recheck_timeout`) was over; `unstable`, an
- * earlier command passed on the commit and then failed on it.
- */
-export type CheckObstacle =
-  "not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable";
-
 /** Tests by name. The names come from a report that code of the pull request wrote: untrusted. */
 export interface TestNames {
   /** The first ones. */
@@ -112,6 +118,30 @@ export interface TestNames {
   /** How many there are. */
   readonly count: number;
 }
+
+/** What failed in a command without the fix as well. */
+export interface OldFailures extends TestNames {
+  /** The operator's name for the command. */
+  readonly command: string;
+}
+
+/** What a person should know about checks that did not hold the fix back. */
+export interface CheckNotes {
+  readonly unstable?: readonly string[];
+  readonly old?: readonly OldFailures[];
+}
+
+/**
+ * Why a command gave no answer. Only a comparison knows the last ones:
+ * `out-of-time`, its time (`checks.recheck_timeout`) was over; `unstable`, an
+ * earlier command passed on the commit and then failed on it;
+ * `tests-unstable`, the command failed twice and no test did;
+ * `tests-missing`, tests that pass without the fix did not run with it; and
+ * `tests-unclear`, its reports are missing or do not explain every failure.
+ */
+export type CheckObstacle =
+  | ("not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable")
+  | ("tests-unstable" | "tests-missing" | "tests-unclear");
 
 /** A test the fixer names as the proof of a fix. Untrusted, and either part may be missing. */
 export interface ProvingTest {
@@ -159,8 +189,11 @@ export interface FixCheckout extends Checkout {
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the
    * push are read again afterwards. `signal` ends the commands, and only them.
+   *
+   * @param proofs one per finding the fixer claims to have fixed: the test
+   *   that proves it, as the fixer names it
    */
-  runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
+  runChecks(commit: string, proofs: readonly ProvingTest[], signal: AbortSignal): Promise<CheckRun>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
