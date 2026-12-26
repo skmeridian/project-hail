@@ -435,6 +435,33 @@ describe("a hold on a pull request in the merge queue", () => {
     });
   }
 
+  const STAYS: Readonly<Record<string, (s: Scene) => unknown>> = {
+    "is somebody else's": (s) =>
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: { login: "bob", id: "u-bob" } }),
+    "is somebody else's, with a hold next to it": (s) => {
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: { login: "bob", id: "u-bob" } });
+      s.h.host.editPr(s.pr.ref, { body: HELD });
+    },
+    "cannot be taken out": (s) => s.h.host.fail("mergeQueue.dequeue", "forbidden"),
+  };
+  for (const [what, stays] of Object.entries(STAYS)) {
+    it(`an off whose event was lost gets its job, once, when the entry ${what}`, async () => {
+      const s = scene();
+      await s.merge();
+      stays(s);
+      const { id } = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
+      const jobs = new Map<string, unknown>();
+      for (let look = 0; look < 3; look += 1) {
+        const { queued } = await s.merge();
+        assert.equal(merges(queued).length, 1, "the entry is still followed");
+        const found = queued.filter((job) => job.kind === "comment");
+        for (const job of found) jobs.set(job.id, job.payload["commentId"]);
+      }
+      assert.deepEqual([...jobs.values()], [id]);
+      assert.notEqual(await s.queue(), null);
+    });
+  }
+
   it("does not take out an entry that appears between the look and the request", async () => {
     const s = scene();
     await s.merge();
