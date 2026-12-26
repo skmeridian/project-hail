@@ -40,6 +40,8 @@ export type FixPushOutcome =
           readonly data: boolean;
           readonly importedBy?: string;
         };
+        /** For `base-change-lost`: the file. Untrusted text. Absent: nothing could be compared. */
+        readonly basePath?: string;
       }[];
     }
   | {
