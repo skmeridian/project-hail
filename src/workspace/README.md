@@ -27,60 +27,60 @@
 - **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
 - **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
 
-| File                  | What it provides                                                                                                                     |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `types.ts`            | The contract handlers use: `WorkspaceManager`, `Workspace`, policies, errors                                                         |
-| `manager.ts`          | `GitWorkspaceManager`: ephemeral and per-thread workspaces                                                                           |
-| `cache.ts`            | `MirrorCache`: the bounded shared object cache                                                                                       |
-| `git.ts`              | `GitRunner`: hardened, credential-safe `git` invocation; `GitError`                                                                  |
-| `gitVersion.ts`       | The oldest git a worker can make checkouts with, and what to say about an older one                                                  |
-| `objectFormat.ts`     | Which object format a commit id, a git directory and a new bare repository have                                                      |
-| `exec.ts`             | `Exec`: the process boundary, with process-tree kill on timeout or abort                                                             |
-| `lock.ts`             | `KeyedLock`: in-process queue per directory plus a required cross-process lock                                                       |
-| `paths.ts`            | Work root layout, safe directory names, containment check                                                                            |
-| `preflight.ts`        | `checkRootIsolation`: startup check that agents cannot write the host root                                                           |
-| `refs.ts`             | Validation of branch names, refs and commit ids                                                                                      |
-| `remove.ts`           | `removeTree`, `withScratch`, stale git lock cleanup                                                                                  |
-| `agentRepo.ts`        | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                |
-| `quarantine.ts`       | `importAgentCommit`: copies the objects of an agent's commit and takes over only what the agent made                                 |
-| `plainFile.ts`        | Reads files below a directory an agent can write, without following a link                                                           |
-| `hostGit.ts`          | `GitHost`: adopting agent commits, base merge, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push |
-| `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                       |
-| `openMerge.ts`        | A conflicted merge laid out for somebody: the text of each conflict, and why a result does not settle it                             |
-| `conflict.ts`         | `holdsMarkers`: recognising the conflict markers git left (pure)                                                                     |
-| `toolSettings.ts`     | Whether a merge changes what chooses a package manager's program, plugins, hooks or registries (pure)                                |
-| `rebuildLockfile.ts`  | `rebuildLockfile`: one lockfile of a merge, rebuilt in a clean copy by a command it is given; takes only that file                   |
-| `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                            |
-| `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                   |
-| `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
-| `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
-| `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
-| `defaultBranch.ts`    | The last look before a push: where the branch is, and that it is not the default one; unknown is a refusal                           |
-| `remoteRefusal.ts`    | Why the remote refused a push, read from what git printed; a closed list, everything else is tried again                             |
-| `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |
-| `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                 |
-| `ciFiles.ts`          | `readCiFiles`: the files a pull request changes and the CI definitions of the base branch, for the scan of the scripts that CI calls |
-| `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                  |
-| `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                  |
-| `lostBase.ts`         | Files in which a change of the base branch is missing after the run merged it                                                        |
-| `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                               |
-| `testChanges.ts`      | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                           |
-| `imports.ts`          | Pure: reads what a JavaScript or TypeScript file imports                                                                             |
-| `resolve.ts`          | Pure: finds the file an import means, from the paths, manifests and compiler settings of a tree                                      |
-| `testSubject.ts`      | Pure: whether a test is named after a file, which makes the file its subject and no helper                                           |
-| `testHelpers.ts`      | Finds changed files that only tests import, within limits on files, bytes and time                                                   |
-| `cleanTree.ts`        | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                        |
-| `links.ts`            | `linksLeadingOut`: which symbolic links of a commit lead out of its own files                                                        |
-| `capture.ts`          | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                        |
-| `glob.ts`             | Path patterns for policy rules                                                                                                       |
-| `carry.ts`            | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                  |
-| `store.ts`            | `DependencyStore`: bounded shared directories for package-manager stores                                                             |
-| `changeFacts.ts`      | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                               |
-| `baseChanges.ts`      | `readBaseChanges`: what the base branch did meanwhile to the files a pull request changes                                            |
-| `takenNames.ts`       | `readTakenNames`: new files of a pull request whose path, or whose number in the same folder, the base has given away                |
-| `commitBundle.ts`     | `bundleCommit` and `unbundleCommit`: a commit that was never pushed, carried from one checkout to another and checked on arrival     |
-| `commitChange.ts`     | `commitChange`: what a commit that was never pushed changes, as a list of files and a patch a person can apply                       |
-| `unpushedCheckout.ts` | `placeCommit` and `changeAgainst`: a checkout moved to such a commit, and its change against the base branch                         |
+| File                  | What it provides                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`            | The contract handlers use: `WorkspaceManager`, `Workspace`, policies, errors                                                          |
+| `manager.ts`          | `GitWorkspaceManager`: ephemeral and per-thread workspaces                                                                            |
+| `cache.ts`            | `MirrorCache`: the bounded shared object cache                                                                                        |
+| `git.ts`              | `GitRunner`: hardened, credential-safe `git` invocation; `GitError`                                                                   |
+| `gitVersion.ts`       | The oldest git a worker can make checkouts with, and what to say about an older one                                                   |
+| `objectFormat.ts`     | Which object format a commit id, a git directory and a new bare repository have                                                       |
+| `exec.ts`             | `Exec`: the process boundary, with process-tree kill on timeout or abort                                                              |
+| `lock.ts`             | `KeyedLock`: in-process queue per directory plus a required cross-process lock                                                        |
+| `paths.ts`            | Work root layout, safe directory names, containment check                                                                             |
+| `preflight.ts`        | `checkRootIsolation`: startup check that agents cannot write the host root                                                            |
+| `refs.ts`             | Validation of branch names, refs and commit ids                                                                                       |
+| `remove.ts`           | `removeTree`, `withScratch`, stale git lock cleanup                                                                                   |
+| `agentRepo.ts`        | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                 |
+| `quarantine.ts`       | `importAgentCommit`: copies the objects of an agent's commit and takes over only what the agent made                                  |
+| `plainFile.ts`        | Reads files below a directory an agent can write, without following a link                                                            |
+| `hostGit.ts`          | `GitHost`: adopting agent commits, base merge, lockfile regeneration, committing leftovers, pending diff, push dry run, guarded push  |
+| `treeMerge.ts`        | `mergeTrees`: two commits merged without a working tree; moving the working tree to the result                                        |
+| `openMerge.ts`        | A conflicted merge laid out for somebody: the text of each conflict, and why a result does not settle it                              |
+| `conflict.ts`         | `holdsMarkers`: recognising the conflict markers git left (pure)                                                                      |
+| `toolSettings.ts`     | Whether a merge changes what chooses a package manager's program, plugins, hooks or registries, or a dependency from elsewhere (pure) |
+| `rebuildLockfile.ts`  | `rebuildLockfile`: one lockfile of a merge, rebuilt in a clean copy by a command it is given; takes only that file                    |
+| `treeCalls.ts`        | Which git commands may be given a working tree, and what every call says about submodules                                             |
+| `stage.ts`            | `stageTree`: stages a working tree file by file; counts what new ignore rules hide                                                    |
+| `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                        |
+| `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                          |
+| `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                  |
+| `defaultBranch.ts`    | The last look before a push: where the branch is, and that it is not the default one; unknown is a refusal                            |
+| `remoteRefusal.ts`    | Why the remote refused a push, read from what git printed; a closed list, everything else is tried again                              |
+| `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                             |
+| `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                  |
+| `ciFiles.ts`          | `readCiFiles`: the files a pull request changes and the CI definitions of the base branch, for the scan of the scripts that CI calls  |
+| `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                   |
+| `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                   |
+| `lostBase.ts`         | Files in which a change of the base branch is missing after the run merged it                                                         |
+| `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                                |
+| `testChanges.ts`      | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                            |
+| `imports.ts`          | Pure: reads what a JavaScript or TypeScript file imports                                                                              |
+| `resolve.ts`          | Pure: finds the file an import means, from the paths, manifests and compiler settings of a tree                                       |
+| `testSubject.ts`      | Pure: whether a test is named after a file, which makes the file its subject and no helper                                            |
+| `testHelpers.ts`      | Finds changed files that only tests import, within limits on files, bytes and time                                                    |
+| `cleanTree.ts`        | `withCleanTree`: the files of one commit in a directory no agent has seen, removed afterwards                                         |
+| `links.ts`            | `linksLeadingOut`: which symbolic links of a commit lead out of its own files                                                         |
+| `capture.ts`          | `captureWork` and `applyPreservedWork`: saving and restoring interrupted work                                                         |
+| `glob.ts`             | Path patterns for policy rules                                                                                                        |
+| `carry.ts`            | `decideCarry` (pure) and `readCarryFacts`: the approval-carry proof                                                                   |
+| `store.ts`            | `DependencyStore`: bounded shared directories for package-manager stores                                                              |
+| `changeFacts.ts`      | `readChangeFacts`: lines, file lengths, base attributes and manifests of a change, for the size limits                                |
+| `baseChanges.ts`      | `readBaseChanges`: what the base branch did meanwhile to the files a pull request changes                                             |
+| `takenNames.ts`       | `readTakenNames`: new files of a pull request whose path, or whose number in the same folder, the base has given away                 |
+| `commitBundle.ts`     | `bundleCommit` and `unbundleCommit`: a commit that was never pushed, carried from one checkout to another and checked on arrival      |
+| `commitChange.ts`     | `commitChange`: what a commit that was never pushed changes, as a list of files and a patch a person can apply                        |
+| `unpushedCheckout.ts` | `placeCommit` and `changeAgainst`: a checkout moved to such a commit, and its change against the base branch                          |
 
 Layout under the work root:
 
