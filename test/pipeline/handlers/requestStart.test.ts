@@ -9,6 +9,7 @@ import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { fails } from "./agentFakes.js";
 import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -36,7 +37,7 @@ async function passed(options: WorldOptions = {}, on = true): Promise<World> {
 async function reviewed(w: World): Promise<void> {
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "pass", cycle: 0 },
-    detail: verdictDetail("Reviewed.", [], false),
+    detail: { ...verdictDetail("Reviewed.", [], false), ...ON_MAIN },
   });
 }
 
