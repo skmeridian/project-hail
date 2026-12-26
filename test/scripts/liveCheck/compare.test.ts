@@ -22,7 +22,7 @@ describe("live check: the steps", () => {
     assert.deepEqual([...tried, ...Object.keys(NOT_TRIED)].sort(), [...writes].sort());
   });
 
-  it("end on the fake as expected, but for the two differences that are known", async () => {
+  it("end on the fake as expected", async () => {
     const context = fakeRun();
     const answers = await runSteps(STEPS, context);
     const other = STEPS.flatMap(({ what, expected, noFake }, index) =>
@@ -30,9 +30,7 @@ describe("live check: the steps", () => {
         ? []
         : [`${what}: ${answers[index]?.result ?? "-"}`],
     );
-    // The fake lets an account approve its own pull request, and does not take
-    // a branch that is already gone for a deleted one, as the contract says.
-    assert.deepEqual(other, ["approve its own pull request: ok", "delete it again: not_found"]);
+    assert.deepEqual(other, []);
     assert.ok(!answers.some(({ after }) => after.includes("NOT ")), JSON.stringify(answers));
     const called = new Set(context.fake.writes().map(({ op }) => op));
     for (const { op, noFake } of STEPS) {

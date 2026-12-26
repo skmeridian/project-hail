@@ -7,15 +7,19 @@
 # here. Not tried: an API key, macOS, Windows, a used-up
 # allowance. docs/runners.md has the details.
 #
-# Use it by path, relative to hail.config.yaml:
+# Copy this file next to your hail.config.yaml (for the trial in
+# docs/try-shadow-mode.md, ~/hail-trial/grok.yaml) and name that copy.
+# The path is relative to the config file, not to this repository:
 #
 #   agents:
 #     gamma:
 #       type: cli
-#       adapter: adapters/grok.yaml
+#       adapter: grok.yaml
 #       auth: { mode: subscription }
 #
-# See docs/runners.md for every key.
+# `adapter: adapters/grok.yaml` is looked up as adapters/grok.yaml beside the
+# config. That path is right only inside this repository. docs/runners.md has
+# the lines for a fixer and for reviews only, and every other key.
 command: grok
 version_args: ["--version"]
 prompt: { via: file }
