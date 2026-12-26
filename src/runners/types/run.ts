@@ -34,6 +34,13 @@ export type CapabilityProfile =
  */
 export type Enforcement = "sandboxed" | "tool-policy" | "prompt-only";
 
+/**
+ * Whether an agent can read files of the worker's user outside its checkout.
+ * `no` only where that was seen to be refused, `unknown` wherever nobody has
+ * looked. It is not part of {@link Enforcement}, which is about writing.
+ */
+export type ReadsOutside = "no" | "yes" | "unknown";
+
 /** Rank of each enforcement level; higher is stronger. Used to compare against a role's minimum. */
 export const ENFORCEMENT_RANK: Readonly<Record<Enforcement, number>> = {
   "prompt-only": 0,
