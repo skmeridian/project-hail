@@ -21,7 +21,7 @@ A repository may list other bots in `trust.bot_authors`, by stable account id. T
 ## Consequences
 
 - Invariant 1 names a second kind of author. A person's opt-in for each pull request stays necessary.
-- A commit's author and committer are what its maker wrote, and the code host names only who pushed the current head. A commit that somebody else pushed in the bot's name is not noticed.
-- A commit by Hail itself is a foreign one too. Before live mode is opened for listed bots, it has to be decided how a fix by Hail and an update of the branch are told apart from other commits. That needs a new decision.
+- A commit's author and committer are what its maker wrote. A commit that somebody else pushed in the bot's name is not noticed. Before live mode is opened for listed bots, Hail has to read who pushed each change of the branch as well, where the code host lists that, and refuse where it does not.
+- A commit by Hail itself is a foreign one too. For live mode it is to be recognised by its exact id in Hail's own record of pushes to that pull request, written before the push, and never by an account. A merge of the base branch that Hail makes goes into the same record. A merge of the base by the listed bot does not end the opt-in; one by a person does. None of this is built yet.
 - Reading the commits costs one more request each time consent is read, only for a listed bot and only when an opt-in is there. A pull request with 250 commits or more is refused, because GitHub does not list more.
 - A standing opt-in for a whole repository is not part of this. It would take away the human gate.
