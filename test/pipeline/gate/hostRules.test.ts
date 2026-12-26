@@ -7,6 +7,7 @@ import type {
   MergeTerms,
   RulesLeftToHost,
 } from "../../../src/forge/types.js";
+import type { BotAccounts } from "../../../src/forge/types.js";
 import { hostRules } from "../../../src/pipeline/gate/hostRules.js";
 import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/inputs.js";
@@ -54,6 +55,7 @@ interface Case {
   readonly botId?: string | null;
   readonly hidden?: Host["hidden"];
   readonly unpushed?: true;
+  readonly bots?: BotAccounts;
 }
 const DIRECT = { mode: "direct", strategy: "squash" };
 
@@ -74,7 +76,7 @@ function decide(c: Case): { readonly result: unknown; readonly message: string }
   const checks: ChecksInput = { head: HEAD, verdict: "green", hostRules: host };
   const botId = c.botId === undefined ? BOT_ID : c.botId;
   const gate = context(
-    { checks, replyAuthors: { botId, trustedIds: [] } },
+    { checks, replyAuthors: { botId, trustedIds: [], ...(c.bots ? { bots: c.bots } : {}) } },
     { plannedMerge: c.plan ?? DIRECT },
   );
   const found = hostRules.check(snapshot, gate);
@@ -120,6 +122,18 @@ describe("the code host's rules, where Hail may be able to bypass them", () => {
       const { result } = decide({ sources: two, approvers: [approves("1"), record] });
       assert.deepEqual(result, PARKED, name);
     }
+  });
+
+  it("never count another bot that works from the account of a person", () => {
+    const approvers = [
+      approves("1"),
+      approves("2", { approver: { ...person("2"), login: "Old" } }),
+    ];
+    const counted = (ids: string[], logins: string[]) =>
+      decide({ sources: two, approvers, bots: { ids, logins } }).result;
+    assert.equal(counted([BOT_ID], ["other"]), "pass");
+    assert.deepEqual(counted(["2"], []), PARKED);
+    assert.deepEqual(counted([], ["old"]), PARKED);
   });
 
   it("take each person's latest word", () => {

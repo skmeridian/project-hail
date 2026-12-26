@@ -6,6 +6,8 @@ Project Hail is one codebase that runs in three shapes: on a virtual machine, as
 
 ## The simplest set-up
 
+**For a first trial follow [Try Hail in shadow mode](try-shadow-mode.md).** It has every step and a complete configuration.
+
 One worker and a Postgres database are a whole installation:
 
 1. Set `routing.instance_id` and `forges.<id>.polling.enabled: true` in the configuration, and the connection string in `HAIL_DATABASE_URL`.
@@ -33,12 +35,19 @@ Or a token, with a second one of the same account that can only read. Hail reads
 forges:
   main:
     kind: github
-    auth: { type: token, token: "${env:HAIL_TOKEN}", read_token: "${env:HAIL_READ_TOKEN}" }
+    auth:
+      type: token
+      token: ${env:HAIL_TOKEN}
+      read_token: ${env:HAIL_READ_TOKEN}
+      # Only after you checked in the token's settings that every permission is a read one.
+      accept_unproven_read_token: true
 ```
 
-The read token must be a fine-grained one, because a classic token that can read a private repository can write to it too. [The permissions](forges/github.md#app-permissions-by-operation) are the same for an App and a fine-grained token.
+The read token must be a fine-grained one, because a classic token that can read a private repository can write to it too. According to GitHub's documentation a fine-grained token cannot read the check runs of a private repository, because there is no such permission for it. Hail then cannot see that a required check is green, so use an App where checks count. [The permissions](forges/github.md#app-permissions-by-operation) of an App are listed there.
 
 **With `token` alone a private repository cannot be cloned in shadow mode.** The log then says `credential.withheld`, and no review starts.
+
+GitHub does not tell Hail what a fine-grained token may do, so a worker starts with one as `read_token` only when you [accept that](forges/github.md#a-token-that-can-only-read) with `accept_unproven_read_token`. An App needs no such trust.
 
 ### When to add a part
 

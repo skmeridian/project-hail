@@ -1,0 +1,1 @@
+Fixed: An expired, revoked or already renewed sign-in of Claude Code or Codex is recognised as such. These messages counted as an ordinary failure, so every pull request spent its attempts on an agent that could not work. Now the agent is paused with one notice. The wording comes from the vendors' published pages and source; an expired sign-in was not provoked.
