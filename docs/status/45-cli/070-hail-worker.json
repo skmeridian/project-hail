@@ -8,6 +8,6 @@
     "test/cli/worker.test.ts",
     "test/cli/compose/root.test.ts"
   ],
-  "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; every handler is real except the ones for push events, conflict resolution, update-branch, workspace cleanup and reconcile, which are placeholders. A fix is made and checked, never pushed. Tested against Postgres 17 with an in-memory network; never run against github.com. Needed before live mode, besides what is refused today: the pause after a secondary rate limit has to be shared through Postgres; now each process waits by itself.",
+  "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; every handler is real except the ones for push events, conflict resolution, update-branch, workspace cleanup and reconcile, which are placeholders. A fix is made and checked, never pushed. Tested against Postgres 17 with an in-memory network; never run against github.com. Needed before live mode, besides what is refused today: Hail has to be able to take its own entry out of a merge queue while its requests are paused after a rate limit; now that waits until the pause ends, and the queue may merge meanwhile.",
   "covers": ["command:worker"]
 }

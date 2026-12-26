@@ -1,9 +1,15 @@
 {
   "item": "`hail status`",
-  "level": "not-built",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["src/cli/README.md"],
-  "limits": "Would print queue and worker state. The report text exists as a library.",
-  "covers": ["planned-command:status"]
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "test/cli/status.dbtest.ts",
+    "test/core/status.test.ts",
+    "test/core/statusReasons.test.ts",
+    "test/cli/reader.dbtest.ts",
+    "test/docs/skill.test.ts"
+  ],
+  "limits": "Reads Postgres 17 in tests over invented rows, in one read-only transaction: who must act, why and since when, for shadow and live mode, as lines and as JSON. It cannot tell whether an idle worker is alive, nor when the code host was last asked about one pull request. The words of a command come from the configuration when one is found, otherwise they are the defaults and the answer says so. With the reader account of `deploy/postgres/reader.sql` it answers the same, and Postgres refuses that account every table and every write. The skill was tried once by hand with Claude Code, Codex and Grok, over an invented database.",
+  "covers": ["command:status"]
 }

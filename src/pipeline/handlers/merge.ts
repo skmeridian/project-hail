@@ -15,7 +15,7 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -187,6 +187,11 @@ async function mergeHead(
     await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
     return last;
   }
+  if (last.mode === "queue") {
+    // Before the request, so an entry whose answer got lost has it too. The queue's hold check reads it.
+    await deps.effects.reserve(threadKey, QUEUED_BASE_EFFECT, head, head);
+    await deps.effects.confirm(threadKey, QUEUED_BASE_EFFECT, head, { branch: last.baseBranch });
+  }
   // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
     throw new LeaseLostError();
@@ -243,6 +248,7 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
+  const plannedBase = facts.snapshot.pr.ok ? facts.snapshot.pr.value.baseBranch : null;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
@@ -253,6 +259,8 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   // The description is read again for this: a hold may have been written since the facts were read.
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
+  // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
+  if (pull.baseBranch !== plannedBase) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
@@ -399,7 +407,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
   }
   return ended(outcome.reason, "the code host did not merge", [
     tell(run, outcome.reason, "The code host refused to merge the pull request.", [
-      `Check the merge requirements on the code host, then comment \`${run.scope.settings.tags.retry}\` or merge by hand.`,
+      `Check the merge requirements on the code host, or merge by hand. When they hold, comment \`${run.scope.settings.tags.retry}\`.`,
     ]),
   ]);
 }
@@ -431,7 +439,7 @@ async function refused(
     run,
     notice ??
       stopNotice(run, reason, "A merge condition does not hold.", [
-        `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
+        `Resolve the condition. Then comment \`${run.scope.settings.tags.retry}\`.`,
       ]),
   );
   // An operator's stop of all merging has no known end, so it is a "no" and not an "if".
