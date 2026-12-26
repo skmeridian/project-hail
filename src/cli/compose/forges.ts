@@ -273,6 +273,8 @@ async function githubHost(
  *   question whether it may push to a protected branch, which is about itself.
  * - A forge whose kind has no composed adapter is an error when a served
  *   repository needs it, never a silent skip.
+ * - One of `wanted`, which no served repository needs, is left out when it
+ *   cannot be built. The caller sees that in `ids()`.
  *
  * @throws {ComposeError} for a forge kind that is not composed yet or a missing setting.
  */
@@ -280,10 +282,11 @@ export async function composeForges(
   config: HailConfig,
   deps: ForgeDeps,
   modeOf: (repo: RepoRef) => WriteMode = writeModeFor(config),
+  wanted: readonly string[] = [],
 ): Promise<ForgeRegistry> {
   const hosts = new Map<string, CodeHost>();
   const pauses = deps.pauses ?? new SharedPauses(deps);
-  for (const forgeId of forgesInUse(config)) {
+  const build = async (forgeId: string): Promise<void> => {
     const forge = config.forges[forgeId];
     if (forge === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
     if (forge.kind !== "github") {
@@ -293,6 +296,10 @@ export async function composeForges(
     }
     const host = await githubHost(forgeId, forge, config.default_forge, deps, pauses);
     hosts.set(forgeId, guardWrites(host, modeOf, { log: deps.log, clock: deps.clock }));
+  };
+  for (const forgeId of forgesInUse(config)) await build(forgeId);
+  for (const forgeId of new Set(wanted)) {
+    if (!hosts.has(forgeId)) await build(forgeId).catch(() => undefined);
   }
   return {
     defaultForgeId: config.default_forge,
