@@ -55,7 +55,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
-- **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
+- **Notes**: choices worth seeing that are not problems, such as a command word that is still the default while `foreign_bots` names another bot. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 

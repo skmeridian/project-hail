@@ -189,7 +189,7 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
   const caps = (labels: boolean): ForgeCapabilities => ({ ...FULL_CAPABILITIES, labels });
 
   it("passes a configured consent mode on and settles auto against the forge", () => {
-    assert.deepEqual(toConsentPolicy(widgets, caps(true)), { mode: "label", label: "bot" });
+    assert.deepEqual(toConsentPolicy(widgets, caps(true)), { mode: "label", label: "hail" });
     assert.deepEqual(toConsentPolicy(gears, caps(true)), { mode: "reviewer" });
     const raw = minimal();
     const defaults = raw["defaults"] as Record<string, unknown>;
