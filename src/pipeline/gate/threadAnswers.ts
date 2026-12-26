@@ -124,6 +124,14 @@ function isHailsAnswer(
   );
 }
 
+/**
+ * What names a reply of a thread in `objections`: its id, or its place in the
+ * thread where the code host gave no id. Pure.
+ */
+export function replyName(thread: ReviewThread, reply: ThreadReply): string {
+  return reply.id ?? `${thread.id}#${String(thread.replies.indexOf(reply))}`;
+}
+
 /** What was said in a thread after Hail's last answer that counts. */
 interface AfterAnswer {
   /** False when no answer of Hail's counts; `later` is then every reply. */
@@ -152,8 +160,8 @@ export function commentAfterAnswer(
   reviewed: boolean,
 ): ThreadReply | null {
   const { answered, later } = afterAnswer(thread, by, reviewed);
-  const objects = ({ id, author }: ThreadReply): boolean =>
-    isTrusted(author, by) || (id !== undefined && (by.objections ?? []).includes(id));
+  const objects = (reply: ThreadReply): boolean =>
+    isTrusted(reply.author, by) || (by.objections ?? []).includes(replyName(thread, reply));
   return answered ? (later.findLast(objects) ?? null) : null;
 }
 

@@ -78,9 +78,11 @@ function helperText(
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
