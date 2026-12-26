@@ -285,6 +285,7 @@ const NO_ISSUES = "the GitHub adapter has no issues";
 export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
   "reviews.requestReview": "an App cannot be asked for a review; only a user account can",
   "ciReruns.rerun": "needs Actions: write, which the App of this check does not get",
+  "checks.publishOwn": "no step does it yet; the tool reports a check of its own another way",
   "issues.create": NO_ISSUES,
   "issues.update": NO_ISSUES,
 };

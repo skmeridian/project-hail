@@ -912,7 +912,10 @@ describe("Hail's own check on the commit of a merge queue", () => {
       assert.deepEqual(notices(await s.look()), []);
       assert.deepEqual(s.atQueue(), ["success@built"]);
       // The same thread counts as soon as the code host asks for resolved conversations.
-      s.h.world.hostRules = { ...NO_HOST_RULES, conversations: true };
+      s.h.world.hostRules = {
+        ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+        conversations: true,
+      };
       await s.look();
       assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
     }
