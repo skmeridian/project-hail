@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { requiredChecksOf } from "../../../src/cli/compose/requiredChecks.js";
-import type { CheckRun } from "../../../src/forge/types.js";
+import { againstLine } from "../../../src/cli/shadowWords.js";
+import { checksInputOf } from "../../../src/cli/compose/gateStep.js";
+import type { CheckRun, OtherWorkflow } from "../../../src/forge/types.js";
 import { checksGreen } from "../../../src/pipeline/gate/predicates.js";
 import { widgets, minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
+import { pull } from "../../pipeline/consent/support.js";
 
 const HEAD = "a".repeat(40);
 const CI = "app:4242";
@@ -25,7 +28,7 @@ const named = (...names: string[]): Raw => ({
 });
 
 /** What the real gate predicate makes of a verdict: `pass`, or the reason, text and kind of stop. */
-function gate(checks: ReturnType<typeof verdictOf>): unknown {
+function gate(checks: ReturnType<typeof verdictOf | typeof checksInputOf>): unknown {
   const snapshot = { pr: { ok: true, value: { headSha: HEAD } } } as never;
   const context = { inputs: { checks }, config: { fixOnRedChecks: true } } as never;
   const result = checksGreen.check(snapshot, context);
@@ -106,5 +109,89 @@ describe("checks the forge requires and checks the configuration names", () => {
     for (const [name, runs, expected] of cases) {
       assert.equal(verdictOf(checks, runs).verdict, expected, name);
     }
+  });
+});
+
+describe("a result that ran with another version of the workflow file", () => {
+  const PATH = ".github/workflows/ci.yml";
+  const source = `${CI}:workflow:${PATH}`;
+  /** GitHub shows such a result without a source. */
+  const other = (more: Partial<OtherWorkflow> = {}, patch: Partial<CheckRun> = {}): CheckRun => {
+    const { sourceId, ...rest } = run("build", patch);
+    assert.equal(sourceId, CI, "taken away here");
+    const otherWorkflow = { withheldSourceId: source, path: PATH, branch: "main", ...more };
+    return { ...rest, otherWorkflow };
+  };
+  const checks: Raw = { required: [{ name: "build", source }], allow_no_checks: true };
+  /** The gate's answer through the composed facts, for a pull request into `baseBranch`. */
+  function decide(runs: readonly CheckRun[], over: Raw = checks, baseBranch = "main") {
+    const repo = widgets(minimal({ repos: { "octo-org/widgets": { checks: over } } }));
+    const facts = checksInputOf(repo, pull({ headSha: HEAD, baseBranch }), {
+      ...{ ok: true, value: runs },
+    });
+    const [reason, message, stop] = gate(facts) as [string, string, string];
+    return { reason, message, stop };
+  }
+
+  it("refuses at once and says what helps, for each way in which the file can differ", () => {
+    for (const [more, baseBranch, reason, says] of [
+      [{ changedBy: "branch" }, "main", "outdated", /merge the base into it/u],
+      [{ changedBy: "head" }, "main", "changed", /pull request itself changes that file/u],
+      [{ changedBy: "head" }, "feature/one", "changed", /A person has to look/u],
+      // Bringing in the base helps only where the base is the branch that moved on.
+      [{ changedBy: "branch" }, "feature/one", "differs", /Compare the file/u],
+      [{}, "main", "differs", /Compare the file/u],
+    ] as const) {
+      const found = decide([other(more)], checks, baseBranch);
+      assert.deepEqual([found.reason, found.stop], [`checks-workflow-${reason}`, "refuse"]);
+      assert.match(found.message, says);
+      assert.match(found.message, /than the default branch \(`main`\) has now: `\.github/u);
+      assert.equal(/running|not reported/u.test(found.message), false);
+      const line = againstLine({ condition: "checks-green", reason: found.reason });
+      assert.match(line, /another version of its workflow file than the default branch has now/u);
+    }
+  });
+
+  it("is not waited for, whatever it says and whatever else is still running", () => {
+    const outdated = { changedBy: "branch" } as const;
+    const both: Raw = {
+      ...checks,
+      required: [
+        { name: "build", source },
+        { name: "test", source: CI },
+      ],
+    };
+    for (const runs of [
+      [other(outdated, { conclusion: "failure" })],
+      [other(outdated, running)],
+      [other(outdated), run("test", running)],
+      [other(outdated)],
+    ]) {
+      assert.equal(decide(runs, both).reason, "checks-workflow-outdated");
+    }
+    const red = decide([other(outdated), run("test", { conclusion: "failure" })], both);
+    assert.equal(red.reason, "checks-red", "a failure that counts comes first");
+  });
+
+  it("is seen through a pattern", () => {
+    const over = { required: [{ name: "bui*", source }], allow_no_checks: true };
+    const { reason } = decide([other({ changedBy: "branch" })], over);
+    assert.equal(reason, "checks-workflow-outdated");
+  });
+
+  it("keeps the wait for a check that has really not reported, and one that runs", () => {
+    const late = decide([run("lint")]);
+    assert.deepEqual([late.reason, late.message, late.stop], WAITS);
+    // Another producer under the same name explains nothing about the required one.
+    const foreign = decide([other({ withheldSourceId: `${CI}:workflow:other.yml` })]);
+    assert.deepEqual([foreign.reason, foreign.message, foreign.stop], WAITS);
+    const stale = decide([other({}, { headSha: "b".repeat(40) })]);
+    assert.equal(stale.reason, "checks-pending");
+    const started = decide([run("build", { ...running, sourceId: source })]);
+    assert.equal(started.reason, "checks-pending");
+    // The accepted result decides when both are there.
+    const counted = [other(), run("build", { sourceId: source })];
+    const repo = widgets(minimal({ repos: { "octo-org/widgets": { checks } } }));
+    assert.equal(requiredChecksOf(repo, HEAD, { ok: true, value: counted }).verdict, "green");
   });
 });
