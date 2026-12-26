@@ -6,6 +6,7 @@ import type {
   TwoPhaseResourceTracker,
 } from "../../core/types.js";
 import type {
+  AgentEvent,
   FailureVerdict,
   ModelClient,
   ProcessHost,
@@ -39,6 +40,10 @@ export interface RunRequestExtras {
    * of the git safety files must be outside all of them.
    */
   readonly agentWritableDirs?: readonly string[];
+  /** Called with every event of the run, after it is in the log. */
+  readonly onEvent?: (event: AgentEvent) => void;
+  /** When the tool call that is open longest began (epoch milliseconds), or null. */
+  readonly openCallSince?: () => number | null;
 }
 
 /** A run request as the executor reads it. */
@@ -156,6 +161,8 @@ export interface RunEnding {
   readonly timedOut: boolean;
   readonly idleKilled: boolean;
   readonly postFinalKilled: boolean;
+  /** True when the process was still there after every attempt to end it. */
+  readonly processLeft?: true;
   /** The result file the run was told to write, when there was one. */
   readonly resultPath?: string;
   /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */

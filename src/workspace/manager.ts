@@ -277,9 +277,9 @@ export class GitWorkspaceManager implements WorkspaceManager {
     const local = {
       cwd: hostDir,
       gitDir: path.join(hostDir, "git"),
-      workTree: repoDir,
       ...signal,
     };
+    const inTree = { ...local, workTree: repoDir };
     const source = request.headRef ?? `refs/heads/${request.branch}`;
     const remote = { ...local, auth: authOf(request), transfer: true };
     try {
@@ -306,10 +306,13 @@ export class GitWorkspaceManager implements WorkspaceManager {
     await removeTree(layout.root, path.join(repoDir, ".git"));
     // Whatever an earlier job left (a half merge, stray files) is thrown away too.
     if (await git.test(["rev-parse", "--verify", "--quiet", "HEAD"], local)) {
-      await git.run(["reset", "--hard", "--quiet"], local);
+      await git.run(["reset", "--hard", "--quiet"], inTree);
     }
-    await git.run(["checkout", "--quiet", "--force", "-B", request.branch, request.headSha], local);
-    await git.run(["clean", "-ffdx", "--quiet"], local);
+    await git.run(
+      ["checkout", "--quiet", "--force", "-B", request.branch, request.headSha],
+      inTree,
+    );
+    await git.run(["clean", "-ffdx", "--quiet"], inTree);
 
     const head = await git.text(["rev-parse", "HEAD"], local);
     const branch = await git.text(["symbolic-ref", "--short", "HEAD"], local);
