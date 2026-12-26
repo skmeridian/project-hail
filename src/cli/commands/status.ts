@@ -1,4 +1,7 @@
+import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
+import { configFor } from "../../config/resolve.js";
 import { SILENT_WORKER_MS } from "../../core/status.js";
+import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
 import type { StatusEntry, StatusList } from "../../core/statusRead.js";
 import type { WhoActs } from "../../core/statusReasons.js";
@@ -6,7 +9,8 @@ import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
-import type { Command } from "../commands.js";
+import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
+import type { CliContext, Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
@@ -22,6 +26,8 @@ const ACTS: Readonly<Record<WhoActs, string>> = {
 /** The most lines of a list, so that an answer stays readable. */
 const MAX_LINES = 50;
 const COMMAND_NOTE = "default command words; the repository's settings may name others";
+const NO_CONFIG =
+  "the configuration could not be read, so commands are shown with their default words";
 
 /** The verdicts and names that Hail itself gives, else a mark: nothing else may pass. */
 const word = (text: string): string => (/^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(text) ? text : "?");
@@ -69,7 +75,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
     ...base,
     next: status.next,
     command: status.command,
-    ...(status.command === null ? {} : { commandNote: COMMAND_NOTE }),
+    ...(status.defaultWord ? { commandNote: COMMAND_NOTE } : {}),
     head,
     /** When the code host's answer behind `head` was last renewed, by polling; null without polling. */
     repositoryPolledAt: facts.polled?.at ?? null,
@@ -96,7 +102,7 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
     `${age}${status.command === null ? "" : `To move it, ${status.command}`}`.trim(),
   ];
   if (status.state === "not-opted-in") return `${lines[0] ?? ""}\n`;
-  if (status.command?.includes("bot:") === true) lines.push(`(${COMMAND_NOTE})`);
+  if (status.defaultWord) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;
   if (next !== null) lines.push(`Next: ${next.step}${at}`);
@@ -148,6 +154,32 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
 }
 
 /**
+ * The command words of each repository, from the configuration when there is
+ * one here. An assistant often has none; then nobody can say (null).
+ *
+ * Invariant: these are the words Hail listens to, as `composeHandlerDeps`
+ * hands them out. In this version only `retry` of them can be renamed.
+ */
+async function wordsFrom(
+  { env, files, stderr }: CliContext,
+  path: string | undefined,
+): Promise<(repo: string) => CommandWords | null> {
+  try {
+    const { config } = await loadConfig({ env, files, ...(path === undefined ? {} : { path }) });
+    const { extend, unhold, clearReview } = DEFAULT_COMMAND_TAG_SET;
+    return (repo) => {
+      const own = configFor(config, repo)?.commands;
+      return own === undefined ? null : { retry: own.retry, extend, unhold, clearReview };
+    };
+  } catch {
+    // Without a word when nobody named a configuration: there need not be one.
+    const named = [path, env[ENV_FILE], env[ENV_INLINE]].some((one) => (one ?? "") !== "");
+    if (named) stderr(`hail: ${NO_CONFIG}\n`);
+    return () => null;
+  }
+}
+
+/**
  * `hail status [<pr>]`: how the pull requests stand, for people and for
  * their assistants (`skills/hail-status`).
  *
@@ -170,15 +202,22 @@ export const statusCommand: Command = {
   flags: [
     { name: "repo", kind: "value", placeholder: "<owner/name>", help: "Only this repository" },
     { name: "json", kind: "boolean", help: "Print JSON instead of lines" },
+    {
+      name: "config",
+      kind: "value",
+      placeholder: "<file>",
+      help: "The configuration, for the command words of each repository. Omitted: HAIL_CONFIG, HAIL_CONFIG_FILE, then hail.config.yaml",
+    },
     SCHEMA,
   ],
   run: async (context, args) => {
-    const { repo } = args.flags;
+    const { repo, config } = args.flags;
     const threadKey = threadKeyOf(args.positionals["pr"], repo);
     if (threadKey === undefined) {
       context.stderr("hail: name the pull request as <owner>/<name>#<number>, or add --repo\n");
       return EXIT_USAGE;
     }
+    const words = await wordsFrom(context, typeof config === "string" ? config : undefined);
     return withDb(context, args, "status", async (db) => {
       const list = await readStatus(
         db,
@@ -191,6 +230,7 @@ export const statusCommand: Command = {
           ...{ terminal: TERMINAL_NOTICE_EFFECT, merge: MERGE_EFFECT, fixPush: FIX_PUSH_EFFECT },
           shadowFlag: SHADOW_EFFECT_FLAG,
         },
+        words,
       );
       const { entries, readAt, total } = list;
       if (args.flags["json"] === true) {
