@@ -9,6 +9,10 @@ import type { repoSettings, root } from "../schema/root.js";
 type Root = z.output<typeof root>;
 type Settings = z.output<typeof repoSettings>;
 
+/** Whether a word is one that holds by default. No other command may be one, also where they are switched off. */
+const isDefaultHoldWord = (word: string): boolean =>
+  [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(word.toLowerCase());
+
 /** Records a problem at a path inside one repository's settings. */
 export type RepoIssueSink = (path: readonly PropertyKey[], message: string) => void;
 
@@ -209,15 +213,19 @@ export function checkRepo(
     const earlier = firstUse.get(value.toLowerCase());
     if (earlier === undefined) firstUse.set(value.toLowerCase(), name);
     else report(name.split("."), `uses the same tag as ${earlier}; every tag must be distinct`);
-    if (
-      name !== "commands.hold" &&
-      [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(value.toLowerCase())
-    ) {
+    if (name !== "commands.hold" && isDefaultHoldWord(value)) {
       report(
         name.split("."),
-        `is ${value}, which always holds a pull request; choose another word`,
+        `is ${value}, a word that holds a pull request by default; choose another word`,
       );
     }
+  }
+
+  if (!commands.default_hold_words && isDefaultHoldWord(commands.hold)) {
+    report(
+      ["commands", "default_hold_words"],
+      `can be false only when commands.hold is another word than ${COMMENT_HOLD_WORD} and ${DEFAULT_HOLD_WORD}`,
+    );
   }
 
   settings.security.vulnerabilities.sources.forEach((source, index) => {

@@ -28,6 +28,24 @@ Another bot here means any other automation that comments, labels, pushes or mer
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 
+### One hold for both bots, or one each
+
+`bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold for Hail also when `commands.hold` names another word. So a hold that somebody writes for the other bot stops Hail too. That is the safe choice, and the default. Lifting is separate: only Hail's own `unhold` word lifts a hold for Hail.
+
+Give Hail holds of its own only when both bots are meant to work on the same pull requests and a hold for one must not stop the other, for example to compare the two:
+
+```yaml
+defaults:
+  commands:
+    hold: "hail:hold-merge"
+    unhold: "hail:unhold"
+    default_hold_words: false
+```
+
+**What you give up:** somebody who knows `bot:hold` from the documentation or from the other bot writes it, and Hail goes on. In live mode it may then merge a pull request that this person believes is on hold. Hail does not say that it left the word unread. So tell everybody who may hold a pull request to write both words, and leave the setting alone where Hail is the only bot that merges.
+
+A hold that Hail recorded before you switched the words off stays until the `unhold` word lifts it.
+
 ## Two Hail instances
 
 Two instances may run against the same database on purpose (two hosts for capacity) or by accident (a copied configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.

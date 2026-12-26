@@ -7,6 +7,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
 import { minimal } from "../../config/fixtures.js";
 import { ALICE, MONA, createHarness } from "../../pipeline/handlers/harness.js";
+import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 
 const WORDS = {
   ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
@@ -50,10 +51,10 @@ function settingsOf(defaults: object = {}): RepoSettings {
 const BY_COMMAND = { consent: { mode: "command", on: "own:on", off: "own:off" } };
 
 it("listens for every configured command word", () => {
-  const { tags, holdMarker } = settingsOf(BY_COMMAND);
+  const { tags, holdMarkers } = settingsOf(BY_COMMAND);
   // `bot:hold` always holds a pull request, beside the configured word.
   assert.deepEqual(tags, { ...WORDS, hold: "bot:hold", on: "own:on", off: "own:off" });
-  assert.equal(holdMarker, "own:hold-merge");
+  assert.deepEqual(holdMarkers, ["own:hold-merge", "bot:hold-merge"]);
   const { on, off } = settingsOf().tags;
   assert.deepEqual([on, off], ["bot:on", "bot:off"], "consent by label names no words");
 });
@@ -72,4 +73,31 @@ it("starts and stops the loop by the configured words of consent, and by no othe
   assert.deepEqual(await say("own:on"), ["run.internal-review"]);
   assert.deepEqual(await say("bot:off"), ["run.internal-review"]);
   assert.deepEqual(await say("own:off"), []);
+});
+
+it("holds by the default words beside a renamed one, until they are switched off", async () => {
+  const commands = { hold: "own:hold-merge", unhold: "own:unhold" };
+  for (const [default_hold_words, byDefault] of [
+    [true, true],
+    [false, false],
+  ] as const) {
+    const { tags, holdMarkers } = settingsOf({ commands: { ...commands, default_hold_words } });
+    for (const [body, comment, holds] of [
+      ["own:hold-merge", "", true],
+      ["bot:hold-merge", "", byDefault],
+      ["", "own:hold-merge", true],
+      ["", "bot:hold-merge", byDefault],
+      ["", "bot:hold", byDefault],
+    ] as const) {
+      const h = createStageHarness({
+        settings: { tags, holdMarkers },
+        stages: { internal: "off", external: "off" },
+      });
+      const { ref, headSha } = h.addOptedInPr({ body: `Adds a widget.\n\n${body}` });
+      if (comment !== "") h.host.addComment({ kind: "pr", ...ref }, MONA, comment);
+      const { queued } = await h.run(h.jobFor("run.merge", ref, { headSha }));
+      const held = JSON.stringify(queued.map(({ payload }) => payload)).includes('"reason":"hold"');
+      assert.equal(held, holds, `${body || comment}, ${String(default_hold_words)}`);
+    }
+  }
 });

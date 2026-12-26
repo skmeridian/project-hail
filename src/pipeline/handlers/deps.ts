@@ -248,8 +248,8 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
-  /** The configured word that holds the merge, in the description and in comments. The default word holds as well. */
-  readonly holdMarker: string;
+  /** The words that hold the merge, in the description and in comments: the configured one first. */
+  readonly holdMarkers: readonly string[];
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
   readonly holdEndsWithLine: boolean;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */

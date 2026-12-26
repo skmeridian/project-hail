@@ -80,6 +80,8 @@ export const commands = z
     waive: tag.default("bot:waive"),
     /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */
     hold: tag.default(DEFAULT_HOLD_WORD),
+    /** Whether `bot:hold` and `bot:hold-merge` hold beside a renamed `hold`. False only with a word of one's own. */
+    default_hold_words: z.boolean().default(true),
     /** Lifts a hold that a comment placed. Only this word does. */
     unhold: tag.default("bot:unhold"),
     /** Clears one review that requests changes: the tag, then the id of the review. */

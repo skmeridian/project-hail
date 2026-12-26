@@ -370,9 +370,26 @@ describe("checks and merge", () => {
       assertIssue(
         inDefaults({ commands: { hold: "own:hold", unhold } }),
         "defaults.commands.unhold",
-        /always holds/u,
+        /holds a pull request/u,
       );
     }
     parseConfig(inDefaults({ commands: { hold: "bot:hold", unhold: "own:go" } }));
+  });
+
+  it("switches the default hold words off only for a word of one's own", () => {
+    for (const hold of [undefined, "bot:hold", "BOT:hold-merge"]) {
+      assertIssue(
+        inDefaults({ commands: { default_hold_words: false, ...(hold ? { hold } : {}) } }),
+        "defaults.commands.default_hold_words",
+        /another word/u,
+      );
+    }
+    const commands = { default_hold_words: false, hold: "own:hold" };
+    parseConfig(inDefaults({ commands }));
+    assertIssue(
+      inDefaults({ commands: { ...commands, fix: "bot:hold" } }),
+      "defaults.commands.fix",
+      /holds a pull request/u,
+    );
   });
 });

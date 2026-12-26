@@ -61,7 +61,7 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
  */
 export function commandsIn(
   body: string,
-  settings: Pick<Scope["settings"], "consent" | "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "consent" | "holdMarkers" | "tags">,
 ): CommandName[] {
   return COMMAND_ORDER.filter((name) => {
     if (name === "hold") return asksToHold(body, settings);
@@ -113,7 +113,7 @@ export function judgeCommand(
   comment: Comment,
   facts: CommandFacts,
   optIn: CommandRequest["optIn"],
-  settings: Pick<Scope["settings"], "authz" | "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "authz" | "holdMarkers" | "tags">,
 ): Decision {
   return authorizeCommand({
     action: COMMAND_ACTIONS[name],

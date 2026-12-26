@@ -5,6 +5,7 @@ import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
@@ -126,7 +127,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       denialNotice: authz.denialNotice,
       tags: {
         // Every word by name, so that a new command without a key here does not compile.
-        hold: DEFAULT_COMMAND_TAG_SET.hold,
+        hold: settings.commands.default_hold_words
+          ? DEFAULT_COMMAND_TAG_SET.hold
+          : settings.commands.hold,
         ...consentWords(settings.consent),
         review: settings.commands.review,
         fix: settings.commands.fix,
@@ -136,7 +139,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         clearReview: settings.commands.clear_review,
         approve: settings.commands.approve,
       },
-      holdMarker: settings.commands.hold,
+      holdMarkers: holdWords(settings.commands.hold, settings.commands.default_hold_words),
       holdEndsWithLine: settings.trust.body_trust !== "none",
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,

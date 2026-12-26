@@ -337,7 +337,7 @@ async function routeConsented(
     );
   }
   // A hold written while the pull request sits in the merge queue: take it out now, whatever else follows.
-  if (bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  if (bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);

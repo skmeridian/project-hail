@@ -188,7 +188,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
-      holdMarker: "bot:hold-merge",
+      holdMarkers: ["bot:hold-merge"],
       holdEndsWithLine: true,
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
