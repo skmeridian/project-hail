@@ -853,7 +853,7 @@ Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `
 
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
-1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`).
+1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`), with the tests that failed first when `report` tells them.
 2. When it fails again, the same runs in a clean copy of the commit the fix started from, without the fix. Each run waits for the one before, because load makes unreliable tests fail.
 
 What Hail does then:
