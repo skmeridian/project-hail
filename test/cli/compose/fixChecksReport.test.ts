@@ -41,6 +41,18 @@ describe("a failed check with a report of its tests", () => {
     assert.deepEqual(await check({ commands: [unit] }), { kind: "held", why: "unproven", old });
   });
 
+  it("names a test that failed once with the fix and never without it", async () => {
+    const at = JSON.stringify(path.join(root().dir, "shaken"));
+    const unit = suite(
+      "unit",
+      `t.red = false; t.counts = true; t.shaky = !fixed || fs.existsSync(${at}); if (fixed) fs.writeFileSync(${at}, "")`,
+    );
+    assert.deepEqual(await checkProved({ commands: [unit] }), {
+      ...{ kind: "passed", old: [{ command: "unit", names: [OLD], count: 1 }] },
+      unreliable: [{ command: "unit", names: ["test/a.test.ts > shaky"], count: 1 }],
+    });
+  });
+
   it("blames the fix for a new failure behind an old one, and says which is not its own", async () => {
     const run = await checkProved({
       commands: [suite("unit", "t.red = false; t.counts = !fixed; console.log('two failed')")],

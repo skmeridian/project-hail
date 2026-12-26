@@ -2,7 +2,7 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { NoticeContext } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
-import type { CheckNotes, CheckObstacle, CheckRun, TestNames } from "./fixPorts.js";
+import type { CheckNotes, CheckObstacle, CheckRun, CommandTests, TestNames } from "./fixPorts.js";
 import type { AgentStepSettings } from "./ports.js";
 import { stopNotice, stopWith } from "./shared.js";
 
@@ -30,14 +30,18 @@ const plural = (count: number): string => `${String(count)} test${count === 1 ? 
  * outbound guard.
  */
 export function checkNotes(
-  { unstable = [], old = [] }: CheckNotes,
+  { unstable = [], old = [], unreliable = [] }: CheckNotes,
   { commandTags }: Pick<AgentStepSettings, "commandTags">,
 ): string[] {
-  const lines = old.map((one) => {
-    const guard = { origin: "untrusted" as const, maxChars: 2_000, commandTags };
-    const names = guardOutbound(testNames(one), guard).text;
-    return `- ${JSON.stringify(one.command)}: ${plural(one.count)}. ${names}`;
-  });
+  const listed = (intro: string, tests: readonly CommandTests[]): string[] => {
+    if (tests.length === 0) return [];
+    const lines = tests.map((one) => {
+      const guard = { origin: "untrusted" as const, maxChars: 2_000, commandTags };
+      const names = guardOutbound(testNames(one), guard).text;
+      return `- ${JSON.stringify(one.command)}: ${plural(one.count)}. ${names}`;
+    });
+    return ["", intro, ...lines];
+  };
   return [
     ...(unstable.length === 0
       ? []
@@ -45,9 +49,14 @@ export function checkNotes(
           "",
           `Failed first and passed when run again on the same commit, so not reliable: ${unstable.map((name) => JSON.stringify(name)).join(", ")}`,
         ]),
-    ...(lines.length === 0
-      ? []
-      : ["", "These tests fail, and they fail without the fix too. It adds no failure:", ...lines]),
+    ...listed(
+      `These tests fail, and they fail without the fix too${unreliable.length === 0 ? ". It adds no failure" : ""}:`,
+      old,
+    ),
+    ...listed(
+      "Failed once and passed once with this fix, and did not fail without it, so the fix may have made them unreliable:",
+      unreliable,
+    ),
   ];
 }
 
