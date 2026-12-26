@@ -1,9 +1,0 @@
-{
-  "item": "Workspace cleanup handler",
-  "level": "not-built",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["src/pipeline/handlers/registry.ts", "test/pipeline/handlers/registry.test.ts"],
-  "limits": "Placeholder: fails as unhandled.",
-  "covers": ["job:run.cleanup-workspace"]
-}
