@@ -381,6 +381,8 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "replan-build-failed": "Hail could not plan the next step.",
   "replan-not-built": "Hail could not plan the next step.",
   "repo-not-configured": "The repository is not in Hail's settings.",
+  "repository-not-listed":
+    "The repository is missing from the configuration file or switched off there, so its work waits.",
   "required-stage-off": "A review is required, and it is switched off.",
   "required-unbound": "A required check does not name the system that must report it.",
   "required-unread": "The rules of the code host for this branch could not be read.",

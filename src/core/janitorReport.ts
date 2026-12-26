@@ -43,7 +43,11 @@ export function retentionLines(results: readonly RetentionResult[], dryRun: bool
       return `  database: ${result.table} ${why} (${result.code ?? "unknown"})`;
     }
     const note = result.status === "done" ? "" : ` [${result.status}]`;
-    return `  database: ${verb} ${String(result.rows)} rows from ${result.table}${note}`;
+    const kept =
+      result.kept === undefined
+        ? ""
+        : `; ${String(result.kept)} kept past the limit, because the outcome is not known`;
+    return `  database: ${verb} ${String(result.rows)} rows from ${result.table}${kept}${note}`;
   });
 }
 
