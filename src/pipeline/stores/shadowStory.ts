@@ -4,6 +4,7 @@ import type { ShadowFile } from "../../core/shadowCommits.js";
 import type { ShadowOutcome, StoredShadowDecision } from "../../core/shadowDecisions.js";
 import type { VerdictRecord } from "../../core/types.js";
 import { SHADOW_EFFECT_TEXT } from "../../forge/writeGuard.js";
+import { TERMINAL_NOTICE_EFFECT } from "../handlers/common.js";
 import { UNPUSHED_SOURCE } from "../handlers/reviewAtHead.js";
 import { storedFindings } from "../handlers/reviewPrompt.js";
 import type { StoredFinding } from "../handlers/reviewPrompt.js";
@@ -50,6 +51,15 @@ export interface StoryComment {
   readonly at: Date;
 }
 
+/**
+ * A settled conflict that could not be stored. `why` is a `keepSettled` answer
+ * besides `"kept"`, kept as the `kept` key of the terminal notice.
+ */
+export interface StoryUnkept {
+  readonly why: "too-large" | "failed";
+  readonly at: Date;
+}
+
 /** Work that is no fix, stored for a person (`hail patch export`). */
 export interface StoryKeptWork {
   readonly id: string;
@@ -72,6 +82,8 @@ export interface HeadStory {
   readonly writes: readonly StoryWrite[];
   /** Work that became no fix, in the order of time. */
   readonly kept: readonly StoryKeptWork[];
+  /** Settled conflicts that could not be stored, in the order of time. */
+  readonly unkept: readonly StoryUnkept[];
 }
 
 /** One pull request Hail knows. */
@@ -97,6 +109,8 @@ export interface StoryRows {
   /** Without the pushes: those are the rounds and the patches. Each names the commit it was about. */
   readonly writes: readonly (StoryWrite & { readonly head: string })[];
   readonly kept: readonly StoryKeptWork[];
+  /** Each names the head on the code host it was made on. */
+  readonly unkept: readonly (StoryUnkept & { readonly head: string })[];
 }
 
 /** The pull requests a person's text can mean: by number, in one repository when it is named. */
@@ -120,10 +134,11 @@ export async function findThreads(
  * never has a story of its own, so a review of a stored fix is not taken for
  * a review of the pull request. Kept work belongs to the commit it was made
  * on. It makes a story of its own only for the current head, because a run in
- * live mode keeps its work too.
+ * live mode keeps its work too. A settled conflict that could not be stored
+ * is told the same way, on the head it was made on.
  */
 export function storiesOf(rows: StoryRows): HeadStory[] {
-  const { currentHead, decisions, reviews, rounds, patches, comments, writes, kept } = rows;
+  const { currentHead, decisions, reviews, rounds, patches, comments, writes, kept, unkept } = rows;
   const made = new Set([
     ...rounds.flatMap((round) => (round.made === null ? [] : [round.made])),
     ...patches.map((patch) => patch.commit),
@@ -138,6 +153,7 @@ export function storiesOf(rows: StoryRows): HeadStory[] {
       ...comments.flatMap(({ head }) => (head === null ? [] : [head])),
       ...writes.map((write) => write.head),
       ...kept.flatMap(({ commit }) => (commit === currentHead ? [commit] : [])),
+      ...unkept.flatMap((item) => (item.head === currentHead ? [item.head] : [])),
     ].filter((head) => !made.has(head)),
   );
   const stories = [...heads].map((head): HeadStory => {
@@ -176,12 +192,19 @@ export function storiesOf(rows: StoryRows): HeadStory[] {
         .map(({ kind, target, at }) => ({ kind, target, at }))
         .sort((a, b) => a.at.getTime() - b.at.getTime()),
       kept: kept.filter(({ commit }) => commits.has(commit)),
+      unkept: unkept.filter((item) => commits.has(item.head)).map(({ why, at }) => ({ why, at })),
     };
   });
-  const newest = ({ decision, steps, comments: texts, writes: held }: HeadStory): number =>
+  const newest = ({
+    decision,
+    steps,
+    comments: texts,
+    writes: held,
+    unkept: lost,
+  }: HeadStory): number =>
     Math.max(
       decision?.decidedAt.getTime() ?? 0,
-      ...[...steps, ...texts, ...held].map(({ at }) => at.getTime()),
+      ...[...steps, ...texts, ...held, ...lost].map(({ at }) => at.getTime()),
     );
   const rank = (story: HeadStory): number =>
     story.head === currentHead ? Infinity : newest(story);
@@ -244,6 +267,16 @@ export async function readStories(
       ORDER BY created_at, kind, key`,
     [threadKey, [FIX_SHADOWED_EFFECT, ...WRITE_EFFECTS], SHADOW_EFFECT_TEXT],
   );
+  const unkept = await db.query<{
+    readonly head: string;
+    readonly kept: string | null;
+    readonly created_at: Date;
+  }>(
+    `SELECT head, detail->>'kept' AS kept, created_at FROM effect
+      WHERE thread_key = $1 AND kind = $2 AND head IS NOT NULL AND detail ? 'kept'
+      ORDER BY created_at, head`,
+    [threadKey, TERMINAL_NOTICE_EFFECT],
+  );
   const kept = await db.query<{
     readonly id: string;
     readonly run_id: string;
@@ -261,6 +294,11 @@ export async function readStories(
       ...{ id: row.id, commit: row.base_sha, bytes: row.bytes, at: row.created_at },
       settledConflict: isSettledConflict({ runId: row.run_id }),
     })),
+    unkept: unkept.rows.flatMap((row) => {
+      // Answers of keepSettled besides "kept". Anything else is not this fact.
+      const why = row.kept === "too-large" || row.kept === "failed" ? row.kept : null;
+      return why === null ? [] : [{ head: row.head, why, at: row.created_at }];
+    }),
     decisions: decisions.rows.map((row) => ({
       ...{ threadKey, headSha: row.head_sha, commitSha: row.commit_sha, outcome: row.outcome },
       ...row.detail,

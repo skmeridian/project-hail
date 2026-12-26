@@ -412,12 +412,13 @@ export async function finishInCheckout(
       await size?.record(null);
     }
   }
-  // The same reads as the last look before this push, plus an unhandled off: consent, then
-  // the off, then a hold. Whatever cannot be read throws, so nothing is sent.
+  // An unhandled off, then consent, then a hold. The off is first, so one that also
+  // took consent away ends the job by the off and not as absent consent. Whatever
+  // cannot be read throws, so nothing is sent.
   const leavingLook = async (): Promise<OutcomeWithFollowUps | null> => {
+    await endOnOff(deps.kit, ctx, scope, threadKey);
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
-    await endOnOff(deps.kit, ctx, scope, threadKey);
     const now = await host.prs.get(pr);
     return heldStop(deps.kit, scope, at, ctx.log, "push", now);
   };

@@ -30,7 +30,7 @@ function jsonFix({ commit, change, at }: StoryFix): Record<string, unknown> {
 }
 
 function jsonHead(story: HeadStory, currentHead: string | null): Record<string, unknown> {
-  const { head, decision, steps, comments, writes, kept } = story;
+  const { head, decision, steps, comments, writes, kept, unkept } = story;
   return {
     ...{ head, current: head === currentHead },
     decision: decision === null ? null : jsonDecision(decision),
@@ -46,6 +46,8 @@ function jsonHead(story: HeadStory, currentHead: string | null): Record<string, 
     keptWork: kept.map(({ id, commit, bytes, at, settledConflict }) => ({
       ...{ id, commit, bytes, at, settledConflict },
     })),
+    /** A settled conflict that could not be stored, and why. */
+    unkeptConflict: unkept.map(({ why, at }) => ({ why, at })),
   };
 }
 

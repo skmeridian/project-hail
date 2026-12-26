@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
-import { storiesOf } from "../../../src/pipeline/stores/shadowStory.js";
+import type { ShadowListEntry } from "../../../src/core/shadowDecisionList.js";
+import { storyJson } from "../../../src/cli/shadowStoryJson.js";
+import { storyText } from "../../../src/cli/shadowStoryText.js";
+import { readStories, storiesOf } from "../../../src/pipeline/stores/shadowStory.js";
 import type { StoryReview, StoryRows } from "../../../src/pipeline/stores/shadowStory.js";
 
 const minute = (n: number): Date => new Date(Date.UTC(2031, 2, 4, 6, n));
@@ -20,7 +23,7 @@ const decision = (headSha: string, commitSha: string, at: number): StoredShadowD
 });
 const NONE: StoryRows = {
   ...{ currentHead: "new", decisions: [], reviews: [], rounds: [], patches: [], comments: [] },
-  ...{ writes: [], kept: [] },
+  ...{ writes: [], kept: [], unkept: [] },
 };
 const said = (rows: Partial<StoryRows>) =>
   storiesOf({ ...NONE, ...rows }).map(({ head, decision: made, steps, comments }) => ({
@@ -112,5 +115,75 @@ describe("the story of a pull request in shadow mode", () => {
     assert.deepEqual(lost[0]?.steps, ["review new", "fix fix1", "review fix1"]);
     const large = said({ rounds: [{ from: "new", made: null, at: minute(2) }] });
     assert.deepEqual(large[0]?.steps, ["fix -"]);
+  });
+
+  it("tells a conflict that could not be kept on the head it was made on", () => {
+    const stories = storiesOf({
+      ...NONE,
+      currentHead: "new",
+      reviews: [review("old", 1)],
+      unkept: [
+        { head: "new", why: "too-large", at: minute(3) },
+        { head: "old", why: "failed", at: minute(2) },
+        { head: "gone", why: "failed", at: minute(4) },
+      ],
+    });
+    assert.deepEqual(
+      stories.map(({ head, unkept }) => [head, unkept.map(({ why }) => why)]),
+      [
+        ["new", ["too-large"]],
+        ["old", ["failed"]],
+      ],
+    );
+  });
+
+  it("reads an unkept conflict off the terminal notice and says it", async () => {
+    const at = minute(4);
+    const failedAt = minute(2);
+    const db = {
+      query<R extends object>(sql: string): Promise<{ rows: R[]; rowCount: number }> {
+        const rows = sql.includes("->>'kept'")
+          ? [
+              { head: "new", kept: "failed", created_at: failedAt },
+              { head: "new", kept: "too-large", created_at: at },
+              { head: "new", kept: "kept", created_at: minute(5) },
+              { head: "elsewhere", kept: "failed", created_at: minute(1) },
+            ]
+          : [];
+        return Promise.resolve({ rows: rows as R[], rowCount: rows.length });
+      },
+    };
+    const stories = await readStories(db, "octo-org/widgets#7", "new");
+    assert.deepEqual(
+      stories.map(({ head, unkept }) => ({ head, unkept })),
+      [
+        {
+          head: "new",
+          unkept: [
+            { why: "failed", at: failedAt },
+            { why: "too-large", at },
+          ],
+        },
+      ],
+    );
+    const entry: ShadowListEntry = {
+      ...{ threadKey: "octo-org/widgets#7", repo: "octo-org/widgets", number: 7 },
+      ...{ currentHead: "new", closedAt: null, decision: null, outdated: null, due: null },
+    };
+    const text = storyText(entry, stories, false);
+    assert.match(
+      text,
+      /What the agent made of the conflict could not be kept, because it could not be stored\./u,
+    );
+    assert.match(
+      text,
+      /What the agent made of the conflict could not be kept, because it is too large\./u,
+    );
+    const encoded = JSON.stringify(storyJson(entry, stories));
+    assert.ok(
+      encoded.includes(
+        `"unkeptConflict":[{"why":"failed","at":"${failedAt.toISOString()}"},{"why":"too-large","at":"${at.toISOString()}"}]`,
+      ),
+    );
   });
 });
