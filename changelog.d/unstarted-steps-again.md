@@ -1,0 +1,1 @@
+Changed: When the message about a step that waits for a worker could not be posted, it is tried again after 6 hours, at most three times in all. Before, one failure meant that nobody was told on the pull request.
