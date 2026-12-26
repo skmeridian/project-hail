@@ -129,6 +129,8 @@ export interface CommandTests extends TestNames {
 /** What a person should know about checks that did not hold the fix back. */
 export interface CheckNotes {
   readonly unstable?: readonly string[];
+  /** Which tests failed in the first run of those commands. Only a report can tell. */
+  readonly unstableTests?: readonly CommandTests[];
   /** What failed without the fix as well. */
   readonly old?: readonly CommandTests[];
   /** What failed in one of two runs with the fix and did not fail without it. Only a report can tell. */
