@@ -14,7 +14,6 @@ import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfE
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
-import type { Comment } from "../../forge/types.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
