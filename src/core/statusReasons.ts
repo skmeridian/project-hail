@@ -198,7 +198,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "base-not-allowed": "Hail does not merge into the base branch of this pull request.",
   "base-stacked": "It builds on the branch of another pull request, which comes first.",
   "change-superseded":
-    "The base branch seems to do the same already. Close this, or merge the base in if it is still needed.",
+    "The base branch seems to do the same already. Close this, ask for a new review if it is needed, or merge the base in.",
   "changes-without-findings": "The review asked for changes without naming any.",
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
