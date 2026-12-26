@@ -629,7 +629,7 @@ describe("Hail's own check on the commit of a merge queue", () => {
     await BLOCKS["hold"]?.stop(s);
     s.h.host.fail("checks.publishOwn", "forbidden");
     const reasons = notices(await s.look()).map(({ payload }) => payload["reason"]);
-    assert.ok(reasons.includes("review-check-not-published"), reasons.join());
+    assert.ok(reasons.includes("review-check-not-published"));
   });
 
   describe("while the gate does not let the pull request pass", () => {
