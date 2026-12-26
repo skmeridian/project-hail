@@ -2,7 +2,7 @@ import { isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JobKind, TimerHandle } from "../../core/types.js";
 import { refreshCommandConsent } from "../consent/index.js";
 
-import { prOf } from "./common.js";
+import { ownershipLost, prOf } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { ConsentWithdrawnError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
@@ -80,8 +80,19 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
   };
 };
 
+/**
+ * Whether the repository still has the mode the job began in. If not, the
+ * answer of the agent could not be used any more. The job goes back to the
+ * queue: in shadow mode it starts over, for a repository that is switched off
+ * or gone the worker drops it.
+ */
+export const modeCheck: RunCheckFactory = (deps, ctx) => async () => {
+  const pr = prOf(deps, ctx.job);
+  return pr === null || (await deps.modeHolds(pr.repo)) ? null : ownershipLost();
+};
+
 /** What every step that runs an agent is asked while it runs. */
-export const RUN_CHECKS: readonly RunCheckFactory[] = [consentCheck];
+export const RUN_CHECKS: readonly RunCheckFactory[] = [modeCheck, consentCheck];
 
 /**
  * Wraps the handler of a step that runs an agent, so that a stop reaches the

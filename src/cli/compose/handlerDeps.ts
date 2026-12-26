@@ -44,7 +44,7 @@ export interface HandlerDepsInput {
    */
   readonly configNow?: () => Promise<HailConfig>;
   /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
-  readonly modes?: Pick<JobModes, "outlived" | "isLast">;
+  readonly modes?: Pick<JobModes, "outlived" | "isLast" | "holds">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -212,6 +212,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),
+    modeHolds: (repo) => input.modes?.holds(repo) ?? Promise.resolve(true),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

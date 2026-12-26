@@ -330,12 +330,13 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
-  it("a repository taken out of the file during its review is left alone from then on", async () => {
+  /** Runs a worker whose agent takes the repository out of the file, and answers or never does. */
+  async function takenOutDuring(agent: "review" | "hang"): Promise<string> {
     const helper = path.join(root.dir, "helper.json");
     const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
     const without = path.join(root.dir, "without.yaml");
     await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
-    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    const edits = JSON.stringify([agent, record, configFile, without]).slice(1);
     assert.equal((await hail("poll", "--once")).code, 0);
     try {
       await writeFile(
@@ -359,10 +360,27 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
+      return text;
     } finally {
       await writeFile(helper, runner);
       await writeFile(configFile, good);
     }
+  }
+
+  it("a repository taken out of the file during its review is left alone from then on", async () => {
+    await takenOutDuring("review");
+  });
+
+  it("an agent that works on it at that moment is ended", { timeout: 60_000 }, async () => {
+    const text = await takenOutDuring("hang");
+    const { pid } = (await agentRuns())[0] ?? {};
+    assert.ok(typeof pid === "number");
+    assert.throws(() => process.kill(pid, 0), /ESRCH/u);
+    assert.ok(eventsOf(text).some(({ event }) => event === "run.stopped"));
+    const runs = await scratch.db.query(
+      "SELECT state, ended FROM agent_run ORDER BY started_at DESC LIMIT 1",
+    );
+    assert.deepEqual(runs.rows, [{ state: "killed", ended: "stopped" }]);
   });
 
   it("takes Hail's own merge-queue entry out when the repository leaves the file, and does no more", async () => {
