@@ -1,14 +1,19 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
+import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
+import { readTokenNotes } from "./checks/readToken.js";
+import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
-import { ConfigError, formatPath } from "./errors.js";
+import { workerStartProblems } from "./checks/workerStart.js";
+import { ConfigError, formatPath, issueLines } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
 import { isPlainObject } from "./merge.js";
 import { parseConfig, readYaml } from "./parse.js";
@@ -16,6 +21,11 @@ import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
 import { formatStages, personMerges, stagesOf } from "./stages.js";
 import type { StageSummary } from "./stages.js";
 import type { HailConfig } from "./types.js";
+
+/** The warnings that the start of a worker prints as well: with each of them, Hail refuses what the operator expects. */
+export function startWarnings(config: HailConfig): ConfigIssue[] {
+  return [...unboundCheckWarnings(config), ...botsAsPeopleWarnings(config)];
+}
 
 /** One effective setting: its path and its value as text. */
 export interface EffectiveSetting {
@@ -31,6 +41,8 @@ export interface ConfigCheck {
   readonly ok: boolean;
   /** Why the configuration does not load. Empty when `ok`. */
   readonly problems: readonly ConfigIssue[];
+  /** Why `hail worker` does not start with it, although it loads. Such a configuration fails the check. */
+  readonly startProblems: readonly ConfigIssue[];
   /** Things worth fixing that do not stop loading, such as a declared secret nothing refers to. */
   readonly warnings: readonly ConfigIssue[];
   /** Choices worth seeing that are not problems, such as a review stage set to advisory. Never fail `--strict`. */
@@ -261,6 +273,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     return {
       ok: false,
       problems: error.issues,
+      startProblems: [],
       warnings: [],
       notes: [],
       stages: [],
@@ -270,12 +283,14 @@ export function checkConfig(source: unknown): ConfigCheck {
   }
   const { repos, ...installation } = config;
   const stageFindings = reviewStageFindings(config);
+  const checkFindings = noRequiredCheckFindings(config);
   const warnings = [
     ...secretWarnings(config),
     ...stageFindings.warnings,
     ...selfReviewWarnings(config),
     ...noPassWarnings(config),
-    ...unboundCheckWarnings(config),
+    ...checkFindings.warnings,
+    ...startWarnings(config),
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
   ];
@@ -297,12 +312,16 @@ export function checkConfig(source: unknown): ConfigCheck {
   return {
     ok: true,
     problems: [],
+    startProblems: workerStartProblems(config, true),
     warnings,
     notes: [
       ...stageFindings.notes,
+      ...checkFindings.notes,
       ...fixCheckNotes(config),
       ...claimTestNotes(config),
+      ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
+      ...readTokenNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),
@@ -321,15 +340,12 @@ export function formatConfigCheck(check: ConfigCheck): string {
   const lines: string[] = [];
   const list = (title: string, issues: readonly ConfigIssue[]): void => {
     if (issues.length === 0) return;
-    lines.push(`${title} (${String(issues.length)}):`);
-    for (const issue of issues) {
-      lines.push(
-        issue.path === "" ? `  - ${issue.message}` : `  - ${issue.path}: ${issue.message}`,
-      );
-    }
+    lines.push(`${title} (${String(issues.length)}):`, issueLines(issues));
   };
-  lines.push(check.ok ? "configuration is valid" : "configuration is NOT valid");
+  const verdict = check.startProblems.length > 0 ? "loads" : "is valid";
+  lines.push(`configuration ${check.ok ? verdict : "is NOT valid"}`);
   list("problems", check.problems);
+  list("hail worker does not start with it", check.startProblems);
   list("warnings", check.warnings);
   list("notes", check.notes);
   const block = (title: string, settings: readonly EffectiveSetting[]): void => {

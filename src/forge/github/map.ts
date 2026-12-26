@@ -1,6 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
+import type { MergeMethod, PrRef, RepoRef, Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
@@ -17,12 +17,23 @@ const WHAT = "GitHub response";
 export const GHOST_LOGIN = "ghost";
 
 /**
- * A REST `user` object, with its stable account id. A null user (deleted
- * account) becomes the ghost account, which no allowlist contains.
+ * The account id of github.com's placeholder for deleted accounts. It is told
+ * by its id, because a login proves nothing. Another GitHub instance may use
+ * another id; there the placeholder is an ordinary account without a role.
+ */
+const GHOST_ID = 10137;
+
+/**
+ * A REST `user` object, with its stable account id. A deleted account, sent
+ * as null or as GitHub's placeholder, becomes the ghost account.
+ *
+ * Invariant: the ghost account has no id, so two deleted accounts are never
+ * taken for one person and no rule about an account id matches it.
  */
 export function restActor(user: unknown): Actor {
   if (!isRecord(user)) return { login: GHOST_LOGIN };
   const id = optInt(user, "id", WHAT);
+  if (id === GHOST_ID) return { login: GHOST_LOGIN };
   return withoutUndefined<Actor>({
     login: reqString(user, "login", WHAT),
     id: id === undefined ? undefined : String(id),
@@ -39,7 +50,8 @@ export const ACTOR_FIELDS = `__typename login
   ... on Organization { databaseId } ... on Mannequin { databaseId }`;
 
 /**
- * A GraphQL `Actor` selected with {@link ACTOR_FIELDS}, or null when absent.
+ * A GraphQL `Actor` selected with {@link ACTOR_FIELDS}, or null when absent
+ * or GitHub's placeholder for a deleted account.
  * `databaseId` is the same account id REST reports as `id`.
  *
  * GraphQL reports an App account as `name` while REST and webhooks report
@@ -52,6 +64,7 @@ export function graphqlActor(node: unknown): Actor | null {
   const login = reqString(node, "login", WHAT);
   const isBot = node["__typename"] === "Bot";
   const id = optInt(node, "databaseId", WHAT);
+  if (id === GHOST_ID) return null;
   return withoutUndefined<Actor>({
     login: isBot && !login.endsWith("[bot]") ? `${login}[bot]` : login,
     id: id === undefined ? undefined : String(id),
@@ -74,7 +87,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
-  const ref: PrRef = { repo, number };
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(json, "base.repo.id", WHAT);
+  const ref: PrRef = {
+    repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+    number,
+  };
   return withoutUndefined<GitHubPullRequest>({
     ref,
     hostId: reqString(json, "node_id", WHAT),
@@ -100,7 +118,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
+    // Neither is in the REST answer. `editHistory.bodyHistory` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });
@@ -164,7 +182,8 @@ export function mapGraphqlComment(node: unknown): Comment {
     body: reqString(node, "body", WHAT),
     createdAt: reqString(node, "createdAt", WHAT),
     updatedAt: reqString(node, "updatedAt", WHAT),
-    edited: editor !== null || optString(node, "lastEditedAt", WHAT) !== undefined,
+    // Asked of the field itself: a deleted editor has no account and still edited.
+    edited: isRecord(at(node, "editor")) || optString(node, "lastEditedAt", WHAT) !== undefined,
     lastEditor: editor,
     minimized: at(node, "isMinimized") === true,
   };
@@ -197,6 +216,25 @@ export function mapReview(json: unknown): Review {
     // A pending review has not been submitted and carries no time.
     submittedAt: optString(json, "submitted_at", WHAT) ?? "",
   });
+}
+
+/**
+ * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
+ * made the review stale; the actor is then whoever pushed, not a decision.
+ */
+export function mapDismissal(json: unknown): ReviewDismissal {
+  const state = optString(json, "dismissed_review.state", WHAT)?.toLowerCase();
+  const actor = at(json, "actor");
+  const id = at(json, "dismissed_review.review_id");
+  return {
+    // Documented as text, sent as a number.
+    reviewId:
+      typeof id === "string" ? id : String(reqInt(json, "dismissed_review.review_id", WHAT)),
+    by: isRecord(actor) ? restActor(actor) : null,
+    previous:
+      state === "approved" || state === "changes_requested" || state === "commented" ? state : null,
+    stale: optString(json, "dismissed_review.dismissal_commit_id", WHAT) !== undefined,
+  };
 }
 
 /** Maps the status of a check run or workflow run. */

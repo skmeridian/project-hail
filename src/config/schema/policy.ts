@@ -155,8 +155,11 @@ export const fix = z
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
-    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
-    protected_paths: globs.default([]),
+    /**
+     * Paths a fixer commit may never touch; a commit that does is not pushed. The default is what
+     * tells git how to read, compare and merge the other files. A list of your own replaces it.
+     */
+    protected_paths: globs.default([".gitattributes", ".gitmodules"]),
     /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
     test_paths: globs.default([...DEFAULT_TEST_PATHS]),
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
@@ -174,10 +177,13 @@ export const fix = z
  * `user:<id>` for a status an account posted. Always the stable id: anyone
  * can report a check under any name.
  */
+export const CHECK_SOURCE_ID =
+  /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u;
+
 const checkSource = z
   .string()
   .regex(
-    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    CHECK_SOURCE_ID,
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
@@ -230,7 +236,7 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || isLineAnchored(source),
-    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then the reviewer's own words, with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...)",
+    "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
   );
 
 const reviewerPolicy = {

@@ -18,6 +18,7 @@ import type {
 } from "../../../src/pipeline/handlers/deps.js";
 import type { RepoSettings, StagePolicy } from "../../../src/pipeline/handlers/deps.js";
 import type { GateFactSources } from "../../../src/pipeline/handlers/gateFacts.js";
+import { unreadable } from "../../../src/pipeline/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import { MemoryAuditStore, MemoryCommandSpendStore } from "../../fakes/authzStores.js";
@@ -33,6 +34,7 @@ import { MemoryJobStore } from "../../fakes/memoryJobStore.js";
 import { FakePermissionLookup } from "../../fakes/permissionLookup.js";
 import { createAgentFakes } from "./agentFakes.js";
 import type { AgentFakeOptions, AgentFakes } from "./agentFakes.js";
+import { assertTold } from "./told.js";
 
 /** The invented people of every handler test. Ids are what trust is decided on. */
 export const ALICE: Actor = { login: "alice", id: "u-alice" };
@@ -41,7 +43,10 @@ export const MONA: Actor = { login: "mona", id: "u-mona" };
 /** An outsider with no role. */
 /** Fact sources of a harness without a gate: whatever is asked cannot be read. */
 const UNREAD_FACTS: GateFactSources = {
-  checks: (pr) => Promise.resolve({ head: pr.headSha, verdict: "unreadable" }),
+  checks: (pr) => {
+    const hostRules = { state: "unread", cause: unreadable() } as const;
+    return Promise.resolve({ head: pr.headSha, verdict: "unreadable", hostRules });
+  },
   scans: (pr) => {
     const scan = { head: pr.headSha, outcome: "unreadable" } as const;
     return Promise.resolve({ secrets: scan, vulnerabilities: scan });
@@ -50,6 +55,7 @@ const UNREAD_FACTS: GateFactSources = {
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
   trustedIds: () => [],
+  bots: () => ({ ids: [], logins: [] }),
   killSwitch: () => Promise.resolve(true),
 };
 
@@ -183,6 +189,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
       holdMarker: "bot:hold-merge",
+      holdEndsWithLine: true,
       markerNamespace: "hail",
       mentions: { people: [], teams: [] },
       ...options.settings,
@@ -207,11 +214,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       const { jobId } = await store.enqueue(job);
       const claimed = await store.claim({ workerId: "host-a:1:g1", includeKinds: [job.kind] });
       if (claimed?.job.id !== jobId) throw new Error("the harness could not claim the job");
+      const before = new Set((await store.list({ states: ["queued"] })).map(({ id }) => id));
       const registry = registerHandlers(harness.deps, options.factories);
       const result = await runJob({ store, registry, clock, log }, claimed);
       const stored = await store.get(jobId);
       if (stored === null) throw new Error("the job vanished from the store");
-      return { result, job: stored, queued: await store.list({ states: ["queued"] }) };
+      const queued = await store.list({ states: ["queued"] });
+      // An event goes to the router, which passes on the governor's verdict and builds no notice.
+      if (job.kind.startsWith("run.") && job.kind !== "run.notice") {
+        const added = queued.filter(({ id, kind }) => kind === "run.notice" && !before.has(id));
+        for (const { payload } of added) assertTold(payload);
+      }
+      return { result, job: stored, queued };
     },
     deps: {
       forges: {

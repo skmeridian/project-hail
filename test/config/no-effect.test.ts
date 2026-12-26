@@ -80,6 +80,8 @@ const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "settle", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
+  // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
+  "max_file_size",
 ]);
 
 /**
@@ -152,7 +154,9 @@ describe("the list of settings without effect", () => {
 describe("hail config check, for a setting without effect", () => {
   const warned = (patch: Raw): string[] =>
     checkConfig(minimal(patch))
-      .warnings.filter(({ message }) => /effect yet|not built yet|treats as/u.test(message))
+      .warnings.filter(({ message }) =>
+        /effect yet|not built yet|treats as|does not check|no effect on/u.test(message),
+      )
       .map(({ path: at, message }) => `${at} ${message}`);
   const repo = (settingsOf: Raw): string[] => warned({ repos: { "octo-org/widgets": settingsOf } });
 
@@ -182,6 +186,44 @@ describe("hail config check, for a setting without effect", () => {
       assert.deepEqual(others, []);
       assert.match(first, /not built yet.*every merge is refused/u);
     }
+  });
+
+  it("says that an advisory rule and a finding for a risky change report nothing", () => {
+    const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
+    const [rules = "", risky = "", ...others] = repo({
+      rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
+      security: { risky_changes: [finding] },
+    });
+    assert.deepEqual(others, []);
+    assert.match(rules, /rules\.conventional-title is set, but .*reports nothing.*linked-issue$/u);
+    assert.match(risky, /risky_changes\.ci-files is set, but .*raises no finding for it$/u);
+    assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
+    assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
+  });
+
+  it("says once that required rules and approvals for risky changes refuse every merge", () => {
+    const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
+    const settings = {
+      rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
+      security: { risky_changes: [approval] },
+    };
+    const [line = "", ...others] = repo(settings);
+    assert.deepEqual(others, []);
+    assert.match(
+      line,
+      /conventional-title is set, but .*refuses every merge.*linked-issue, ci-files$/u,
+    );
+    const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
+    assert.equal(two.length, 1);
+    assert.match(two[0] ?? "", /Set in 2 repositories$/u);
+  });
+
+  it("says that teams give nobody a role on GitHub", () => {
+    const [line = "", ...others] = repo({
+      authz: { roles: { maintainer: { teams: ["widget-owners"] } } },
+    });
+    assert.deepEqual(others, []);
+    assert.match(line, /authz\.roles\.maintainer\.teams is set, but it has no effect on GitHub/u);
   });
 
   it("warns about a secret store and about trusting an author", () => {

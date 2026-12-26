@@ -168,6 +168,12 @@ export interface ConformanceOptions {
    * Required, so that no adapter leaves it out unnoticed.
    */
   readonly repoId: string | null;
+  /**
+   * Whether a pull request names its repository by that id, which is how a
+   * worker notices that the name now belongs to another repository. False
+   * only for a test double that leaves it out.
+   */
+  readonly prRepoId?: boolean;
 }
 
 /** Asserts that an account carries a usable stable id and returns it. */
@@ -244,7 +250,9 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
       it("reads a pull request with its head commit and branches", async () => {
         const { host, open } = await setup();
         const pr = await host.prs.get(open);
-        assert.deepEqual(pr.ref, open);
+        const { id, ...named } = pr.ref.repo;
+        assert.deepEqual({ ...pr.ref, repo: named }, open);
+        if (options.prRepoId !== false) assert.equal(id, options.repoId ?? undefined);
         assert.equal(pr.state, "open");
         assert.equal(pr.draft, false);
         assert.equal(pr.title, CONFORMANCE.open.title);
@@ -483,7 +491,8 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         const event = host.webhooks.parse(delivery.rawBody, delivery.headers);
         assert.ok(event !== null, "a comment on a pull request is an event");
         assert.equal(event.kind, "comment");
-        assert.deepEqual(event.repo, repo);
+        // The immutable id is extra: some adapters report it.
+        assert.deepEqual({ forgeId: event.repo.forgeId, slug: event.repo.slug }, repo);
         assert.equal(event.payload.pr, open.number);
         assert.equal(event.payload.commentId, first.id, "the id a read of the comment has");
         // Without the id the event is ignored as `author-unidentified`.
@@ -521,6 +530,18 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         const read = host.repo.stableId?.(repo);
         assert.ok(read !== undefined, "the member is missing and not declared so");
         assert.equal(await read, repoId);
+      });
+
+      it("names the repository of a pull request by the same id, read alone or in a list", async () => {
+        const { host, repo, open } = await setup();
+        const { repoId } = options;
+        if (repoId === null || options.prRepoId === false) return;
+        // Asked with an id that is out of date: the answer carries the one that holds now.
+        const stale = { ...repo, id: "an-old-id" };
+        assert.equal((await host.prs.get({ ...open, repo: stale })).ref.repo.id, repoId);
+        const listed = await host.prs.list(stale, { state: "open" });
+        assert.ok(listed.length > 0);
+        for (const pr of listed) assert.equal(pr.ref.repo.id, repoId);
       });
 
       it("reads the default branch and branch heads, with null for a missing branch", async () => {

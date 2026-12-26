@@ -1,6 +1,7 @@
 /**
- * Recorded-output tests. Every transcript here is invented; only the event
- * shapes follow what each CLI documents.
+ * Recorded-output tests. Every transcript here is invented. The event shapes
+ * of claude-code and codex are those seen in live sessions (2.1.358 and
+ * 0.180.0); the others follow what each CLI documents.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -41,7 +42,12 @@ describe("claude-code output", () => {
       result: answer,
       num_turns: 2,
       total_cost_usd: 0.0123,
-      usage: { input_tokens: 1500, output_tokens: 220, cache_read_input_tokens: 900 },
+      usage: {
+        input_tokens: 4,
+        output_tokens: 220,
+        cache_creation_input_tokens: 596,
+        cache_read_input_tokens: 900,
+      },
     },
   ];
 
@@ -80,6 +86,47 @@ describe("claude-code output", () => {
     assert.equal(run.finalMessage, `Reading the change.${answer}`);
   });
 
+  it("reads a run with the events a live session adds, and a refused command", () => {
+    const refused = "Permission to use Bash with command npm test has been denied.";
+    const run = replay(runner, [
+      transcript[0],
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1780000000 } },
+      { type: "system", subtype: "thinking_tokens" },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "tool-2", name: "Bash", input: { command: "npm test" } },
+          ],
+        },
+      },
+      { type: "system", subtype: "permission_denied", tool_name: "Bash" },
+      {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "tool-2", is_error: true, content: refused },
+          ],
+        },
+      },
+      ...transcript.slice(3),
+    ]);
+    assert.deepEqual(
+      run.events.filter((event) => event.kind === "tool-result"),
+      [{ kind: "tool-result", id: "tool-2", ok: false, output: refused }],
+    );
+    assert.equal(run.finalMessage, answer);
+  });
+
+  it("names an unknown model as the reason, without pausing the runner", () => {
+    const result = "There's an issue with the selected model (example-model). It may not exist.";
+    const stdout = JSON.stringify({ type: "result", is_error: true, result });
+    assert.deepEqual(runner.classify(exit({ stdout })), {
+      class: "failed",
+      detail: "There's an issue with the selected model",
+    });
+  });
+
   it("gives no final answer for an errored result", () => {
     const failed = { type: "result", subtype: "error", is_error: true, result: "Not logged in" };
     const run = replay(runner, [transcript[0], failed]);
@@ -93,6 +140,38 @@ describe("claude-code output", () => {
     ["credits", "Your credit balance is too low to run this request.", "usage-exhausted"],
     ["signed out", "Not logged in. Please run /login.", "auth"],
     ["bad key", "Invalid API key.", "auth"],
+    // The wording of the CLI's error reference for non-interactive runs, 2026-12-25.
+    [
+      "revoked, by hand",
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+      "auth",
+    ],
+    [
+      "revoked, by token",
+      "Failed to authenticate: OAuth token revoked. Set CLAUDE_CODE_OAUTH_TOKEN to a new token.",
+      "auth",
+    ],
+    [
+      "expired token",
+      "Failed to authenticate. API Error: 401 OAuth access token has expired",
+      "auth",
+    ],
+    [
+      "expired session",
+      "Failed to authenticate: OAuth session expired and could not be refreshed",
+      "auth",
+    ],
+    ["time limit", "Failed to authenticate: this login reached its time limit", "auth"],
+    ["login expired", "Failed to authenticate: your claude.ai login expired", "auth"],
+    ["short form", "Login expired · Please run /login", "auth"],
+    ["rejected", "API Error: 401 Invalid authentication credentials", "auth"],
+    ["older wording", "Your account does not have access to Claude. Please login again.", "auth"],
+    [
+      "renewed by another run",
+      "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh",
+      "capacity",
+    ],
+    ["no network", "Failed to authenticate: the network is unreachable", "failed"],
     ["old client", "This client needs an update before it can continue.", "outdated"],
     ["busy", "The service is overloaded. Try again shortly.", "capacity"],
     ["ordinary", "The tool call was rejected.", "failed"],
@@ -119,6 +198,9 @@ describe("claude-code output", () => {
       "Tool output said: You've hit your usage limit.",
       "grep: 3 lines mention 'not logged in'",
       "The handler logs that the service is overloaded.",
+      "The test expects 'Failed to authenticate: OAuth token revoked'.",
+      "Login expired is never handled in src/session.ts.",
+      "- Failed to authenticate: OAuth session expired and could not be refreshed",
     ]) {
       const stdout = JSON.stringify({ type: "result", is_error: true, result: message });
       assert.equal(runner.classify(exit({ stdout })).class, "failed", message);
@@ -203,11 +285,41 @@ describe("codex output", () => {
       id: "item-1",
       input: "git diff --stat",
     });
+    assert.deepEqual(run.events[3], {
+      kind: "tool-result",
+      id: "item-1",
+      exitCode: 0,
+      output: " src/widget.ts | 4 ++--",
+    });
     assert.deepEqual(run.events[6], {
       kind: "usage",
       inputTokens: 2400,
       outputTokens: 310,
       cachedInputTokens: 1200,
+    });
+  });
+
+  it("reads a run with the items a live session adds", () => {
+    const warning = { id: "item-8", type: "error", message: "Widget notice.", severity: "warning" };
+    const call = { id: "item-9", type: "tool_call", tool: "exec" };
+    const run = replay(runner, [
+      ...transcript.slice(0, 3),
+      { type: "item.completed", item: warning },
+      { type: "item.started", item: call },
+      { type: "item.completed", item: call },
+      ...transcript.slice(3),
+    ]);
+    assert.equal(run.finalMessage, answer);
+    assert.ok(!kinds(run.events).includes("error"));
+  });
+
+  it("names an unknown model as the reason, without pausing the runner", () => {
+    const message =
+      "The 'example-model' model is not supported when using Codex with this account.";
+    const stdout = JSON.stringify({ type: "turn.failed", error: { message } });
+    assert.deepEqual(runner.classify(exit({ stdout })), {
+      class: "failed",
+      detail: "The 'example-model' model is not supported",
     });
   });
 
@@ -223,6 +335,27 @@ describe("codex output", () => {
     ["quota", "You exceeded your current quota, please check your plan.", "usage-exhausted"],
     ["signed out", "Not logged in. Run codex login first.", "auth"],
     ["rejected", "unexpected status 401 Unauthorized", "auth"],
+    // The renewal errors of the CLI's published source, 2026-12-25.
+    [
+      "renewal expired",
+      "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal used twice",
+      "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal revoked",
+      "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+      "auth",
+    ],
+    [
+      "renewal refused",
+      "Your access token could not be refreshed. Please log out and sign in again.",
+      "auth",
+    ],
     ["old client", "This model requires a newer version of the client.", "outdated"],
     ["throttled", "exceeded retry limit, last status: 429 Too Many Requests", "capacity"],
     ["dropped", "stream disconnected before completion", "capacity"],
@@ -247,9 +380,13 @@ describe("codex output", () => {
   });
 
   it("does not classify a quoted phrase, nor a killed run", () => {
-    const quoted = "patch failed: the test expects 'You've hit your usage limit'";
-    const turnFailed = JSON.stringify({ type: "turn.failed", error: { message: quoted } });
-    assert.equal(runner.classify(exit({ stdout: turnFailed })).class, "failed");
+    for (const quoted of [
+      "patch failed: the test expects 'You've hit your usage limit'",
+      "patch failed: the test expects 'Your access token could not be refreshed'",
+    ]) {
+      const turnFailed = JSON.stringify({ type: "turn.failed", error: { message: quoted } });
+      assert.equal(runner.classify(exit({ stdout: turnFailed })).class, "failed", quoted);
+    }
     const killed = exit({ stderr: "ERROR: You've hit your usage limit.", idleKilled: true });
     assert.deepEqual(runner.classify(killed), { class: "failed" });
   });

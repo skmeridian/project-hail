@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { argv, count, duration, envName, httpUrl, positiveInt, text } from "./primitives.js";
+import { DEFAULT_IDLE_TIMEOUT } from "../../util/idleTimeout.js";
+import {
+  argv,
+  count,
+  duration,
+  envName,
+  hostProgram,
+  httpUrl,
+  positiveInt,
+  text,
+} from "./primitives.js";
 
 /** How strongly a runner enforces a capability profile. Mirrors `Enforcement` in the runner contract. */
 export const ENFORCEMENT_LEVELS = ["sandboxed", "tool-policy", "prompt-only"] as const;
@@ -24,8 +34,12 @@ const common = {
   effort: z.enum(EFFORT_LEVELS).optional(),
   /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
   timeout: duration.default("2h"),
-  /** The normal end of a stuck run: this long without output. A run that keeps printing is alive. */
-  idle_timeout: duration.default("10m"),
+  /**
+   * The normal end of a stuck run: this long without output and without
+   * a process under the agent working. After the final answer a shorter limit of
+   * the host applies.
+   */
+  idle_timeout: duration.default(DEFAULT_IDLE_TIMEOUT),
   /** Other variables the runner may inherit (a proxy, a certificate bundle). Never a code-host credential. */
   env_passthrough: z.array(envName).default([]),
   /** True for a local endpoint: no usage breaker applies and "not loaded" is a transient condition. */
@@ -38,15 +52,35 @@ const cliAgent = z.strictObject({
   type: z.literal("cli"),
   /** The adapter: the id of a bundled adapter specification, or a path to one. */
   adapter: text,
-  /** The executable, when it is not the adapter's default. */
-  command: text.optional(),
+  /** The executable, when it is not the adapter's default: a name on `PATH`, or a full path. */
+  command: hostProgram.optional(),
   /** Extra arguments appended to the adapter's own. */
   extra_args: z.array(z.string()).default([]),
   /** A model id. Always configuration: no model name is built into Hail. */
   model: text.optional(),
   /** Stated explicitly for every CLI agent, because it decides who is billed. */
   auth: agentAuth,
+  /**
+   * The entry of `accounts` that this agent's sign-in belongs to. Agents that
+   * use one vendor account name the same entry, on every host. Omitted: the
+   * agents of one host that use the same sign-in directory count together.
+   */
+  account: text.optional(),
   ...common,
+});
+
+/** One vendor account that agents share through their sign-in (`auth.mode: subscription`). */
+export const account = z.strictObject({
+  /**
+   * Agent runs at the same time, over all hosts. Omitted: 1 when the CLI of
+   * one of its agents renews its sign-in file, otherwise no limit.
+   */
+  max_runs: positiveInt.optional(),
+  /**
+   * When every place is taken. `wait`: the job waits for one. `failover`: the
+   * role's next agent takes the run, and the job waits only when none can.
+   */
+  when_busy: z.enum(["wait", "failover"]).default("wait"),
 });
 
 /** Tools the host executes for a `tool-loop` run. The model never gets a shell of its own. */

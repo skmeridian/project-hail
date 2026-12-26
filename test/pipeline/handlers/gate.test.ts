@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind } from "../../../src/core/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
+import { TransientError } from "../../../src/core/types.js";
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob, gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
+import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
@@ -25,6 +27,10 @@ import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const notices = (queued: readonly Job[]): Job[] => queued.filter((j) => j.kind === "run.notice");
 
 interface Scene {
@@ -186,18 +192,26 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
-  it("route: a park at a limit runs out into a notice, not into another park", async () => {
+  it("route: a park at a limit tells people when it begins, once, and is not parked again", async () => {
     const s = scene(internalRequired);
     s.h.governor = () => ({
       ...{ action: "park", reason: "max-review-rounds", detail: "Limit reached." },
       until: new Date(s.h.clock.now().getTime() + 60_000),
     });
-    assert.deepEqual((await s.run()).queued, []);
+    const [notice, ...more] = (await s.run()).queued;
+    assert.ok(notice);
+    assert.deepEqual([notice.kind, more.length], ["run.notice", 0]);
+    assert.equal(notice.payload["notice"], "limit-parked");
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+    await s.h.run(again(notice, s.key));
     s.h.clock.advance(61_000);
     assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
-    const queued = await s.h.store.list({ states: ["queued"] });
-    assert.deepEqual(kinds(queued), ["run.notice"]);
+    const [end, ...others] = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual([end?.kind, others.length], ["run.notice", 0]);
+    assert.ok(end);
+    assert.equal((await s.h.run(again(end, s.key))).job.outcome?.reason, "already");
     assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.equal(s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).length, 1, "one notice");
   });
 
   it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
@@ -290,6 +304,100 @@ describe("run.merge handler: the gate", () => {
     assert.equal(all.length, 1);
   });
 
+  describe("approvals the code host requires and the head does not have", () => {
+    const DAY = 24 * 60 * MINUTE;
+    const needs = (pusher: Actor) => (h: StageHarness) => {
+      const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+      const source = {
+        ...{ rules: [], mayBypass: false, confirmable: true },
+        terms: { ...terms, methods: null, queue: false, signed: false },
+      };
+      const lastPusher = { ok: true, value: pusher } as const;
+      h.world.hostRules = {
+        state: "read",
+        sources: [source],
+        hidden: null,
+        lastPusher,
+        unsigned: null,
+      };
+    };
+    /** Runs the notice jobs that wait, as the worker would. Returns how many comments stand then. */
+    const post = async (s: Scene): Promise<number> => {
+      const jobs = await s.h.store.list({ states: ["queued"], kinds: ["run.notice"] });
+      await s.h.store.supersedeQueued(s.key, "test", ["run.notice"]);
+      for (const job of jobs) await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...job.payload }));
+      return s.h.host.callsTo("comments.post").length;
+    };
+
+    it("after Hail's own push: one notice at that head, the wait stays, and its end tells nothing more", async () => {
+      const s = scene(needs(BOT));
+      const start = s.h.clock.now().getTime();
+      const first = await s.run();
+      assert.deepEqual(
+        notices(first.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing"],
+      );
+      const [wait] = await s.h.waits.list(s.key);
+      assert.equal(wait?.reason, "approvals-missing");
+      assert.equal(wait.expiresAt?.getTime(), start + PARK_LOOK_MS, "looks again by itself");
+      assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
+      assert.equal(await post(s), 1);
+
+      s.h.clock.advance(14 * DAY - 1);
+      const almost = await s.run();
+      assert.equal(almost.job.outcome?.reason, "approvals-missing", "the limit does not move");
+      assert.deepEqual(notices(almost.queued), []);
+      s.h.clock.advance(1);
+      const late = await s.run();
+      assert.equal(late.job.outcome?.reason, "approvals-missing-expired");
+      assert.deepEqual(notices(late.queued), []);
+      assert.deepEqual(await s.h.waits.list(s.key), []);
+      assert.equal(await post(s), 1);
+    });
+
+    it("after a person's push: quiet, and one notice when the wait ends", async () => {
+      const s = scene(needs({ login: "alice", id: "u-alice", isBot: false }));
+      assert.deepEqual(notices((await s.run()).queued), []);
+      s.h.clock.advance(14 * DAY);
+      const late = await s.run();
+      assert.deepEqual(
+        notices(late.queued).map((job) => job.payload["reason"]),
+        ["approvals-missing-expired"],
+      );
+    });
+
+    it("a push the code host does not list is waited for, and the wait ends in one notice", async () => {
+      const s = scene((h) => {
+        needs(BOT)(h);
+        const rules = h.world.hostRules;
+        assert.equal(rules.state, "read");
+        const sources = rules.sources.map((source) => ({ ...source, mayBypass: null }));
+        h.world.hostRules = { ...rules, sources, lastPusher: { ok: true, value: null } };
+      });
+      const author = { login: "bob", id: "u-bob", isBot: false };
+      s.h.host.addReview(s.pr.ref, { author, state: "approved", commit: s.pr.headSha });
+      assert.deepEqual(notices((await s.run()).queued), []);
+      assert.equal((await s.h.waits.list(s.key))[0]?.reason, "last-pusher-unknown");
+      s.h.clock.advance(60 * MINUTE);
+      assert.deepEqual(
+        notices((await s.run()).queued).map((job) => job.payload["reason"]),
+        ["last-pusher-unknown-expired"],
+      );
+    });
+
+    it("never starts a review or a fix, and a new head is told again", async () => {
+      const s = scene(needs(BOT));
+      assert.deepEqual(kinds((await s.run()).queued), ["run.notice"]);
+      await post(s);
+      s.h.host.pushHead(s.pr.ref);
+      const pr = await s.h.host.prs.get(s.pr.ref);
+      await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+      const next = await s.h.run(s.h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      assert.deepEqual(kinds(next.queued), ["run.notice"]);
+      assert.equal(next.queued[0]?.payload["headSha"], pr.headSha);
+    });
+  });
+
   it("wait: a new head starts its own wait", async () => {
     const s = scene((h) => (h.world.secrets = "unreadable"));
     await s.run();
@@ -364,26 +472,100 @@ describe("run.merge handler: the gate", () => {
     );
   });
 
-  it("refuse: the bot's thread reply counts only as a verified fix", async () => {
-    const s = scene();
-    const body = `Fixed in ${s.pr.headSha.slice(0, 10)}.\nTest: test/widget.test.ts`;
-    s.h.host.addThread(s.pr.ref, {
+  /** A pull request with a resolved thread that the bot answered with a fix in an earlier commit. */
+  const answered = (
+    over: { readonly commit?: string; readonly test?: number } = {},
+    reviewed = false,
+  ) => {
+    const s = scene(reviewed ? internalRequired : undefined);
+    const commit = "c".repeat(40);
+    const thread = s.h.host.addThread(s.pr.ref, {
       resolved: true,
-      replies: [{ author: BOT, body, published: true }],
+      replies: [
+        { author: BOT, body: `Fixed in ${commit}.\nTest: test/a.test.ts`, published: true },
+      ],
+    });
+    const record = (head: string, id = thread.id): Promise<unknown> =>
+      s.h.effects.record(s.key, "fix-verified", `${id}:${commit}`, {
+        ...{ commit, test: "test/a.test.ts", head, ...over },
+      });
+    const reason = async () => {
+      if (reviewed) {
+        await s.h.verdicts.record({
+          ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
+          ...{ verdict: "pass", cycle: 1, detail: {} },
+        });
+      }
+      const { job, queued } = await s.run();
+      return notices(queued)[0]?.payload["reason"] ?? job.outcome?.reason;
+    };
+    return { s, commit, record, reason, checkouts: s.h.agent.checkouts };
+  };
+
+  it("refuse: the bot's thread reply counts only as a fix verified for that thread", async () => {
+    const plain = answered();
+    assert.equal(await plain.reason(), "threads-unanswered");
+
+    const other = answered();
+    await other.record(other.s.pr.headSha, "another-thread");
+    assert.equal(await other.reason(), "threads-unanswered");
+
+    const broken = answered({ test: 7 });
+    await broken.record(broken.s.pr.headSha);
+    assert.equal(await broken.reason(), "threads-unanswered", "a record nobody can read");
+
+    const good = answered();
+    await good.record(good.s.pr.headSha);
+    assert.equal(await good.reason(), "gate-pass");
+    assert.equal(good.checkouts.acquired.length, 0, "measured at this head, nothing to look up");
+  });
+
+  it("a verified fix holds at a later head only while that head is reviewed and contains the commit", async () => {
+    const kept = answered({}, true);
+    await kept.record("d".repeat(40));
+    kept.checkouts.history = [kept.commit];
+    assert.equal(await kept.reason(), "gate-pass");
+    assert.ok(kept.checkouts.acquired.every(({ headSha }) => headSha === kept.s.pr.headSha));
+    assert.equal(kept.checkouts.released, kept.checkouts.acquired.length);
+
+    const unreviewed = answered();
+    await unreviewed.record("d".repeat(40));
+    unreviewed.checkouts.history = [unreviewed.commit];
+    assert.equal(await unreviewed.reason(), "threads-unanswered", "a later commit may undo it");
+    assert.equal(unreviewed.checkouts.acquired.length, 0, "so there is nothing to look up");
+
+    const gone = answered({}, true);
+    await gone.record("d".repeat(40));
+    assert.equal(await gone.reason(), "threads-unanswered");
+
+    const blind = answered({}, true);
+    await blind.record("d".repeat(40));
+    blind.checkouts.failWith = new Error("no workspace on this worker");
+    assert.equal(await blind.reason(), "threads-unanswered", "not looked up is not verified");
+  });
+
+  it("refuse: the bot's decline counts only by Hail's record, whatever the reply says now", async () => {
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body: "Declined. Spec: caching is opt-in", published: true }],
     });
     const { queued } = await s.run();
     assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
-    s.h.world.verifiedFixes = [s.pr.headSha];
+    const record = async (id: string): Promise<void> => {
+      await s.h.effects.reserve(s.key, THREAD_SETTLED_EFFECT, id, s.pr.headSha);
+      await s.h.effects.confirm(s.key, THREAD_SETTLED_EFFECT, id, {});
+    };
+    await record("another-thread");
+    assert.notEqual((await s.run()).job.outcome?.reason, "gate-pass");
+    await record(thread.id);
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
   });
 
-  it("retry: a fix record that cannot be read is read again, never taken for unverified", async () => {
-    const s = scene();
-    s.h.stage.facts.fixVerified = () => Promise.reject(new Error("store down"));
-    s.h.host.addThread(s.pr.ref, {
-      resolved: true,
-      replies: [{ author: BOT, body: `Fixed in ${s.pr.headSha}. Test: widgets`, published: true }],
-    });
+  it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
+    const { s, record, checkouts } = answered({}, true);
+    await record("d".repeat(40));
+    checkouts.failWith = new TransientError("the code host is busy");
     const { job, queued } = await s.run();
     assert.equal(job.state, "queued", "the job itself is retried");
     assert.deepEqual(notices(queued), []);
@@ -554,7 +736,10 @@ describe("run.merge handler: the gate", () => {
     } as const;
     const s = scene();
     s.h.composeRules = (facts) => {
-      const built = toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts);
+      const built = toRulePredicates(rules, {
+        ...facts,
+        bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
+      } as RuleFacts);
       const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
       return {
         predicates: composeGate(

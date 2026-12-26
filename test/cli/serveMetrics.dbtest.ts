@@ -54,6 +54,7 @@ describe("the metrics of hail serve", () => {
     const config = parseConfig(minimal({ observability: { metrics: { exporter: "prometheus" } } }));
     const serving = runServe(config, runtime, {
       ...{ host: "127.0.0.1", port: 0, metricsPort: 0, schema: scratch.schema },
+      origin: { kind: "file", path: "hail.yaml", chosenBy: "default" },
     });
     try {
       const metrics = await portOf("metrics.listening");

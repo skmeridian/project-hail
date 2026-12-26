@@ -1,10 +1,17 @@
 import type { RepoConfig } from "../../config/types.js";
 import { TransientError } from "../../core/types.js";
 import type { CheckRun, CodeHost, PullRequest } from "../../forge/types.js";
-import type { RepoRef, RequiredChecks } from "../../forge/types.js";
+import type { RepoRef, RequiredChecks, UnreadRules } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
-import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
+import { isBound } from "../../pipeline/gate/hostRules.js";
+import {
+  byNameOrder,
+  checksVerdict,
+  matchesGlob,
+  resolveRequired,
+} from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
+import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
@@ -24,17 +31,47 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
 }
 
 /**
- * Refuses while some of the host's rules are unread, unless the host said
- * that Hail's account cannot bypass them. The host stops a merge that breaks
- * a rule only for an account that is bound by it, and "not known" is not
- * "bound". A failed check stays the answer, because it has its own way on,
+ * The rules the host did not show and Hail may be able to bypass. Null: none.
+ * The host stops a merge that breaks a rule only for an account that is bound
+ * by it, and "not known" is not "bound". Pure.
+ *
+ * Invariant: the only judgement of that, for `checks-green` and `host-rules`.
+ */
+export function hiddenRules({ unread }: RequiredChecks): readonly UnreadRules[] | null {
+  return unread === null || isBound(unread) ? null : unread.parts;
+}
+
+/**
+ * Refuses while some of the host's rules are hidden from Hail. A failed check stays the answer, because it has its own way on,
  * and so does a read that is to be repeated. Pure.
  */
 function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
-  const unread = host?.unread ?? null;
-  if (unread === null || unread.mayBypass === false) return result;
+  if (host === null || hiddenRules(host) === null) return result;
   if (result.verdict === "red" || result.verdict === "unreadable") return result;
   return { ...result, verdict: "missing", reason: "required-unread" };
+}
+
+/**
+ * Refuses while the host has a rule Hail read and cannot evaluate. Here too a
+ * failed check and a read that is to be repeated stay the answer. Pure.
+ */
+function refuseUnevaluated(result: ChecksVerdict, host: RequiredChecks | null): ChecksVerdict {
+  const rules = host?.unevaluated ?? [];
+  if (rules.length === 0 || result.reason === "required-unread") return result;
+  if (result.verdict === "red" || result.verdict === "unreadable") return result;
+  const workflow = rules.some((rule) => rule.kind === "workflow");
+  return { ...result, verdict: "missing", reason: workflow ? "required-workflow" : "unknown-rule" };
+}
+
+/**
+ * What counts of the host's answer when the configuration leaves out the
+ * host's required checks: a workflow the host requires is one of them. Parts
+ * that were not read and rules of an unknown kind stay, because either may be
+ * about the merge itself. Pure.
+ */
+function withoutChecks(host: RequiredChecks): RequiredChecks {
+  const unevaluated = (host.unevaluated ?? []).filter((rule) => rule.kind !== "workflow");
+  return { ...host, checks: [], unevaluated };
 }
 
 /**
@@ -45,11 +82,14 @@ function refuseUnread(result: ChecksVerdict, host: RequiredChecks | null): Check
  *
  * What is required is the union of what the forge requires for the base
  * branch (`host`), what it marks as required on a result, and what the
- * configuration names. `host` is null where the forge cannot tell or the
- * configuration says not to ask. Rules the forge could not show end in a
+ * configuration names. `host` is null where the forge cannot tell. With
+ * `checks.use_branch_protection: false` the forge's checks do not count, and
+ * everything else it answered does. Rules the forge could not show end in a
  * refusal, whatever the configuration names, because nobody knows what they
  * ask for; only an account the forge says is bound by them may go on, since
- * the forge then refuses the merge itself. A required check that has not reported at this commit
+ * the forge then refuses the merge itself. A rule Hail read and cannot
+ * evaluate refuses too. Rules about the merge itself are the gate condition
+ * `host-rules`. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
  * that waiting cannot bring (it names no producer) stays `missing`.
@@ -65,13 +105,34 @@ export function requiredChecksOf(
   const marked: readonly RequiredSpec[] = repo.checks.use_branch_protection
     ? reported.filter((run) => run.required === true)
     : [];
-  const stated = host?.ok === true ? host.value : null;
+  const counted = repo.checks.use_branch_protection;
+  const answer = host?.ok === true ? host.value : null;
+  const stated = answer === null || counted ? answer : withoutChecks(answer);
   const listed = (stated?.checks ?? []).map((check) => ({ ...check, byHost: true as const }));
   const forgeRequired =
     host?.ok === false ? host : ({ ok: true, value: [...marked, ...listed] } as const);
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
-  return refuseUnread(verdict, stated);
+  return refuseUnevaluated(refuseUnread(verdict, stated), stated);
+}
+
+/**
+ * The checks that name no producer, with the ids that reported a result
+ * under the name at `head`, each id once. Pure. A pattern is matched as the
+ * requirement itself is.
+ */
+export function unboundChecks(
+  absent: ChecksVerdict["absent"],
+  runs: Readable<readonly CheckRun[]>,
+  head: string,
+): UnboundCheck[] {
+  const here = runs.ok ? runs.value.filter((run) => run.headSha === head) : [];
+  return absent
+    .filter((check) => check.detail === "unbound")
+    .map(({ name }) => {
+      const ids = here.filter((run) => matchesGlob(name, run.name)).map((run) => run.sourceId);
+      return { name, reportedBy: [...new Set(ids.filter((id) => id !== undefined))].sort() };
+    });
 }
 
 /**

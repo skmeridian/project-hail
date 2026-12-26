@@ -9,6 +9,11 @@ import type { ForgeIdentity } from "../types.js";
  * second between requests that change something, and after a secondary rate
  * limit to stay away for the stated time or at least a minute. The pacer
  * applies those three rules per identity, because the limits are per account.
+ * It stays away longer than GitHub asks and comes back slowly
+ * ({@link AFTER_SECONDARY_LIMIT}): who resumes at full pace is refused again.
+ *
+ * An App has a limit per installation. The pacer does not know the
+ * installation, so a refusal for one slows the writes of all.
  */
 export interface WritePacer {
   /**
@@ -20,12 +25,21 @@ export interface WritePacer {
   run<T>(identity: ForgeIdentity | undefined, write: () => Promise<T>): Promise<T>;
 }
 
+/** What follows a secondary rate limit. Starting values from experience, not from GitHub. */
+export const AFTER_SECONDARY_LIMIT = {
+  /** Shortest pause of all writes, whatever reset GitHub stated. */
+  pauseMs: 3 * 60_000,
+  /** How long after the pause writes keep a wider gap, and how much wider it is. */
+  slowMs: 10 * 60_000,
+  slowFactor: 2,
+} as const;
+
 /** Configuration of {@link createWritePacer}. */
 export interface WritePacerOptions {
   readonly clock: Pick<Clock, "now" | "sleep">;
   /** Minimum time between the end of one write and the start of the next. Default one second. */
   readonly minIntervalMs?: number;
-  /** Shortest back-off after a secondary rate limit, whatever reset GitHub stated. Default one minute. */
+  /** Shortest back-off after a secondary rate limit. Default {@link AFTER_SECONDARY_LIMIT}. */
   readonly minBackoffMs?: number;
 }
 
@@ -43,14 +57,14 @@ interface Lane {
 export function createWritePacer(options: WritePacerOptions): WritePacer {
   const { clock } = options;
   const minInterval = options.minIntervalMs ?? 1000;
-  const minBackoff = options.minBackoffMs ?? 60_000;
+  const minBackoff = options.minBackoffMs ?? AFTER_SECONDARY_LIMIT.pauseMs;
   const lanes = new Map<string, Lane>();
 
   const laneFor = (identity: ForgeIdentity | undefined): Lane => {
     const key = identity ?? "bot";
     let lane = lanes.get(key);
     if (lane === undefined) {
-      lane = { tail: Promise.resolve(), lastWriteAt: Number.NEGATIVE_INFINITY, backoffUntil: 0 };
+      lane = { tail: Promise.resolve(), lastWriteAt: -Infinity, backoffUntil: -Infinity };
       lanes.set(key, lane);
     }
     return lane;
@@ -65,7 +79,9 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
         new Date(lane.backoffUntil),
       );
     }
-    const wait = lane.lastWriteAt + minInterval - now;
+    const slow = now < lane.backoffUntil + AFTER_SECONDARY_LIMIT.slowMs;
+    const gap = slow ? minInterval * AFTER_SECONDARY_LIMIT.slowFactor : minInterval;
+    const wait = lane.lastWriteAt + gap - now;
     if (wait > 0) await clock.sleep(wait);
     try {
       return await write();

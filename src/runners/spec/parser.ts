@@ -7,7 +7,7 @@
  * on as text for the result protocol to validate.
  */
 import type { AgentEvent, ExitInfo, StreamParser } from "../types.js";
-import { asCount, asText, matchesConditions, readPath } from "./jsonPath.js";
+import { asText, matchesConditions, readCount, readPath } from "./jsonPath.js";
 import type { AdapterSpec, EventRule } from "./schema.js";
 
 /** What one pass over the output collected, beyond the events themselves. */
@@ -53,18 +53,21 @@ function build(rule: EventRule, source: unknown, state: ParseState): AgentEvent 
     case "tool-result": {
       const id = asText(field("id"));
       const ok = field("ok");
+      const exitCode = field("exitCode");
       const output = field("output");
       return {
         kind: "tool-result",
         ...(id === undefined ? {} : { id }),
         ...(typeof ok === "boolean" ? { ok } : {}),
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
         ...(output === undefined ? {} : { output }),
       };
     }
     case "usage": {
       const usage: Record<string, number> = {};
       for (const key of ["inputTokens", "outputTokens", "cachedInputTokens", "costUsd", "turns"]) {
-        const value = asCount(field(key));
+        const path = rule.fields[key];
+        const value = path === undefined ? undefined : readCount(source, path);
         if (value !== undefined) usage[key] = value;
       }
       return Object.keys(usage).length === 0 ? null : { kind: "usage", ...usage };

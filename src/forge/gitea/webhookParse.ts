@@ -4,6 +4,7 @@ import { HostError, repoKeyFor, threadKeyFor } from "../types.js";
 import type { NormalisedEvent, NormalisedPayload, RepoRef, WebhookHeaders } from "../types.js";
 import { asWire, isWire, optBool, optInt, optSha, optStr, optWire } from "./wire.js";
 import type { Wire } from "./wire.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** The identity of the instance an event came from. */
 export interface WebhookScope {
@@ -209,7 +210,7 @@ function parseWorkflowRun(envelope: Envelope, body: Wire): NormalisedEvent | nul
 function parseReview(envelope: Envelope, body: Wire, pull: Wire, review: Wire): NormalisedEvent {
   const number = pullNumber(body, pull);
   const type = optStr(review, "type") ?? envelope.event;
-  const reviewState = REVIEW_STATES[type] ?? "commented";
+  const reviewState = ownValue(REVIEW_STATES, type) ?? "commented";
   const sender = who(optWire(body, "sender"));
   const author = sender.author;
   const head = headFields(pull);
@@ -264,7 +265,7 @@ function parseComment(envelope: Envelope, body: Wire, comment: Wire): Normalised
 }
 
 function parsePull(envelope: Envelope, body: Wire, pull: Wire): NormalisedEvent | null {
-  const kind = envelope.action === null ? undefined : PR_ACTIONS[envelope.action];
+  const kind = envelope.action === null ? undefined : ownValue(PR_ACTIONS, envelope.action);
   if (kind === undefined) return null;
   const number = pullNumber(body, pull);
   return prEvent(

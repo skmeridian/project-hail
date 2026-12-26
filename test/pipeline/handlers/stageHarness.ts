@@ -4,7 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
-import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scanStep.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -12,8 +12,9 @@ import type {
   GateRuleFacts,
 } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
-import { DEFAULT_GATE_CONFIG } from "../../../src/pipeline/gate/index.js";
-import type { ChecksInput, GateConfig, ScanInput } from "../../../src/pipeline/gate/index.js";
+import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
+import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
+import type { ScanInput } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -40,6 +41,8 @@ export interface StageHarness extends Harness {
   /** What the fact sources answer; a test changes a field to change the fact. */
   world: {
     checks: ChecksInput["verdict"];
+    /** The code host's rules about the merge, as the checks source reports them. */
+    hostRules: HostRules;
     /** The stable reason of the checks verdict; null: none. */
     checksReason: string | null;
     /** The commit the checks verdict names; null: the pull request's head. */
@@ -47,7 +50,6 @@ export interface StageHarness extends Harness {
     secrets: ScanInput["outcome"];
     vulnerabilities: ScanInput["outcome"];
     budgetStopped: boolean;
-    verifiedFixes: string[];
     killSwitch: boolean;
   };
   /** The repository's gate settings, merge policy, capabilities and predicate list. */
@@ -111,11 +113,11 @@ export function createStageHarness(
     world: {
       checks: "green",
       checksReason: null,
+      hostRules: NO_HOST_RULES,
       checksHead: null,
       secrets: "clean",
       vulnerabilities: "clean",
       budgetStopped: false,
-      verifiedFixes: [],
       killSwitch: false,
     },
     gateConfig: { ...DEFAULT_GATE_CONFIG, internalReview: "off", allowUnreviewed: true },
@@ -149,6 +151,7 @@ export function createStageHarness(
       Promise.resolve({
         head: harness.world.checksHead ?? pr.headSha,
         verdict: harness.world.checks,
+        hostRules: harness.world.hostRules,
         ...(harness.world.checksReason === null ? {} : { reason: harness.world.checksReason }),
       }),
     scans: (pr) => {
@@ -171,8 +174,7 @@ export function createStageHarness(
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
     trustedIds: () => ["u-alice", "u-mona"],
-    fixVerified: (_scope, _threadKey, sha) =>
-      Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
+    bots: () => ({ ids: ["u-bot"], logins: [] }),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

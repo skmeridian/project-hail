@@ -14,7 +14,7 @@ describe("gitea pull request reads", () => {
     transport.on("GET", `${R}/pulls/7`, { json: pullFixture() });
     const pull = await createPullReads(context).get(pr);
     assert.deepEqual(pull, {
-      ref: pr,
+      ref: { ...pr, repo: { ...repo, id: "11" } },
       hostId: "9001",
       state: "open",
       draft: false,
@@ -56,6 +56,18 @@ describe("gitea pull request reads", () => {
     assert.equal(pull.body, "");
     assert.deepEqual(pull.author, { login: "ci-bot", isBot: true });
     assert.equal(pull.headIsFork, true);
+  });
+
+  it("takes the repository id from the base repository when there is no repo_id", async () => {
+    const read = async (base: Record<string, unknown>) => {
+      const { context, transport } = stubContext();
+      const pull = pullFixture({ base: { ref: "main", sha: "b".repeat(40), ...base } });
+      transport.on("GET", `${R}/pulls/7`, { json: pull });
+      return (await createPullReads(context).get(pr)).ref;
+    };
+    const known = { ...pr, repo: { ...repo, id: "12" } };
+    assert.deepEqual(await read({ repo: { id: 12, full_name: "octo-org/widgets" } }), known);
+    assert.deepEqual(await read({}), pr);
   });
 
   it("treats an unreadable head repository as a fork", async () => {

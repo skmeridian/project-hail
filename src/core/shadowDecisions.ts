@@ -53,6 +53,12 @@ export interface ShadowDecision {
   readonly review: ShadowReviewUsed | null;
   /** The external verdict that was used. Null: none was. */
   readonly external: ShadowReviewUsed | null;
+  /**
+   * The commit whose dependencies were really checked for known
+   * vulnerabilities, and the result, for a stored fix. It is the pushed head
+   * when the fix changed no dependency file. Absent: no result was used.
+   */
+  readonly vulnerabilities?: { readonly commit: string; readonly outcome: string };
   /** Open threads that do not count, because the fix answered them and a live run would have resolved them. */
   readonly resolvedByFix: number;
   readonly notice: ShadowNotice | null;
@@ -88,7 +94,9 @@ export interface ShadowDecisionStore {
    * stands there is read in the same write.
    *
    * Invariant: a decision never replaces one with a later `at`, so a worker
-   * that lost its job and writes late changes nothing.
+   * that lost its job and writes late changes nothing. Known gap: an equal
+   * decision does not move the time, so a late answer still lands when the
+   * jobs before and after it agreed; the gate's next look corrects it.
    *
    * @param at When the job that decided was taken up.
    * @param onlyReplace Writes only in place of a decision that stands at the

@@ -1,4 +1,5 @@
-import type { Actor, Sha } from "../forge/types.js";
+import { wasEdited } from "../forge/types.js";
+import type { Actor, EditState, Sha } from "../forge/types.js";
 
 /**
  * A reviewer definition that cannot be honoured. Thrown when a reviewer is
@@ -144,13 +145,21 @@ export function compilePattern(
 }
 
 /**
- * Prepares untrusted text for matching: CRLF and lone CR become LF so
- * line-anchored patterns behave the same on every platform, and the text is
- * cut to {@link MAX_SCANNED_CHARS}.
+ * Prepares untrusted text for the patterns that take an approval away (a
+ * finding, a refusal, work in progress): everything that could pass for a line
+ * end becomes one, so that such a pattern finds as much as it can. The text is
+ * cut to {@link MAX_SCANNED_CHARS}. What may approve is read from
+ * {@link ownLines} instead.
  */
 export function scannable(body: string): string {
-  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?/gu, "\n");
+  return body.slice(0, MAX_SCANNED_CHARS).replace(/\r\n?|[\u2028\u2029]/gu, "\n");
 }
+
+/**
+ * Characters that some readers take for a line end and others do not. JavaScript's multi-line `^`
+ * matches after them; a title or a message can hold them in the middle of a line.
+ */
+const SOFT_BREAK = /[\r\u2028\u2029]/u;
 
 /** List marks in front of a line's own text: `- `, `2. `, `- [ ] `, also nested. */
 const LIST_MARKS = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/u;
@@ -161,10 +170,22 @@ const HTML_QUOTE = /<\/?(?:blockquote|pre|details)(?![\w-])/iu;
 const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
 
 /**
- * The words that are surely the writer's own: everything before the first
+ * The lines that are surely the writer's own: everything before the first
  * `>` quote (also behind a list mark), fenced code block, `<blockquote>`,
- * `<pre>` or `<details>`, without indented lines. Pure. Takes
- * {@link scannable} text.
+ * `<pre>` or `<details>`, without indented lines. Pure. Takes the text as the
+ * code host returned it.
+ *
+ * Invariant: **what grants something is read narrowly, what stops something is
+ * read widely.** A pattern whose match can approve is matched against these
+ * lines one at a time, without the multi-line flag. A pattern whose match
+ * takes an approval away is matched against the whole {@link scannable} text.
+ * A new pattern follows the same rule, and so do commands (`surelyBegins` in
+ * `src/util/tags.ts`).
+ *
+ * Only `\n` and `\r\n` begin a line here. A lone `\r`, U+2028 or U+2029 does
+ * not: it is a space, so what follows it inside a repeated title is no line of
+ * the writer. But a quote or a block that would begin after one is taken for a
+ * quote all the same.
  *
  * Invariant: whoever writes the pull request can make a reviewer quote text
  * of their choice, so quoted text never speaks for the reviewer. Where a
@@ -174,17 +195,63 @@ const INDENTED_CODE = /^(?: {4}| {0,3}\t)/u;
  * nothing after the first quote counts. A lone closing tag is treated the
  * same way.
  */
-export function unquoted(text: string): string {
+export function ownLines(body: string): string[] {
   const own: string[] = [];
-  for (const line of text.split("\n")) {
-    if (QUOTE_START.test(line.replace(LIST_MARKS, ""))) break;
+  for (const line of body.slice(0, MAX_SCANNED_CHARS).split(/\r?\n/u)) {
+    const parts = line.split(SOFT_BREAK);
+    if (parts.some((part) => QUOTE_START.test(part.replace(LIST_MARKS, "")))) break;
     const tag = line.search(HTML_QUOTE);
     const mine = tag < 0 ? line : line.slice(0, tag);
+    // For some readers a soft break begins a line, so code can start behind one.
     // Not an end: the lines of a nested list are indented as well.
-    own.push(INDENTED_CODE.test(line) ? "" : mine);
+    const code = parts.some((part) => INDENTED_CODE.test(part));
+    own.push(code ? "" : mine.split(SOFT_BREAK).join(" "));
     if (tag >= 0) break;
   }
-  return own.join("\n");
+  return own;
+}
+
+/** Why an answer's words may not approve. Host-written: they reach the notice. */
+export const HIDDEN_ANSWER = "the reviewer's approval is hidden on the code host";
+export const CHANGED_ANSWER = "somebody else changed the reviewer's approval after it was posted";
+export const UNKNOWN_EDITOR =
+  "the reviewer's approval may have been changed after it was posted, and the code host does not say by whom";
+
+/** A text the code host shows under an account's name, with what is known about later changes. */
+export type EditableText = EditState & {
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+};
+
+/**
+ * Whether the code host says that somebody other than the writer changed the
+ * text last. An editor whose account is gone counts as somebody else.
+ */
+export function changedByAnother(text: EditableText, isWriter: (actor: Actor) => boolean): boolean {
+  const editor = text.lastEditor;
+  if (editor === undefined) return false;
+  return editor === null ? text.edited === true : !isWriter(editor);
+}
+
+/**
+ * Why a text cannot approve in its writer's name, or null when it can. An
+ * account with write access can change or hide a comment of anybody, and the
+ * text then still stands under the writer's name.
+ *
+ * Invariant: read narrowly, as everything that grants ({@link ownLines}). Only
+ * a text that is shown, and that nobody changed or only the writer did, by
+ * account id, passes. One of which the code host does not say who changed it,
+ * or whether it was changed, does not.
+ */
+export function withheldApproval(
+  text: EditableText,
+  isWriter: (actor: Actor) => boolean,
+): string | null {
+  if (text.minimized === true) return HIDDEN_ANSWER;
+  if (changedByAnother(text, isWriter)) return CHANGED_ANSWER;
+  // A named editor that is not somebody else is the writer.
+  if (text.lastEditor !== undefined && text.lastEditor !== null) return null;
+  return wasEdited(text) === false ? null : UNKNOWN_EDITOR;
 }
 
 /** Milliseconds of an ISO time, or null when it does not parse. A time that cannot be read orders nothing. */
