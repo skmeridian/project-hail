@@ -467,6 +467,15 @@ export class FakeCodeHost implements CodeHost {
     if (failedLog !== undefined) record.pipelineLogs.set(run.id, failedLog);
   }
 
+  /** Counts one more attempt of a run that is over, as when somebody started it again. */
+  addAttempt(repo: RepoRef, runId: string): void {
+    const { pipelines } = this.world.repo(repo);
+    const index = pipelines.findIndex(({ id }) => id === runId);
+    const run = pipelines[index];
+    if (run === undefined) throw new Error(`no run ${runId}`);
+    pipelines[index] = { ...run, status: "completed", attempt: (run.attempt ?? 1) + 1 };
+  }
+
   /** Says which jobs of a run were broken off, as the CI system records it. */
   setBrokenOff(repo: RepoRef, runId: string, jobs: readonly BrokenOffJob[]): void {
     this.world.repo(repo).brokenOffJobs.set(runId, jobs);

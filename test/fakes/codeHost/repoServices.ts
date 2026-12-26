@@ -365,6 +365,7 @@ export function fakeCiReruns(world: World): CiReruns {
         ref: run.ref,
         headSha: run.headSha,
         status: "queued",
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt + 1 }),
       };
       return Promise.resolve();
     },

@@ -38,6 +38,8 @@ export interface PipelineRun {
   readonly headSha: Sha;
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
+  /** Which attempt this is: 1 at first, one more each time it is started again. Absent: the forge does not count. */
+  readonly attempt?: number;
   readonly url?: string;
 }
 

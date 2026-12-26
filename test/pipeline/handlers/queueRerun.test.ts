@@ -11,6 +11,7 @@ import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const BATCH = "b".repeat(40);
+const RUN = { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" } as const;
 /** The end of the log of a job whose installation step lost its connection. */
 const NOISE = [
   "=== job unit (1) ===",
@@ -65,8 +66,7 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
     checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
     queueRerun: () => ({ maxRounds, waitMs: 60 * MINUTE }),
   });
-  const run = { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" } as const;
-  h.host.addPipeline(pr.ref.repo, run, log);
+  h.host.addPipeline(pr.ref.repo, { ...RUN, attempt: 1 }, log);
   await s.look();
   h.clock.advance(MINUTE);
   const at = h.clock.now().toISOString();
@@ -136,6 +136,37 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 0);
     assert.match(notices[0] ?? "", /at `src\/widgets\/a\.ts:9`/u);
     assert.doesNotMatch(notices[0] ?? "", /problem of the network/u);
+  });
+
+  it("does not send a request twice whose answer got lost, also when its run is over", async () => {
+    const s = await dropped();
+    s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
+    await s.look();
+    assert.equal(s.sent(), 1);
+    // The code host had taken it: the second attempt ran and is over.
+    s.h.host.addAttempt(s.pr.ref.repo, "77");
+    s.h.clock.advance(5 * MINUTE);
+    s.checks = { failed: false, running: false };
+    assert.match((await s.look()).notices[0] ?? "", /ran them again and they passed/u);
+    assert.equal(s.sent(), 1);
+  });
+
+  it("sends a request again that the code host never took", async () => {
+    const s = await dropped();
+    s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
+    await s.look();
+    assert.equal(s.sent(), 1);
+    assert.deepEqual((await s.look()).notices, []);
+    assert.equal(s.sent(), 2);
+  });
+
+  it("sends nothing while the attempts of the runs cannot be read", async () => {
+    const s = await dropped();
+    s.h.host.fail("ci.list", "forbidden", { times: 1 });
+    const look = await s.look();
+    assert.deepEqual([look.notices, look.again, s.sent()], [[], true, 0]);
+    await s.look();
+    assert.equal(s.sent(), 1);
   });
 
   it("stops at the limit of rounds", async () => {
@@ -228,13 +259,34 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 1);
   });
 
-  it("starts no second round after an `off` that no job handled yet", async () => {
+  it("starts no second round after an `off` that no job handled yet, and queues its job", async () => {
     const s = await dropped();
     await s.look();
     s.h.clock.advance(5 * MINUTE);
+    const off = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
+    await s.look();
+    assert.equal(s.sent(), 1);
+    const threadKey = s.h.threadKey(s.pr.ref);
+    const jobs = await s.h.store.list({ threadKey, states: ["queued"], kinds: ["comment"] });
+    assert.deepEqual(
+      jobs.map(({ payload }) => payload["commentId"]),
+      [off.id],
+    );
+  });
+
+  it("queues the job of a lost `off` also while a hold stands", async () => {
+    const s = await dropped();
+    await s.look();
+    s.h.clock.advance(5 * MINUTE);
+    Object.assign(s.h.stage.holds, {
+      active: () => Promise.resolve([{ id: "h1", reason: "wait" }]),
+    });
     s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
     await s.look();
     assert.equal(s.sent(), 1);
+    const threadKey = s.h.threadKey(s.pr.ref);
+    const jobs = await s.h.store.list({ threadKey, states: ["queued"], kinds: ["comment"] });
+    assert.equal(jobs.length, 1);
   });
 
   it("sends nothing in shadow mode", async () => {

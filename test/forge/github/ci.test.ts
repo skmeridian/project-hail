@@ -75,6 +75,18 @@ describe("GitHub Actions reads", () => {
     assert.equal(transport.calls.filter((call) => call.endsWith("/logs")).length, 5);
   });
 
+  it("says which attempt a run is", async () => {
+    const { transport, host } = setup();
+    transport.on("GET", `${R}/actions/runs?head_sha=${HEAD}&per_page=100`, {
+      json: { total_count: 2, workflow_runs: [run(900, { run_attempt: 2 }), run(901)] },
+    });
+    const found = await host.ci.list(repo, { headSha: HEAD });
+    assert.deepEqual(
+      found.map(({ attempt }) => attempt),
+      [2, undefined],
+    );
+  });
+
   it("names the jobs that were broken off, from the steps and not from a log", async () => {
     const { transport, host } = setup();
     const withSteps = (
