@@ -13,6 +13,8 @@ import { composeLogging, requireServed } from "./base.js";
 import { followConfig } from "./configNow.js";
 import type { ConfigNow } from "./configNow.js";
 import { forgesInUse, listedRepo } from "./forges.js";
+import { composeMetrics } from "./metrics.js";
+import type { ProcessMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { ingestQueueOf, processedEventsOn } from "./scheduled.js";
@@ -104,10 +106,12 @@ async function serveUntilStopped(
     db,
     log,
     current,
+    reporting,
   }: Pick<ReturnType<typeof composeLogging>, "log"> & {
     readonly sources: ReadonlyMap<string, WebhookSource>;
     readonly db: Db;
     readonly current: ConfigNow;
+    readonly reporting: ProcessMetrics;
   },
   { clock, onStop }: Pick<HostRuntime, "clock" | "onStop">,
   listen: ListenOptions,
@@ -137,10 +141,13 @@ async function serveUntilStopped(
       const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
       throw new ComposeError(`cannot listen on the address given by --host and --port (${code})`);
     });
+    // After the webhook port is taken, so a wrong metrics port can never cost a delivery.
+    reporting.start(db);
     await stopped;
     await server.close(DRAIN_MS);
   } finally {
     removeStop();
+    await reporting.close();
   }
 }
 
@@ -150,19 +157,29 @@ async function serveUntilStopped(
  *
  * Invariant: it holds the webhook secrets and the database and nothing
  * else: no credential for a code host, no agent, no ownership lease and no
- * file. Any number of copies may run at once.
+ * file. Any number of copies may run at once. Metrics have a listener of
+ * their own and are never offered on the port that takes webhooks.
  *
  * @throws {ComposeError} when it cannot start; the message names settings, never a value.
  */
 export async function runServe(
   config: HailConfig,
   runtime: HostRuntime,
-  options: ListenOptions & { readonly schema?: string; readonly origin: ConfigOrigin },
+  options: ListenOptions & {
+    readonly schema?: string;
+    readonly origin: ConfigOrigin;
+    readonly metricsPort?: number;
+  },
 ): Promise<void> {
   requireServed(config);
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const sources = await composeWebhookSources(config, secrets);
+  const reporting = composeMetrics({
+    ...{ config, log, secrets, command: "serve", staysUp: true },
+    ...{ fetch: runtime.fetch, clock: runtime.clock },
+    ...(options.metricsPort === undefined ? {} : { port: options.metricsPort }),
+  });
   const db = await logging.openDb();
   try {
     const current = followConfig(
@@ -170,7 +187,7 @@ export async function runServe(
       { origin: options.origin, files: runtime.files, clock: runtime.clock },
       log,
     );
-    await serveUntilStopped({ sources, db, log, current }, runtime, options);
+    await serveUntilStopped({ sources, db, log, current, reporting }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
   }
