@@ -131,7 +131,6 @@ export async function withCleanTree<T>(
     const at = {
       cwd: dirs.hostDir,
       gitDir: workspace.gitDir,
-      workTree: dirs.repoDir,
       // Its own index: the workspace's index keeps describing the workspace.
       env: { GIT_INDEX_FILE: path.join(dirs.hostDir, "index") },
       signal,
@@ -141,7 +140,10 @@ export async function withCleanTree<T>(
     for (const overlay of request.overlays ?? []) {
       overlaid.push(...(await applyOverlay(git, commit, overlay, at)));
     }
-    await git.run(["checkout-index", "--all", "--force"], at);
+    await git.run(["checkout-index", "--all", "--force"], {
+      ...at,
+      workTree: dirs.repoDir,
+    });
     return await use({ ...dirs, overlaid });
   } finally {
     await removeTree(layout.root, root);
