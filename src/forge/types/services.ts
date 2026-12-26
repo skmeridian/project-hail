@@ -98,6 +98,13 @@ export interface PullRequests {
   files(pr: PrRef): Promise<ChangedFile[]>;
   /** The unified diff of the pull request. */
   diff(pr: PrRef): Promise<string>;
+  /**
+   * The number of the merged pull request that brought a commit into
+   * `baseBranch`, as the forge records it, or null when it names none or more
+   * than one. Never read from the commit message, which anybody can write.
+   * Absent where the forge has no such record.
+   */
+  mergedWith?(repo: RepoRef, commit: Sha, baseBranch: string): Promise<number | null>;
   create(
     repo: RepoRef,
     input: { head: string; base: string; title: string; body: string; draft?: boolean },

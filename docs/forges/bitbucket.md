@@ -116,7 +116,7 @@ Bitbucket's merge call has no parameter for the expected head commit, so Hail's 
 
 1. Re-read the pull request immediately before merging. If it is already merged at the expected head, return that result (a repeated job is harmless). If it is closed, queued, a draft, or its head is not the expected commit, refuse.
 2. Call `POST {pr}/merge` with an explicit `close_source_branch`, so Bitbucket does not fall back to whatever was chosen when the pull request was opened.
-3. Verify the result: the pull request must read as merged and its source commit must still be the expected one. If Bitbucket merged a different head in the window between step 1 and step 2, the adapter raises `head_moved` loudly rather than report success.
+3. Verify the result: the pull request must read as merged and its source commit must still be the expected one. If Bitbucket merged a different head in the window between step 1 and step 2, the adapter raises `head_moved` loudly rather than report success. An error of that read never counts as the answer to the merge: the outcome stays unknown, and the merge step reads the pull request again.
 
 Status handling for the merge call, per the reference:
 

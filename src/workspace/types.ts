@@ -280,6 +280,13 @@ export interface ConflictedFile {
    * nobody can combine it.
    */
   readonly text: string | null;
+  /** The file's name where the two sides parted, when git finds that a side renamed it. */
+  readonly renamedFrom?: string;
+  /**
+   * The newest commit on the base branch's own line since then that touched
+   * the file, under any of its names. Absent when it was not found in time.
+   */
+  readonly broughtBy?: Sha;
 }
 
 /** A conflicted merge laid out in the working tree for somebody to settle. */

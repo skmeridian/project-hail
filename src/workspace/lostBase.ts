@@ -18,6 +18,13 @@ export interface MergedBase {
    * can be missing without being in `lost`.
    */
   readonly settledByHand: number;
+  /**
+   * Those of them that the base changed and the branch no longer has at that
+   * path. The branch deleted the file, or moved it and rewrote so much that
+   * git no longer sees the move: then nobody has looked for the base's change
+   * in the new place. Untrusted paths.
+   */
+  readonly goneFromBranch: readonly string[];
 }
 
 /**
@@ -49,7 +56,7 @@ export async function readMergedBase(
   rebuilt: readonly string[] = [],
 ): Promise<MergedBase> {
   const { remoteHead, newHead } = heads;
-  const none: MergedBase = { lost: [], settledByHand: 0 };
+  const none: MergedBase = { lost: [], settledByHand: 0, goneFromBranch: [] };
   if (baseTip === undefined) return none;
   const at: GitRunOptions = { ...local, env: { GIT_LITERAL_PATHSPECS: "1" } };
   const range = ["--max-count=1", "--min-parents=2", newHead, "--not", remoteHead];
@@ -62,18 +69,22 @@ export async function readMergedBase(
   };
   const lost = new Set<string>();
   const settled = new Set<string>();
+  const gone = new Set<string>();
   for (const merged of await common(newHead, await baseTip())) {
     if (await git.test(["merge-base", "--is-ancestor", merged, remoteHead], at)) continue;
     const points = await common(remoteHead, merged);
-    if (points.length === 0) return { lost: "unknown", settledByHand: 0 };
+    if (points.length === 0) return { ...none, lost: "unknown" };
     for (const point of points) {
       const found = await compare(git, at, { point, merged, remoteHead, newHead });
       const judged = (path: string): boolean => !rebuilt.includes(path);
       found.missing.filter(judged).forEach((path) => lost.add(path));
       found.settled.filter(judged).forEach((path) => settled.add(path));
+      found.gone.filter(judged).forEach((path) => gone.add(path));
     }
   }
-  return { lost: [...lost].sort((a, b) => (a < b ? -1 : 1)), settledByHand: settled.size };
+  const sorted = (paths: ReadonlySet<string>): string[] =>
+    [...paths].sort((a, b) => (a < b ? -1 : 1));
+  return { lost: sorted(lost), settledByHand: settled.size, goneFromBranch: sorted(gone) };
 }
 
 interface Sides {
@@ -89,7 +100,7 @@ async function compare(
   git: GitRunner,
   at: GitRunOptions,
   sides: Sides,
-): Promise<{ readonly missing: readonly string[]; readonly settled: readonly string[] }> {
+): Promise<Readonly<Record<"missing" | "settled" | "gone", readonly string[]>>> {
   const { point, merged, remoteHead, newHead } = sides;
   // The new head already descends from the merged commit, so git would find nothing to merge. Two
   // commits with the same trees, both made from the branch point, are merged instead. Unlike the
@@ -110,6 +121,7 @@ async function compare(
   const missing = splitOutput(differs.stdout, "nul").filter((path) => !collided.has(path));
 
   const settled: string[] = [];
+  const gone: string[] = [];
   for (const path of collided) {
     const now = await entryAt(git, at, newHead, path);
     if (now === (await entryAt(git, at, merged, path))) continue;
@@ -118,10 +130,11 @@ async function compare(
       // A file the branch itself had deleted before stays deleted: that is its change, and nobody lost it.
       const byBranch = was === "" && (await entryAt(git, at, point, path)) !== "";
       (byBranch ? settled : missing).push(path);
+      if (byBranch) gone.push(path);
     } else if (now !== was) settled.push(path);
     else if (!(await holdsChange(git, at, sides, path))) missing.push(path);
   }
-  return { missing, settled };
+  return { missing, settled, gone };
 }
 
 /** Mode, type and id of what is at `path`; empty when nothing is. */

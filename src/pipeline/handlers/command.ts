@@ -11,7 +11,7 @@ import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
+import { neverLeft, TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
 import { wordsAfterTag } from "../../util/tags.js";
@@ -48,6 +48,7 @@ import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
@@ -88,6 +89,8 @@ async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
   const key = { threadKey, kind: MERGE_EFFECT, key: pr.headSha, head: pr.headSha };
   // The live record in either mode, as the merge handler reads it: a held-back row was never a call.
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
+  // One that never left asked nobody for anything: the next merge job takes it back.
+  if (neverLeft(row)) return null;
   if (row?.state === "attempted") return "attempted";
   return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
 }
@@ -130,6 +133,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   }
   // Also recorded without a merge record: the queue threw the head out just before a stop.
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
+  await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
