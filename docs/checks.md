@@ -42,7 +42,6 @@ The required set for a head is:
 - **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub can be asked today; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
 - **Every configured entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. An entry of the code host follows the host's own rule: it is met by the app it names, or by any identified producer when it names none. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
-- With `checks.scope: all`, every reported check that is not ignored is required too, from the producer that reported it.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
 - **A rule Hail reads and cannot evaluate refuses too.** On GitHub that is a required workflow (`required-workflow`) or a type of rule Hail does not know (`unknown-rule`); see [GitHub](forges/github.md#required-checks).
 - **A rule Hail leaves to the code host** (a required deployment, a code scanning result) refuses with `host-rules-bypass`, unless the code host says that the bot account cannot bypass it. Approvals, signed commits, the merge method and the merge queue are checked by Hail; see [the rules of the code host](merging.md#the-rules-of-the-code-host).
@@ -168,7 +167,6 @@ These are the keys the logic expects. The configuration loader is a separate mod
 | ---------------------------------- | ------------------------------------------------------------------ |
 | `checks.required`                  | Names or globs, each bound to a producer id.                       |
 | `checks.ignore`                    | Names or globs removed from the configured required set.           |
-| `checks.scope`                     | `required` or `all`.                                               |
 | `checks.allow_no_checks`           | Whether an empty required set is green. Keep it `false`.           |
 | `checks.skipped_passes`            | Whether `skipped` counts as passed.                                |
 | `checks.neutral_passes`            | Whether `neutral` counts as passed.                                |
