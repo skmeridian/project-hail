@@ -175,6 +175,21 @@ A pull request counts only while a heavy job of it is running, not while it is o
 
 Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. Limits of repositories that only another instance lists are kept. After a change of these settings one restarted worker is enough.
 
+When a worker has a free place and jobs are due but it may claim none, it logs `worker.claim.waiting`, so a queue that stands still does not look like an empty one. The line has the number of due jobs, how many each reason holds back, the repositories at their limit, and the longest wait. A job counts under every reason that applies to it:
+
+| Field               | What holds the jobs back                                                               |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| `overall_limit`     | `jobs.max_heavy_jobs`                                                                  |
+| `repository_limit`  | `queue.max_working` or `queue.max_sync` of the job's repository                        |
+| `memory`            | `jobs.min_free_memory` on this host                                                    |
+| `paused`            | The runtime setting `worker.max_jobs` or `worker.max_long_jobs` is `0`                 |
+| `excluded`          | This host cannot take the kind now, for example because its disk is full               |
+| `unexplained`       | None of these, at two looks in a row. Please report it                                 |
+| `worker_limit`      | This worker's own places for heavy jobs are taken. Ordinary, so it gives no line alone |
+| `pull_request_busy` | Another job of the same pull request is running. Ordinary as well                      |
+
+`reasons` lists the ones that gave cause for the line. A worker looks at most once a minute and repeats the line at growing intervals of up to 6 hours; a reason it has not named yet is logged at once. An empty queue gives no line.
+
 How many runs may share one vendor sign-in is a limit of its own ([`accounts`](configuration.md#accounts)). A runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
 
 ## Receiving webhooks

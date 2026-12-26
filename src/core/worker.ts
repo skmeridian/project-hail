@@ -7,6 +7,7 @@ import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
 import type {
+  ClaimLimits,
   ClaimedJob,
   Clock,
   HandlerRegistry,
@@ -20,6 +21,7 @@ import type {
   RuntimeConfigStore,
   WorkerMode,
 } from "./types.js";
+import { createUnclaimedLog } from "./unclaimed.js";
 import { startClaimLoop } from "./workerLoop.js";
 import type { ClaimHold, ClaimLoopEnd, LongLoad, WorkerCaps } from "./workerLoop.js";
 
@@ -346,17 +348,20 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
     deps.claimLimits === undefined
       ? null
       : await shareClaimLimits(deps.claimLimits, options.workerId, log);
+  let limitsInForce: ClaimLimits | null = null;
   const loop = startClaimLoop(
     {
       claim: async (excludeKinds) => {
-        const claim = async (): Promise<ClaimedJob | null> =>
-          store.claim({
+        const claim = async (): Promise<ClaimedJob | null> => {
+          limitsInForce = claimLimits === null ? null : await claimLimits();
+          return store.claim({
             workerId: options.workerId,
             includeKinds,
             excludeKinds,
             priorityThreads: await priorityThreads(),
-            ...(claimLimits === null ? {} : { limits: await claimLimits() }),
+            ...(limitsInForce === null ? {} : { limits: limitsInForce }),
           });
+        };
         const claimed = await claim();
         // An empty queue ends these modes, so look once more for what a dead holder or a wait left.
         if (claimed !== null || options.mode === "loop" || !(await upkeep("idle"))) {
@@ -386,6 +391,11 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
         ),
       caps: () =>
         runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
+      noteUnclaimed: createUnclaimedLog({
+        dueJobs: () => store.dueJobs(includeKinds),
+        limits: () => limitsInForce,
+        ...{ clock, log },
+      }),
       clock,
       log,
       ...(deps.holdLongClaims === undefined ? {} : { holdLongClaims: deps.holdLongClaims }),

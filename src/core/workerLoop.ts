@@ -1,6 +1,7 @@
 import { errorText } from "./retry.js";
 import { HEAVY_KINDS } from "./types.js";
 import type { ClaimedJob, Clock, JobKind, Logger, WorkerMode } from "./types.js";
+import type { ClaimLook, HeavyClosed } from "./unclaimed.js";
 
 /**
  * How many jobs one worker runs at once. `null` means no cap; `0` means the
@@ -51,6 +52,8 @@ export interface ClaimLoopDeps {
    * reaches any host). An unreadable request is treated as absent.
    */
   drainRequested?(): boolean | Promise<boolean>;
+  /** Called when a place was free and nothing was claimed, to say why; see `createUnclaimedLog`. */
+  noteUnclaimed?(look: ClaimLook): Promise<void>;
   readonly clock: Clock;
   readonly log: Logger;
 }
@@ -205,9 +208,10 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
     heldFor = reason;
   };
 
-  /** Whether long kinds stay in the queue for now: the lane is full, or the gate holds. */
-  const longLaneClosed = (cap: number | null): boolean => {
-    if (cap !== null && longStarts.size >= cap) return true;
+  /** Why long kinds stay in the queue for now, or null when they may be claimed. */
+  const longLaneClosed = (cap: number | null): HeavyClosed | null => {
+    if (cap === 0) return "paused";
+    if (cap !== null && longStarts.size >= cap) return "worker_limit";
     let hold: ClaimHold = { hold: false };
     if (longStarts.size > 0 && deps.holdLongClaims !== undefined) {
       const since = clock.now().getTime() - LONG_START_WINDOW_MS;
@@ -222,7 +226,16 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       }
     }
     noteHold(hold.hold ? hold.reason : null);
-    return hold.hold;
+    return hold.hold ? "memory" : null;
+  };
+
+  /** A failure to find the reasons is logged; it never stops the loop. */
+  const noteUnclaimed = async (look: ClaimLook): Promise<void> => {
+    try {
+      await deps.noteUnclaimed?.(look);
+    } catch (err) {
+      log.event("worker.claim.waiting.error", { error: errorText(err) });
+    }
   };
 
   const loop = async (): Promise<ClaimLoopEnd> => {
@@ -246,16 +259,24 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       if (stopped) return "stopped";
       if (draining) return "drain-requested";
       if (caps.total !== null && inFlight.size >= caps.total) {
-        if (inFlight.size === 0 && mode !== "loop") return "paused";
+        const last = inFlight.size === 0 && mode !== "loop";
+        if (caps.total === 0) {
+          await noteUnclaimed({ excluded: [], heavyClosed: null, paused: true, last });
+        }
+        if (last) return "paused";
         await wait();
         continue;
       }
 
       let claimed: ClaimedJob | null;
+      let excluded: readonly JobKind[] = [];
+      let heavyClosed: HeavyClosed | null = null;
       const endedBefore = endedCount;
       try {
-        const exclude = new Set<JobKind>((await deps.excludeKinds?.()) ?? []);
-        if (longLaneClosed(caps.long)) {
+        excluded = (await deps.excludeKinds?.()) ?? [];
+        const exclude = new Set<JobKind>(excluded);
+        heavyClosed = longLaneClosed(caps.long);
+        if (heavyClosed !== null) {
           for (const kind of HEAVY_KINDS) exclude.add(kind);
         }
         claimed = await deps.claim([...exclude]);
@@ -267,8 +288,10 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       }
 
       if (claimed === null) {
+        const last = mode === "once" || (mode === "drain" && inFlight.size === 0);
+        await noteUnclaimed({ excluded, heavyClosed, paused: false, last });
         if (mode === "once") return "idle";
-        // A job that ended during the claim has queued its next step, which the claim may have
+        // A job that ended since the claim began has queued its next step, which the claim may have
         // missed. Ask again: a drain would otherwise end with that step left in the queue.
         if (endedCount !== endedBefore) continue;
         if (mode === "drain" && inFlight.size === 0) return "drained";

@@ -311,6 +311,38 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         assert.equal(await store.claim({ workerId: WORKER_B, limits }), null);
       }));
 
+    it("counts due, busy and running jobs by repository and kind, and changes nothing", () =>
+      withStore(async (h) => {
+        const { store } = h;
+        const kind = "run.internal-review";
+        for (const n of [1, 2]) await store.enqueue(job(kind, {}, `octo-org/widgets#${String(n)}`));
+        assert.equal((await store.claim({ workerId: WORKER_A }))?.job.kind, kind);
+        await store.enqueue(job("comment", {}, "octo-org/widgets#1"));
+        await store.enqueue(job("run.scan", {}, "octo-org/tools#1"));
+        const later = new Date((await h.now()).getTime() + 3_600_000);
+        await store.enqueueAt(job("comment", {}, "octo-org/gadgets#1"), later);
+        await h.advance(5_000);
+
+        const before = await store.list();
+        const found = await store.dueJobs([kind, "comment"]);
+        const rows = found.map(({ waitedSeconds, ...row }) => ({
+          ...row,
+          waited: waitedSeconds >= 5,
+        }));
+        assert.deepEqual(
+          rows.sort((a, b) => a.kind.localeCompare(b.kind)),
+          [
+            {
+              ...{ repo: "octo-org/widgets", kind: "comment" },
+              ...{ due: 1, busy: 1, running: 0, waited: false },
+            },
+            { repo: "octo-org/widgets", kind, due: 1, busy: 0, running: 1, waited: true },
+          ],
+          "neither the kind that was not asked for nor the job of later",
+        );
+        assert.deepEqual(await store.list(), before);
+      }));
+
     it("serves the rest of a repository beside a priority thread that always has work", () =>
       withStore(async ({ store }) => {
         const busy = "octo-org/widgets#9";

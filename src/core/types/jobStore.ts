@@ -121,6 +121,20 @@ export interface QueueStats {
   readonly oldestQueuedAt: Date | null;
 }
 
+/** The due and the running jobs of one kind in one repository. For logs, never for a decision. */
+export interface DueJobs {
+  readonly repo: string;
+  readonly kind: JobKind;
+  /** Queued jobs whose time has come. */
+  readonly due: number;
+  /** How many of them wait because another job of their thread is claimed. */
+  readonly busy: number;
+  /** Claimed jobs, counted over every worker. */
+  readonly running: number;
+  /** How long the longest waiting due job that is not `busy` has been due; 0 without one. */
+  readonly waitedSeconds: number;
+}
+
 /** Filter for {@link JobStore.list}. All conditions are combined with AND. */
 export interface JobFilter {
   readonly states?: readonly JobState[];
@@ -286,6 +300,12 @@ export interface JobStore {
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;
+
+  /**
+   * Counts the due jobs of the given kinds and the running jobs of every kind,
+   * by repository and kind. It takes no part in claiming and holds no claim back.
+   */
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]>;
 
   /** Lists jobs for operators and tests. */
   list(filter?: JobFilter): Promise<Job[]>;

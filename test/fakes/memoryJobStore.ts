@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
+  DueJobs,
   ClaimedJob,
   ClaimLimits,
   ClaimOptions,
@@ -279,6 +280,29 @@ export class MemoryJobStore implements JobStore {
         return hostWorkerIds.includes(holder) && !liveWorkerIds.includes(holder);
       }),
     );
+  }
+
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]> {
+    const now = this.clock.now().getTime();
+    const claimed = this.rows.filter((row) => row.state === "claimed");
+    const busy = new Set(claimed.map((row) => row.threadKey));
+    const due = this.rows.filter(
+      (row) =>
+        row.state === "queued" && row.availableAt.getTime() <= now && kinds.includes(row.kind),
+    );
+    const found = new Map<string, DueJobs>();
+    for (const { kind, threadKey } of [...due, ...claimed]) {
+      const repo = repoKey(threadKey);
+      const same = (row: Row): boolean => row.kind === kind && repoKey(row.threadKey) === repo;
+      const mine = due.filter(same);
+      const free = mine.filter((row) => !busy.has(row.threadKey));
+      found.set(`${kind} ${repo}`, {
+        ...{ repo, kind, due: mine.length, busy: mine.length - free.length },
+        running: claimed.filter(same).length,
+        waitedSeconds: Math.max(0, ...free.map((row) => (now - row.availableAt.getTime()) / 1000)),
+      });
+    }
+    return Promise.resolve([...found.values()]);
   }
 
   stats(): Promise<QueueStats> {

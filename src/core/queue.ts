@@ -19,8 +19,18 @@ import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ClaimStopReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
+import { readDueJobs } from "./unclaimed.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
-import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
+import type {
+  DueJobs,
+  Job,
+  JobFilter,
+  JobKind,
+  JobState,
+  Lease,
+  NewDelivery,
+  NewJob,
+} from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
 import type { FailOptions, IngestAdmission, RequeueResult, SupersedeGuard } from "./types.js";
 
@@ -492,6 +502,10 @@ export class PgJobStore implements JobStoreExt {
 
   reapSilent(idleSeconds: number, kinds: readonly JobKind[]): Promise<ReapResult> {
     return this.recover(silentWork(idleSeconds, kinds));
+  }
+
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]> {
+    return this.db.retry("replay-safe", () => readDueJobs(this.db, kinds));
   }
 
   async stats(): Promise<QueueStats> {
