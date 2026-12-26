@@ -244,10 +244,18 @@ describe("a request that is not answered", () => {
       ...{ baseBranch: "main", effectKey: HEAD, commitTitle: null, commitBody: null },
       ...{ deleteBranch: { delete: false, reason: "not-configured" }, headGuard: "native" },
     };
-    const merge = ({ guarded, clock }: ReturnType<typeof lane>, mode: "direct" | "queue") => {
+    const merge = async ({ guarded, clock }: ReturnType<typeof lane>, mode: "direct" | "queue") => {
       const known = { permissions: undefined, roles: new Map(), settings: {}, epoch: 1 };
       const scope = { host: guarded, repo: pr.repo, pr, ...known } as unknown as Scope;
-      return sendMerge({ clock }, scope, { ...plan, mode }, "live", () => Promise.resolve(null));
+      const sent = sendMerge({ clock }, scope, { ...plan, mode }, "live", () =>
+        Promise.resolve(null),
+      );
+      // A read after the error is tried again after a pause, which this clock has to pass.
+      for (let pause = 0; pause < 5; pause += 1) {
+        await settle();
+        clock.advance(1_000);
+      }
+      return sent;
     };
     const pull = { id: "p", headRefOid: HEAD, mergeQueueEntry: null };
 
