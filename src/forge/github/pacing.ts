@@ -1,4 +1,5 @@
 import type { Clock } from "../../core/types.js";
+import { AFTER_SECONDARY_LIMIT } from "../rateBudget.js";
 import { RateLimited } from "../types.js";
 import type { ForgeIdentity } from "../types.js";
 
@@ -25,15 +26,6 @@ export interface WritePacer {
   run<T>(identity: ForgeIdentity | undefined, write: () => Promise<T>): Promise<T>;
 }
 
-/** What follows a secondary rate limit. Starting values from experience, not from GitHub. */
-export const AFTER_SECONDARY_LIMIT = {
-  /** Shortest pause of all writes, whatever reset GitHub stated. */
-  pauseMs: 3 * 60_000,
-  /** How long after the pause writes keep a wider gap, and how much wider it is. */
-  slowMs: 10 * 60_000,
-  slowFactor: 2,
-} as const;
-
 /** Configuration of {@link createWritePacer}. */
 export interface WritePacerOptions {
   readonly clock: Pick<Clock, "now" | "sleep">;
@@ -41,6 +33,12 @@ export interface WritePacerOptions {
   readonly minIntervalMs?: number;
   /** Shortest back-off after a secondary rate limit. Default {@link AFTER_SECONDARY_LIMIT}. */
   readonly minBackoffMs?: number;
+  /**
+   * When the last pause of writes that anybody met ends or ended, in epoch
+   * milliseconds. After it the wider gap holds here too. The pause itself is
+   * the transport's to keep.
+   */
+  readonly lastPauseEnd?: () => number;
 }
 
 interface Lane {
@@ -79,7 +77,8 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
         new Date(lane.backoffUntil),
       );
     }
-    const slow = now < lane.backoffUntil + AFTER_SECONDARY_LIMIT.slowMs;
+    const pauseEnd = Math.max(lane.backoffUntil, options.lastPauseEnd?.() ?? -Infinity);
+    const slow = now < pauseEnd + AFTER_SECONDARY_LIMIT.slowMs;
     const gap = slow ? minInterval * AFTER_SECONDARY_LIMIT.slowFactor : minInterval;
     const wait = lane.lastWriteAt + gap - now;
     if (wait > 0) await clock.sleep(wait);

@@ -32,9 +32,14 @@ function goodHost(options: FakeCodeHostOptions = {}): FakeCodeHost {
 
 const ask = (
   host: FakeCodeHost,
-  { repo = {}, patch = {}, probe = READABLE }: { repo?: Raw; patch?: Raw; probe?: CloneProbe } = {},
+  {
+    repo = {},
+    patch = {},
+    probe = READABLE,
+    mode = "shadow",
+  }: { repo?: Raw; patch?: Raw; probe?: CloneProbe; mode?: "shadow" | "live" } = {},
 ): Promise<OnlineFindings> => {
-  const guarded = guardWrites(host, () => "shadow", { log: new MemoryLogger() });
+  const guarded = guardWrites(host, () => mode, { log: new MemoryLogger() });
   const forges: ForgeRegistry = {
     defaultForgeId: "main",
     ids: () => ["main"],
@@ -90,6 +95,26 @@ describe("what the code host says about a trial", () => {
     assert.match(texts(other.problems), /in other letter case than "Bot"/u);
     const command = await ask(goodHost(), { repo: { consent: { mode: "command" } } });
     assert.deepEqual(command.problems, []);
+  });
+
+  it("says whether the repository's own rules file is on the default branch", async () => {
+    const repo = { instructions: { file: "AGENTS.md", max_size: "1KB" } };
+    const about = async (text: string | null, failure?: HostError) => {
+      const host = goodHost();
+      const head = await host.repo.branchHead(REPO, "main");
+      if (text !== null) host.setFile(REPO, head ?? "", "AGENTS.md", text);
+      if (failure !== undefined) host.fail("repo.fileAt", failure);
+      const { problems, warnings, notes } = await ask(host, { repo });
+      assert.deepEqual(problems, []);
+      return { warnings: texts(warnings), notes: texts(notes) };
+    };
+    const good = await about("Name every widget in lower case.");
+    assert.equal(good.warnings, "");
+    assert.match(good.notes, /instructions\.file: is on the default branch: 32 bytes/u);
+    assert.match((await about(null)).warnings, /instructions\.file: is not on the default branch/u);
+    assert.match((await about("x".repeat(1_025))).warnings, /larger than .*\(1KB\)/u);
+    const refused = await about("x", new HostError("forbidden", "no", 403));
+    assert.match(refused.warnings, /could not be read \(forbidden\)/u);
   });
 
   it("names an account id that is no account: of a maintainer, a reviewer and Hail itself", async () => {
@@ -183,6 +208,24 @@ describe("what the code host says about a trial", () => {
       assert.match(texts(warnings), /The gate refuses every merge into the default branch/u);
       assert.match(texts(warnings), says);
       assert.equal(texts(warnings).includes("\u001b"), false);
+    }
+  });
+
+  it("says that a credential which may only read cannot know whether it may push", async () => {
+    const host = goodHost();
+    const pushUnknown = { checks: [], unread: null, pushUnknown: true } as const;
+    host.setRequiredChecks(REPO, "main", pushUnknown);
+    const shadow = await ask(host);
+    assert.deepEqual([shadow.problems, shadow.warnings.length], [[], 1]);
+    assert.match(texts(shadow.warnings), /may only read can push nowhere/u);
+    assert.match(texts(shadow.warnings), /In shadow mode this stays an open condition/u);
+    assert.match(texts(shadow.notes), /the rules of the default branch can be read/u);
+    const live = await ask(host, { mode: "live" });
+    assert.equal(live.warnings.length, 1);
+    assert.match(texts(live.warnings), /The gate refuses every merge into the default branch/u);
+    assert.match(texts(live.warnings), /may only read can push nowhere/u);
+    for (const { warnings } of [shadow, live]) {
+      assert.equal(texts(warnings).includes("restricted pushes"), false);
     }
   });
 

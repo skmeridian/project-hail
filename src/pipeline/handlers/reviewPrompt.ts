@@ -15,6 +15,7 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import { repairMessage } from "../protocol/parse.js";
 import type { Finding, FindingFingerprint, ParsedResult, Severity } from "../types.js";
 import type { BaseChanges, RoleSettings, TakenName, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
 import { INTERNAL_SOURCE, isSuperseded } from "./shared.js";
 import { baseChangeBlocks, STILL_NEEDED_QUESTION } from "./superseded.js";
 import { TAKEN_NAMES_NOTE, takenNamesBlocks } from "./takenNames.js";
@@ -205,15 +206,16 @@ export function renderReviewPrompt(input: ReviewPromptInput): RenderedPrompt {
     ...(input.baseChanges === null ? [] : [STILL_NEEDED_QUESTION]),
     ...(input.taken.length === 0 ? [] : [TAKEN_NAMES_NOTE]),
   ].join("\n\n");
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
     ...(question === "" ? {} : { question }),
     data,
     maxDataChars: settings.maxDataChars,
-    run: { head: input.headSha },
+    run: { head: input.headSha, ...rules.run },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }
 

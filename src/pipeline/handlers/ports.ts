@@ -29,6 +29,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
+import type { RepoInstructions } from "./repoInstructions.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
@@ -232,6 +233,8 @@ export interface TrustedInstructions {
   /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
   readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
+  /** What became of the repository's own rules file. Absent: none is configured. */
+  readonly repoFile?: RepoInstructions;
 }
 
 /**
