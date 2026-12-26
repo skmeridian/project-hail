@@ -217,6 +217,12 @@ export interface PullCommit {
   readonly message: string;
   /** The parent commits, first parent first; two or more is a merge. */
   readonly parents: readonly Sha[];
+  /**
+   * The accounts the forge matches to the commit's author and committer.
+   * Weak: whoever makes a commit chooses the names in it. Good enough to
+   * become suspicious, never to trust.
+   */
+  readonly accountIds: readonly string[];
   /** The addresses the commit states for its author and its committer. Personal data: for a comparison in memory, never logged, stored or posted. */
   readonly emails: readonly string[];
 }
