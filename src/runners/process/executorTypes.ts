@@ -10,6 +10,7 @@ import type {
   FailureVerdict,
   ModelClient,
   ProcessHost,
+  ProcessNote,
   RunRequest,
   RunResult,
   Runner,
@@ -87,6 +88,12 @@ export interface ExecutorLimits {
   readonly ledgerSlackMs?: number;
 }
 
+/** What is free on the host, in bytes; null where it could not be read. */
+export interface FreeSpace {
+  readonly disk: number | null;
+  readonly memory: number | null;
+}
+
 /** Everything the executor needs from outside. */
 export interface ExecutorDeps {
   readonly host: ProcessHost;
@@ -138,6 +145,8 @@ export interface ExecutorDeps {
   readonly scrub: (text: string) => string;
   /** Size cap of one transcript. */
   readonly transcriptMaxBytes: number;
+  /** Reads what is free on this host, for the first and the last line of a transcript. */
+  readonly freeSpace: () => Promise<FreeSpace>;
   readonly platform?: NodeJS.Platform;
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */
@@ -169,6 +178,8 @@ export interface RunEnding {
   readonly finalMessageTruncated?: boolean;
   /** Set when the run was cut short in a way that may have left work behind. */
   readonly interrupted?: InterruptReason;
+  /** The processes of a run the host ended for its silence, as they were before that. */
+  readonly processes?: readonly ProcessNote[];
 }
 
 /** Re-exported so callers of the executor need one import. */

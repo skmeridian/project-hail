@@ -39,6 +39,7 @@ const executor = createAgentExecutor({
   limits: { postFinalMs: 1_500 },
   scrub: (text) => text,
   transcriptMaxBytes: 1024 ** 2,
+  freeSpace: () => Promise.resolve({ disk: null, memory: null }),
   hostName: "worker-a",
   clock: {
     now: () => new Date(),

@@ -20,6 +20,8 @@
 | `registry.ts`        | `MetricRegistry`: counters, gauges, fixed-bucket histograms, series cap       |
 | `prometheus.ts`      | Prometheus text exposition format 0.0.4 renderer                              |
 | `metricsHandler.ts`  | Framework-free `GET /metrics` handler                                         |
+| `metricsServer.ts`   | `node:http` listener of its own for that handler                              |
+| `outage.ts`          | Logs the beginning and the end of an outage, not every failed try             |
 | `statsd.ts`          | StatsD and DogStatsD line format, datagram packing                            |
 | `otlp.ts`            | OTLP/HTTP JSON: value encoding, the send-and-retry rules, a bounded buffer    |
 | `otlpMetrics.ts`     | OTLP metrics encoder and push exporter                                        |
@@ -31,6 +33,6 @@
 | `snapshot.ts`        | `readSnapshot`, and turning a snapshot into the database-derived gauges       |
 | `formatStatus.ts`    | The plain-text report for `hail status`                                       |
 | `noop.ts`            | The `none` backend and `combineExporters`                                     |
-| `node.ts`            | The only IO in the module: file system, UDP socket and random source adapters |
+| `node.ts`            | IO adapters: file system, UDP socket and random source                        |
 
 Status: everything in the table exists and is tested against in-memory fakes (the UDP adapter against the loopback interface). No exporter has been run against a real collector or agent yet. Nothing in Hail records into the registry or starts a span yet; the modules that do the work are still being built, and the configuration keys that select an exporter do not exist yet. The snapshot queries are tested against the migrated schema. Example dashboards and alert rules are in [`deploy/observability`](../../deploy/observability/README.md).
