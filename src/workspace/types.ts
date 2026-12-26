@@ -186,8 +186,15 @@ export interface WorkspaceLease {
 export interface WorkspaceManager {
   /** Prepares a workspace. The caller must call `release` in a `finally`. */
   acquire(request: WorkspaceRequest): Promise<WorkspaceLease>;
-  /** Prepares a workspace, runs `fn`, and releases the workspace whether `fn` resolved or threw. */
-  withWorkspace<T>(request: WorkspaceRequest, fn: (workspace: Workspace) => Promise<T>): Promise<T>;
+  /**
+   * Prepares a workspace, runs `fn`, and releases the workspace whether `fn`
+   * resolved or threw. `fn` calls `leave` when a process that ran in it could
+   * not be ended ({@link ReleaseOptions.processLeft}).
+   */
+  withWorkspace<T>(
+    request: WorkspaceRequest,
+    fn: (workspace: Workspace, leave: () => void) => Promise<T>,
+  ): Promise<T>;
 }
 
 /**

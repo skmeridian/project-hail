@@ -85,7 +85,8 @@ export interface FixCheckOptions extends HostCommandDeps, CleanTreeDeps {
  *   agent left uncommitted, ignored or running cannot change the answer, and
  *   a command cannot change what is pushed.
  * - They get the agents' environment allowlist and no credential, a time
- *   limit each, and are gone with their directory before this resolves.
+ *   limit each, and are gone with their directory before this resolves. A
+ *   command that could not be ended keeps its directory.
  * - `failed` is only a command that ran to its end and said so. One that did
  *   not start or was stopped, a failed setup, and a commit with a link that
  *   leads out of the copy, are `unknown`.
@@ -105,7 +106,7 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
         const { name } = command;
         let output = "";
         const end = await runHostCommand(options, command, {
-          ...{ cwd: tree.repoDir, env, jobId, signal, event: "fix.check" },
+          ...{ cwd: tree.repoDir, env, jobId, signal, event: "fix.check", onLeft: tree.leave },
           onLine: (line) => {
             onActivity?.();
             output = `${output}${stripVTControlCharacters(line)}\n`;

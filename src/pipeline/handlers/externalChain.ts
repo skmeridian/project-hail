@@ -12,7 +12,15 @@ import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import { describeEffect, effect, isDone, isShadowRow, markDone, standingRow } from "./effect.js";
+import {
+  describeEffect,
+  effect,
+  isDone,
+  isShadowRow,
+  markDone,
+  shadowText,
+  standingRow,
+} from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
@@ -65,6 +73,12 @@ function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPol
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
 
+/** The configured name of the reviewer in the key of a {@link SUMMON_EFFECT} row, or null. */
+export function reviewerOfSummon(key: string, head: string | null): string | null {
+  const end = head === null ? -1 : key.lastIndexOf(`:${head}:`);
+  return end < 1 ? null : key.slice(0, end);
+}
+
 /**
  * Reviews with the text and its edit state as the code host has them now.
  * Both come from one read, so the state is about exactly the text beside it.
@@ -95,16 +109,18 @@ async function reviewsWithTexts(host: CodeHost, pr: PrRef): Promise<PrActivity["
  *
  * Invariant: the activity names the head it was read for, and only checks
  * reported for that head are in it, so no reviewer can judge another commit.
+ * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
   deps: Pick<StageDeps, "agentReviews">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
+  listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
-    host.comments.list({ kind: "pr", ...pr.ref }),
+    listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
     reviewsWithTexts(host, pr.ref),
     host.threads.list(pr.ref),
     host.checks.atCommit(pr.ref.repo, head),
@@ -432,6 +448,7 @@ async function summon(
     return ids;
   };
   const record = summonRecord(deps.effects, threadKey, { key, head }, taken, live);
+  const asked: { text?: string } = {};
   // Built only by the reviewers' own helper, from the guarded host: a summon obeys the write mode.
   const context = createSummonContext(host, {
     pr: ref,
@@ -441,12 +458,15 @@ async function summon(
     markerNamespace: settings.markerNamespace ?? "hail",
     summonRecord: record,
     listOwnComments: async () => (await host.comments.list(prTarget)).filter(isOwn),
-    outbound: (body) =>
-      guardOutbound(body, {
+    outbound: (body) => {
+      const { text } = guardOutbound(body, {
         origin: "host",
         maxChars: DEFAULT_MAX_COMMENT_CHARS,
         commandTags: Object.values(settings.tags),
-      }).text,
+      });
+      asked.text = text;
+      return text;
+    },
   });
 
   /**
@@ -484,6 +504,8 @@ async function summon(
     prior?.sent === true || result.status === "already"
       ? (prior?.since ?? context.now)
       : context.now;
-  await describeEffect(deps, target, named, { at: at.toISOString() });
+  const heldBack =
+    result.status === "shadowed" && asked.text !== undefined ? shadowText(asked.text) : {};
+  await describeEffect(deps, target, named, { at: at.toISOString(), ...heldBack });
   return { head, attempt, at: at.toISOString() };
 }
