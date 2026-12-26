@@ -28,6 +28,8 @@ export interface CliContext {
   readonly files: ConfigFiles;
   /** Writes a new file; false when something is there already, which then stays as it is. */
   readonly createFile: (target: string, bytes: Uint8Array) => Promise<boolean>;
+  /** The bytes of a file from an offset to its present end; null when there is no such file. */
+  readonly readFrom: (target: string, offset: number) => Promise<Uint8Array | null>;
   /** Opens a database pool. Lazy: nothing connects until the first statement. */
   readonly connectDb: (options: ConnectOptions) => Db;
   /** Reads the migrations shipped with this build. */
