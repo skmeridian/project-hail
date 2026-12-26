@@ -54,6 +54,8 @@ import { createClaimTestRunner } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
 import { createFixChecks } from "./fixChecks.js";
 import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
+import { createFixSetup } from "./fixSetup.js";
+import type { RunFixSetup } from "./fixSetup.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -103,6 +105,8 @@ export interface CheckoutPortOptions {
   readonly runClaimedTest?: RunClaimedTest;
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
+  /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
+  readonly runFixSetup?: RunFixSetup;
 }
 
 /** The checkout members of the handlers' agent-step ports. */
@@ -226,8 +230,20 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     let base: Promise<string> | undefined;
     /** The tip of the base branch, read once per checkout and only when something needs it. */
     const baseTip = (): Promise<string> => (base ??= baseTipOf(request, workspace));
+    const { jobId, onActivity } = request;
+    const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
+    let setupLeft = false;
     return {
       ...directories(request, lease, workspace),
+      release: (given) => lease.release(setupLeft ? { processLeft: true } : given),
+      prepare: async (signal) => {
+        const { runFixSetup } = options;
+        if (runFixSetup === undefined) return { kind: "ready" };
+        const onLeft = (): void => {
+          setupLeft = true;
+        };
+        return runFixSetup({ workspace, hostGit, signal, onLeft, ...forJob });
+      },
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
@@ -248,11 +264,9 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       runChecks: async (commit, proofs, signal) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
-        const { jobId, onActivity } = request;
-        const more = onActivity === undefined ? {} : { onActivity };
         const { runFixChecks } = options;
         if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
-        return runFixChecks({ workspace, commit, proofs, jobId, signal, ...more });
+        return runFixChecks({ workspace, commit, proofs, signal, ...forJob });
       },
       push: async (mode, commit) => {
         let outcome: PushOutcome;
@@ -495,13 +509,10 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
-  const runFixChecks =
+  const forChecks =
     input.fixChecks === undefined
       ? undefined
-      : createFixChecks({
-          ...{ git, layout, clock, log, hostname, hostEnv, identity },
-          ...input.fixChecks,
-        });
+      : { ...{ git, layout, clock, log, hostname, hostEnv, identity }, ...input.fixChecks };
   return createCheckoutPorts({
     forges: input.forges,
     workspaces: new GitWorkspaceManager({
@@ -518,6 +529,8 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
     ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
-    ...(runFixChecks === undefined ? {} : { runFixChecks }),
+    ...(forChecks === undefined
+      ? {}
+      : { runFixChecks: createFixChecks(forChecks), runFixSetup: createFixSetup(forChecks) }),
   });
 }

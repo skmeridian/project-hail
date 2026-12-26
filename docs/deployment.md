@@ -161,7 +161,7 @@ What Hail counts for one job, as if every command ran into its own `timeout`:
 | Job    | Time                                                                                                                                                                      |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                    |
-| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, and one claimed test with the fix and without it                                   |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` twice and `checks.commands`, and one claimed test with the fix and without it                             |
 | Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                          |
 | All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute |
 

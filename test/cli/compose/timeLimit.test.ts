@@ -41,7 +41,7 @@ describe("the longest a job may take", () => {
     assert.equal(bound("run.fixer", { fix: { enabled: true } }), 100, "failover agents count");
   });
 
-  it("adds the checks before a push and one claimed test, with the fix and without it", () => {
+  it("adds the setup of the checkout, the checks before a push and one claimed test, with the fix and without it", () => {
     const checks = {
       setup: [command("install", "5m")],
       commands: [command("lint", "3m"), command("test", "4m")],
@@ -54,7 +54,10 @@ describe("the longest a job may take", () => {
         },
       ],
     };
-    assert.equal(bound("run.fixer", { fix: { enabled: true }, checks }), 100 + 12 + 2 * (5 + 6));
+    assert.equal(
+      bound("run.fixer", { fix: { enabled: true }, checks }),
+      100 + 5 + 12 + 2 * (5 + 6),
+    );
   });
 
   it("counts every audit twice for a scan: at the head and where the branch started", () => {
