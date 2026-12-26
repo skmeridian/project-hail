@@ -83,6 +83,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-queued": "It is in the merge queue.",
   "merge-shadowed": "Hail would have merged it. In shadow mode it did not.",
   "merge-turn": "Another pull request for the same base branch was ready first and goes first.",
+  "merge-turn-over": "It held others back for too long, so the next pull request goes first.",
   "mergeability-unknown": "The code host is still computing whether it can be merged.",
   merged: "It was merged.",
   "new-comments": "New comments came, and Hail reads them before it goes on.",

@@ -15,6 +15,7 @@ import { attempt } from "./gateFacts.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT, countIn, prFacts, readBranchUse } from "./mergeIo.js";
 import { QUEUE_POLL_MS, ended, followQueue, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
+import { leaveLine } from "./mergeTurn.js";
 import { readConsentOrRetry } from "./post.js";
 import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
 import { followEviction } from "./queueRerun.js";
@@ -94,7 +95,7 @@ export async function finishMerged(run: MergeRun, reason = "merged"): Promise<St
   await deps.waits.clear(threadKey);
   if (setup.merge.deleteBranch) await deleteHeadBranch(run);
   ctx.log.event("merge.done", { head });
-  return ended(reason, "merged at the expected head");
+  return ended(reason, "merged at the expected head", await leaveLine(deps, threadKey));
 }
 
 /** @throws {TransientError} when the repository left shadow mode, so the job plans again in the mode that holds now. */

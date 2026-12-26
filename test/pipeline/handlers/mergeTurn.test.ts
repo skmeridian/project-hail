@@ -1,0 +1,305 @@
+// Pull requests that change the same files merge one after the other.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { JobKind, NewJob } from "../../../src/core/types.js";
+import type { PullRequest } from "../../../src/forge/types.js";
+import { noticeJob } from "../../../src/pipeline/handlers/common.js";
+import type { ConflictOrder } from "../../../src/pipeline/ordering/turn.js";
+import type { RunReport } from "./harness.js";
+import { createStageHarness } from "./stageHarness.js";
+
+const MONA = { login: "mona", id: "u-mona" };
+const HOUR = 60 * 60_000;
+
+const told = (queued: RunReport["queued"], job?: RunReport["job"]) => ({
+  says: job?.outcome?.reason === "gate-pass" ? "goes" : job?.outcome?.reason,
+  wakes: queued
+    .filter(({ dedupeKey }) => dedupeKey.endsWith(":run.merge:turn"))
+    .map(({ threadKey }) => Number(threadKey?.split("#")[1]))
+    .sort(),
+  notices: queued.filter(({ kind }) => kind === "run.notice").length,
+});
+
+function scene(order: ConflictOrder = "overlap", ignored: readonly string[] = []) {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+  h.order = { order, maxWaitMs: HOUR, ignores: (path) => ignored.includes(path) };
+  const open = (...paths: string[]): PullRequest =>
+    h.addOptedInPr({
+      files: paths.map((path) => ({ path, status: "modified", additions: 1, deletions: 1 })),
+    });
+  /** One job, with nothing left of the ones before it. */
+  let latest: RunReport | null = null;
+  const raw = async (job: NewJob) => {
+    latest = await h.run(job);
+    return told(latest.queued, latest.job);
+  };
+  const run = async (kind: JobKind, pr: PullRequest) => {
+    for (const { threadKey } of await h.store.list({ states: ["queued"] })) {
+      if (threadKey !== null) {
+        await h.store.supersedeQueued(threadKey, "test", ["run.merge", "run.notice"]);
+      }
+    }
+    const { headSha } = h.host.peekPr(pr.ref);
+    return raw(h.jobFor(kind, pr.ref, { headSha }, "test"));
+  };
+  const look = async (pr: PullRequest) => {
+    const key = h.threadKey(pr.ref);
+    if ((await h.optIns.get(key)) === null) await h.optIns.open(key, h.clock.now().toISOString());
+    return run("run.merge", pr);
+  };
+  /** It is closed, and the event about it arrives. Answers who is woken. */
+  const close = async (pr: PullRequest) => {
+    h.host.editPr(pr.ref, { state: "closed" });
+    return (await run("pr.closed", pr)).wakes;
+  };
+  const last = (): RunReport => {
+    assert.ok(latest !== null);
+    return latest;
+  };
+  return {
+    h,
+    open,
+    run,
+    raw,
+    last,
+    look,
+    close,
+    says: async (pr: PullRequest) => (await look(pr)).says,
+  };
+}
+
+type Scene = ReturnType<typeof scene>;
+
+describe("the merge order", () => {
+  for (const older of [true, false]) {
+    it(`lets the one that was ready first go first: the ${older ? "older" : "newer"} one`, async () => {
+      const s = scene();
+      const pair = [s.open("a.ts", "b.ts"), s.open("b.ts")] as const;
+      const [first, second] = older ? pair : [pair[1], pair[0]];
+      assert.equal(await s.says(first), "goes");
+      assert.deepEqual(await s.look(second), { says: "merge-turn", wakes: [], notices: 0 });
+      assert.equal(await s.says(first), "goes", "the first never waits for the second");
+      assert.deepEqual(s.h.host.callsTo("comments.post"), []);
+      const { behind } = s.h.mergeLine.rows.get(s.h.threadKey(second.ref)) ?? {};
+      assert.deepEqual([behind?.number, behind?.shared], [first.ref.number, true]);
+
+      assert.deepEqual(await s.close(first), [second.ref.number]);
+      assert.equal(await s.says(second), "goes");
+      assert.deepEqual(await s.h.waits.list(s.h.threadKey(second.ref)), []);
+    });
+  }
+
+  it("takes three in a row, without a circle", async () => {
+    const s = scene();
+    // Each shares a file with both others.
+    const [a, b, c] = [s.open("x", "y"), s.open("y", "z"), s.open("z", "x")];
+    assert.deepEqual(
+      [await s.says(a), await s.says(b), await s.says(c)],
+      ["goes", "merge-turn", "merge-turn"],
+    );
+    assert.deepEqual(await s.close(a), [b.ref.number, c.ref.number]);
+    assert.deepEqual([await s.says(c), await s.says(b)], ["merge-turn", "goes"]);
+    assert.deepEqual(await s.close(b), [c.ref.number]);
+    assert.equal(await s.says(c), "goes");
+  });
+
+  it("asks the code host nothing for one that is alone, and only for files when none is shared", async () => {
+    const extra = async (others: number, gateReadsFiles: boolean): Promise<number[]> => {
+      const count = async (order: ConflictOrder): Promise<number[]> => {
+        const s = scene(order);
+        s.h.stage.facts.rulesRead = () => gateReadsFiles;
+        for (let n = 0; n < others; n += 1) await s.look(s.open(`other-${String(n)}.ts`));
+        const pr = s.open("a.ts");
+        const before = s.h.host.calls.length;
+        assert.equal(await s.says(pr), "goes");
+        const made = s.h.host.calls.slice(before);
+        return [made.length, made.filter(({ op }) => op === "prs.files").length];
+      };
+      const [on, off] = [await count("overlap"), await count("off")];
+      return on.map((n, at) => n - (off[at] ?? 0));
+    };
+    assert.deepEqual(await extra(0, false), [0, 0]);
+    assert.deepEqual(await extra(1, true), [0, 0], "the gate read the files of both anyway");
+    assert.deepEqual(await extra(1, false), [2, 2], "its own files and those of the other one");
+  });
+
+  it("does not count a file that the operator listed", async () => {
+    const s = scene("overlap", ["CHANGELOG.md"]);
+    const [a, b] = [s.open("a.ts", "CHANGELOG.md"), s.open("b.ts", "CHANGELOG.md")];
+    assert.deepEqual([await s.says(a), await s.says(b)], ["goes", "goes"]);
+  });
+
+  it("skips the one in front after an hour, lets one go and not all, and tells the skipped one once", async () => {
+    const s = scene();
+    const [a, b, c] = [s.open("a.ts"), s.open("a.ts"), s.open("a.ts")];
+    await s.look(a);
+    s.h.clock.advance(HOUR / 2);
+    assert.equal(await s.says(b), "merge-turn");
+    assert.equal(await s.says(c), "merge-turn");
+    const [wait] = await s.h.waits.list(s.h.threadKey(b.ref));
+    assert.equal(wait?.expiresAt?.getTime(), s.h.clock.now().getTime() + HOUR / 2);
+    s.h.clock.advance(HOUR / 2);
+    // The last one asks first: the order is that of the waiting time all the same.
+    const last = await s.look(c);
+    assert.deepEqual([last.says, last.wakes], ["merge-turn", [a, b].map(({ ref }) => ref.number)]);
+    assert.equal(await s.says(b), "goes");
+    assert.equal(await s.says(c), "merge-turn");
+    assert.deepEqual(s.h.host.callsTo("comments.post"), []);
+
+    assert.equal(await s.says(a), "merge-turn", "it is behind the others now");
+    s.h.clock.advance(HOUR / 4);
+    await s.look(a);
+    const posted = await s.h.host.comments.list({ kind: "pr", ...a.ref });
+    assert.equal(posted.length, 1);
+    assert.match(posted[0]?.body ?? "", /goes first[^]*others waited for it/u);
+    assert.equal(s.h.host.callsTo("comments.post").length, 1);
+
+    s.h.clock.advance(HOUR / 2);
+    assert.equal(await s.says(c), "merge-turn", "the second one has its own hour");
+    s.h.clock.advance(HOUR / 4);
+    assert.equal(await s.says(c), "goes");
+  });
+
+  it("clears away one that waited and never asked again, and tells nobody", async () => {
+    const s = scene();
+    const [a, b, c] = [s.open("a.ts"), s.open("a.ts", "b.ts"), s.open("b.ts")];
+    await s.look(a);
+    await s.look(b);
+    s.h.clock.advance(HOUR);
+    assert.equal(await s.says(c), "merge-turn");
+    s.h.clock.advance(HOUR);
+    assert.equal(await s.says(c), "goes");
+    await s.look(b);
+    assert.deepEqual(s.h.host.callsTo("comments.post"), []);
+  });
+
+  it("is left without a look of its own by one that stops being on its way", async () => {
+    const ways: Readonly<Record<string, (s: Scene, a: PullRequest) => Promise<unknown>>> = {
+      "closed by a person": (s, a) => s.close(a),
+      "merged by a person": async (s, a) => {
+        s.h.host.editPr(a.ref, { state: "merged" });
+        return s.run("pr.closed", a);
+      },
+      "the label is gone": async (s, a) => {
+        s.h.host.editPr(a.ref, { labels: [] });
+        return s.run("pr.unlabeled", a);
+      },
+      "a hold in the description": async (s, a) => {
+        s.h.settings = { ...s.h.settings, holdMarkers: ["bot:hold-merge"] };
+        s.h.host.editPr(a.ref, { body: "bot:hold-merge" });
+        return s.run("pr.edited", a);
+      },
+      "a hold by command": async (s, a) => {
+        const comment = s.h.host.addComment({ kind: "pr", ...a.ref }, MONA, "bot:hold");
+        return s.raw(s.h.jobFor("comment", a.ref, { commentId: comment.id }, comment.id));
+      },
+      "a notice asks for a person": (s, a) =>
+        s.raw(
+          noticeJob(s.h.threadKey(a.ref), {
+            ...{ kind: "gate-blocked", reason: "checks-red", detail: "invented" },
+            head: a.headSha,
+          }),
+        ),
+    };
+    for (const [name, way] of Object.entries(ways)) {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      await s.run("pr.synchronize", a);
+      await s.look(a);
+      assert.equal(await s.says(b), "merge-turn");
+      await way(s, a);
+      const { queued } = s.last();
+      assert.deepEqual(told(queued).wakes, [b.ref.number], name);
+      assert.equal(s.h.mergeLine.rows.has(s.h.threadKey(a.ref)), false, name);
+      assert.equal(await s.says(b), "goes", name);
+    }
+  });
+
+  it("does not believe a place on its own: a hold nobody told the line about", async () => {
+    const s = scene();
+    const [a, b, c] = [s.open("a.ts"), s.open("a.ts"), s.open("a.ts")];
+    await s.look(a);
+    await s.look(b);
+    await s.look(c);
+    await s.h.holds.place(s.h.threadKey(a.ref), "h1", "invented", { id: "1", login: "mona" });
+    const { says, wakes } = await s.look(b);
+    assert.deepEqual([says, wakes], ["goes", [c.ref.number]]);
+  });
+
+  it("keeps the place of one whose checks run, and not of one that needs an approval", async () => {
+    const s = scene();
+    const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+    await s.look(a);
+    s.h.world.checks = "pending";
+    assert.deepEqual(await s.look(a), { says: "checks-pending", wakes: [], notices: 0 });
+    s.h.world.checks = "green";
+    assert.equal(await s.says(b), "merge-turn");
+    s.h.world.checks = "missing";
+    assert.deepEqual((await s.look(a)).wakes, [b.ref.number]);
+    s.h.world.checks = "green";
+    assert.equal(await s.says(b), "goes");
+  });
+
+  it("wakes those behind when the one in front gets a new commit, or has to be fixed", async () => {
+    const s = scene();
+    const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+    await s.run("pr.synchronize", a);
+    await s.look(a);
+    await s.look(b);
+    s.h.host.pushHead(a.ref);
+    assert.deepEqual((await s.run("pr.synchronize", a)).wakes, [b.ref.number]);
+    s.h.world.checks = "red";
+    const left = await s.look(a);
+    assert.notEqual(left.says, "goes");
+    assert.deepEqual(left.wakes, [b.ref.number]);
+    s.h.world.checks = "green";
+    assert.equal(await s.says(b), "goes");
+  });
+
+  it("compares with the files of the new commit, not with those of the old one", async () => {
+    const s = scene();
+    const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+    await s.run("pr.synchronize", a);
+    await s.look(a);
+    assert.equal(await s.says(b), "merge-turn");
+    s.h.host.pushHead(a.ref);
+    s.h.host.setFiles(a.ref, [{ path: "c.ts", status: "modified", additions: 1, deletions: 1 }]);
+    await s.run("pr.synchronize", a);
+    assert.equal(await s.says(b), "goes");
+  });
+
+  it("passes one that has another base branch by now, or is not opted in", async () => {
+    for (const gone of ["base", "opt-in"]) {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      await s.look(a);
+      assert.equal(await s.says(b), "merge-turn");
+      if (gone === "base") s.h.host.editPr(a.ref, { baseBranch: "next" });
+      else await s.h.optIns.close(s.h.threadKey(a.ref));
+      assert.equal(await s.says(b), "goes", gone);
+    }
+  });
+
+  it("makes all take turns with `serial`, and none with `off`, in `manual` or in shadow mode", async () => {
+    const second = async (s: ReturnType<typeof scene>, ...paths: string[]) => {
+      await s.look(s.open("a.ts"));
+      return s.says(s.open(...paths));
+    };
+    assert.equal(await second(scene("serial"), "b.ts"), "merge-turn");
+    assert.equal(await second(scene("off"), "a.ts"), "goes");
+    const manual = scene();
+    manual.h.mergeConfig = { ...manual.h.mergeConfig, mode: "manual" };
+    assert.equal(await second(manual, "a.ts"), "goes");
+    const shadow = scene();
+    shadow.h.mode = "shadow";
+    assert.equal(await second(shadow, "a.ts"), "goes");
+  });
+
+  it("goes ahead when the line cannot be read", async () => {
+    const s = scene();
+    s.h.mergeLine.join = () => Promise.reject(new Error("no database"));
+    assert.equal(await s.says(s.open("a.ts")), "goes");
+    assert.ok(s.h.events().includes("merge-line.unreadable.warn"));
+  });
+});
