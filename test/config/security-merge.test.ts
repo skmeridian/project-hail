@@ -343,6 +343,11 @@ describe("checks and merge", () => {
       "defaults.commands.unhold",
       /distinct/u,
     );
+    assertIssue(
+      inDefaults({ commands: { clear_review: "bot:review" } }),
+      "defaults.commands.clear_review",
+      /distinct/u,
+    );
   });
 
   it("gives no other command a word that always holds", () => {

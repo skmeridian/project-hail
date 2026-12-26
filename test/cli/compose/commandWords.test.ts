@@ -12,6 +12,7 @@ it("listens for every configured command word", () => {
   const words = {
     ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
     ...{ extend: "own:extend", approve: "own:approve", unhold: "own:unhold" },
+    clear_review: "own:clear",
   };
   const config = parseConfig({
     ...base,
@@ -38,6 +39,7 @@ it("listens for every configured command word", () => {
   // `bot:hold` always holds a pull request, beside the configured word. `on` and `off` belong to `consent`.
   const { hold, on, off, ...configured } = settings.tags;
   assert.deepEqual([hold, on, off], ["bot:hold", "bot:on", "bot:off"]);
-  assert.deepEqual(configured, words);
+  const { clear_review: clearReview, ...same } = words;
+  assert.deepEqual(configured, { ...same, clearReview });
   assert.equal(settings.holdMarker, "own:hold-merge");
 });
