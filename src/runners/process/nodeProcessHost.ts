@@ -4,7 +4,8 @@ import type { ChildProcess } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 
 import type { Clock, TimerHandle } from "../../core/types.js";
-import type { KillReason, ProcessExit, ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
+import type { KillReason, ProcessExit, ProcessHost, ProcessNote } from "../types.js";
+import type { SpawnSpec, SpawnedProcess } from "../types.js";
 import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
 import { LineSplitter } from "./lineSplitter.js";
@@ -13,6 +14,8 @@ import { START_SLACK_MS, WINDOWS_START_SLACK_MS } from "./strays.js";
 import type { CwdReader } from "./strays.js";
 import { createTreeKiller, nodeExec } from "./tree.js";
 import type { ProcessRow, TreeKiller } from "./tree.js";
+import { noteTree } from "./treeNotes.js";
+import { TreeWork } from "./treeWork.js";
 import { jobUnavailableLine, wrapInWindowsJob } from "./windowsJob.js";
 import type { JobMode } from "./windowsJob.js";
 
@@ -99,7 +102,8 @@ const realClock: ProcessClock = {
   },
 };
 
-const realFs: CommandFs = {
+/** The file system of this machine, for {@link resolveCommand}. */
+export const nodeCommandFs: CommandFs = {
   isFile: (file) => {
     try {
       return statSync(file).isFile();
@@ -183,7 +187,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const platform = options.platform ?? process.platform;
   const clock = options.clock ?? realClock;
   const killer = options.killer ?? createTreeKiller({ platform });
-  const commandFs = options.commandFs ?? realFs;
+  const commandFs = options.commandFs ?? nodeCommandFs;
   const exitCloseGraceMs = options.exitCloseGraceMs ?? 5_000;
   const trackIntervalMs = options.trackIntervalMs ?? (platform === "win32" ? 30_000 : 10_000);
   // Null on Windows: there is no sweep by working directory there.
@@ -311,6 +315,9 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let finalArmed = false;
     let killing: Promise<unknown> | null = null;
     let killFailed = false;
+    /** Set as soon as the tree is signalled: a later look no longer shows what it was doing. */
+    let signalled = false;
+    let processes: readonly ProcessNote[] = [];
     const timers = new Set<TimerHandle>();
     let resolveExited: (exit: ProcessExit) => void = () => undefined;
     const exited = new Promise<ProcessExit>((resolve) => {
@@ -328,11 +335,18 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     const slackMs = platform === "win32" ? WINDOWS_START_SLACK_MS : START_SLACK_MS;
     const descendants =
       child.pid === undefined ? null : new DescendantLog(child.pid, startedAt, slackMs);
+    const work = new TreeWork();
     const look = async (): Promise<ProcessRow[] | null> => {
       // Read before the listing: a table asked for while the root ran may still show the root.
       const ended = endedAt;
       const rows = await killer.list().catch(() => null);
       if (rows !== null) descendants?.observe(rows, ended);
+      const live = new Set(rows === null ? [] : descendants?.survivors(rows));
+      const children = rows?.filter((row) => live.has(row.pid)) ?? null;
+      if (rows !== null && child.pid !== undefined && !signalled && !exitSeen) {
+        processes = noteTree(rows, child.pid, live);
+      }
+      if (work.observe(children, clock.now().getTime()) && !settled) spec.onWork?.();
       return rows;
     };
 
@@ -351,7 +365,12 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
             ]);
       // Checked again after the look: a root that ended meanwhile has given its pid away.
       if (killing !== null) return;
-      killing = looked.then(() => (exitSeen ? false : killer.killTree(pid))).catch(() => false);
+      killing = looked
+        .then(() => {
+          signalled = true;
+          return exitSeen ? false : killer.killTree(pid);
+        })
+        .catch(() => false);
       void killing.then(() => confirmKill(1));
     };
 
@@ -409,6 +428,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         stdoutTruncated,
         stderrTruncated,
         killReason: reason ?? "none",
+        ...(reason === "idle" || reason === "post-final" ? { processes } : {}),
         ...(launchError === undefined ? {} : { launchError }),
         ...(killFailed ? { killFailed } : {}),
       });
@@ -490,8 +510,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     if (child.pid !== undefined) {
       if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);
-      if (limits.idleMs !== undefined) {
-        watchSilence(limits.idleMs, () => lastOutputAt, "idle");
+      const { idleMs } = limits;
+      if (idleMs !== undefined) {
+        const since = (): number =>
+          work.silentSince(lastOutputAt, spec.openCallSince?.() ?? null, idleMs);
+        watchSilence(idleMs, since, "idle");
       }
       if (trackIntervalMs > 0) later(track, trackIntervalMs);
       spec.signal?.addEventListener("abort", onAbort, { once: true });

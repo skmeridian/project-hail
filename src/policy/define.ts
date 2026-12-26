@@ -10,6 +10,7 @@ export const SNAPSHOT_FIELDS: readonly SnapshotField[] = Object.keys({
   consent: true,
   bodyTrust: true,
   approval: true,
+  changeRequests: true,
   approverRoles: true,
   mergeability: true,
   checks: true,

@@ -234,9 +234,11 @@ export function reviewThreadsOf(
       continue;
     }
     const replies: ThreadReply[] = comments.slice(1).map((c) => ({
+      id: commentIdOf(thread.id, c.id),
       author: c.author == null ? null : actorOf(c.author, source),
       body: c.content ?? "",
       published: true,
+      ...(c.publishedDate == null ? {} : { createdAt: c.publishedDate }),
       ...contentEdited(c),
     }));
     result.push({

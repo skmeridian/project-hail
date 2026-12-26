@@ -1,8 +1,8 @@
 import path from "node:path";
 
+import { absolutePathEntries } from "../../util/programPath.js";
 import { looksLikeSecret } from "../../util/redact.js";
 import type { ChildEnvPlan, RunnerAuth } from "../types.js";
-import { isFullDirectory } from "./command.js";
 import { gitSafetyEnv, isGitSafetyName } from "./gitSafety.js";
 import type { AgentGitHooks, GitSafetyFiles } from "./gitSafety.js";
 
@@ -308,11 +308,7 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   // A relative or empty PATH entry means "the working directory", which is the workspace.
   const searchPath = out.get(fold("PATH"));
   if (searchPath !== undefined) {
-    const separator = windows ? ";" : ":";
-    const kept = searchPath.value
-      .split(separator)
-      .filter((dir) => isFullDirectory(dir.replace(/^"(.*)"$/u, "$1"), windows));
-    put(searchPath.name, kept.join(separator));
+    put(searchPath.name, absolutePathEntries(searchPath.value, input.platform));
   }
   // The host's own additions obey the same rule: nothing forbidden, whoever asks.
   for (const [name, value] of Object.entries(input.hostSet ?? {})) {

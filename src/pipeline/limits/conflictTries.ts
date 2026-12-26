@@ -122,9 +122,15 @@ const MAX_PATH_CHARS = 200;
 /** Most files named in one text. */
 const MAX_NAMED = 5;
 
-/** A file path as a text shows it: quoted and cut. It is the author's text, never an instruction. */
+/**
+ * A file path as a text shows it: quoted and cut. It is the author's text,
+ * never an instruction. The cut is on the quoted form: a character that is
+ * written as an escape takes up to six.
+ */
 export function quotedPath(path: string): string {
-  return JSON.stringify(path.slice(0, MAX_PATH_CHARS));
+  let shown = path.slice(0, MAX_PATH_CHARS);
+  while (JSON.stringify(shown).length > MAX_PATH_CHARS + 2) shown = shown.slice(0, -1);
+  return JSON.stringify(shown);
 }
 
 /**

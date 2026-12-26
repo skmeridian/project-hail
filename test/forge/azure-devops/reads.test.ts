@@ -23,7 +23,7 @@ describe("azure devops pull request reads", () => {
     });
     const pr = await new AdoPullRequestReads(stubContext(transport)).get(PR);
     assert.deepEqual(pr, {
-      ref: PR,
+      ref: { ...PR, repo: { ...PR.repo, id: "4e900000-0000-4000-8000-000000000005" } },
       hostId: "7",
       state: "open",
       draft: false,
@@ -41,6 +41,18 @@ describe("azure devops pull request reads", () => {
     });
     assert.deepEqual(transport.paths(), [`${REPO_PATH}/pullrequests/7?api-version=7.1`]);
     assert.equal(transport.requests[0]?.repo, REPO);
+  });
+
+  it("spells the repository id as stableId does, and leaves out an empty one", async () => {
+    const read = async (id: string) => {
+      const transport = new StubTransport().on("GET", PR_ONE, {
+        json: wirePr({ repository: { id } }),
+      });
+      return (await new AdoPullRequestReads(stubContext(transport)).get(PR)).ref.repo;
+    };
+    const id = "4E900000-0000-4000-8000-00000000000A";
+    assert.deepEqual(await read(id), { ...PR.repo, id: id.toLowerCase() });
+    assert.deepEqual(await read(""), PR.repo);
   });
 
   it("reads labels from the label endpoint when the pull request omits them", async () => {
