@@ -77,6 +77,20 @@ export interface HeadScanDeps {
   readonly log: Logger;
 }
 
+/** Logs a scan that ended, and its findings. */
+export function logScan(
+  log: Logger,
+  at: { readonly thread: string; readonly head: string; readonly kind: ScanKind },
+  { outcome, findings }: JudgedScan,
+): void {
+  log.event("scan.done", { ...at, outcome, findings: findings.length });
+  for (const finding of findings.slice(0, MAX_LOGGED)) {
+    const { path, ...rest } = finding;
+    const file = typeof path === "string" ? { path: safePath(path) } : {};
+    log.event("scan.finding", { thread: at.thread, kind: at.kind, ...rest, ...file });
+  }
+}
+
 /** The answer for a result, stored or new. A secret scan that blocks also says where. Pure. */
 function answerFor(
   head: string,
@@ -94,13 +108,14 @@ function answerFor(
 }
 
 /** Errors that say "not now" about the job, and nothing about the scan. */
-function endsJob(error: unknown, signal: AbortSignal): boolean {
+export function endsJob(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return true;
   const { retryClass } = classifyError(error);
   return retryClass === "rate-limited" || retryClass === "paused" || retryClass === "lease-lost";
 }
 
-const errorName = (error: unknown): string => (error instanceof Error ? error.name : "error");
+export const errorName = (error: unknown): string =>
+  error instanceof Error ? error.name : "error";
 
 async function scanSecrets(
   settings: SecuritySettings,
@@ -111,7 +126,7 @@ async function scanSecrets(
   return judgeSecretScan(scanDiff(history, settings.secrets));
 }
 
-async function scanVulnerabilities(
+export async function scanVulnerabilities(
   settings: SecuritySettings,
   checkout: ScanCheckout,
   head: string,
@@ -230,12 +245,7 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     }
     signal.throwIfAborted();
     const { outcome, findings } = judged;
-    log.event("scan.done", { thread: threadKey, head, kind, outcome, findings: findings.length });
-    for (const finding of findings.slice(0, MAX_LOGGED)) {
-      const { path, ...rest } = finding;
-      const file = typeof path === "string" ? { path: safePath(path) } : {};
-      log.event("scan.finding", { thread: threadKey, kind, ...rest, ...file });
-    }
+    logScan(log, { thread: threadKey, head, kind }, judged);
     if (outcome === "clean" || outcome === "blocked") {
       const elapsedMs = clock.now().getTime() - startedAt;
       const result = { outcome, findings };
