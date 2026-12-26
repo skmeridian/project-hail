@@ -102,6 +102,17 @@ export function withBaseChangeNote(summary: string, changes: BaseChanges | null)
   return summary === "" ? note : `${summary}\n\n${note}`;
 }
 
+/**
+ * The host's own sentence for the summary where nobody knows what the base
+ * did: the question could not be asked, and the reader must not take its
+ * absence for "the base left the files alone".
+ */
+export function withUnknownBaseNote(summary: string): string {
+  const note =
+    "Hail could not tell whether the base branch changed files of this pull request, because the two have no commit in common. The review was not asked whether the change is still needed: a person should check that.";
+  return summary === "" ? note : `${summary}\n\n${note}`;
+}
+
 /** The stop when the review says the base already does what the change is for. */
 export function supersededStop(at: NoticeContext): OutcomeWithFollowUps {
   const notice = stopNotice(

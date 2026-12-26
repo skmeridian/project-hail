@@ -51,6 +51,7 @@ import {
   settleSuperseded,
   stillNeededDetail,
   withBaseChangeNote,
+  withUnknownBaseNote,
 } from "./superseded.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
@@ -68,7 +69,8 @@ const REVIEW_KIND = "run.internal-review";
 /**
  * Opens the checkout and reads from it what the base did to the same files.
  * Null when there is nothing to ask: no such file, or an earlier review
- * among `history` answered the same.
+ * among `history` answered the same. `baseUnknown` when git cannot tell: then
+ * nothing is asked either, and the review has to say so.
  */
 async function openMaterial(
   { ctx, settings }: Scene,
@@ -79,13 +81,17 @@ async function openMaterial(
   try {
     const limits = settings.baseChanges;
     const found = limits === null ? null : await checkout.baseChanges(limits);
-    if (found === null) return { checkout, baseChanges: null };
+    if (found === "unknown") {
+      ctx.log.event("review.base-unknown", { head: subject.headSha });
+      return { checkout, baseChanges: null, baseUnknown: true };
+    }
+    if (found === null) return { checkout, baseChanges: null, baseUnknown: false };
     const { baseTip: base, files } = found;
     const asked = !answeredBefore(history, found);
     const shown = files.filter(({ diff }) => diff !== null).length;
     const fields = { head: subject.headSha, base, files: files.length, shown, asked };
     ctx.log.event("review.base-changed", fields);
-    return { checkout, baseChanges: asked ? found : null };
+    return { checkout, baseChanges: asked ? found : null, baseUnknown: false };
   } catch (error) {
     await checkout.release();
     throw error;
@@ -109,6 +115,7 @@ async function runReview(
       readonly ticket: Ticket;
       readonly rendered: RenderedPrompt;
       readonly baseChanges: BaseChanges | null;
+      readonly baseUnknown: boolean;
     }
   | TicketRefusal
 > {
@@ -122,7 +129,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
-  const { checkout, baseChanges } = material;
+  const { checkout, baseChanges, baseUnknown } = material;
   let processLeft = false;
   try {
     await ctx.heartbeat();
@@ -173,7 +180,7 @@ async function runReview(
       const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
       parsed = { ok: true, value: { ...parsed.value, findings } };
     }
-    return { parsed, result, ticket: used, rendered, baseChanges };
+    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown };
   } finally {
     await checkout.release({ processLeft });
   }
@@ -434,8 +441,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return unusableStop(decision.reason, decision.detail);
     }
 
+    const said = ran.parsed.ok ? ran.parsed.value.summary : "";
     const summary = withIgnoredSpecNote(
-      withBaseChangeNote(ran.parsed.ok ? ran.parsed.value.summary : "", baseChanges),
+      ran.baseUnknown ? withUnknownBaseNote(said) : withBaseChangeNote(said, baseChanges),
       instructions,
     );
     const findings = [...decision.blocking, ...decision.minor];
