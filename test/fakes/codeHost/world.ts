@@ -17,6 +17,7 @@ import type {
 } from "../../../src/forge/types.js";
 import type {
   HostErrorKind,
+  BrokenOffJob,
   PipelineRun,
   PrRef,
   PrSize,
@@ -49,7 +50,7 @@ export type FakeOp =
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
-  | `ci.${"list" | "failedLog"}`
+  | `ci.${"list" | "failedLog" | "brokenOff"}`
   | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
   | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
@@ -153,6 +154,7 @@ export interface RepoRecord {
   readonly compare: Map<string, ChangedFile[]>;
   readonly pipelines: PipelineRun[];
   readonly pipelineLogs: Map<string, string>;
+  readonly brokenOffJobs: Map<string, readonly BrokenOffJob[]>;
   readonly queueBranches: Set<string>;
   nextNumber: number;
 }
@@ -420,6 +422,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     compare: new Map(),
     pipelines: [],
     pipelineLogs: new Map(),
+    brokenOffJobs: new Map(),
     queueBranches: new Set(),
     nextNumber: 1,
   };

@@ -39,8 +39,6 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ci-scripts-pending": "Hail waits for the scan of the scripts that CI runs.",
   clean: "The review found nothing.",
   "comment-gone": "The comment with the command was deleted.",
-  "comment-not-visible-yet":
-    "Hail does not know whether a comment of its own arrived. It looks again before it posts it once more.",
   "command-role-unread":
     "The role of an account that switched Hail on or off in a comment could not be read. Hail asks again.",
   "contains-base": "The branch already holds everything of its base branch.",
@@ -146,6 +144,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
   "work-was-lost": "Hail found a pull request without any work and planned it again.",
   "worker-shutdown": "The worker was stopped. The work goes back into the queue.",
+  "write-not-visible-yet":
+    "Hail does not know whether something it sent to the code host, such as a comment, arrived. It looks again before it sends it once more.",
   "wrong-start-head": "A new commit arrived during the fix, so it was not used.",
 };
 
@@ -357,6 +357,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
 
 /** What only whoever runs Hail can move. */
 const OPERATOR: Readonly<Record<string, string>> = {
+  "agent-reads-outside":
+    "The AI agent may be able to read files outside its checkout, so it was not started.",
   "agent-paused": "The AI agent for this step is paused.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",
