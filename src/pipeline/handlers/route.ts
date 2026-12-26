@@ -19,6 +19,7 @@ import type { Scope } from "./common.js";
 import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { noteBase } from "./baseSeen.js";
 import { arriveAtHead } from "./commandTime.js";
@@ -253,6 +254,7 @@ async function routeConsented(
     // Consent stands, so this opt-in is newer than whatever stopped the pull request before.
     await liftStops(deps, threadKey, new Date(at), { id: byId ?? "", login: "" });
     await deps.optIns.open(threadKey, at, byId, stated);
+    await mentionAgain(deps, threadKey);
     // Whoever opts in starts paid work, so the log names the account, by its id.
     ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
