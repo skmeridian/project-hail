@@ -371,7 +371,7 @@ test("a refused helper is named with the reason, and a person is told what to do
     return text;
   };
   const only = await notice({ path, basis: "only-tests", data: false, ...by });
-  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  assert.match(only, /`test\/routes\.test\.ts` imports .* no product code uses it/u);
   assert.match(only, /`fix\.allow: \[test-helpers\]`/u);
   const data = await notice({ path, basis: "only-tests", data: true, ...by });
   assert.match(data, /may hold what a test expects.*`fix\.allow: \[harness-changes\]`/u);
