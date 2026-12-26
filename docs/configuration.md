@@ -1137,11 +1137,13 @@ Hail looks at `policy` only when the branch has to contain the tip of the base (
 
 A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
 
+**The checks run code that an agent has just written.** Hail gives `checks.commands` no App key, no token and no database address in their environment. That is not a sandbox: the commands can reach the network and read every file the worker's account can read, so also Hail's configuration and its key file. The real protection is a separate user of the operating system for the worker's commands, or a sandbox around the worker.
+
 #### Lockfiles
 
 Hail never merges a lockfile as text and never gives one to an agent. It knows the usual names, those in `limits.lockfiles` and those you name in `sync.lockfiles`. **It cannot recognise a lockfile with any other name:** an agent gets a conflict in it as ordinary text. Name such a file here.
 
-With a command, Hail rebuilds a lockfile that conflicts, and one that both sides changed. No agent is needed when nothing else conflicts. Without a command, a conflict in a lockfile goes to a person.
+With a command, Hail rebuilds a lockfile that conflicts, and one that both sides changed. No agent is needed when nothing else conflicts. A conflict in a lockfile goes to a person only when it has no command, when the command fails, or when the pull request changes what the tool does (see below).
 
 ```yaml
 sync:
@@ -1164,7 +1166,12 @@ sync:
 - **The program** is looked up once, when the worker starts, and never in a checkout. When it is missing, the log says `lockfile.program-missing`, and conflicts go to a person.
 - **The push policy** lets exactly the bytes through that the command wrote. A lockfile somebody changed afterwards is judged like any other file.
 
-**Nothing is run when the pull request changes what the tool does.** Hail compares the settings that choose a program, a plugin, a hook or a registry with the base branch. When one differs or cannot be read, a person is asked. It knows the files of npm, pnpm, Yarn, Bun and Corepack; uv, Poetry and other tools that read `pyproject.toml`; Cargo and rustup; NuGet and .NET projects; Bundler; Gradle; Go; Composer; and the version managers asdf, mise, nvm and Volta. **For any other tool Hail cannot see such a change:** a pull request could then decide what your command does. Leave the command out for those.
+**Nothing is run when the pull request changes what the tool does.** Hail compares the merged files with the base branch, and asks a person when one of these differs or cannot be read:
+
+- a setting that chooses a program, a plugin, a hook or a registry, also in a file that such a setting names;
+- a dependency that comes from no registry: a git address, a tarball, a directory, or a protocol such as `exec:` or `portal:`. A tool may run code of such a package only to learn what it depends on.
+
+Hail knows the files of these tools: npm, pnpm, Yarn, Bun and Corepack; pip, uv, Poetry and Pipenv; Cargo and rustup; NuGet and .NET projects; Bundler; Gradle; Go; Composer; and the version managers asdf, mise, nvm and Volta. **For any other tool Hail cannot see such a change,** and a pull request could then decide what your command does. Leave the command out for those.
 
 ### `queue`
 
