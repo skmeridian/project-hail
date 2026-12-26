@@ -1,3 +1,4 @@
+import { askedOnce } from "../../authz/roleReader.js";
 import { RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, TimerHandle } from "../../core/types.js";
 import { RateLimited } from "../../forge/types.js";
@@ -73,7 +74,8 @@ async function consentNow(
   readonly offs: Awaited<ReturnType<typeof unansweredOffs>>;
 }> {
   const { consent: policy, consentContext, optInByRole } = settings;
-  const { comments, permissions } = deps.forges.get(pr.repo.forgeId);
+  const { comments } = deps.forges.get(pr.repo.forgeId);
+  const permissions = askedOnce(deps.permissions(pr.repo.forgeId));
   const listed = await comments.list({ kind: "pr", ...pr });
   const about = { repo: pr.repo, pr, settings, permissions };
   const offs = await unansweredOffs(deps, about, threadKey, listed);

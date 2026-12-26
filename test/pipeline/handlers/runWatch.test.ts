@@ -128,8 +128,8 @@ describe("a running agent", () => {
       assert.equal(run.stopped, false);
     });
 
-    it("steps back behind the comment when the role of its author cannot be read", async () => {
-      const w = world();
+    /** The role comes from the permission on the code host. */
+    const roleOnHost = (w: World): void => {
       const { settings } = w.harness;
       assert.ok(settings);
       const { authz } = settings;
@@ -141,6 +141,24 @@ describe("a running agent", () => {
         ...settings,
         authz: { ...authz, sources: { ...authz.sources, forgePermission } },
       };
+    };
+
+    it("is ended at once by an off of somebody whose role comes from the code host", async () => {
+      const w = world();
+      roleOnHost(w);
+      w.harness.permissions.setPermission("u-bob", "maintain");
+      const run = script(w, async () => {
+        const { id } = say(w, "bot:off", BOB);
+        await event(w, "comment", { commentId: id, authorId: "u-bob" }, id);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("steps back behind the comment when the role of its author cannot be read", async () => {
+      const w = world();
+      roleOnHost(w);
       const run = script(w, async () => {
         w.harness.permissions.failTransiently();
         const { id } = say(w, "bot:off", BOB);
