@@ -84,6 +84,7 @@ Hail reads what the code host's rules ask of a merge and checks it before it mer
 - **Signed commits and `merge.strategy: rebase` do not go together** (`rebase-loses-signatures`), for a bound account too. GitHub writes the commits of a rebase merge anew and cannot sign them; see [signature verification for rebase and merge](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#signature-verification-for-rebase-and-merge), checked on 2026-12-25. Use `squash` or `merge`. A merge queue uses its own method, which Hail does not check.
 - **Resolved conversations** need no check of their own: `threads-resolved` asks for more than the code host does.
 - **What Hail cannot check refuses** (`host-rules-bypass`), unless the account is bound: code owner review, required deployments, reviews by a named team, and restricted pushes among others. For a head in a fork the last pusher is not visible, so required approvals refuse there.
+- **Whether Hail may push to the branch can be unknown** (`push-permission-unknown`): on GitHub with classic protection, when nothing shows that Hail's credential may write contents. The code host then says that Hail may not push, whatever the rules are. In live mode this refuses until the account may write contents. In shadow mode, where a credential that only reads is the right one, it stays an open condition of the decision, so Hail says `would-merge-if` and never `would-merge`. See [the GitHub page](forges/github.md#who-may-push-to-a-branch-with-classic-protection).
 - **Unknown is never a pass.** Rules that could not be read just now are waited for, and the wait has an end. Rules that Hail may not read refuse (`required-unread`), unless the code host says that the account cannot bypass them. Only a code host that has no way to tell its rules is not asked.
 - **For a fix that shadow mode only stored,** nobody can have approved the commit. Where the rules ask for approvals, the record names them as an open condition (`approvals-after-push`), whoever approved the pushed head. Where they ask for signed commits, the record says that Hail would not merge, because Hail does not sign the fix. A rule that refuses still refuses there.
 - **Hail never works out code owners itself.** It does not read the `CODEOWNERS` file. Where the account is bound, the code host's verdict covers them; everywhere else a rule that asks for them refuses.
@@ -220,7 +221,7 @@ Keeping a branch never blocks the merge.
 Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`), asked by the gate's `mergeable` predicate:
 
 - If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
-- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
+- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update (no step does that yet, so it ends in a notice), `require-human` and `never` ask a person.
 - "Could not find out" is never read as "up to date": it is a wait with an expiry, and a refusal with a notice after it.
 
 Two rules keep this safe:

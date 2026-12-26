@@ -20,7 +20,14 @@ import { PgJobStore } from "../../core/queue.js";
 import { agreeToRepoId } from "../../core/repoAgreements.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
-import type { Handler, HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
+import type {
+  Handler,
+  HandlerRegistry,
+  JobKind,
+  JobNeed,
+  Logger,
+  WorkerMode,
+} from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
@@ -55,6 +62,8 @@ import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
+import { claimWindow } from "./timeLimit.js";
+import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
 
 /** How one worker process is asked to run. */
@@ -74,6 +83,8 @@ export interface ComposeWorkerOptions {
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
   readonly warn: (text: string) => void;
+  /** The host ends this process after a time: claim only what still fits, then end. Default: no limit. */
+  readonly timeLimit?: TimeLimit;
   /** After a stop request, in-flight jobs get this long before their signal is aborted. */
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
@@ -163,6 +174,10 @@ export async function composeWorker(
     throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = servedRepos(config);
+  const window =
+    options.timeLimit === undefined
+      ? undefined
+      : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
   await assertRootIsolation(config, options);
 
@@ -307,6 +322,16 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  /** What no longer fits before the host ends this process. Said once for each kind. */
+  const closing = (limited: ClaimWindow) => {
+    let said = 0;
+    return (): readonly JobKind[] => {
+      const kinds = limited.excluded(now());
+      if (kinds.length > said) log.event("worker.claim.closing", { kinds });
+      said = kinds.length;
+      return kinds;
+    };
+  };
   const held = {
     ...{ decisions, repos, instanceId, decide, now },
     defaultForgeId: forges.defaultForgeId,
@@ -373,9 +398,10 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
-        const excludeKinds = options.capabilities.has("workspace")
+        const diskGate = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        const outOfTime = window === undefined ? undefined : closing(window);
         const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
@@ -393,7 +419,8 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
-            ...(excludeKinds === undefined ? {} : { excludeKinds }),
+            // A full disk and the end of the time are asked together: either leaves a kind in the queue.
+            excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide: decideForJob(ownershipInput, modes, isLastLook),
@@ -425,6 +452,7 @@ export async function composeWorker(
           {
             workerId,
             mode: options.mode,
+            ...(window === undefined ? {} : { claimUntil: window.claimUntil }),
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),
             caps: toWorkerCaps(config),
@@ -445,6 +473,7 @@ export async function composeWorker(
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
           ...{ capabilities: options.capabilities, host: runtime.hostname },
+          ...(window === undefined ? {} : { endsAt: window.endsAt }),
         });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));
         return { ...summary, failed };

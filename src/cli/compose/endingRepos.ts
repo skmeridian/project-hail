@@ -45,8 +45,8 @@ export function endingFrom(config: HailConfig, repos: readonly RepoRef[]): Endin
 /**
  * Reads which repositories a starting worker may have to end: every one that
  * its configuration has as off or does not list, with an entry on record, or
- * a request for one that got no answer, that a job still looks at. Who held a repository last is asked
- * only when its lease is taken ({@link takeEnding}).
+ * a request for one that got no answer, that a job still looks at. Who held a
+ * repository last is asked only when its lease is taken ({@link endingLeases}).
  */
 export async function readEnding(db: Queryable, config: HailConfig): Promise<EndingRepos> {
   const followed = await followedEntries(db, ["confirmed", "attempted"]);
@@ -118,7 +118,9 @@ export function endingLeases(
       const key = identities.leaseKeyOf(repo);
       return key !== null && [...taken.values()].includes(key) ? key : null;
     },
-    doubt: identities.doubt,
+    doubt: (repo) => {
+      identities.doubt(repo);
+    },
     taken: () => [...taken.keys()],
     async take() {
       try {
