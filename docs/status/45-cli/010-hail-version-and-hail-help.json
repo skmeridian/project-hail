@@ -1,0 +1,8 @@
+{
+  "item": "`hail --version` and `hail --help`",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": ["test/cli/run.test.ts", ".github/workflows/ci.yml"],
+  "limits": "Works. CI runs `--version` from the built output and inside the container image."
+}

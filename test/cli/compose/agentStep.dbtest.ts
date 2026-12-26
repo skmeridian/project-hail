@@ -18,6 +18,7 @@ import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
@@ -99,8 +100,8 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
-      /** Configures how a claimed test is run. */
-      readonly claimTests?: boolean;
+      /** The `checks` section of the repository. */
+      readonly checks?: Record<string, unknown>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -140,7 +141,7 @@ describe("composeAgentStep", () => {
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
-        ...(options.claimTests === true ? { checks: { claim_tests: [CLAIM_TEST] } } : {}),
+        ...(options.checks === undefined ? {} : { checks: options.checks }),
       },
       budgets: {
         limits:
@@ -188,7 +189,9 @@ describe("composeAgentStep", () => {
     createReviewHandler({ ...w.deps, agentStep: ports })(w.context(KIND));
   const assertNothingLeft = async (): Promise<void> => {
     assert.deepEqual(
-      await rows("SELECT kind, locator FROM resource WHERE state <> 'released'"),
+      await rows(
+        "SELECT kind, locator FROM resource WHERE state <> 'released' AND kind <> 'transcript'",
+      ),
       [],
     );
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -213,6 +216,26 @@ describe("composeAgentStep", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("keeps the log of the run where its row says, and in the ledger", async () => {
+    const w = await realWorld();
+    await review(w, await compose(w, ["review"]));
+    const [run] = await rows("SELECT id, job_id, transcript_path FROM agent_run");
+    const file = String(run?.["transcript_path"]);
+    assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
+    const text = await readFile(file, "utf8");
+    assert.match(
+      text,
+      new RegExp(
+        `# hail transcript run=${String(run?.["id"])} job=${String(run?.["job_id"])} .*role=review .*disk_free=[0-9.]+[KMGT]iB mem_free=[0-9.]+[KMGT]iB`,
+        "u",
+      ),
+    );
+    assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
+    assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
+      { locator: file, state: "active" },
+    ]);
   });
 
   it("gives the agent its own key and nothing else of the host's environment", async () => {
@@ -270,6 +293,34 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("kills a running agent when the label is taken off, and keeps nothing of the run", async () => {
+    const w = await realWorld();
+    const step = stoppableStep(createReviewHandler)({
+      ...w.deps,
+      agentStep: await compose(w, ["hang"]),
+    });
+    const ended = Promise.resolve(step(w.context(KIND)));
+    while ((await seen()).length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+    w.revokeConsent();
+    await w.harness.store.enqueue(w.harness.jobFor("pr.unlabeled", w.pr));
+    // Two looks: a label may be back at the second one.
+    const looks = setInterval(() => {
+      w.clock.advance(RUN_LOOK_MS);
+    }, 200);
+    assert.equal((await ended).reason, "no-consent");
+    clearInterval(looks);
+    const [agent] = await seen();
+    assert.ok(agent !== undefined);
+    assert.throws(() => process.kill(agent.pid, 0), /ESRCH/u);
+    assert.deepEqual(await rows("SELECT state, ended FROM agent_run"), [
+      { state: "killed", ended: "stopped" },
+    ]);
+    assert.deepEqual(await rows("SELECT state FROM usage_ledger"), [{ state: "settled" }]);
+    assert.deepEqual(await rows("SELECT head_sha FROM verdict"), []);
+    assert.deepEqual(w.posted(), []);
+    await assertNothingLeft();
+  });
+
   it("starts nothing when the budget is too small or the ownership fence refuses", async () => {
     const small = await realWorld();
     const stopped = await review(small, await compose(small, ["review"], { budget: 10 }));
@@ -283,9 +334,9 @@ describe("composeAgentStep", () => {
   });
 
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
-  const fix = async (w: World, mode: string, claimTests = false) => {
+  const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
-    const ports = await compose(w, [mode], { fix: true, mode: "shadow", claimTests });
+    const ports = await compose(w, [mode], { fix: true, mode: "shadow", checks });
     const finding: Finding = {
       ...{ id: "F1", severity: "MAJOR" as const, title: "The widget is not closed" },
       ...{ body: "Close it.", file: "src/widget.ts", line: 1 },
@@ -362,13 +413,43 @@ describe("composeAgentStep", () => {
       [false, 0],
     ] as const) {
       const w = await realWorld();
-      const outcome = await fix(w, "fix-tested", configured);
+      const outcome = await fix(w, "fix-tested", configured ? { claim_tests: [CLAIM_TEST] } : {});
       assert.equal(outcome.reason, "fix-shadowed", JSON.stringify(outcome));
       const claims = w.log.events.find((event) => event.name === "fix.claims");
       assert.equal(claims?.fields["verified"], verified);
       assert.equal(claims.fields["refuted"], 0);
       await assertNothingLeft();
     }
+  });
+
+  it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
+    /** Fails unless the widget has this value, or the one it had before any fix. */
+    const wants = (name: string, value: string) => {
+      const code = `process.exit(/= (1|${value});/.test(require("fs").readFileSync("src/widget.ts", "utf8")) ? 0 : 1)`;
+      return { name, run: [process.execPath, "-e", code] };
+    };
+    const checksOf = (w: World) =>
+      w.log.events
+        .filter(({ name }) => name === "fix.checks")
+        .map(({ fields }) => fields["command"] ?? fields["outcome"]);
+    const good = await realWorld();
+    const pushed = await fix(good, "fix", { commands: [wants("lint", "3")] });
+    assert.equal(pushed.reason, "fix-shadowed", JSON.stringify(pushed));
+    assert.deepEqual(checksOf(good), ["lint", "passed"], "corrected in the second round");
+
+    const bad = await realWorld();
+    let rounds = 0;
+    bad.harness.governor = () =>
+      (rounds += 1) <= 2
+        ? { action: "continue" }
+        : { action: "stop", reason: "max-fix-rounds", detail: "2 rounds were used." };
+    const outcome = await fix(bad, "fix", { commands: [wants("lint", "9")] });
+    assert.deepEqual(checksOf(bad), ["lint", "lint"]);
+    const notices = (outcome.followUps ?? []).filter((job) => job.kind === "run.notice");
+    assert.equal(notices.length, 1);
+    assert.match(JSON.stringify(notices[0]?.payload), /lint.*2 rounds were used/u);
+    assert.ok(!bad.log.events.some(({ name }) => name === "fix.push"));
+    await assertNothingLeft();
   });
 
   it("refuses a fix that edits what the test command runs", async () => {
@@ -399,6 +480,9 @@ describe("composeAgentStep", () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
@@ -406,6 +490,7 @@ describe("composeAgentStep", () => {
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

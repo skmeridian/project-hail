@@ -1,10 +1,58 @@
-import type { Readable } from "../types.js";
+import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Readable, Unread } from "../types.js";
 
 /**
  * Results that other modules compute and the gate only reads. Each is bound
  * to the commit it was computed for: the gate treats a result for any other
  * commit as not available, so a stale answer can never open it.
  */
+
+/** A required check nobody in particular may satisfy, and who reported it. */
+export interface UnboundCheck {
+  readonly name: string;
+  readonly reportedBy: readonly string[];
+}
+
+/**
+ * What Hail knows of the code host's rules about a merge.
+ *
+ * Invariant: there is no "nothing known". A fact that is missing is `unread`,
+ * and only a code host that cannot tell its rules at all is `not-asked`.
+ */
+export type HostRules =
+  /** This code host cannot tell its rules. It alone holds a merge to them. */
+  | { readonly state: "not-asked" }
+  | {
+      readonly state: "read";
+      /** The rules, per source. Empty: there are none about the merge. */
+      readonly sources: readonly RulesLeftToHost[];
+      /** Rules the host did not show, unless it said that the account is bound by them. Null: none. */
+      readonly hidden: readonly UnreadRules[] | null;
+      /**
+       * Who pushed the head. Null: no rule needs it, or the code host never
+       * tells. A read value of null: nobody is named, perhaps not yet.
+       */
+      readonly lastPusher: Readable<Actor | null> | null;
+      /** The commits the code host does not call verified. Null: no rule asks, or the code host never tells. */
+      readonly unsigned: Readable<readonly string[]> | null;
+      /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
+      readonly unpushed?: true;
+      /**
+       * Whether Hail's account may push to the branch is not known
+       * (`RequiredChecks.pushUnknown`). `refuse`: the condition does not hold.
+       * `leave-open`: it lets the gate pass, so that shadow mode goes on to its
+       * end. Only for a repository in shadow mode, where no merge is sent: the
+       * merge step ends at it (`openPush`) and never says "would merge".
+       */
+      readonly pushUnknown?: "refuse" | "leave-open";
+    }
+  /** The read failed just now. */
+  | { readonly state: "unread"; readonly cause: Unread };
+
+/** Rules about the merge that were read whole and ask for nothing. */
+export const NO_HOST_RULES: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+};
 
 /** The checks module's verdict for one head. */
 export interface ChecksInput {
@@ -17,18 +65,47 @@ export interface ChecksInput {
    */
   readonly verdict: "green" | "pending" | "red" | "missing" | "unreadable";
   /**
-   * The checks module's stable reason code. The gate reads three values:
+   * The checks module's stable reason code. The gate reads these values:
    * `required-unbound` on a `missing` verdict means a required check names
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
-   * of waiting can fix either. `checks-not-reported` on a `pending` one only
-   * changes the text.
+   * of waiting can fix either. `required-workflow` and `unknown-rule` mean
+   * the code host has a rule that Hail cannot evaluate, and
+   * `checks-other-workflow` that a result does not count (`otherWorkflow`).
+   * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /**
+   * With `required-unbound`: each required check that names no producer, and
+   * the ids that reported a result under its name at this commit. Names and
+   * ids come from the code host. The ids are for a person to look at: that
+   * somebody reported a check is no reason to trust them with it.
+   */
+  readonly unbound?: readonly UnboundCheck[];
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
-  readonly unread?: readonly { readonly rules: string; readonly permission: string }[];
+  readonly unread?: readonly UnreadRules[];
+  /**
+   * With `checks-other-workflow`: the workflow files that ran in another
+   * version than the default branch has now, and why. `outdated`: only that
+   * branch changed them, and the pull request goes into it. `changed`: the
+   * pull request changes one of them. `differs`: neither is known.
+   */
+  readonly otherWorkflow?: {
+    /** Untrusted text. */
+    readonly paths: readonly string[];
+    /** The default branch. */
+    readonly branch?: string;
+    readonly why: "outdated" | "changed" | "differs";
+  };
+  /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
+  readonly unevaluated?: readonly {
+    readonly kind: "workflow" | "unknown";
+    readonly name: string;
+  }[];
+  /** What the code host's rules ask of a merge beyond the checks, for the condition `host-rules`. */
+  readonly hostRules: HostRules;
 }
 
 /** The outcome of one security scan (secrets, vulnerabilities) for one head. */
@@ -44,6 +121,8 @@ export interface ScanInput {
   readonly outcome: "clean" | "blocked" | "unreadable" | "not-scanned" | "pending";
   /** A scan ran and did not complete: `pending`, it is tried again; `unreadable`, it was given up. */
   readonly tried?: boolean;
+  /** `blocked`: file, line and rule of each finding, as lines for the notice. Written by the host, never a value. */
+  readonly found?: readonly string[];
 }
 
 /** The budget module's decision for this thread. */
@@ -52,18 +131,58 @@ export interface BudgetInput {
   readonly stopped: boolean;
 }
 
+/** A fix the host verified, and what that says about the current head. */
+export interface VerifiedFixInput {
+  /** The id of the review thread the fix answers. */
+  readonly thread: string;
+  readonly sha: string;
+  /**
+   * `measured`: the test ran on this very head. `contained`: it ran on
+   * another one, and this head has the commit in its history. A later commit
+   * may have undone the fix, so the gate counts that only with a required review.
+   */
+  readonly at: "measured" | "contained";
+}
+
+/** A reply in which the bot declined or deferred the finding of a review thread. */
+export interface SettledReplyInput {
+  readonly thread: string;
+  readonly reply: string;
+  /** As in {@link VerifiedFixInput}: written at this very head, or at one that this head contains. */
+  readonly at: VerifiedFixInput["at"];
+}
+
+/** The base branch of the pull request, read just now. */
+export interface BaseInput {
+  /** Its name. Untrusted text. */
+  readonly branch: string;
+  /** True for the default branch and for one the operator listed. */
+  readonly mergesInto: boolean;
+  /** The open pull request whose head is the base branch. Null: none is open, or `mergesInto`. */
+  readonly stackedOn: number | null;
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
+  /** Whether Hail merges into the branch the pull request points at. */
+  readonly base: Readable<BaseInput>;
   /**
-   * True when a trusted instruction (a command, a new `Spec:` line) is newer
-   * than the review verdict, or fix work is still queued for this thread.
+   * True when a trusted instruction is newer than the review verdict: fix
+   * work is still queued for this thread.
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * True while a comment, or an event about the pull request, that nobody
+   * handled yet could change the decision. Merging then would overtake it.
+   * `role-unread` when only an `off` is left of which nobody can tell whether
+   * it counts, because a role could not be read.
+   */
+  readonly newComments: Readable<boolean | "role-unread">;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
@@ -81,11 +200,35 @@ export interface GateInputs {
     readonly botId: string | null;
     readonly trustedIds: readonly string[];
     /**
-     * Commits whose fix claim the host verified (the fixer's claim record).
-     * The bot's own "Fixed in <sha>" reply answers a thread only when it
-     * names one of these. Absent: none is verified, so no such reply counts.
+     * The fixes the host verified, each for one review thread. The bot's own
+     * "Fixed in <sha>" reply answers its thread only when it names one of
+     * these. Absent: none is verified, so no such reply counts.
      */
-    readonly verifiedFixes?: readonly string[];
+    readonly verifiedFixes?: readonly VerifiedFixInput[];
+    /**
+     * The replies of the bot's that the host recorded as a decline or a
+     * deferral in the canonical form. Only these very replies answer their
+     * threads, whatever their text says now: an account with write access can
+     * change it. Absent: none.
+     */
+    readonly settledReplies?: readonly SettledReplyInput[];
+    /**
+     * The ids of the replies in review threads by a configured external
+     * reviewer that no passing verdict of the same reviewer on this head
+     * followed. Such a reply ends an earlier answer of the bot's. Absent: none.
+     */
+    readonly openRemarks?: readonly string[];
+    /**
+     * The names (`replyName`) of the replies in review threads by a person who is not in
+     * `trustedIds` but can write to the repository or holds a role, or whose
+     * access could not be read. After an answer of the bot's such a reply
+     * objects like a trusted person's. It never answers a thread. Absent: none.
+     */
+    readonly objections?: readonly string[];
+    /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
+    readonly selfIds?: readonly string[];
+    /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */
+    readonly bots?: BotAccounts;
   };
   /**
    * When the current head was first seen. A park waits for an event about
@@ -124,6 +267,8 @@ export interface GateConfig {
    * so a person still decides. Default true: assume Hail merges.
    */
   readonly mergeWrites?: boolean;
+  /** How Hail plans to merge, for rules of the code host about the method and the queue. Absent: no such rule is met. */
+  readonly plannedMerge?: { readonly mode: string; readonly strategy: string };
   /** True: a head that lacks base commits is updated before merging. Default false. */
   readonly requireUpToDate: boolean;
   /**

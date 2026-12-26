@@ -1,4 +1,3 @@
-import { assertCoverage } from "../../core/coverage.js";
 import { selfEventPreflight } from "../../core/selfEvents.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
@@ -8,21 +7,14 @@ import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { bodyHolds } from "../trust.js";
 
-import {
-  baseTipOf,
-  ignore,
-  isOutcome,
-  noticeJob,
-  otherLiveJobs,
-  readPr,
-  scopeOf,
-} from "./common.js";
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { baseTipOf, ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone } from "./effect.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
+import { forgetHead, noteHead } from "./commandTime.js";
+import { descriptionHold } from "./holds.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 
@@ -39,18 +31,6 @@ export const ROUTED_KINDS = [
   "check_suite",
   "workflow_run",
 ] as const satisfies readonly JobKind[];
-
-/** Agent job kinds ended when a pull request closes or loses consent. */
-export const WORK_KINDS: readonly JobKind[] = [
-  "run.internal-review",
-  "run.fixer",
-  "run.external-review",
-  "run.measure",
-  "run.scan",
-  "run.merge",
-  "run.resolve-conflict",
-  "run.update-branch",
-];
 
 /**
  * The wait triggers an event stands for, when it can wake a parked thread.
@@ -196,7 +176,11 @@ export async function planStep(
   return [stepJob(next, threadKey, head)];
 }
 
-async function routeOpen(
+/**
+ * Routes one open pull request: the next step, unless something carries it
+ * already or consent is gone. The invariants are those of {@link routeHandler}.
+ */
+export async function routeOpen(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
@@ -244,14 +228,21 @@ async function routeConsented(
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
     await deps.optIns.open(threadKey, at, byId);
+    // Whoever opts in starts paid work, so the log names the account, by its id.
+    ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
   const moved = thread.headSha !== head;
   if (moved) {
     await allowed();
+    await forgetHead(deps, threadKey, head);
     if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
       throw new TransientError("the recorded head changed while routing");
     }
   }
+  // A command given later can then be placed after this head.
+  await noteHead(deps, scope, threadKey, pr, allowed);
+  // Recorded at the first sight, so that it outlives its line. A hold only stops.
+  await descriptionHold(deps, scope, threadKey, pr);
 
   // A wait decided on another head is void. The store drops it (without its follow-up) when one
   // of its triggers is resumed at the current head; a wait at this head hands its follow-up over.
@@ -270,26 +261,8 @@ async function routeConsented(
     resumed += (await deps.waits.resume(threadKey, trigger, head)).length;
   }
 
-  const covered = async (planned: readonly NewJob[]): Promise<string> => {
-    const jobs = [
-      ...(await otherLiveJobs(deps, ctx.job)),
-      ...planned.map(() => ({ threadKey, state: "queued" as const })),
-    ];
-    const terminal = await isDone(deps, scope, {
-      threadKey,
-      kind: TERMINAL_NOTICE_EFFECT,
-      key: head,
-      head,
-    });
-    const report = assertCoverage({
-      threads: [{ threadKey, head }],
-      jobs,
-      waits: await deps.waits.list(threadKey),
-      notices: terminal ? [{ threadKey, head, terminal: true }] : [],
-      now: deps.clock.now(),
-    });
-    return report.threads[0]?.state ?? "uncovered";
-  };
+  const covered = (planned: readonly NewJob[]): Promise<string> =>
+    coverageOf(deps, scope, ctx.job, { threadKey, head }, planned);
 
   let followUps: NewJob[] = [];
   const before = await covered([]);
@@ -301,7 +274,7 @@ async function routeConsented(
     );
   }
   // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
-  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);
@@ -358,19 +331,9 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     await standDown(deps, threadKey, "pr-closed");
     await deps.threads.setClosed(threadKey, true);
     ctx.log.event("route.closed", { state: pr.state });
-    const cleanup: NewJob = {
-      kind: "run.cleanup-workspace",
-      threadKey,
-      dedupeKey: `${threadKey}:run.cleanup-workspace`,
-      payload: {},
-    };
-    const outcome: OutcomeWithFollowUps = {
-      kind: "done",
-      summary: `the pull request is ${pr.state}`,
-      reason: "pr-closed",
-      followUps: [cleanup],
-    };
-    return outcome;
+    // No job removes files: a job releases what it made when it ends, and what a crashed worker
+    // left can only be removed on its own host, by the cleaning pass there.
+    return { kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" };
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   return routeOpen(deps, ctx, scope, pr);

@@ -1,4 +1,5 @@
-import type { ApprovalRecord, ApprovalSummary, PrRef, Review } from "../types.js";
+import { sameActor, wasEdited } from "../types.js";
+import type { ApprovalRecord, ApprovalSummary, EditState, PrRef, Review } from "../types.js";
 import type { ReviewThread, ReviewThreads, Reviews } from "../types.js";
 import { assertOwnRepo } from "./context.js";
 import type { GiteaContext } from "./context.js";
@@ -60,6 +61,12 @@ interface ReviewWithComments {
   readonly comments: readonly WireReviewComment[];
 }
 
+/** Whether a comment was changed, by its times: the API names no editor. */
+function editState(comment: WireReviewComment): EditState {
+  const edited = wasEdited(comment);
+  return edited === undefined ? {} : { edited };
+}
+
 /**
  * Groups review comments into threads. The API has no thread object, so a
  * thread is every comment on the same file and line, oldest first; its id is
@@ -91,21 +98,27 @@ export function groupThreads(reviews: readonly ReviewWithComments[]): ReviewThre
     );
     const first = group[0];
     if (first === undefined) continue;
+    const resolved = group.every((entry) => entry.comment.resolved);
     threads.push({
       id: String(first.comment.id),
-      resolved: group.every((entry) => entry.comment.resolved),
+      resolved,
+      ...(resolved ? { resolvedBy: sameActor(group.map(({ comment }) => comment.resolver)) } : {}),
       path: first.comment.path === "" ? null : first.comment.path,
       line: first.comment.line,
       author: first.comment.author,
       body: first.comment.body,
       createdAt: first.comment.createdAt,
+      ...editState(first.comment),
       reviewId: first.review.id,
       ...(first.review.commit === undefined ? {} : { reviewCommit: first.review.commit }),
       replies: group.slice(1).map((entry) => ({
+        id: String(entry.comment.id),
         author: entry.comment.author,
         body: entry.comment.body,
         // Comments of a pending review are visible to their author only.
         published: entry.review.state !== "pending",
+        ...(entry.comment.createdAt === null ? {} : { createdAt: entry.comment.createdAt }),
+        ...editState(entry.comment),
       })),
     });
   }

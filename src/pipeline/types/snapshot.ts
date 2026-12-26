@@ -32,6 +32,9 @@ export type Readable<T> =
       readonly detail?: string;
     };
 
+/** Why a value could not be read. It fits every {@link Readable}. */
+export type Unread = Extract<Readable<never>, { ok: false }>;
+
 /** Wraps a value that was read. */
 export function readable<T>(value: T): Readable<T> {
   return { ok: true, value };
@@ -41,12 +44,12 @@ export function readable<T>(value: T): Readable<T> {
 export function unreadable(
   why: "unreadable" | "rate-limited" = "unreadable",
   detail?: string,
-): Readable<never> {
+): Unread {
   return detail === undefined ? { ok: false, why } : { ok: false, why, detail };
 }
 
 /** Marks a read that was refused by a rate limit, keeping when to come back. */
-export function rateLimited(retryAt?: Date, detail?: string): Readable<never> {
+export function rateLimited(retryAt?: Date, detail?: string): Unread {
   return {
     ok: false,
     why: "rate-limited",
@@ -78,7 +81,13 @@ export interface ConsentState {
 
 /** Why the `Spec:` lines of a body are not used. */
 export type SpecIgnoredReason =
-  "last-editor-unknown" | "last-editor-not-trusted" | "edited-by-hail";
+  | "last-editor-unknown"
+  | "last-editor-not-trusted"
+  | "edited-by-hail"
+  /** The history does not show who brought the line in. */
+  | "history-incomplete"
+  /** Somebody else brought the line in, and a trusted person edited the description after that. */
+  | "line-not-trusted";
 
 /** `Spec:` lines a body holds that were not used, so that Hail can say so. */
 export interface IgnoredSpecLines {
@@ -94,9 +103,9 @@ export interface BodyTrust {
   readonly trusted: boolean;
   /** The last editor's login, or null when the forge does not report one. */
   readonly lastEditor: string | null;
-  /** `Spec:` lines taken from a trusted body. Empty when the body is not trusted. */
+  /** `Spec:` lines that a trusted account brought into a trusted body. Empty when the body is not trusted. */
   readonly specLines: readonly string[];
-  /** Set when the body holds `Spec:` lines that do not count, because the body is not trusted. */
+  /** Set when the body holds `Spec:` lines that do not count: all of them, or those somebody else brought in. */
   readonly ignoredSpecLines?: IgnoredSpecLines;
   /** Reasons from hold markers in the body. A hold blocks merging whatever else is true. */
   readonly holds: readonly string[];
@@ -104,6 +113,14 @@ export interface BodyTrust {
   readonly holdPlaces?: readonly string[];
   /** Evidence the body requires before merging. */
   readonly requiredEvidence: readonly string[];
+}
+
+/** Whether an account that approved the head may approve a merge, as the host read its role. */
+export interface ApproverRole {
+  /** The stable account id. Never a login. */
+  readonly accountId: string;
+  /** `unread`: a source of roles could not be read, and none that was read allows it. Never an approval. */
+  readonly mayApprove: "yes" | "no" | "unread";
 }
 
 /**
@@ -123,6 +140,11 @@ export interface PrSnapshot {
   readonly approval: Readable<ApprovalSummary>;
   /** The reviews by people that request changes and still stand. */
   readonly changeRequests: Readable<ChangeRequests>;
+  /**
+   * The roles behind the approvals of the head. An approver who is missing here
+   * counts as unread. Unreadable when no rule of the repository asks for one.
+   */
+  readonly approverRoles: Readable<readonly ApproverRole[]>;
   readonly mergeability: Readable<Mergeability>;
   /** Checks at the pull request's head. */
   readonly checks: Readable<readonly CheckRun[]>;

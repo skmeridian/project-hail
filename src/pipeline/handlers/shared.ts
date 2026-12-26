@@ -9,14 +9,16 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice } from "../notices.js";
+import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
+import type { NoticeContext } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
-import { isOutcome, noticeJob, scopeOf } from "./common.js";
+import { isOutcome, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
-import type { HandlerDeps, LoopQuestion } from "./deps.js";
+import type { LoopQuestion } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
@@ -60,24 +62,14 @@ export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps 
     reason: notice.reason,
     summary,
     blockers: [{ id: notice.reason, detail: notice.why }],
-    followUps: [
-      noticeJob(notice.threadKey, {
-        kind: notice.kind,
-        reason: notice.reason,
-        head: notice.head,
-        detail: notice.why,
-      }),
-    ],
+    followUps: [stopJob(notice)],
   };
 }
 
-/**
- * Builds a stop notice. The notice job carries its kind, reason, head and
- * the `why` sentence; the notice handler renders the rest.
- */
+/** Builds a stop notice. What always helps for the kind follows the stop's own actions. */
 export function stopNotice(
   kind: NoticeKind,
-  at: { readonly threadKey: string; readonly head: string },
+  at: NoticeContext,
   text: { readonly reason: string; readonly what: string; readonly why: string },
   extraActions: readonly string[] = [],
 ): Notice {
@@ -86,7 +78,23 @@ export function stopNotice(
     threadKey: at.threadKey,
     head: at.head,
     ...text,
-    actions: [...extraActions, "Ask for another attempt at this commit, or push a new commit."],
+    actions: [...extraActions, ...usualActions(kind, at.retryTag)],
+  });
+}
+
+/** Reason of the stop at a fix step that this version may run in shadow mode only. */
+const FIX_LIVE_UNSUPPORTED = "fix-live-unsupported";
+
+/** The stop of a fix step in a repository where Hail may write. */
+export function fixLiveNotice(at: { readonly threadKey: string; readonly head: string }): Notice {
+  return buildNotice({
+    ...{ kind: "config-invalid", ...at, reason: FIX_LIVE_UNSUPPORTED },
+    what: "The findings were not fixed.",
+    why: "This version of Hail runs its fixer in shadow mode only, and this repository is live.",
+    actions: [
+      "Fix the open findings yourself and push.",
+      "Or ask an operator to set the repository to shadow mode, or to configure it without a fixer.",
+    ],
   });
 }
 
@@ -112,29 +120,28 @@ export function withoutConsent(decision: ConsentDecision): OutcomeWithFollowUps 
  * of the gate's own, so one hold is told once per head, whichever step met it.
  */
 export async function heldStop(
-  kit: Pick<HandlerDeps, "holds">,
+  kit: HoldDeps,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
   log: Pick<Logger, "event">,
   when: "start" | "push",
-  pull: Pick<PullRequest, "body">,
+  pull: PullRequest,
 ): Promise<OutcomeWithFollowUps | null> {
   const holds = await holdsInForce(kit, scope, at.threadKey, pull);
   if (holds.byCommand.length + holds.inBody.length === 0) return null;
   log.event("fix.held", { when, head: at.head });
-  const what =
+  const why =
     when === "start"
       ? "A hold is in force, so the fixer did not run."
       : "A hold was placed while the fixer ran, so its work was kept aside and not pushed.";
-  const ways = describeHolds(holds, scope.settings);
   const notice = buildNotice({
     kind: "gate-blocked",
-    ...at,
+    threadKey: at.threadKey,
+    head: at.head,
     reason: "hold",
     what: "This pull request is on hold.",
-    // The notice job carries this sentence and no actions, so the way out is said here.
-    why: [what, ...ways].join(" "),
-    actions: ways,
+    why,
+    actions: describeHolds(holds, scope.settings),
   });
   return stopWith(
     notice,
@@ -203,6 +210,8 @@ export type GovernedRound =
       readonly stopped: null;
       /** Before a fix: the lines it may change, added plus removed. Null when the governor named none. */
       readonly lineAllowance: number | null;
+      /** Before a push: the size of the pull request before the first fix. Null when it is not known. */
+      readonly sizeBefore: number | null;
     };
 
 /**
@@ -214,28 +223,34 @@ export type GovernedRound =
  * asked before every review and every fix round, and a governor that throws
  * stops the job (the error propagates) rather than letting the round run. It
  * is asked with a {@link LoopQuestion}: no counter is passed from here.
+ *
+ * @param because a sentence on what made the round necessary, for the notice
  */
 export async function governRound(
   deps: AgentStepDeps,
   question: LoopQuestion,
   log: Pick<Logger, "event">,
+  because = "",
 ): Promise<GovernedRound> {
   const { threadKey, headSha, step } = question;
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
-    return { stopped: null, lineAllowance: decision.lineAllowance ?? null };
+    const { lineAllowance = null, sizeBefore = null } = decision;
+    return { stopped: null, lineAllowance, sizeBefore };
   }
   const parked = decision.action === "park";
-  const notice = stopNotice(
-    limitNoticeKind(decision.action),
-    { threadKey, head: headSha },
-    {
-      reason: decision.reason,
-      what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
-      why: decision.detail,
-    },
-    ["Decide the open findings yourself, or split the change into smaller pull requests."],
-  );
+  const notice = buildNotice({
+    kind: limitNoticeKind(decision.action),
+    threadKey,
+    head: headSha,
+    reason: decision.reason,
+    what: parked ? "The review and fix loop was parked." : "The review and fix loop was stopped.",
+    why: because === "" ? decision.detail : `${because} ${decision.detail}`,
+    actions: [
+      LIMIT_ACTION,
+      "Decide the open findings yourself, or split the change into smaller pull requests.",
+    ],
+  });
   if (decision.action === "park") {
     await deps.kit.waits.wait(
       threadKey,
@@ -266,10 +281,7 @@ export function internalAt(
 }
 
 /** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
-export function refusalStop(
-  refusal: TicketRefusal,
-  at: { readonly threadKey: string; readonly head: string },
-): OutcomeWithFollowUps {
+export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeWithFollowUps {
   if (refusal.kind === "halt") {
     const notice = stopNotice("runner-unavailable", at, {
       reason: "no-usable-runner",

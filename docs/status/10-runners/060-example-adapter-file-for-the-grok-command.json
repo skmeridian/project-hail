@@ -1,0 +1,13 @@
+{
+  "item": "Example adapter file for the Grok command line (not bundled)",
+  "level": "live",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/runners.md",
+    "examples/adapters/grok.yaml",
+    "test/runners/adapters/examples.test.ts",
+    "test/cli/compose/agentStep.test.ts"
+  ],
+  "limits": "Run with version 1.0.116 on Linux, signed in with a subscription, in shadow mode against a fake code host. Reviews work. Fixing is fragile: one refused command ends the whole run without an answer, and only one fix was completed. Not tried: an API key, macOS, Windows. Enforcement is prompt-only. The wording of a used-up allowance is not recognised."
+}

@@ -1,4 +1,4 @@
-# STATUS: target shape; `hail worker` is not implemented yet. See README.md.
+# STATUS: never run on a cluster; `hail worker` runs in shadow mode only. See README.md.
 # Short jobs need no workspace and no agent CLI: routing, gate, merge, notices.
 apiVersion: batch/v1
 kind: CronJob
@@ -34,7 +34,7 @@ spec:
           containers:
             - name: worker
               image: registry.example.org/hail:0.0.0
-              args: ["worker", "--drain", "--capabilities", "short"]
+              args: ["worker", "--mode", "drain", "--capabilities", "short"]
               envFrom:
                 - secretRef:
                     name: hail-env

@@ -87,7 +87,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
-  const ref: PrRef = { repo, number };
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(json, "base.repo.id", WHAT);
+  const ref: PrRef = {
+    repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+    number,
+  };
   return withoutUndefined<GitHubPullRequest>({
     ref,
     hostId: reqString(json, "node_id", WHAT),
@@ -113,7 +118,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
+    // Neither is in the REST answer. `editHistory.bodyHistory` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });

@@ -28,6 +28,9 @@ export type MergeGatePolicy = Pick<
   | "mergeabilityWaitMs"
 >;
 
+/** People need more time than machines: how long approvals of a head are waited for. */
+const APPROVALS_WAIT_MS = 14 * 24 * 60 * 60_000;
+
 /**
  * The gate settings a repository's merge policy implies.
  *
@@ -55,8 +58,10 @@ export function gateConfigForMerge(
         ? "required"
         : base.externalReview,
     allowUnreviewed: base.allowUnreviewed === true || config.allowUnreviewed === true,
+    plannedMerge: { mode: config.mode, strategy: config.strategy },
     mergeWrites: config.mode !== "manual" && config.mode !== "dry-run",
     expiryMs: {
+      "approvals-missing": APPROVALS_WAIT_MS,
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
       "checks-missing": config.checksWaitMs,
@@ -153,7 +158,7 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "threads-unresolved": ["Answer and resolve the open review threads."],
   "secrets-found": [
     "Remove the value from the change and rotate the credential if it was real.",
-    "If it is a false positive, add an allow-list entry on the base branch.",
+    "If it is a false positive, or a generated file with a line that is too long to scan, add an allow-list entry on the base branch.",
   ],
   "vulns-blocked": ["Update or replace the affected dependency."],
   "checks-red": [
@@ -177,9 +182,26 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Check that the required checks are triggered for this branch, or correct the list of required checks.",
     "Hail continues by itself when the checks report.",
   ],
+  "checks-workflow-outdated": [
+    "Merge the base branch into this branch (do not rebase), then push. The checks run again with the current workflow file.",
+  ],
+  "checks-workflow-changed": [
+    "Look at the change to the workflow file, then merge this pull request by hand.",
+  ],
+  "checks-workflow-differs": [
+    "Bring the default branch's version of the workflow file into this branch, or merge by hand.",
+  ],
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
     "Ask for a retry once it has answered.",
+  ],
+  "new-comments": [
+    "Check that a worker is running: a command in a comment was not handled.",
+    "Ask for a retry; Hail reads the comments again.",
+  ],
+  "command-role-unread": [
+    "Look at the pull request's comments for `on` and `off`, and answer them with a newer command.",
+    "Check the code host's status and the bot's permissions, then ask for a retry.",
   ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",

@@ -1,0 +1,9 @@
+{
+  "item": "`hail reload`",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-24",
+  "evidence": ["src/cli/README.md"],
+  "limits": "Would ask the supervisor for a reload.",
+  "covers": ["planned-command:reload"]
+}

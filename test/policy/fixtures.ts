@@ -1,6 +1,6 @@
 import type { ApprovalRecord, ChangedFile, PullRequest } from "../../src/forge/types.js";
 import { readable } from "../../src/pipeline/types.js";
-import type { GatePredicate, PrSnapshot } from "../../src/pipeline/types.js";
+import type { ApproverRole, GatePredicate, PrSnapshot } from "../../src/pipeline/types.js";
 import type { LoadedPolicy, PolicyDefinition } from "../../src/policy/index.js";
 
 /** An invented head commit. */
@@ -43,7 +43,10 @@ export function snapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
       requiredEvidence: [],
     }),
     approval: readable({ state: "none", approvers: [] }),
-    changeRequests: readable({ standing: [], clearTag: "bot:clear-review", fixTag: "bot:fix" }),
+    changeRequests: readable({
+      ...{ standing: [], uncounted: [], clearTag: "bot:clear-review", fixTag: "bot:fix" },
+    }),
+    approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),
@@ -67,14 +70,22 @@ export function files(...paths: string[]): ChangedFile[] {
   return paths.map((path) => ({ path, status: "modified" }));
 }
 
-/** An approval record by `login` at `commit`. */
+/** An approval record by `login`, whose account id is `u-<login>`, at `commit`. */
 export function approvalBy(login: string, commit?: string, isBot?: boolean): ApprovalRecord {
   return {
-    approver: isBot === undefined ? { login } : { login, isBot },
+    approver: { login, id: `u-${login}`, ...(isBot === undefined ? {} : { isBot }) },
     state: "approved",
     at: "2026-01-01T00:00:00Z",
     ...(commit === undefined ? {} : { commit }),
   };
+}
+
+/** The role read for each of these accounts of {@link approvalBy}: they may approve a merge, unless said otherwise. */
+export function rolesOf(
+  logins: readonly string[],
+  mayApprove: ApproverRole["mayApprove"] = "yes",
+): ApproverRole[] {
+  return logins.map((login) => ({ accountId: `u-${login}`, mayApprove }));
 }
 
 /** Wraps a definition as if the loader had loaded it. */

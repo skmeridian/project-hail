@@ -25,20 +25,20 @@ export function processedEventStoreContract(make: () => Promise<ProcessedEventSt
   it("does not know a version until it is recorded, then knows it", async () => {
     const store = await make();
     assert.equal(await store.has(keyOf()), false);
-    assert.equal(await store.record(keyOf(), "delivery-1", AT), true);
+    assert.equal(await store.record(keyOf(), "delivery-1", AT, "octo-org/widgets#7"), true);
     assert.equal(await store.has(keyOf()), true);
   });
 
   it("records a version once: a second record reports that it already existed", async () => {
     const store = await make();
-    assert.equal(await store.record(keyOf(), "delivery-1", AT), true);
-    assert.equal(await store.record(keyOf(), "poll-delivery-2", AT), false);
+    assert.equal(await store.record(keyOf(), "delivery-1", AT, "octo-org/widgets#7"), true);
+    assert.equal(await store.record(keyOf(), "poll-delivery-2", AT, "octo-org/widgets#7"), false);
     assert.equal(await store.has(keyOf()), true);
   });
 
   it("keeps every part of the key apart", async () => {
     const store = await make();
-    await store.record(keyOf(), "delivery-1", AT);
+    await store.record(keyOf(), "delivery-1", AT, "octo-org/widgets#7");
     const others: Partial<ProcessedEventKey>[] = [
       { forgeId: "second" },
       { repo: "octo-org/gadgets" },
@@ -49,7 +49,11 @@ export function processedEventStoreContract(make: () => Promise<ProcessedEventSt
     ];
     for (const patch of others) {
       assert.equal(await store.has(keyOf(patch)), false, JSON.stringify(patch));
-      assert.equal(await store.record(keyOf(patch), "d", AT), true, JSON.stringify(patch));
+      assert.equal(
+        await store.record(keyOf(patch), "d", AT, "octo-org/widgets#7"),
+        true,
+        JSON.stringify(patch),
+      );
     }
   });
 
@@ -57,7 +61,9 @@ export function processedEventStoreContract(make: () => Promise<ProcessedEventSt
     const store = await make();
     const key = keyOf({ objectId: "comment:777" });
     const results = await Promise.all(
-      Array.from({ length: 12 }, (_, n) => store.record(key, `delivery-${String(n)}`, AT)),
+      Array.from({ length: 12 }, (_, n) =>
+        store.record(key, `delivery-${String(n)}`, AT, "octo-org/widgets#7"),
+      ),
     );
     assert.equal(results.filter(Boolean).length, 1);
     assert.equal(await store.has(key), true);

@@ -8,6 +8,7 @@ import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { Db } from "../../../src/core/db.js";
+import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.js";
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
@@ -28,7 +29,7 @@ const SERVICE: Raw = {
   type: "comment-pattern",
   accounts: ["9001"],
   approve_pattern: "^No issues found",
-  commit_pattern: "Reviewed commit:\\s*([0-9a-f]{7,40})",
+  commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})",
   changes_pattern: "^Found [0-9]+ issues?",
   decline_pattern: "^Usage limit",
   summon_comment: "@review-helper review {head}",
@@ -73,6 +74,7 @@ describe("composeExternalReviewers", () => {
       const elsewhere = {
         scans: { scans: unused, runScans: unused },
         runtimeConfig: { get: unused },
+        registry: { spans: () => [] },
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);
@@ -108,6 +110,48 @@ describe("composeExternalReviewers", () => {
 
     h.host.pushHead(pr.ref);
     assert.notEqual(await gate(), "gate-pass", "the answer was for the earlier commit");
+  });
+
+  it("takes no approval from a text that somebody else changed, and says why", async () => {
+    const helper = { login: HELPER, id: "9001", isBot: true };
+    const writer = { login: "bob", id: "2002" };
+    const scene = async () => {
+      const h = createStageHarness({ stages: { internal: "off", external: "required" } });
+      h.setup = setup({ second: SERVICE }).of();
+      const pr = h.addOptedInPr();
+      const run = () => h.run(h.jobFor("run.external-review", pr.ref, { headSha: pr.headSha }));
+      await run();
+      h.clock.advance(MINUTE);
+      const target = { kind: "pr", ...pr.ref } as const;
+      return { h, pr, target, ends: async () => (await run()).job.outcome };
+    };
+    const changed = "somebody else changed the reviewer's approval";
+    const approval = (sha: string) => `No issues found.\nReviewed commit: ${sha}`;
+    for (const [editor, counts] of [
+      [writer, false],
+      [helper, true],
+    ] as const) {
+      const byComment = await scene();
+      const { id } = byComment.h.host.addComment(byComment.target, helper, "Hello.");
+      const body = approval(byComment.pr.headSha);
+      byComment.h.host.editComment(byComment.target, id, { body, editor });
+      const byReview = await scene();
+      const { ref, headSha } = byReview.pr;
+      const review = byReview.h.host.addReview(ref, { author: helper, state: "commented" });
+      byReview.h.host.editReview(ref, review.id, {
+        ...{ body: approval(headSha), edited: true, lastEditor: editor },
+      });
+      for (const { ends, h } of [byComment, byReview]) {
+        const outcome = await ends();
+        assert.equal(outcome?.reason === "external-approved", counts);
+        const passed = (await h.verdicts.history(h.threadKey(ref))).length;
+        assert.equal(passed, counts ? 1 : 0);
+        const why = JSON.stringify(
+          h.log.events.filter(({ name }) => name === "external.uncounted"),
+        );
+        assert.equal(why.includes(changed), !counts, why);
+      }
+    }
   });
 
   it("does not count an approval by time after the head went away and came back", async () => {
@@ -233,6 +277,106 @@ describe("composeExternalReviewers", () => {
     const old = `Found 1 issue.\nReviewed commit: ${OLD}`;
     assert.equal(then(reviewerOf(SERVICE), old), "approved", "it says it read another commit");
     assert.equal(then(reviewerOf(without("commit_pattern")), old), "changes");
+  });
+
+  it("a quoted commit line never speaks for the reviewer", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const says = (body: string) => verdict(reviewer, { comments: [comment(HELPER, body, 5)] });
+    const named = (sha: string): string => `Reviewed commit: ${sha}`;
+    assert.equal(says(`No issues found.\n${named(HEAD)}`), "approved");
+    const quotes = (sha: string): string[] => [
+      `> ${named(sha)}`,
+      `  >${named(sha)}`,
+      `The title is "${named(sha)}"`,
+      `\`\`\`text\n${named(sha)}\n\`\`\``,
+      `~~~~\n~~~\n${named(sha)}\n~~~~`,
+      `\`\`\`\r\n${named(sha)}`,
+      `Reviewed commit:\n> quoted\n${sha}`,
+    ];
+    for (const quote of quotes(HEAD)) {
+      assert.notEqual(says(`No issues found.\n${quote}`), "approved", quote);
+    }
+    for (const quote of quotes(OLD)) {
+      assert.equal(says(`Found 1 issue.\n${quote}`), "changes", quote);
+    }
+    const block = "```\nconst widget = 1;\n```";
+    assert.equal(says(`No issues found.\n${named(HEAD)}\n${block}`), "approved");
+    const after = `No issues found.\n${block}\n${named(HEAD)}`;
+    assert.equal(says(after), "declined", "the end of a code block could itself be quoted");
+  });
+
+  it("a pattern never reaches the next line, which can be somebody else's words", () => {
+    const ID = "([0-9a-f]{7,40})";
+    // Past the configuration check, so that only the reading decides.
+    const says = (match: string, commit: string, body: string, state?: "review"): string => {
+      const reviewer = createCommentSummonedReviewer({
+        kind: "comment-summoned",
+        id: "second-opinion",
+        actors: [{ id: "9001", bot: true }],
+        summon: {},
+        declined: [],
+        approved: { in: ["comment", "review"], match, commit, commitFromReview: true },
+        changes: { unresolvedThreads: false, changesRequestedReviews: true, match: "^Found" },
+        policy: {
+          ...{ maxSummonsPerHead: 1, silenceMinutes: 30, summonIdentity: "bot" },
+          ...{ autoReviewsOnPush: true, allowTimeBoundApproval: true },
+        },
+      });
+      return state === undefined
+        ? verdict(reviewer, { comments: [comment(HELPER, body, 5)] })
+        : verdict(reviewer, { reviews: [review(HELPER, "commented", 5, { body, commit: HEAD })] });
+    };
+    const quoting = (sha: string, end = "\n"): string =>
+      ["No issues found.", "Reviewed the change.", `The author pointed at ${sha}`].join(end);
+    for (const pattern of [`^Re\\D*${ID}`, `^\\s*Reviewed[^]*?${ID}`, `^Reviewed[\\s\\S]*?${ID}`]) {
+      for (const end of ["\n", "\r\n"]) {
+        assert.equal(says("^No issues", pattern, quoting(HEAD, end)), "declined", pattern);
+      }
+      for (const soft of ["\r", "\u2028", "\u2029"]) {
+        // The title of the pull request, repeated inside one line of the reviewer's.
+        const title = `No issues found.\nI read "Widgets${soft}Reviewed commit ${HEAD}".`;
+        assert.equal(says("^No issues", pattern, title), "declined", JSON.stringify(soft));
+        const approving = `I read "Widgets${soft}No issues found".\nReviewed commit ${HEAD}`;
+        assert.equal(says("^No issues", `^Reviewed commit ${ID}`, approving), "declined");
+        const finding = `No issues found.\nReviewed commit ${HEAD}${soft}Found 1 issue`;
+        const either = says("^No issues", `^Reviewed commit ${ID}`, finding);
+        assert.equal(either, "changes", "in doubt it is a finding");
+      }
+      const found = `Found 1 issue.\n${quoting(OLD)}`;
+      assert.equal(says("^No issues", pattern, found), "changes", "findings stand");
+      assert.equal(says("^No issues", pattern, quoting(OLD), "review"), "declined", "in doubt no");
+    }
+    const named = `Reviewed commit ${HEAD}`;
+    for (const end of ["\n", "\r\n"]) {
+      const own = ["No issues found.", "", named].join(end);
+      assert.equal(says("^No issues", `^Reviewed[^]*?${ID}`, own), "approved", "a line of its own");
+    }
+    const across = `Result of the review:\nthe title says no issues\n${named}`;
+    assert.equal(says("^Result[^]*?no issues", `^Reviewed commit ${ID}`, across), "declined");
+  });
+
+  it("quoted approving words approve nothing, although the reviewer names the commit itself", () => {
+    // Not anchored, so that only the quote decides.
+    const reviewer = reviewerOf({ ...SERVICE, approve_pattern: "No issues found" });
+    const says = (body: string) =>
+      verdict(reviewer, {
+        comments: [comment(HELPER, `${body}\n\nReviewed commit: ${HEAD}`, 5)],
+      });
+    assert.equal(says("No issues found."), "approved");
+    for (const quote of ["> No issues found.", "```ts\n// No issues found.\n```"]) {
+      assert.equal(says(`I could not finish.\n${quote}`), "declined", quote);
+      assert.equal(says(`Found 1 issue.\n${quote}`), "changes", quote);
+    }
+  });
+
+  it("a refusal is no approval, and hides no findings", () => {
+    const reviewer = reviewerOf(SERVICE);
+    const says = (body: string) =>
+      verdict(reviewer, {
+        comments: [comment(HELPER, `${body}\nReviewed commit: ${HEAD}`, 5)],
+      });
+    assert.equal(says("Usage limit reached.\nNo issues found."), "declined");
+    assert.equal(says("Usage limit reached.\nFound 1 issue."), "changes");
   });
 
   it("an answer that approves and raises findings is findings", () => {

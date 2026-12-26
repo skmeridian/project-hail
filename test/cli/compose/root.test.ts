@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 import { composeForges, forgesInUse, writeModeFor } from "../../../src/cli/compose/forges.js";
@@ -8,10 +11,11 @@ import {
   assertRootIsolation,
   assertSchemaCurrent,
   servedRepos,
-  weakestWriteEnforcement,
+  warnUncheckedFixes,
 } from "../../../src/cli/compose/startChecks.js";
 import { ComposeError } from "../../../src/cli/compose/runtime.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
+import { weakestWriteEnforcement } from "../../../src/config/checks/workerStart.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
@@ -97,6 +101,30 @@ describe("composeSecrets", () => {
     );
     assert.ok(!scrubbed.includes("invented-"), scrubbed);
   });
+
+  it("reads a declared secret from a file and from a command", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hail-secrets-"));
+    try {
+      const file = path.join(dir, "widget.txt");
+      await writeFile(file, "invented-file-value\n", { mode: 0o600 });
+      const script = "process.stdout.write('invented-command-value')";
+      const secrets = secretsFor(
+        config("shadow", {
+          secrets: {
+            bot: "env:HAIL_BOT_CREDENTIAL",
+            stored: `file:${file}`,
+            asked: { source: "exec:client", command: [process.execPath, "-e", script] },
+          },
+        }),
+      );
+      assert.equal(await secrets.read("${secret:stored}"), "invented-file-value");
+      assert.equal(await secrets.read("${secret:asked}"), "invented-command-value");
+      const both = "invented-file-value invented-command-value";
+      assert.doesNotMatch(secrets.registry.scrub(both), /invented-/u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("composeForges", () => {
@@ -174,6 +202,28 @@ describe("composeForges", () => {
     assert.ok(!Object.values(ENV).includes(pushing.password), "shadow mode gave out a push token");
   });
 
+  it("names the setting of a credential that cannot be read, is empty or is no key", async () => {
+    const refusedWith = async (auth: Raw, secrets: Raw): Promise<string> => {
+      const cfg = config("shadow", { secrets, forges: { main: { ...MAIN_FORGE, auth } } });
+      return refusal(() => deps(cfg).build());
+    };
+    const token = { type: "token", token: "${secret:bot}" };
+    assert.equal(
+      await refusedWith(token, { bot: "env:HAIL_NOT_SET" }),
+      "forges.main.auth.token cannot be read: secret 'bot': environment variable HAIL_NOT_SET is not set",
+    );
+    const reader = { ...token, read_token: "${secret:reader}" };
+    assert.match(
+      await refusedWith(reader, { bot: "env:HAIL_BOT_CREDENTIAL", reader: "file:/no/such.txt" }),
+      /^forges\.main\.auth\.read_token cannot be read: secret 'reader': the file does not exist/u,
+    );
+    const app = { type: "app", app_id: 1001, private_key: "${secret:key}" };
+    assert.equal(
+      await refusedWith(app, { key: "env:HAIL_BOT_CREDENTIAL" }),
+      "forges.main.auth.private_key: the app private key could not be parsed as a PEM private key",
+    );
+  });
+
   it("refuses a forge kind that is not composed, but only when a served repository needs it", async () => {
     const gitlab = {
       kind: "gitlab",
@@ -223,6 +273,26 @@ describe("workspace isolation preflight", () => {
     };
   };
 
+  it("warns at start when verify_checks has no commands to run", () => {
+    const warned = (
+      patch: Raw,
+      mode: "shadow" | "off" = "shadow",
+      names = ["workspace", "agent"],
+    ) => {
+      const lines: string[] = [];
+      const cfg = config(mode, { repos: { "octo-org/widgets": { mode, ...patch } } });
+      const capabilities = new Set(names) as ReadonlySet<"workspace" | "agent">;
+      warnUncheckedFixes(cfg, { capabilities, warn: (text) => lines.push(text) });
+      return lines.join("");
+    };
+    assert.match(warned({}), /WARNING: fixes are pushed UNCHECKED for octo-org\/widgets/u);
+    assert.equal(warned({ checks: { commands: [{ name: "unit", run: ["make", "test"] }] } }), "");
+    assert.equal(warned({ fix: { verify_checks: false } }), "");
+    assert.equal(warned({ fix: { enabled: false } }), "");
+    assert.equal(warned({}, "off"), "");
+    assert.equal(warned({}, "shadow", []), "");
+  });
+
   it("reads the weakest enforcement a write role accepts", () => {
     assert.equal(weakestWriteEnforcement(config("shadow")), "prompt-only");
     const strict = config("shadow", {
@@ -251,8 +321,35 @@ describe("workspace isolation preflight", () => {
 
   it("refuses write roles when the roots are not configured", async () => {
     const message = await refusal(check(config("shadow"), workspace).run);
-    assert.match(message, /roots-not-configured/u);
-    assert.match(message, /roles that write a workspace are refused/u);
+    assert.match(message, /^ {2}- workspace\.root is not set$/mu);
+    assert.match(message, /^ {2}- workspace\.host_root is not set$/mu);
+  });
+
+  it("says everything that is wrong with the directories at once, whatever the roles are", async () => {
+    const missing: RootProbe = { ...probe(true), stat: () => Promise.resolve(null) };
+    const nested = config("shadow", {
+      workspace: { root: "/srv/hail", host_root: "/srv/hail/host" },
+    });
+    const options = { capabilities: workspace, warn: () => undefined, rootProbe: missing };
+    const message = await refusal(() => assertRootIsolation(nested, options));
+    assert.match(message, /^ {2}- workspace\.root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.host_root: the directory does not exist/mu);
+    assert.match(message, /^ {2}- workspace\.root and workspace\.host_root: .*roots-overlap/mu);
+    assert.doesNotMatch(message, /host-root-missing/u, "one problem is said once");
+
+    const reviewOnly = config("shadow", {
+      defaults: {
+        trust: { maintainers: [{ id: "1001" }] },
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+      },
+      workspace: roots,
+    });
+    assert.match(
+      await refusal(() => assertRootIsolation(reviewOnly, options)),
+      /workspace\.root:/u,
+    );
+    await check(reviewOnly, workspace).run();
   });
 
   it("refuses when an unsandboxed agent can write the host root, unless detection only is accepted", async () => {
@@ -278,7 +375,7 @@ describe("workspace isolation preflight", () => {
 });
 
 describe("composeWorker refusals", () => {
-  it("refuses agent jobs without the two workspace directories, and closes the database", async () => {
+  it("refuses agent jobs without the two workspace directories before it opens the database", async () => {
     // No role writes a workspace here, so the isolation check has nothing to say.
     const noFixer = config("shadow", {
       defaults: {
@@ -287,17 +384,10 @@ describe("composeWorker refusals", () => {
         fix: { enabled: false },
       },
     });
-    let closed = 0;
-    const db: Db = {
-      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
-      retry: (_safety, fn) => fn(1),
-      transaction: () => assert.fail("nothing may be written"),
-      close: () => {
-        closed += 1;
-        return Promise.resolve();
-      },
-    };
-    const { runtime } = testRuntime({ env: ENV, connectDb: () => db });
+    const { runtime } = testRuntime({
+      env: ENV,
+      connectDb: () => assert.fail("the database is not opened"),
+    });
     const message = await refusal(() =>
       composeWorker(noFixer, runtime, {
         mode: "once",
@@ -306,10 +396,13 @@ describe("composeWorker refusals", () => {
       }),
     );
     assert.match(message, /workspace\.root and workspace\.host_root/u);
-    assert.equal(closed, 1);
   });
 
-  const compose = (cfg: HailConfig, env: Record<string, string> = ENV) => {
+  const compose = (
+    cfg: HailConfig,
+    env: Record<string, string> = ENV,
+    capabilities: ReadonlySet<"workspace" | "agent"> = new Set(),
+  ) => {
     const warnings: string[] = [];
     const { runtime, lines } = testRuntime({ env });
     return {
@@ -318,15 +411,23 @@ describe("composeWorker refusals", () => {
       run: () =>
         composeWorker(cfg, runtime, {
           mode: "once",
-          capabilities: new Set(),
+          capabilities,
           warn: (text) => warnings.push(text),
         }),
     };
   };
 
+  it("warns about fixes without a check before it opens anything", async () => {
+    const roots = { root: "/srv/hail/work", host_root: "/srv/hail/host" };
+    const cfg = config("shadow", { workspace: { ...roots, accept_detection_only: true } });
+    const attempt = compose(cfg, {}, new Set(["workspace", "agent"]));
+    await assert.rejects(attempt.run);
+    assert.match(attempt.warnings.join(""), /fixes are pushed UNCHECKED for octo-org\/widgets/u);
+  });
+
   it("needs routing.instance_id", async () => {
     const cfg = config("shadow", { routing: {} });
-    assert.match(await refusal(compose(cfg).run), /routing\.instance_id is required/u);
+    assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
   it("runs shadow mode only: a live served repository is refused before anything is built", async () => {

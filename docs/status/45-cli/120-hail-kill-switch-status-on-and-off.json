@@ -1,0 +1,9 @@
+{
+  "item": "`hail kill-switch status`, `on` and `off`",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/killSwitch.dbtest.ts", "test/core/killSwitch.test.ts"],
+  "limits": "Works against Postgres 17 in tests: sets and lifts the stop for all merging, with an audit row naming who did it. The merge step of `hail worker` reads the switch, in shadow mode only; the row of the merge gate says what is tested.",
+  "covers": ["command:kill-switch status", "command:kill-switch on", "command:kill-switch off"]
+}

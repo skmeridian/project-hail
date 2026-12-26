@@ -1,0 +1,8 @@
+{
+  "item": "Example OpenTelemetry Collector configuration",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-25",
+  "evidence": ["test/observability/examples.test.ts"],
+  "limits": "The OpenTelemetry Collector 0.167.0 accepts the file and received metrics with it. Logs and traces were never sent."
+}
