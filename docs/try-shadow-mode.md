@@ -20,7 +20,7 @@ This page takes you from nothing to the first result, on one machine. Allow abou
 - `git`, Docker, and Node.js 22.14 or newer. Check with `node --version`.
 - What your project needs to run its tests.
 - Two agent command lines, installed and signed in: Claude Code (`claude`) and Codex (`codex`). You have only one? See [the table in step 5](#5-write-the-configuration).
-- A GitHub repository that you administer. Its commit ids must have 40 digits, as nearly all do: a repository with SHA-256 ids (64 digits) cannot be checked out yet.
+- A GitHub repository that you administer. If it belongs to an organisation, an owner of the organisation has to help with [step 4](#4-give-hail-read-access-to-the-repository), unless you are one. Its commit ids must have 40 digits, as nearly all do: a repository with SHA-256 ids (64 digits) cannot be checked out yet.
 
 ## 2. Get Hail
 
@@ -63,10 +63,17 @@ hail migrate
 
 You do this with a GitHub App of your own. It can only read, so Hail could not write even if it tried. It also lets Hail clone a private repository.
 
-1. On GitHub, open **Settings > Developer settings > GitHub Apps > New GitHub App**.
+The app must belong to the account that owns the repository. GitHub lets a private app, which this one is, be installed only there.
+
+1. On GitHub, click your picture and open the settings of that account:
+   - **The repository is under your own name:** choose **Settings**.
+   - **It belongs to an organisation:** choose **Your organizations**, then **Settings** beside the organisation. Only an owner of the organisation can do this, or somebody whom an owner made a manager of its GitHub Apps. If you are neither, ask an owner to do points 1 to 6 and to give you the App ID and the private key over a safe channel.
+
+   Then open **Developer settings > GitHub Apps > New GitHub App**, at the bottom of the left side.
+
 2. Choose a name, for example `my-hail-trial`. Enter any address as the homepage. Under **Webhook**, switch **Active** off.
 3. Under **Repository permissions**, set these to **Read-only**, and nothing else: **Actions, Checks, Commit statuses, Contents, Issues, Pull requests**. GitHub adds **Metadata** by itself.
-4. Create the app. Note the **App ID** on its page.
+4. Leave **Where can this GitHub App be installed?** on **Only on this account**, and create the app. Note the **App ID** on its page.
 5. Under **Private keys**, generate one. Move the downloaded file to `~/hail-trial/app-key.pem` and run `chmod 600 ~/hail-trial/app-key.pem`.
 6. Choose **Install App**, and install it on **only** the repository of the trial.
 
@@ -76,12 +83,12 @@ Use an app rather than a personal access token. A fine-grained token cannot read
 
 Hail knows accounts by number, because a name can be changed and taken by somebody else. Open these addresses in a browser and note the `id`:
 
-| You need     | Open                                                                                                      |
-| ------------ | --------------------------------------------------------------------------------------------------------- |
-| Your own id  | `https://api.github.com/users/YOUR-LOGIN`                                                                 |
-| The app's id | `https://api.github.com/users/MY-HAIL-TRIAL%5Bbot%5D` (the app's name in small letters, then `%5Bbot%5D`) |
+| You need     | Open                                                                                                                               |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Your own id  | `https://api.github.com/users/YOUR-LOGIN`                                                                                          |
+| The app's id | `https://api.github.com/users/MY-HAIL-TRIAL%5Bbot%5D` (the app's name in small letters, with `-` for each space, then `%5Bbot%5D`) |
 
-The second one is `bot_id`. It is not the App ID. **Never enter your own id as `bot_id`:** Hail would take you for itself and ignore your label and your comments.
+The second one is `bot_id`. It is not the App ID. The address has the same form for an app of an organisation: the name of the organisation is not part of it. **Never enter your own id as `bot_id`:** Hail would take you for itself and ignore your label and your comments.
 
 You also need the exact name of a check that must be green before a merge, and who reports it. With the [GitHub command line](https://cli.github.com):
 
@@ -350,7 +357,7 @@ If the machine crashed, or you ended Hail with `kill -9`, start it again as in s
 1. Stop Hail (Ctrl+C) and wait until it has ended.
 2. Delete the database: `docker rm -f -v hail-db`.
 3. Delete the files: `rm -rf ~/hail-trial ~/project-hail`.
-4. On GitHub, uninstall and delete the app (**Settings > Developer settings > GitHub Apps**, your app, **Advanced**).
+4. On GitHub, uninstall and delete the app: in the settings where you made it, **Developer settings > GitHub Apps**, your app, **Advanced**.
 5. Delete the label `bot`.
 
 Hail wrote nothing else to GitHub, and it installs nothing in your system.
