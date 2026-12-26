@@ -166,6 +166,22 @@ describe("startWorker", () => {
     assert.equal(r.clock.pendingTimers, 0);
   });
 
+  it("logs each job that was ended because its kind is gone", async () => {
+    const r = rig();
+    r.registry.register("comment", done);
+    const reap = r.store.reap.bind(r.store);
+    const retired = [{ jobId: "7", kind: "run.cleanup-workspace" }];
+    r.store.reap = async (seconds) => ({ ...(await reap(seconds)), retired: retired.splice(0) });
+    await (
+      await r.start({ mode: "drain" })
+    ).done;
+    const logged = r.log.events.filter((event) => event.name === "job.retired");
+    assert.deepEqual(
+      logged.map(({ fields }) => [fields["job_id"], fields["kind"]]),
+      [["7", "run.cleanup-workspace"]],
+    );
+  });
+
   /** A wait that ran out and, when taken, queues its follow-up. */
   const overdue = (r: ReturnType<typeof rig>) => {
     let due = 1;
