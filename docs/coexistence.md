@@ -133,7 +133,9 @@ An all-clear in a comment counts only if the comment names the commit. If this r
 
 ## Two Hail instances
 
-Two instances may run against the same database on purpose (two hosts for capacity) or by accident (a copied configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
+**For more capacity you do not need a second instance.** Run more workers with the same `routing.instance_id`, on as many hosts as you like: they share the repositories (see [Several workers with a file each](deployment.md#several-workers-with-a-file-each)). Two instances that list the same repositories do not share them. One holds the lease, and the other does nothing for them.
+
+Two instances may run against the same database on purpose (each with repositories of its own, or while a repository moves from one to the other) or by accident (an old configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
 
 How the lease behaves:
 
@@ -279,7 +281,7 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 
 - The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
 - Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit. What the fixer said is kept in the database ([how long](cleanup.md#commits-of-shadow-mode)).
-- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
+- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post. An extension (`extend`) may allow fewer rounds here than it would live, so do not use it while you compare.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.
   - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask. So such a decision is `would-merge` only where the repository requires neither checks nor an external review, and everything else has been looked at. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
@@ -296,6 +298,6 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 2. **Shadow.** List the repository with `mode: shadow`. Leave the old system in charge. Compare Hail's `effect.would` events with what the old system actually did on the same pull requests: the same verdicts at the same commits, the same merges, no notice the old system would not have posted.
 3. **Drain.** Stop the old system from starting new work on the repository and let what it has in flight finish. Two systems must never both be live on one pull request; there is no lease between Hail and a foreign bot, so this step is the operator's.
 4. **Go live.** Remove the repository from the old system's configuration, then set `mode: live`. Hail starts from the pull requests' current state on the forge; it does not import the old system's history. **Every open pull request that is opted in is reviewed again, and that costs tokens:** what shadow mode reviewed or finished does not count for a live run. Hail begins with at most 10 of them an hour per repository, those with the latest activity first, unless an event starts one sooner. To spend less, take the opt-in label off the pull requests that can wait before you go live.
-5. **Back out** by setting `mode: shadow` or `off` again, [in the file of every worker](deployment.md#receiving-webhooks). `off` refuses writes outright.
+5. **Back out** by setting `mode: shadow` or `off` again, [in the file of every worker](deployment.md#stopping-hail-for-a-repository). `off` refuses writes outright.
 
-Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos` and stop it cleanly (it releases the lease), or let its lease expire; the new instance takes the lease on its next tick.
+Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos`, in the file of every worker, and then stop or restart **all** of its workers. They share the lease, and it ends with the last one; that of a killed worker runs out by itself. The new instance takes the lease when its worker next renews its leases, at the latest after a third of `routing.lease_ttl`. That is the worker's own doing; `hail tick` has no part in it.

@@ -172,7 +172,7 @@ export async function verifyGitHubReads(
     return `null for a missing file; README.md: ${readme?.kind ?? "none"}`;
   });
   await step("identity.whoami", "GraphQL query viewer", async () => {
-    const me = await host.identity.whoami();
+    const me = await host.identity.whoami("bot", repo);
     if (!host.identity.isSelf(me.login)) throw new Error("whoami is not recognised as self");
     return me.isBot === true ? "bot account" : "user account";
   });

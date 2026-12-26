@@ -1,9 +1,15 @@
 import { assertLeaseTtl } from "../../src/core/ownership.js";
-import type { OwnershipClaim, RepoOwnership, RepoOwnershipStore } from "../../src/core/types.js";
+import type {
+  OwnershipClaim,
+  RepoOwnership,
+  RepoOwnershipStore,
+  ShareOptions,
+} from "../../src/core/types.js";
 
 interface Share {
   readonly since: string;
   readonly until: Date;
+  readonly ending: boolean;
 }
 type Row = Omit<RepoOwnership, "share"> & { readonly shares: ReadonlyMap<string, Share> };
 
@@ -37,7 +43,12 @@ export class FakeRepoOwnershipStore implements RepoOwnershipStore {
     this.failures += times;
   }
 
-  claim(repoId: string, instanceId: string, ttlMs: number): Promise<OwnershipClaim> {
+  claim(
+    repoId: string,
+    instanceId: string,
+    ttlMs: number,
+    share: ShareOptions = {},
+  ): Promise<OwnershipClaim> {
     return this.run(() => {
       FakeRepoOwnershipStore.check(repoId, instanceId);
       assertLeaseTtl(ttlMs);
@@ -49,7 +60,7 @@ export class FakeRepoOwnershipStore implements RepoOwnershipStore {
       const until = new Date(at.getTime() + ttlMs);
       const shares = new Map(current?.shares ?? []);
       const since = this.live(current, at)?.since ?? `${this.process}/${String(++this.claims)}`;
-      shares.set(this.process, { since, until });
+      shares.set(this.process, { since, until, ending: share.ending === true });
       const row: Row = {
         ...{ repoId, instanceId, shares },
         epoch: current?.epoch ?? (this.rows.get(repoId)?.epoch ?? 0) + 1,
