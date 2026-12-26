@@ -279,6 +279,8 @@ export class FakeCheckouts {
   readonly baseLimits: BaseChangeLimits[] = [];
   baseFailure: Error | null = null;
   taken: readonly TakenName[] = [];
+  /** Set: `takenNames` fails with it. */
+  takenError: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -287,7 +289,8 @@ export class FakeCheckouts {
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
       contains: (sha) => Promise.resolve(this.history.includes(sha)),
-      takenNames: () => Promise.resolve(this.taken),
+      takenNames: () =>
+        this.takenError === null ? Promise.resolve(this.taken) : Promise.reject(this.takenError),
       baseChanges: (limits) => {
         this.baseLimits.push(limits);
         if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
