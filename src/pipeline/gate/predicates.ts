@@ -1,5 +1,4 @@
 import type { JobKind } from "../../core/types.js";
-import { isListedBot } from "../../forge/types.js";
 import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
