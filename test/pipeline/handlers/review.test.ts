@@ -98,6 +98,7 @@ test("the prompt carries untrusted text only as data and always a result nonce",
   assert.ok(prompt.indexOf("+const b = 2;") > dataAt, "the diff is pre-computed context");
   assert.match(prompt, /HAIL-RESULT-BEGIN nonce-000000000001/u);
   assert.equal(w.agents.calls[0]?.request.resultNonce, "nonce-000000000001");
+  assert.ok(w.agents.calls[0].request.jobId, "the log names the job");
 });
 
 test("blocking findings send the thread to the fixer and model text is defanged", async () => {

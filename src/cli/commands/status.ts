@@ -9,8 +9,9 @@ import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
 import type { Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
+import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
-import { plain, safeJson, short, time } from "./decisions.js";
+import { plain, short, time } from "./decisions.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
 
 /** The connection string of an account that can read answers and nothing else (`deploy/postgres/reader.sql`). */

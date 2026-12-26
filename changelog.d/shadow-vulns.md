@@ -1,0 +1,1 @@
+Added: In shadow mode Hail also checks a fix it stored for known vulnerabilities, with the same audit commands as a pushed commit. `hail decisions show` says which commit was checked and what came of it; before, the condition was always open.

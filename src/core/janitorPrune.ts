@@ -10,7 +10,7 @@ import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
 import type { Planning } from "./janitorPlanning.js";
 import { evictOldest, pathLocators } from "./janitorPlanning.js";
 import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
-import { HOST_SILENT_MS, ROOT_MARKER } from "./janitorTypes.js";
+import { ROOT_MARKER, hostSilentMs } from "./janitorTypes.js";
 import type { ResourceRecord } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS } from "./resources.js";
 
@@ -264,10 +264,11 @@ export function relieveDiskPressure(plan: Planning, usedBytes: number | null): v
  */
 function nameSilentHosts(plan: Planning): void {
   const left = new Map<string, number>();
+  const silentMs = hostSilentMs(plan.input.policy);
   for (const row of plan.remote) {
     const here = plan.input.roots.some((root) => isInside(root.path, row.locator));
     if (!PATH_KINDS.has(row.kind) || row.locator === "" || !here) continue;
-    if (plan.leaving(row.id) || plan.inUse(row) || plan.silentForMs(row) < HOST_SILENT_MS) continue;
+    if (plan.leaving(row.id) || plan.inUse(row) || plan.silentForMs(row) < silentMs) continue;
     left.set(row.host, (left.get(row.host) ?? 0) + 1);
   }
   for (const [host, count] of left) {
