@@ -1,8 +1,10 @@
+import { ConfigError } from "../../config/errors.js";
 import { readSecret } from "../../config/load.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import { parseSecretRef } from "../../config/schema/primitives.js";
 import type { HailConfig } from "../../config/types.js";
 import {
+  SecretError,
   SecretResolver,
   SecretValueRegistry,
   createEnvProvider,
@@ -12,6 +14,7 @@ import {
   nodeSecretFileReader,
 } from "../../secrets/index.js";
 import { toSecretDeclarations } from "./host.js";
+import { ComposeError } from "./runtime.js";
 
 /** The one way composition code obtains a credential, and the registry that keeps it out of every log line. */
 export interface ComposedSecrets {
@@ -66,4 +69,30 @@ export function composeSecrets(
       return value;
     },
   };
+}
+
+/**
+ * Reads the credential of one setting, and names the setting when that fails.
+ *
+ * Invariant: the message names the setting and what it refers to (a variable,
+ * a file, a declared secret), never a value.
+ *
+ * @throws {ComposeError} when it cannot be read, or is empty: nobody means an
+ *   empty credential, and one left out would go unnoticed.
+ */
+export async function readSetting(
+  secrets: Pick<ComposedSecrets, "read">,
+  setting: string,
+  value: string | number,
+): Promise<string> {
+  let secret: string;
+  try {
+    secret = await secrets.read(value);
+  } catch (error) {
+    // Both name a variable, a file or a declared secret, and never a value.
+    const known = error instanceof SecretError || error instanceof ConfigError;
+    throw new ComposeError(`${setting} cannot be read${known ? `: ${error.message}` : ""}`);
+  }
+  if (secret.trim() === "") throw new ComposeError(`${setting} is empty`);
+  return secret;
 }

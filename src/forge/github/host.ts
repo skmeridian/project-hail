@@ -7,7 +7,8 @@ import type {
   EditHistory,
   ForgeCapabilities,
 } from "../types.js";
-import type { HttpTransport, Identity, Labels, MergeQueue, RepoMeta } from "../types.js";
+import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
+import type { PermissionLookup, PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
@@ -20,9 +21,11 @@ import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
+import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
+import { createPermissionLookup } from "./permissions.js";
 import { createPullRequestWrites } from "./pullWrites.js";
 import type { GitHubPullRequestWrites } from "./pullWrites.js";
 import { createPullRequestReads } from "./pulls.js";
@@ -32,6 +35,7 @@ import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
 import { createReviewThreads } from "./threads.js";
 import { createGitHubWebhookSource } from "./webhook.js";
+import { createUnsignedCommits } from "./unsignedCommits.js";
 
 /** Configuration of one GitHub instance. */
 export interface GitHubCodeHostOptions {
@@ -88,7 +92,9 @@ export interface GitHubCodeHostOptions {
  */
 export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
-  readonly prs: GitHubPullRequestReads & GitHubPullRequestWrites;
+  readonly prs: GitHubPullRequestReads &
+    GitHubPullRequestWrites &
+    Required<Pick<PullRequests, "lastPusher" | "unsignedCommits">>;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -105,6 +111,7 @@ export interface GitHubCodeHost extends CodeHost {
   /** Present only with a `ciRerunTransport`. */
   readonly ciReruns?: CiReruns;
   readonly editHistory: Required<EditHistory>;
+  readonly permissionLookup: PermissionLookup;
 }
 
 /** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
@@ -172,6 +179,8 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     capabilities: githubCapabilities(botAccount),
     prs: {
       ...pullReads,
+      lastPusher: createLastPusher(api),
+      unsignedCommits: createUnsignedCommits(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
@@ -207,5 +216,6 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ? {}
       : { ciReruns: createCiReruns(apiOver(options.ciRerunTransport), pacer) }),
     editHistory: createEditHistory(api),
+    permissionLookup: createPermissionLookup(api),
   };
 }

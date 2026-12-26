@@ -4,12 +4,12 @@ import type { MergeMode } from "../merge/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
+import { stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { executeJob } from "./gate.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { MERGE_EFFECT } from "./mergeIo.js";
 import { stepJob } from "./stages.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** How soon an unconfirmed merge or a gate job handed back is looked at again. */

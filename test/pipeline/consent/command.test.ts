@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { commandIn, deriveCommandConsent } from "../../../src/pipeline/consent/index.js";
+import type { Comment } from "../../../src/forge/types.js";
+import type { UnsureText } from "../../../src/pipeline/consent/command.js";
 import type { CommandPolicy } from "../../../src/pipeline/consent/index.js";
 import { BOT, THREAD, comment, ctx } from "./support.js";
 
@@ -25,7 +27,7 @@ describe("commandIn", () => {
 
 describe("deriveCommandConsent", () => {
   const derive = (comments: ReturnType<typeof comment>[]) =>
-    deriveCommandConsent(policy, THREAD, comments, ctx);
+    deriveCommandConsent(policy, THREAD, comments, ctx).record;
 
   it("returns null when no trusted author issued a command", () => {
     assert.equal(derive([]), null);
@@ -73,6 +75,80 @@ describe("deriveCommandConsent", () => {
     // An old comment that is changed to say on does not start what a newer off stopped.
     const on = { ...early, ...edited, body: "bot:on" };
     assert.equal(derive([on, { ...later, body: "bot:off" }])?.state, "off");
+  });
+
+  const [mallory, bob] = [comment("mallory", "x").author, comment("bob", "x").author];
+  const reading = (parts: Partial<Comment>, ...more: Comment[]) => {
+    const { id, author, body, createdAt } = comment("alice", "bot:on");
+    const on = { id, author, body, createdAt };
+    return deriveCommandConsent(policy, THREAD, [{ ...on, ...parts }, ...more], ctx);
+  };
+
+  it("takes an on only from a text that is surely its author's", () => {
+    const later = "2027-01-01T00:00:00Z";
+    const self = comment("alice", "x").author;
+    const table: [string, Partial<Comment>, UnsureText | null][] = [
+      ["unchanged", { edited: false }, null],
+      ["changed by its author", { edited: true, lastEditor: self }, null],
+      ["changed by another trusted account", { edited: true, lastEditor: bob }, null],
+      ["changed by a stranger", { edited: true, lastEditor: mallory }, "editor-not-trusted"],
+      [
+        "changed by a stranger with a trusted login",
+        { edited: true, lastEditor: { ...mallory, login: "alice" } },
+        "editor-not-trusted",
+      ],
+      [
+        "changed by the bot",
+        { edited: true, lastEditor: comment(BOT, "x").author },
+        "editor-not-trusted",
+      ],
+      ["changed by a deleted account", { edited: true, lastEditor: null }, "editor-unknown"],
+      ["changed, and no editor is named", { edited: true, updatedAt: later }, "editor-unknown"],
+      ["perhaps changed", {}, "editor-unknown"],
+      ["changed, by its times", { updatedAt: later }, "editor-unknown"],
+      ["hidden", { edited: false, minimized: true }, "hidden"],
+      [
+        "hidden and changed by its author",
+        { edited: true, lastEditor: self, minimized: true },
+        "hidden",
+      ],
+    ];
+    for (const [name, parts, reason] of table) {
+      const { record, refused } = reading(parts);
+      assert.equal(record?.state ?? null, reason === null ? "on" : null, name);
+      assert.deepEqual(
+        refused.map((one) => one.reason),
+        reason === null ? [] : [reason],
+        name,
+      );
+    }
+  });
+
+  it("takes an off from any text of a trusted author, changed or hidden", () => {
+    for (const parts of [
+      { edited: true, lastEditor: mallory },
+      { edited: true, lastEditor: null },
+      { edited: false, minimized: true },
+      {},
+    ]) {
+      assert.equal(reading({ ...parts, body: "bot:off" }).record?.state, "off");
+    }
+  });
+
+  it("lets off win over an on of the same second, in either order", () => {
+    const off = comment("bob", "bot:off");
+    const on = { ...comment("alice", "bot:on"), createdAt: off.createdAt };
+    assert.equal(derive([off, on])?.state, "off");
+    assert.equal(derive([on, off])?.state, "off");
+  });
+
+  it("goes back to an older sure on, and says nothing of a doubtful one that a command follows", () => {
+    const on = comment("alice", "bot:on");
+    const doubtful = { ...comment("bob", "bot:on"), edited: true, lastEditor: mallory };
+    assert.equal(derive([on, doubtful])?.commentId, on.id);
+    const after = deriveCommandConsent(policy, THREAD, [doubtful, comment("bob", "bot:on")], ctx);
+    assert.equal(after.record?.state, "on");
+    assert.deepEqual(after.refused, []);
   });
 
   it("reads bodies as they are now, so an edited-out command is gone", () => {

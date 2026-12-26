@@ -34,6 +34,14 @@ const nextLink = (last: number) => (page: number) =>
     : `<${url(1)}>; rel="first"`;
 
 describe("parseLinkHeader", () => {
+  it("takes time in proportion to the length of a header it cannot read", () => {
+    for (const unit of ["; a", ";  ", " :;", ";", ", "]) {
+      const began = performance.now();
+      parseLinkHeader(`<>;${unit.repeat(Math.ceil(100_000 / unit.length))};`);
+      assert.ok(performance.now() - began < 2_000, JSON.stringify(unit));
+    }
+  });
+
   it("reads each relation, including commas inside a URL and unquoted or multiple rels", () => {
     assert.deepEqual(
       parseLinkHeader(
@@ -51,6 +59,11 @@ describe("parseLinkHeader", () => {
 
   it("returns nothing for a missing or malformed header", () => {
     assert.deepEqual(parseLinkHeader(undefined), {});
+    assert.deepEqual(parseLinkHeader("<https://forge.example/a>"), {});
+    assert.deepEqual(parseLinkHeader('<https://forge.example/a>;rel="next" '), {
+      next: "https://forge.example/a",
+    });
+    assert.deepEqual(parseLinkHeader('<https://forge.example/a>; rel="next";'), {});
     assert.deepEqual(parseLinkHeader("not a link header"), {});
     assert.deepEqual(parseLinkHeader("<https://forge.example/a>"), {});
   });

@@ -125,6 +125,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-reached": "Stopped at a limit",
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
+  "runner-paused": "Waiting: agent paused",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
@@ -194,21 +195,37 @@ export interface NoticeContext {
   readonly retryTag: string;
 }
 
-function retryAction(context: NoticeContext): string {
+/** The advice to try the same commit again, or to push another. */
+export function retryAction(context: Pick<NoticeContext, "retryTag">): string {
   return `Comment ${tagHint(context.retryTag)} to try again at this commit, or push a new commit.`;
+}
+
+/** The advice at a limit. A plain retry would only reach the limit again, so the reason names what helps. */
+export const LIMIT_ACTION = "Take one of the steps named in the reason above.";
+
+/** What a person can do about any stop of this kind; nothing for a kind that only informs. */
+export function usualActions(kind: NoticeKind, retryTag: string): readonly string[] {
+  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
+  if (kind === "limit-reached" || kind === "limit-parked") return [LIMIT_ACTION];
+  return [retryAction({ retryTag })];
 }
 
 /**
  * The notice for a blocked merge gate. The first blocker decides, so it gives
  * the notice its reason; every blocker is listed. Blocker messages are
- * host-written and hold no untrusted text.
+ * host-written and hold no untrusted text. What several conditions say in the
+ * same words is said once.
  *
  * @throws {TypeError} if `blockers` is empty: a gate that is not blocked posts nothing.
  */
 export function gateBlockedNotice(context: NoticeContext, blockers: readonly Blocker[]): Notice {
   const first = blockers[0];
   if (first === undefined) throw new TypeError("a gate-blocked notice needs a blocker");
-  const others = blockers.length - 1;
+  const said = new Set<string>();
+  const others = blockers.filter(({ reason, message }) => {
+    const words = JSON.stringify([reason, message]);
+    return !said.has(words) && said.add(words).size > 1;
+  });
   return buildNotice({
     kind: "gate-blocked",
     threadKey: context.threadKey,
@@ -216,10 +233,9 @@ export function gateBlockedNotice(context: NoticeContext, blockers: readonly Blo
     reason: first.reason,
     what: "The pull request was not merged.",
     why:
-      others === 0
+      others.length === 0
         ? first.message
-        : `${first.message} (${String(others)} more: ${blockers
-            .slice(1)
+        : `${first.message} (${String(others.length)} more: ${others
             .map((blocker) => blocker.reason)
             .join(", ")})`,
     actions: [`Resolve the condition above. ${retryAction(context)}`],
@@ -276,7 +292,7 @@ export function roundBrakeNotice(
     why: detail,
     actions: [
       "Decide the open findings yourself: push a fix, or state the decision in the pull request body.",
-      retryAction(context),
+      ...usualActions(kind, context.retryTag),
     ],
   });
 }

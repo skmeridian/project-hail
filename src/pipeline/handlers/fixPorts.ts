@@ -5,6 +5,7 @@
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -64,7 +65,8 @@ export type PushScan =
  * - `failed`: a command ran to its end and reported a failure. `output` is
  *   the end of what it printed, which is untrusted text.
  * - `unknown`: the checks could not be carried out, which is no failure of
- *   the fix: a command did not start or was stopped, or a setup command failed.
+ *   the fix: a command did not start or was stopped, a setup command failed,
+ *   or the commit holds a link that leads out of its own files.
  */
 export type CheckRun =
   | { readonly kind: "none" }
@@ -73,7 +75,7 @@ export type CheckRun =
   | {
       readonly kind: "unknown";
       readonly name: string;
-      readonly why: "not-started" | "stopped" | "setup-failed";
+      readonly why: "not-started" | "stopped" | "setup-failed" | "link-leads-out";
     };
 
 /** What saving an interrupted run's work did. */
@@ -81,6 +83,14 @@ export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
   | { readonly kind: "saved"; readonly id: string; readonly bytes: number }
   | { readonly kind: "too-large"; readonly bytes: number };
+
+/** The size of a commit a fixer made. */
+export interface FixMeasure {
+  /** What it changes against the head the round started from. */
+  readonly round: ChangeMeasure;
+  /** The whole pull request with it, measured as before a review: against the merge base with the base branch. */
+  readonly pull: ChangeMeasure;
+}
 
 /**
  * A checkout for a write-profile run. The agent only commits locally (or
@@ -99,6 +109,11 @@ export interface FixCheckout extends Checkout {
   pendingDiff(): Promise<string>;
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
+  /**
+   * Measures `commit`, without what the size limits leave out (lockfiles,
+   * excluded paths, files the base branch marks generated).
+   */
+  measure(commit: string): Promise<FixMeasure>;
   /**
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the

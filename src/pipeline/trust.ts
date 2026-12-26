@@ -1,8 +1,8 @@
 import { commandAuthors } from "../forge/types.js";
-import type { Actor, Comment } from "../forge/types.js";
+import type { Actor, BodyRevision, Comment } from "../forge/types.js";
 import { holdMarks } from "../util/holdTag.js";
 import type { HoldMark } from "../util/holdTag.js";
-import { INSTRUCTION_PREFIX, mentionsTag, scanProse } from "../util/tags.js";
+import { INSTRUCTION_PREFIX, mentionsTag, scanProse, surelyBegins } from "../util/tags.js";
 
 import type { BodyTrust, IgnoredSpecLines } from "./types.js";
 
@@ -136,6 +136,11 @@ export interface BodyProvenance {
   readonly lastEditor: Account | null;
   /** False when the forge cannot say who last edited a body; the body is then never trusted. */
   readonly editHistoryKnown: boolean;
+  /**
+   * Every version of the body, newest first. Without it a body that somebody
+   * edited gives no `Spec:` line. Not needed for one that nobody edited.
+   */
+  readonly revisions?: readonly BodyRevision[];
   /** The previous assessment, or null when there is none. The caller stores each result as the next one's input. */
   readonly stored: StoredBodyState | null;
 }
@@ -146,6 +151,7 @@ export interface BodyProvenance {
  */
 function instructionLines(text: string): string[] {
   return scanProse(text)
+    .filter(surelyBegins)
     .filter((line) => !line.inert)
     .map((line) => line.text);
 }
@@ -179,13 +185,18 @@ function clip(text: string): string {
  * mistyped must still count.
  */
 function markerValues(lines: readonly string[], tag: string): string[] {
-  const marker = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?:[ \\t]+(.*?))?[ \\t]*-->`, "gu");
+  const start = new RegExp(`<!--[ \\t]*${escapeRegExp(tag)}(?=[ \\t]|-->)`, "gu");
   const values: string[] = [];
   for (const line of lines) {
-    for (const match of line.matchAll(marker)) {
-      const rest = match[1] ?? "";
+    start.lastIndex = 0;
+    while (values.length < MAX_BODY_ITEMS && start.test(line)) {
+      const end = line.indexOf("-->", start.lastIndex);
+      // No marker after this one can have an end either.
+      if (end < 0) break;
+      const rest = line.slice(start.lastIndex, end);
       const quoted = /"([^"]*)"/u.exec(rest)?.[1];
-      if (values.length < MAX_BODY_ITEMS) values.push(clip(quoted ?? rest));
+      values.push(clip(quoted ?? rest));
+      start.lastIndex = end + "-->".length;
     }
   }
   return values;
@@ -195,15 +206,52 @@ function union(first: readonly string[], second: readonly string[]): string[] {
   return [...new Set([...first, ...second])].slice(0, MAX_BODY_ITEMS);
 }
 
-/** The texts of the `Spec:` lines in a body, whoever wrote them. */
-function specLinesOf(body: string, prefix: string): string[] {
+/** The `Spec:` lines in a body, whoever wrote them: the whole line, and the text it gives. */
+function specLinesOf(body: string, prefix: string): { line: string; text: string }[] {
   if (prefix === "") return [];
   return instructionLines(body)
-    .map((line) => line.trimStart())
-    .filter((text) => text.startsWith(prefix))
-    .map((text) => clip(text.slice(prefix.length)))
-    .filter((text) => text !== "")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => ({ line, text: clip(line.slice(prefix.length)) }))
+    .filter(({ text }) => text !== "")
     .slice(0, MAX_BODY_ITEMS);
+}
+
+/** The same text, whatever its line endings. */
+function sameLines(a: string, b: string): boolean {
+  return a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
+}
+
+/** Whether the last line of `body` is the beginning of `line` and not all of it: a text that was cut there. */
+function endsInside(body: string, line: string): boolean {
+  const last = body.slice(body.lastIndexOf("\n") + 1).trim();
+  return last !== "" && last !== line && line.startsWith(last);
+}
+
+/**
+ * Who may have brought each `Spec:` line of the newest version in: the editor
+ * of the oldest version since which the line has always been there. Pure.
+ *
+ * Invariants:
+ * - A line is there only as a whole line that instructs. One that was in a
+ *   code block or a quote before is brought in by whoever took that away.
+ * - When the version before that ends inside the line, its text may have been
+ *   cut there, so its editor may have written the line as well.
+ */
+function bringersOf(
+  lines: readonly { readonly line: string }[],
+  revisions: readonly BodyRevision[],
+): (Account | null)[][] {
+  const versions = revisions.map(({ body, editor }) => ({
+    ...{ body, editor },
+    has: new Set(instructionLines(body).map((text) => text.trim())),
+  }));
+  return lines.map(({ line }) => {
+    const gone = versions.findIndex(({ has }) => !has.has(line));
+    const before = gone < 0 ? undefined : versions[gone];
+    const by = versions[gone < 0 ? versions.length - 1 : gone - 1]?.editor ?? null;
+    return before !== undefined && endsInside(before.body, line) ? [by, before.editor] : [by];
+  });
 }
 
 /**
@@ -229,6 +277,10 @@ export function bodyHolds(body: string, tag: string): HoldMark[] {
  * - `Spec:` lines are taken from a trusted body only. An untrusted body
  *   yields none, whatever it contains; `ignoredSpecLines` then says how many
  *   there are and why they do not count.
+ * - In a body that was edited, a line counts only when the account that
+ *   brought it in is an instruction source as well: the last editor may have
+ *   changed something else and never seen the line. None counts when the
+ *   history is not complete, or its newest version is not this body.
  * - The host's own edit changes nothing about trust. When the last editor is
  *   one of Hail's identities, trust and `Spec:` lines are carried over from
  *   the stored assessment and nothing is read from the text the host wrote.
@@ -256,18 +308,34 @@ export function assessBody(
     : input.editHistoryKnown && isInstructionSource(owner, policy);
   const lines = markerLines(input.body);
   const inText = specLinesOf(input.body, markers.specPrefix);
-  const specLines = !trusted ? [] : hostEdit ? [...(input.stored?.specLines ?? [])] : inText;
+  const ownText = input.lastEditor === null;
+  const versions = ownText ? [{ body: input.body, editor: input.author }] : input.revisions;
+  const complete = versions?.[0] !== undefined && sameLines(versions[0].body, input.body);
+  const bringers = complete ? bringersOf(inText, versions) : [];
+  const own = inText.filter((_, index) =>
+    bringers[index]?.every((by) => isInstructionSource(by, policy)),
+  );
+  const specLines = !trusted
+    ? []
+    : hostEdit
+      ? [...(input.stored?.specLines ?? [])]
+      : own.map(({ text }) => text);
+  const refused = inText.length - own.length;
   const ignored: IgnoredSpecLines | null =
-    trusted || inText.length === 0
+    trusted && (hostEdit || refused === 0)
       ? null
-      : {
-          count: inText.length,
-          reason: !input.editHistoryKnown
-            ? "last-editor-unknown"
-            : hostEdit
-              ? "edited-by-hail"
-              : "last-editor-not-trusted",
-        };
+      : trusted
+        ? { count: refused, reason: complete ? "line-not-trusted" : "history-incomplete" }
+        : inText.length === 0
+          ? null
+          : {
+              count: inText.length,
+              reason: !input.editHistoryKnown
+                ? "last-editor-unknown"
+                : hostEdit
+                  ? "edited-by-hail"
+                  : "last-editor-not-trusted",
+            };
   const inBody = bodyHolds(input.body, markers.hold).map(({ reason }) => reason);
   const mayLift = trusted && !hostEdit;
   return {

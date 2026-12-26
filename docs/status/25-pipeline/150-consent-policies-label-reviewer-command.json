@@ -2,12 +2,14 @@
   "item": "Consent policies (`label`, `reviewer`, `command`, `branch`)",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/pipeline/consent/evaluate.test.ts",
     "test/pipeline/consent/policy.test.ts",
     "test/pipeline/consent/command.test.ts",
-    "test/e2e/workerReview.dbtest.ts"
+    "test/e2e/workerReview.dbtest.ts",
+    "test/pipeline/consent/reader.test.ts",
+    "test/cli/compose/forgeRoles.test.ts"
   ],
-  "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
+  "limits": "Decisions over supplied facts. Per-forge support is in the code-host table. Opting in by the role `maintain` or `admin` on the code host (`authz.forge_permission`) was tested with invented answers only."
 }

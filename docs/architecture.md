@@ -60,7 +60,7 @@ flowchart TD
 5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
 6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
 
-Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+Where a code host cannot send webhooks, polling ingest, run by a worker or by `hail tick`, produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
 
 ## Keys
 
@@ -163,15 +163,15 @@ The contracts encode several of these directly: `Readable<T>` has no default val
 
 ## Trust model
 
-| Source                                                                      | Treated as                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Configuration and the trusted-author allowlist                              | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
-| Comments by trusted authors, and `Spec:` lines of a body last edited by one | Instruction                                                                                       |
-| Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
-| Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
-| Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+| Source                                                                                                | Treated as                                                                                        |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Configuration and the trusted-author allowlist                                                        | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
+| Comments by trusted authors, and `Spec:` lines a trusted account wrote into a body last edited by one | Instruction                                                                                       |
+| Pull request titles, bodies, comments, diffs, file contents, branch names                             | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
+| Agent output and external reviewer output                                                             | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
+| Webhook requests                                                                                      | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
 
-A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted. If nobody edited it, that is its author. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. They count again when a trusted person edits the description. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
+A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted, and so is the account that brought the line in. If nobody edited it, both are its author. Who brought a line in is read from the versions of the description: a line that a stranger wrote does not count because a trusted person corrected something else later. No line of an edited description counts when a version is missing. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. A line somebody else wrote counts once a trusted person changes its words, or takes it out, saves, and writes it again. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
 
 Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
 
