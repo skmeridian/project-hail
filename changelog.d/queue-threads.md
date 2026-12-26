@@ -1,0 +1,1 @@
+Fixed: A review thread that is opened, or objected to after Hail's answer, while the pull request is in the merge queue takes the entry out. Before, only the gate looked at the threads, so the queue could still merge. Threads that cannot be read are read again first.

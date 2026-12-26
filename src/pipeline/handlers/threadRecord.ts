@@ -12,7 +12,7 @@ import type { GateInputs, SettledReplyInput } from "../gate/inputs.js";
 import type { Readable } from "../types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { markDone, standingRow } from "./effect.js";
+import { isDone, markDone, standingRow } from "./effect.js";
 import type { ExternalReviewSetup } from "./stageKit.js";
 import { headContains } from "./verifiedFix.js";
 
@@ -40,6 +40,17 @@ export function recordSettledReply(
     { threadKey, kind: THREAD_SETTLED_EFFECT, key },
     { head: about.head },
   );
+}
+
+/** Whether the host recorded this very reply as a decline or a deferral, at whatever head. */
+export function isSettledReply(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  { thread, reply }: Omit<SettledReplyInput, "at">,
+): Promise<boolean> {
+  const key = { threadKey, kind: THREAD_SETTLED_EFFECT, key: `${thread}:${reply}` };
+  return isDone(deps, scope, key);
 }
 
 /**

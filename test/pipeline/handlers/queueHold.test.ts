@@ -4,13 +4,13 @@ import { describe, it } from "node:test";
 import { DEFAULT_FORGE_PERMISSION_ROLES } from "../../../src/authz/roles.js";
 import type { Job, JsonObject } from "../../../src/core/types.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { DEQUEUE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { QueueEntryChange } from "../../fakes/fakeCodeHost.js";
-import { BOB, MONA } from "./harness.js";
+import { BOB, BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -122,6 +122,78 @@ describe("a hold on a pull request in the merge queue", () => {
     assert.equal(result, "retry");
     assert.equal(s.sent("mergeQueue.dequeue"), 0);
     assert.ok(!s.h.log.names().includes("merge.held"));
+  });
+
+  describe("a review thread", () => {
+    const answered = async (s: Scene, by: "decline" | "fix" = "decline") => {
+      const sha = "d".repeat(40);
+      const body =
+        by === "fix"
+          ? `Fixed in ${sha}. Test: widget.test.ts`
+          : "Declined. Spec: caching is opt-in";
+      const thread = s.h.host.addThread(s.pr.ref, {
+        ...{ author: BOT, resolved: true, resolvedBy: BOT },
+        replies: [{ author: BOT, body, published: true }],
+      });
+      const head = s.pr.headSha;
+      const [kind, key, detail] =
+        by === "fix"
+          ? ["fix-verified", `${thread.id}:${sha}`, { commit: sha, test: "widget.test.ts", head }]
+          : ["thread-settled", `${thread.id}:${thread.replies[0]?.id ?? ""}`, { head }];
+      await s.h.effects.record(s.key, kind, key, detail);
+      const say = (author: Actor): void => {
+        const reply = { id: "c1", author, body: "No, wrong.", published: true };
+        s.h.host.changeThread(s.pr.ref, thread.id, { replies: [...thread.replies, reply] });
+      };
+      return { thread, say };
+    };
+
+    for (const by of ["decline", "fix"] as const) {
+      it(`takes the entry out when a trusted person objects to a ${by}, and stays out until it is settled`, async () => {
+        const s = scene();
+        const { thread, say } = await answered(s, by);
+        assert.equal((await s.merge()).job.outcome?.reason, "merge-enqueued");
+        await s.merge();
+        assert.notEqual(await s.queue(), null, "answered, so it stays");
+        say(MONA);
+        assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
+        assert.equal(await s.queue(), null);
+        assert.equal((await s.merge(false)).job.outcome?.reason, "threads-unresolved");
+        s.h.host.changeThread(s.pr.ref, thread.id, { resolved: true, resolvedBy: MONA });
+        assert.equal((await s.merge(false)).job.outcome?.reason, "gate-pass");
+      });
+    }
+
+    it("leaves the entry for a stranger's comment, and not for one by somebody who can write here", async () => {
+      const s = scene();
+      const { say } = await answered(s);
+      await s.merge();
+      say(BOB);
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.permissions.setPermission("u-bob", "write");
+      assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("takes the entry out when a thread is open", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.addThread(s.pr.ref, { author: MONA });
+      assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("that cannot be read is read again before the entry comes out", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail("threads.list", "transient");
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null);
+    });
   });
 
   describe("a person's request for changes", () => {
