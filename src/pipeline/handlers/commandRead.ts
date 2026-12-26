@@ -55,17 +55,19 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
  * The commands a comment names, in the order they run. Whether one counts is
  * for {@link judgeCommand}. Pure.
  *
- * Invariant: `on` is a command only where a command gives consent. Under a
- * label or a request it opts nothing in, so it must start nothing either.
- * `off` is heard in every kind of consent, because it only stops.
+ * Invariant: `on` is a command only where a command gives consent, or while a
+ * stop by `off` is there for it to lift (`stopped`). Under a label or a
+ * request it opts nothing in, so it must start nothing either. `off` is heard
+ * in every kind of consent, because it only stops.
  */
 export function commandsIn(
   body: string,
   settings: Pick<Scope["settings"], "consent" | "holdMarkers" | "tags">,
+  stopped = false,
 ): CommandName[] {
   return COMMAND_ORDER.filter((name) => {
     if (name === "hold") return asksToHold(body, settings);
-    if (name === "on" && settings.consent.mode !== "command") return false;
+    if (name === "on" && settings.consent.mode !== "command" && !stopped) return false;
     return mentionsTag(body, settings.tags[name]);
   });
 }
@@ -105,6 +107,32 @@ export async function commandFacts(
       ? await readRoleFacts(lookup, sources, { actor: edit.editor, repo })
       : null;
   return { authorFacts, editorFacts };
+}
+
+/**
+ * Whose roles decide about a comment, as a key to read them once per account.
+ * Null when the author or the editor has no id: nothing shows that two such
+ * accounts are one, so what is known about them is never shared. Pure.
+ */
+function accountsOf(comment: Comment): string | null {
+  const author = accountOf(comment.author).id;
+  const edit = editOf(comment);
+  if (edit.kind !== "edited") return author === "" ? null : JSON.stringify([author]);
+  return author === "" || edit.editor.id === "" ? null : JSON.stringify([author, edit.editor.id]);
+}
+
+/** {@link commandFacts} for several comments, read once per account. */
+export function commandFactsReader(
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
+): (comment: Comment) => Promise<CommandFacts> {
+  const known = new Map<string, CommandFacts>();
+  return async (comment) => {
+    const who = accountsOf(comment);
+    const facts =
+      (who === null ? undefined : known.get(who)) ?? (await commandFacts(scope, comment));
+    if (who !== null) known.set(who, facts);
+    return facts;
+  };
 }
 
 /** Whether one command of a comment counts, by `authorizeCommand`. Pure. */

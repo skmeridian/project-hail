@@ -212,6 +212,8 @@ export interface BlockingThreads {
   readonly open: readonly ReviewThread[];
   /** Those of `open` in which somebody objects (`standOf`). */
   readonly objected: readonly ReviewThread[];
+  /** Those of `objected` whose newest objection has no author any more. */
+  readonly orphaned: readonly ReviewThread[];
   /** Resolved without an answer that stands. A thread the code host calls outdated needs none. */
   readonly silent: readonly ReviewThread[];
 }
@@ -224,10 +226,13 @@ export function blockingThreads(
 ): BlockingThreads {
   const stands = new Map(threads.map((thread) => [thread, standOf(thread, by, reviewed)]));
   const objected = threads.filter((thread) => stands.get(thread) === "objected");
+  const orphaned = objected.filter(
+    (thread) => commentAfterAnswer(thread, by, reviewed)?.author === null,
+  );
   const open = threads.filter((thread) => !thread.resolved || objected.includes(thread));
   const silent = threads.filter(
     (thread) =>
       !open.includes(thread) && thread.outdated !== true && stands.get(thread) !== "answered",
   );
-  return { open, objected, silent };
+  return { open, objected, orphaned, silent };
 }

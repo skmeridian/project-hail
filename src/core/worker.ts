@@ -1,3 +1,5 @@
+import { shareClaimLimits } from "./claimLimits.js";
+import type { SharedClaimLimits } from "./claimLimits.js";
 import { claimableKinds } from "./handlers.js";
 import { DEFAULT_HEARTBEAT_MS, runJob } from "./jobRunner.js";
 import type { FailureNoticeOf, JobEndHook, JobRunnerDeps } from "./jobRunner.js";
@@ -5,6 +7,7 @@ import type { HeadReader, RetryBudgetStore } from "./retryBudget.js";
 import { errorText } from "./retry.js";
 import type { RetryPolicy } from "./retry.js";
 import type {
+  ClaimLimits,
   ClaimedJob,
   Clock,
   HandlerRegistry,
@@ -18,6 +21,7 @@ import type {
   RuntimeConfigStore,
   WorkerMode,
 } from "./types.js";
+import { createUnclaimedLog } from "./unclaimed.js";
 import { startClaimLoop } from "./workerLoop.js";
 import type { ClaimHold, ClaimLoopEnd, LongLoad, WorkerCaps } from "./workerLoop.js";
 
@@ -43,7 +47,11 @@ export const RUNTIME_KEY_MAX_JOBS = "worker.max_jobs";
  */
 export const RUNTIME_KEY_PRIORITY_THREADS = "queue.priority_threads";
 
-/** Runtime-configuration key: long (agent) jobs one worker runs at once. */
+/**
+ * Runtime-configuration key: heavy jobs one worker runs at once. It overrides
+ * `jobs.concurrency` while the worker runs; `jobs.max_heavy_jobs` is the
+ * separate limit over all workers.
+ */
 export const RUNTIME_KEY_MAX_LONG_JOBS = "worker.max_long_jobs";
 
 function capFrom(value: JsonValue | null, fallback: number | null): number | null {
@@ -118,15 +126,23 @@ export interface WorkerDeps {
   readonly onJobEnd?: JobEndHook;
   /** When given, the caps are re-read from it before every claim. */
   readonly runtimeConfig?: Pick<RuntimeConfigStore, "get">;
-  /** Overload protection for agent jobs; see `createMemoryGate`. */
+  /** Overload protection for heavy jobs; see `createMemoryGate`. */
   readonly holdLongClaims?: (load: LongLoad) => ClaimHold;
   /** Kinds to leave queued right now, decided outside core (for example while every runner is paused). */
   readonly excludeKinds?: () => readonly JobKind[] | Promise<readonly JobKind[]>;
+  /**
+   * Repositories whose jobs this worker must leave queued right now, because
+   * another instance serves them; read before every claim. When the read
+   * fails, nothing is left out and `preflight` decides alone.
+   */
+  readonly excludeRepos?: () => Promise<readonly string[]>;
   /**
    * Threads to serve first within their repository, read before every claim.
    * Default: {@link readPriorityThreads} from `runtimeConfig`, when given.
    */
   readonly priorityThreads?: () => readonly string[] | Promise<readonly string[]>;
+  /** Limits counted over every worker, and the same for every worker; see `shareClaimLimits`. */
+  readonly claimLimits?: SharedClaimLimits;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
@@ -363,16 +379,35 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
       return [];
     }
   };
+  const foreignRepos = async (): Promise<readonly string[]> => {
+    try {
+      return (await deps.excludeRepos?.()) ?? [];
+    } catch (err) {
+      log.event("worker.claim.repos.error", { error: errorText(err) });
+      return [];
+    }
+  };
+  const claimLimits =
+    deps.claimLimits === undefined
+      ? null
+      : await shareClaimLimits(deps.claimLimits, options.workerId, log);
+  let limitsInForce: ClaimLimits | null = null;
+  let excludeRepos: readonly string[] = [];
   const loop = startClaimLoop(
     {
       claim: async (excludeKinds) => {
-        const claim = async (): Promise<ClaimedJob | null> =>
-          store.claim({
+        const claim = async (): Promise<ClaimedJob | null> => {
+          limitsInForce = claimLimits === null ? null : await claimLimits();
+          excludeRepos = await foreignRepos();
+          return store.claim({
             workerId: options.workerId,
             includeKinds,
             excludeKinds,
+            excludeRepos,
             priorityThreads: await priorityThreads(),
+            ...(limitsInForce === null ? {} : { limits: limitsInForce }),
           });
+        };
         const claimed = await claim();
         if (claimed !== null || options.mode === "loop") return claimed;
         // An empty queue ends these modes, so look once more for what a dead holder or a wait left.
@@ -403,6 +438,11 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
         ),
       caps: () =>
         runtimeConfig === undefined ? fallbackCaps : readWorkerCaps(runtimeConfig, fallbackCaps),
+      noteUnclaimed: createUnclaimedLog({
+        dueJobs: () => store.dueJobs(includeKinds),
+        rules: () => ({ limits: limitsInForce, excludeRepos }),
+        ...{ clock, log },
+      }),
       clock,
       log,
       ...(deps.holdLongClaims === undefined ? {} : { holdLongClaims: deps.holdLongClaims }),

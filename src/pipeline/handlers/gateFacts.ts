@@ -374,7 +374,10 @@ export async function readGateFacts(
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(async () => {
         const list = await host.threads.list(ref);
-        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
       }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
@@ -395,8 +398,8 @@ export async function readGateFacts(
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const threads = talk.ok ? readable(talk.value.list) : talk;
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag, fixTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");

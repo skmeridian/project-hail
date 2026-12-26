@@ -333,6 +333,7 @@
       "type": "object",
       "properties": {
         "concurrency": { "default": 2, "$ref": "#/$defs/__schema9" },
+        "max_heavy_jobs": { "default": 8, "$ref": "#/$defs/__schema9" },
         "short_concurrency": { "default": 4, "$ref": "#/$defs/__schema9" },
         "min_free_memory": { "default": "2GB", "$ref": "#/$defs/__schema33" },
         "lease": { "default": "5m", "$ref": "#/$defs/__schema3" },
@@ -504,14 +505,15 @@
         "security": { "$ref": "#/$defs/__schema80" },
         "merge": { "$ref": "#/$defs/__schema87" },
         "sync": { "$ref": "#/$defs/__schema93" },
-        "instructions": { "$ref": "#/$defs/__schema94" }
+        "queue": { "$ref": "#/$defs/__schema94" },
+        "instructions": { "$ref": "#/$defs/__schema95" }
       },
       "additionalProperties": false
     },
     "repos": {
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/__schema95" },
-      "additionalProperties": { "$ref": "#/$defs/__schema96" }
+      "propertyNames": { "$ref": "#/$defs/__schema96" },
+      "additionalProperties": { "$ref": "#/$defs/__schema97" }
     }
   },
   "required": ["version", "forges", "agents", "repos"],
@@ -2130,13 +2132,22 @@
       "default": {},
       "type": "object",
       "properties": {
+        "max_working": { "default": 4, "$ref": "#/$defs/__schema9" },
+        "max_sync": { "default": 1, "$ref": "#/$defs/__schema9" }
+      },
+      "additionalProperties": false
+    },
+    "__schema95": {
+      "default": {},
+      "type": "object",
+      "properties": {
         "file": { "$ref": "#/$defs/__schema2" },
         "max_size": { "default": "32KB", "$ref": "#/$defs/__schema33" }
       },
       "additionalProperties": false
     },
-    "__schema95": { "type": "string" },
-    "__schema96": {
+    "__schema96": { "type": "string" },
+    "__schema97": {
       "type": "object",
       "properties": {
         "forge": { "$ref": "#/$defs/__schema7" },
@@ -2160,7 +2171,8 @@
         "security": { "$ref": "#/$defs/__schema80" },
         "merge": { "$ref": "#/$defs/__schema87" },
         "sync": { "$ref": "#/$defs/__schema93" },
-        "instructions": { "$ref": "#/$defs/__schema94" }
+        "queue": { "$ref": "#/$defs/__schema94" },
+        "instructions": { "$ref": "#/$defs/__schema95" }
       },
       "additionalProperties": false
     }

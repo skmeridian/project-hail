@@ -5,6 +5,7 @@ import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
+import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
@@ -224,6 +225,15 @@ describe("an eviction whose checks failed outside the code", () => {
     Object.assign(s.h.stage.holds, { active: () => Promise.resolve([hold]) });
     const { notices } = await s.look();
     assert.match(notices[0] ?? "", /again \(1x\) and they failed again/u);
+    assert.equal(s.sent(), 1);
+  });
+
+  it("starts no second round after an `off` that no job handled yet", async () => {
+    const s = await dropped();
+    await s.look();
+    s.h.clock.advance(5 * MINUTE);
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
+    await s.look();
     assert.equal(s.sent(), 1);
   });
 
