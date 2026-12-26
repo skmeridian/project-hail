@@ -199,6 +199,10 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
   "check-fails-without-fix": "A command of the project fails with the fix and without it.",
+  "known-failures-wait":
+    "Tests fail without the fix too, and this repository wants a person to look at such a fix.",
+  "fix-test-not-seen":
+    "Tests fail without the fix too, and no report shows that the test of the fix passed.",
   "check-not-compared":
     "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
