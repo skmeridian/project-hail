@@ -25,7 +25,7 @@ import { UNIVERSAL_PREDICATES } from "../../pipeline/gate/predicates.js";
 import { startOfOwnPush } from "../../pipeline/handlers/fixAuthor.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
-import { gateForMerge } from "../../pipeline/merge/eligibility.js";
+import { gateForMerge, needsUpToDate } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
@@ -309,6 +309,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const start = (head: string) => startOfOwnPush(input.effects, threadKey, head);
       return ruleCommits(await prs.commits(pull), start);
     },
+    needsUpToDate: (repo) => needsUpToDate(toMergeConfig(config, listed(repo), clock.now())),
     baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,
