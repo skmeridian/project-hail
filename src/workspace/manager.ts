@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Clock, Logger, ResourceRecord, ResourceTracker } from "../core/types.js";
+import { CHECKOUT_OF } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
@@ -62,7 +63,9 @@ export interface GitWorkspaceManagerOptions {
  * never used again. The row of every process in it depends on the row of
  * the agent's half, and that one on the row of the host's half, so the janitor
  * waits until the last process is gone. Until then the thread's jobs get checkouts
- * of their own.
+ * of their own: the ledger says so without anything written on release, which
+ * also holds for a checkout whose worker was killed. The time of every
+ * checkout that stays is up at once, so `countLeftCheckouts` finds it.
  */
 export class GitWorkspaceManager implements WorkspaceManager {
   private readonly options: GitWorkspaceManagerOptions;
@@ -110,8 +113,8 @@ export class GitWorkspaceManager implements WorkspaceManager {
     const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
     let record: ResourceRecord;
     try {
-      const dependsOn = hostRecord.id;
-      record = await tracker.register({ ...common, locator: dirs.agentDir, dependsOn });
+      const needs = { dependsOn: hostRecord.id, meta: { [CHECKOUT_OF]: request.threadKey } };
+      record = await tracker.register({ ...common, locator: dirs.agentDir, ...needs });
     } catch (error) {
       await tracker.release(hostRecord.id);
       throw error;
@@ -122,6 +125,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       released = true;
       if (processLeft) {
         log.event("workspace.left", { thread: request.threadKey, mode: "ephemeral" });
+        await this.expire([record.id, hostRecord.id]);
         return;
       }
       try {
@@ -132,6 +136,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
         log.event("workspace.released", { thread: request.threadKey, mode: "ephemeral" });
       } catch (error) {
         // The ledger row stays, so the janitor retries the removal.
+        await this.expire([record.id, hostRecord.id]);
         log.event("workspace.release-failed", {
           thread: request.threadKey,
           error: error instanceof Error ? error.message : "unknown",
@@ -170,20 +175,15 @@ export class GitWorkspaceManager implements WorkspaceManager {
       released = true;
       if (processLeft) {
         log.event("workspace.left", { thread: request.threadKey, mode: "per-thread" });
-        try {
-          await writeFile(path.join(dirs.hostDir, LEFT_STAMP), "", "utf8");
-        } catch {
-          // Nothing would tell the next job, so the lock stays taken as long as this worker runs.
-          return;
-        }
-        // Nobody uses it again, so its time is up; the janitor still waits for its processes.
-        for (const id of ids) await tracker.extend(id, clock.now()).catch(() => false);
+        // Without the stamp the row of the process still keeps the next job out.
+        await writeFile(path.join(dirs.hostDir, LEFT_STAMP), "", "utf8").catch(() => undefined);
+        await this.expire(ids);
       }
       await unlock().catch(() => undefined);
       log.event("workspace.released", { thread: request.threadKey, mode: "per-thread" });
     };
     try {
-      if (await isLeftBehind(dirs)) {
+      if (await this.isLeftBehind(dirs)) {
         await release();
         return await this.acquireEphemeral(request);
       }
@@ -233,8 +233,8 @@ export class GitWorkspaceManager implements WorkspaceManager {
         const owner = { kind: "thread" as const, id: request.threadKey };
         const common = { kind: "workspace" as const, host, owner, expiresAt };
         const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
-        const dependsOn = hostRecord.id;
-        const record = await tracker.register({ ...common, locator: dirs.agentDir, dependsOn });
+        const needs = { dependsOn: hostRecord.id, meta: { [CHECKOUT_OF]: request.threadKey } };
+        const record = await tracker.register({ ...common, locator: dirs.agentDir, ...needs });
         resourceId = record.id;
         hostResourceId = hostRecord.id;
         await makeScratch(dirs);
@@ -251,6 +251,27 @@ export class GitWorkspaceManager implements WorkspaceManager {
       await release();
       throw error;
     }
+  }
+
+  /** Nobody uses these again, so their time is up; the janitor still waits for their processes. */
+  private async expire(ids: readonly string[]): Promise<void> {
+    const { tracker, clock } = this.options;
+    for (const id of ids) await tracker.extend(id, clock.now()).catch(() => false);
+  }
+
+  /**
+   * Whether a kept checkout belongs to the janitor: a process may still write
+   * to it, or it is half removed. Both halves come and go one after the other,
+   * so a half without the host's stamps counts as well.
+   */
+  private async isLeftBehind({ agentDir, hostDir }: Dirs): Promise<boolean> {
+    if (await pathExists(path.join(hostDir, LEFT_STAMP))) return true;
+    const stamp = path.join(hostDir, STAMP);
+    if (!(await pathExists(stamp))) {
+      return (await pathExists(agentDir)) || (await pathExists(hostDir));
+    }
+    const id = await readStamp(stamp);
+    return id !== null && (await this.options.tracker.isNeeded(id));
   }
 
   /**
@@ -364,17 +385,6 @@ export class GitWorkspaceManager implements WorkspaceManager {
       fromCache,
     };
   }
-}
-
-/**
- * Whether a kept checkout belongs to the janitor: a process may still write
- * to it, or it is half removed. Both halves come and go one after the other,
- * so a half without the host's stamps counts as well.
- */
-async function isLeftBehind({ agentDir, hostDir }: Dirs): Promise<boolean> {
-  if (await pathExists(path.join(hostDir, LEFT_STAMP))) return true;
-  const known = await pathExists(path.join(hostDir, STAMP));
-  return !known && ((await pathExists(agentDir)) || (await pathExists(hostDir)));
 }
 
 /**

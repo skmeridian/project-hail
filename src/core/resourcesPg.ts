@@ -259,6 +259,15 @@ export class PgResourceStore implements ResourceStore {
     );
   }
 
+  async isNeeded(id: string): Promise<boolean> {
+    if (!isId(id)) return false;
+    const result = await this.db.query(
+      "SELECT 1 FROM resource WHERE depends_on = $1::bigint AND state <> 'released' LIMIT 1",
+      [id],
+    );
+    return result.rows.length > 0;
+  }
+
   async get(id: string): Promise<ResourceRecord | null> {
     if (!isId(id)) return null;
     const result = await this.db.query(`SELECT ${COLUMNS} FROM resource WHERE id = $1::bigint`, [

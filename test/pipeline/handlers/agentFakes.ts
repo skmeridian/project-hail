@@ -452,6 +452,8 @@ export interface AgentFakes {
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Accounts without a free place. */
   readonly fullAccounts: Set<string>;
+  /** Checkouts of the pull request that are still there. */
+  leftCheckouts: number;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -520,6 +522,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     fixCheckouts,
     runs,
     fullAccounts: new Set(),
+    leftCheckouts: 0,
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -544,6 +547,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
         });
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
+      leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),
       runs: {
         startWithin: async (run, { account }) =>
           fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),

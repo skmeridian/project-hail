@@ -54,7 +54,12 @@ export interface NewResource {
    * Registering fails when that row is no longer active.
    */
   readonly dependsOn?: string;
+  /** Small facts a later look at the row needs, such as {@link CHECKOUT_OF}. Never secrets. */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
+
+/** In a checkout's `meta`: the key of the pull request it was made for. Both its halves count as one. */
+export const CHECKOUT_OF = "checkoutOf";
 
 /**
  * A resource that is about to exist but has no locator yet. A process has no
@@ -69,8 +74,6 @@ export interface ResourceIntent extends Omit<NewResource, "locator" | "generatio
    * janitor finds the child by this marker instead of by a pid it never learnt.
    */
   readonly marker: string;
-  /** What else a later look at the row needs, such as who started the process. */
-  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -116,4 +119,6 @@ export interface ResourceTracker {
    * use. False when the resource is no longer active: do not use it.
    */
   extend(resourceId: string, expiresAt: Date): Promise<boolean>;
+  /** Whether a row that is not released depends on this one: a process may still write to a checkout. */
+  isNeeded(resourceId: string): Promise<boolean>;
 }

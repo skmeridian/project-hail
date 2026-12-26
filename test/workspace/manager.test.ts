@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promise
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { CHECKOUT_OF } from "../../src/core/types.js";
 import { MirrorCache } from "../../src/workspace/cache.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
 import { GitWorkspaceManager } from "../../src/workspace/manager.js";
@@ -331,6 +332,12 @@ describe("GitWorkspaceManager", () => {
     const [host, agent, ...others] = rows;
     assert.equal(agent?.id, lease.workspace.resourceId);
     assert.deepEqual([host?.dependsOn, agent.dependsOn, others], [undefined, host?.id, []]);
+    // What the limit per pull request counts: one row, its time up, under the pull request's key.
+    assert.deepEqual(
+      rows.map(({ meta }) => meta?.[CHECKOUT_OF]),
+      [undefined, "octo-org/widgets#7"],
+    );
+    assert.ok(rows.every(({ expiresAt }) => (expiresAt?.getTime() ?? Infinity) <= Date.now()));
   });
 
   it("gives no later job a kept checkout that a process was left in", async () => {
@@ -360,6 +367,32 @@ describe("GitWorkspaceManager", () => {
     await rm(agentDir, { recursive: true });
     for (const { id } of rows) await rig.tracker.release(id);
     assert.equal(await next(), tree);
+  });
+
+  it("sees a process in a kept checkout from the ledger alone, and lets the next job go on", async () => {
+    const rig = await makeRig(root, "kept-unmarked", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    const { path: tree, hostDir, resourceId } = first.workspace;
+    const owner = { kind: "run" as const, id: "run-1" };
+    const row = { kind: "process" as const, locator: "4242", host: "worker-a", owner };
+    const process = await rig.tracker.register({ ...row, dependsOn: resourceId });
+    // Nothing can be written: a directory is where the stamp goes, and the ledger takes no change.
+    await mkdir(path.join(hostDir, "process-left.json"));
+    const extend = rig.tracker.extend.bind(rig.tracker);
+    rig.tracker.extend = () => Promise.reject(new Error("the database is away"));
+    await first.release({ processLeft: true });
+    rig.tracker.extend = extend;
+    await rm(path.join(hostDir, "process-left.json"), { recursive: true });
+
+    const next = async (): Promise<string> => {
+      const signal = AbortSignal.timeout(20_000);
+      const lease = await rig.manager.acquire(request({ signal }));
+      await lease.release();
+      return lease.workspace.path;
+    };
+    assert.notEqual(await next(), tree);
+    await rig.tracker.release(process.id);
+    assert.equal(await next(), tree, "the process is gone, and nobody gave the checkout up");
   });
 
   it("makes a new checkout when the janitor has begun to remove the kept one", async () => {

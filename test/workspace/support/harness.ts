@@ -84,6 +84,10 @@ export class MemoryTracker implements ResourceTracker {
     return Promise.resolve(true);
   }
 
+  isNeeded(resourceId: string): Promise<boolean> {
+    return Promise.resolve(this.active().some((row) => row.dependsOn === resourceId));
+  }
+
   /** Rows not yet released. */
   active(): ResourceRecord[] {
     return [...this.records.values()].filter((record) => record.state === "active");
