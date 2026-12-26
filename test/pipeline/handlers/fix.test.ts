@@ -280,6 +280,7 @@ test("every push outcome is answered", async (t) => {
     readonly kind: string;
     readonly reason: string;
     readonly next: readonly string[];
+    readonly says?: string;
     readonly preserved: boolean;
   }[] = [
     {
@@ -305,6 +306,15 @@ test("every push outcome is answered", async (t) => {
       reason: "push-refused",
       next: ["run.notice"],
       preserved: false,
+    },
+    {
+      name: "refused as the default branch: one notice that says so, the work is kept",
+      push: { kind: "refused", violations: [{ rule: "default-branch", action: "refuse" }] },
+      kind: "done",
+      reason: "push-refused",
+      next: ["run.notice"],
+      says: "is the default branch of the repository now",
+      preserved: true,
     },
     {
       name: "refused by the code host for good: one notice that says why, the work is kept",
@@ -348,6 +358,7 @@ test("every push outcome is answered", async (t) => {
       assert.equal(outcome.kind, item.kind);
       assert.equal(outcome.reason, item.reason);
       assert.deepEqual(followUpKinds(outcome), item.next);
+      assert.ok(JSON.stringify(outcome).includes(item.says ?? ""), item.says);
       assert.equal(w.fixCheckouts.calls.includes("preserve"), item.preserved);
       assert.deepEqual(w.posted(), [], "nothing is posted for a fix that was not pushed");
       assert.equal(w.fixCheckouts.released, 1);

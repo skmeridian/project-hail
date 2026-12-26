@@ -329,6 +329,8 @@ export interface PushRequest {
  * was sent and the remote was not contacted. Never record it as a push.
  * `remote-refused` means the remote was asked and did not take the commit,
  * for a reason on a closed list; it was read back at the old head.
+ * `refused` can also come from the last look at the remote: nothing is pushed to
+ * its default branch, nor to any branch while it does not say which one that is.
  */
 export type PushOutcome =
   | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }

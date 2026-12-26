@@ -99,6 +99,8 @@ export type PushRule =
   | "git-dir-changed"
   | "unreadable-head"
   | "commit-changed"
+  | "default-branch"
+  | "default-branch-unknown"
   | "base-change-lost"
   | "test-disabled"
   | "mode-changed"

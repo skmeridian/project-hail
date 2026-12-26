@@ -19,6 +19,7 @@ import { judgeClaims } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
+import { defaultBranchText } from "./defaultBranchText.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
@@ -491,7 +492,8 @@ export async function finishInCheckout(
             ? " A fixer may not change the tests that judge its work, so these findings are yours to settle."
             : "") +
           helperText(push.violations) +
-          lostBaseText(push.violations),
+          lostBaseText(push.violations) +
+          defaultBranchText(rules),
       );
       return stopWith(notice, "the push policy refused the change");
     }
