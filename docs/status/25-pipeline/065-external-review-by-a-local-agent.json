@@ -1,7 +1,7 @@
 {
   "item": "External review by a local agent",
   "level": "unit",
-  "wired": "no",
+  "wired": "yes",
   "date": "2026-12-26",
   "evidence": ["test/pipeline/handlers/externalAgent.test.ts"],
   "limits": "Tested through the real job runner against in-memory fakes and a scripted agent. Registered, but no composition code supplies such a reviewer, the configuration has no key for one yet, nothing supplies evidence that a person pushed a commit (so under the default rule only commits by Hail's fixer can be reviewed), and no model has ever produced a review for it.",
