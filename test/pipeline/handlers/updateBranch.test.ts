@@ -70,7 +70,14 @@ test("updates nothing that need not or must not be updated, and the gate looks a
       "contains the base",
       (w) => w.host.setMergeability(w.pr, { conflicts: "none", behindBase: false }),
     ],
-    ["not known", (w) => w.host.setMergeability(w.pr, { conflicts: "none" })],
+    [
+      "not known",
+      (w) => {
+        w.host.setMergeability(w.pr, { conflicts: "none" });
+        w.host.fail("prs.behindBase", "forbidden");
+      },
+    ],
+    ["the base has a merge queue", (w) => w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch)],
     [
       "not needed",
       (w) => {
@@ -430,8 +437,9 @@ test("a push refused while the pull request is or may be queued waits and tells 
     because: "branch-rules" | "merge-queue",
   ): World => {
     const w = behind();
-    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
     w.sync.pushOutcome = () => {
+      // Switched on meanwhile: with a queue on the base from the start there is no update.
+      w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
       then(w);
       return { kind: "remote-refused", because };
     };

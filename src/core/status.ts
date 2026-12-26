@@ -213,7 +213,7 @@ function commandFor(code: string): string {
     return "let the person who asked for changes approve, or comment on the pull request: {clearReview} <review id> (the id is in Hail's notice, or in: hail decisions show)";
   }
   if (code === "kill-switch") return "the operator runs: hail kill-switch off";
-  if (/^agent-paused$|^runners-paused|^budget|^provider-/u.test(code)) {
+  if (/^agent-paused$|^external-agent-waits$|^runners-paused|^budget|^provider-/u.test(code)) {
     return "the operator runs: hail breaker list";
   }
   return RETRY;
