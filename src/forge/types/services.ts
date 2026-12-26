@@ -259,6 +259,11 @@ export interface RequiredChecks {
   readonly unevaluated?: readonly UnevaluatedRule[];
   /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
   readonly leftToHost?: readonly RulesLeftToHost[];
+  /**
+   * Whether the rules ask that every conversation on the changes is resolved.
+   * Absent: not known, which a caller must treat like true.
+   */
+  readonly conversations?: boolean;
 }
 
 /** Check results. */

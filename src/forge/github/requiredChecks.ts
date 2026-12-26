@@ -129,7 +129,7 @@ const DETAILS_QUERY = `query($owner: String!, $name: String!, $ref: String!) {
     ref(qualifiedName: $ref) {
       refUpdateRule {
         requiredApprovingReviewCount requiresCodeOwnerReviews
-        requiresLinearHistory requiresSignatures viewerCanPush
+        requiresLinearHistory requiresSignatures requiresConversationResolution viewerCanPush
       }
     }
   }
@@ -149,6 +149,8 @@ function readRules(rules: readonly unknown[]): {
   left: string[];
   /** What Hail can check, over all rulesets. */
   terms: MergeTerms;
+  /** Whether a ruleset asks for resolved conversations. */
+  conversations: boolean;
   /** Every ruleset that contributed a rule; null stands for one without a usable id. */
   rulesets: (number | null)[];
 } {
@@ -157,6 +159,7 @@ function readRules(rules: readonly unknown[]): {
   const left = new Set<string>();
   const rulesets = new Set<number | null>();
   let terms = NO_TERMS;
+  let conversations = false;
   for (const rule of rules) {
     const type = reqString(rule, "type", WHAT);
     const id = at(rule, "ruleset_id");
@@ -174,6 +177,8 @@ function readRules(rules: readonly unknown[]): {
       }
     } else if (type === "pull_request") {
       const review = reviewTerms(rule);
+      // Only a rule that says no asks for nothing.
+      conversations ||= at(rule, "parameters.required_review_thread_resolution") !== false;
       terms = strictest(terms, review.terms);
       review.left.forEach((name) => left.add(name));
     } else if (type === "merge_queue") {
@@ -188,7 +193,7 @@ function readRules(rules: readonly unknown[]): {
       unevaluated.push({ kind: "unknown", name: type });
     }
   }
-  return { checks, unevaluated, left: [...left], terms, rulesets: [...rulesets] };
+  return { checks, unevaluated, left: [...left], terms, conversations, rulesets: [...rulesets] };
 }
 
 /**
@@ -276,7 +281,7 @@ export function createRequiredChecks(
   async function classicRules(
     repo: RepoRef,
     branch: string,
-  ): Promise<{ rules: string[]; terms?: MergeTerms }> {
+  ): Promise<{ rules: string[]; terms?: MergeTerms; conversations?: boolean }> {
     const read = await readOrNull(async () => {
       const variables = { ...ownerAndName(repo), ref: `refs/heads/${branch}` };
       const data = await api.graphql(DETAILS_QUERY, variables, { repo });
@@ -290,7 +295,8 @@ export function createRequiredChecks(
         methods: reqBool(rule, "requiresLinearHistory", WHAT) ? LINEAR : null,
         signed: reqBool(rule, "requiresSignatures", WHAT),
       };
-      return { rules, terms };
+      const conversations = reqBool(rule, "requiresConversationResolution", WHAT);
+      return { rules, terms, conversations };
     });
     return read ?? { rules: [CLASSIC_HIDDEN] };
   }
@@ -359,8 +365,11 @@ export function createRequiredChecks(
       const { left: rules, terms } = rulesets;
       leftToHost.push({ rules, terms, mayBypass: bypass, confirmable: true });
     }
+    // What each source says about conversations; undefined where it could not be read.
+    const conversations = [rulesets?.conversations, classic === null ? undefined : false];
     if (classic?.enabled === true) {
-      const beyond = await classicRules(repo, branch);
+      const { conversations: asked, ...beyond } = await classicRules(repo, branch);
+      conversations[1] = asked;
       if (beyond.rules.length > 0 || asks(beyond.terms)) {
         leftToHost.push({ ...beyond, mayBypass: await mayBypass(repo), confirmable: false });
       }
@@ -370,6 +379,11 @@ export function createRequiredChecks(
       unread: parts.length === 0 ? null : { parts, mayBypass: await mayBypass(repo) },
       unevaluated: rulesets?.unevaluated ?? [],
       leftToHost,
+      ...(conversations.includes(true)
+        ? { conversations: true }
+        : conversations.includes(undefined)
+          ? {}
+          : { conversations: false }),
     };
   };
 }

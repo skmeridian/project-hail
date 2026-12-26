@@ -39,6 +39,7 @@ const details = (rule: Record<string, unknown> | null): unknown => ({
         refUpdateRule: rule && {
           ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
           ...{ requiresLinearHistory: false, requiresSignatures: false, viewerCanPush: true },
+          requiresConversationResolution: false,
           ...rule,
         },
       },
@@ -90,6 +91,7 @@ describe("the checks GitHub requires for a base branch", () => {
       unread: null,
       unevaluated: [],
       leftToHost: [],
+      conversations: false,
     });
     const calls = [`GET ${BRANCH}`, `GET ${RULES}`, "POST /graphql"];
     assert.deepEqual(transport.calls, calls, "three reads, the last one a GraphQL query");
@@ -117,6 +119,7 @@ describe("the checks GitHub requires for a base branch", () => {
         unread: null,
         unevaluated: [],
         leftToHost: [],
+        conversations: false,
       });
     }
   });
@@ -375,5 +378,43 @@ describe("rules of classic protection beyond the checks", () => {
     );
     const later = new HostError("transient", "try again");
     await assert.rejects(left(later), later);
+  });
+});
+
+describe("whether conversations have to be resolved", () => {
+  const PROTECTED = { json: classic([]) };
+  const review = (parameters: Record<string, unknown>) => ({
+    json: [{ type: "pull_request", ruleset_id: 11, parameters }],
+  });
+  const REVIEW = {
+    ...{ required_approving_review_count: 0, require_code_owner_review: false },
+    required_review_thread_resolution: false,
+  };
+  async function asked(
+    branch: StubReply | Error,
+    rules: StubReply | Error,
+    beyond: StubReply | Error = { json: details({}) },
+  ) {
+    const { transport, host } = setup();
+    transport.on("GET", BRANCH, branch).on("GET", RULES, rules).on("GET", R, { json: {} });
+    transport.onGraphql("refUpdateRule", () => beyond);
+    return (await host.checks.requiredFor(repo, "main")).conversations;
+  }
+
+  it("is no only when every source says so", async () => {
+    const none = { json: [] };
+    const asks = { json: details({ requiresConversationResolution: true }) };
+    assert.equal(await asked({ json: OPEN }, none), false);
+    assert.equal(await asked(PROTECTED, review(REVIEW)), false);
+    assert.equal(await asked(PROTECTED, none, asks), true);
+    for (const value of [true, null, undefined]) {
+      const rule = { ...REVIEW, required_review_thread_resolution: value };
+      assert.equal(await asked({ json: OPEN }, review(rule)), true, String(value));
+    }
+    // What could not be read is not known, unless the other source asks already.
+    assert.equal(await asked(forbidden, none), undefined);
+    assert.equal(await asked({ json: OPEN }, forbidden), undefined);
+    assert.equal(await asked(PROTECTED, none, forbidden), undefined);
+    assert.equal(await asked(PROTECTED, forbidden, asks), true);
   });
 });

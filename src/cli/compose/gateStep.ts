@@ -234,7 +234,9 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     const unsigned =
       signaturesAsked(sources) && list !== undefined ? await attempt(() => list(pull)) : null;
     const hidden = hiddenRules(host.value);
-    return { state: "read", sources, hidden, lastPusher, unsigned };
+    const { conversations } = host.value;
+    const known = conversations === undefined ? {} : { conversations };
+    return { state: "read", sources, hidden, lastPusher, unsigned, ...known };
   };
 
   const facts: GateFactSources = {
