@@ -46,8 +46,9 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
     case "run.fixer": {
       if (!repo.fix.enabled) return 0;
       const { setup, commands, claim_tests: tests, recheck_timeout: again } = repo.checks;
-      // A failed command runs again, and without the fix: one limit for both.
-      const rechecked = repo.fix.verify_checks && commands.length > 0 ? parseDuration(again) : 0;
+      // A failed command runs again, and then without the fix: the limit holds for each.
+      const rechecked =
+        repo.fix.verify_checks && commands.length > 0 ? 2 * parseDuration(again) : 0;
       const checks = total(setup) + total(commands) + rechecked;
       // After the checks, one claimed test with the fix and without it.
       const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
@@ -76,7 +77,8 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * fits ({@link ClaimWindow.fits}).
  *
  * Not counted: a second agent that takes over because the first one's
- * allowance ran out, and claimed tests after the first. A job that takes
+ * allowance ran out, a second command that fails in the same round, and
+ * claimed tests after the first. A job that takes
  * longer for such a reason and is cut off by the host loses what its agent did:
  * its lease runs out, another worker starts it again, and the claim counts
  * towards the limit of claims that nobody gave back.
