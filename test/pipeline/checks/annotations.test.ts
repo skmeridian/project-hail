@@ -77,6 +77,12 @@ describe("withPlace", () => {
     });
   });
 
+  it("does not take a test without a name of its own for a match", () => {
+    for (const test of ["tests/test_cart.py::", "cart >", "cart › "]) {
+      assert.deepEqual(withPlace({ test }, places), { test });
+    }
+  });
+
   it("takes the first place when the output names no test", () => {
     const first = { file: "test/a.test.ts", line: 3, error: "1 !== 2" };
     assert.deepEqual(withPlace(null, places), first);
