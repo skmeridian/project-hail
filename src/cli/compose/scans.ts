@@ -95,7 +95,7 @@ export interface ComposeScansInput {
   };
 }
 
-export const matchesAny = (patterns: readonly string[], file: string): boolean =>
+const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesPath(pattern, file));
 
 /** For a read, which nothing has to stop. */

@@ -23,6 +23,8 @@ describe("the whole loop in shadow mode", () => {
         ["run.internal-review review-changes", 0],
         ["run.fixer fix-shadowed", 0],
         ["run.internal-review shadow-to-gate", 0],
+        ["run.merge scan-first", 0],
+        ["run.scan scanned", 0],
         ["run.merge shadow-decided", 1],
       ],
       why,
@@ -45,18 +47,21 @@ describe("the whole loop in shadow mode", () => {
       [
         "checks-green: not-available-for-an-unpushed-commit",
         "external-review: not-available-for-an-unpushed-commit",
-        "vulns-within-policy: not-run-for-an-unpushed-commit-yet",
       ],
       why,
     );
     const external = row.onlyIf.find(({ condition }) => condition === "external-review");
     assert.deepEqual(external?.names, ["second-opinion"], "who would be asked");
 
+    const scanned = await loop.db.db.query("SELECT DISTINCT head_sha FROM scan_result");
+    assert.ok(!JSON.stringify(scanned.rows).includes(stored.head_sha), "no gate finds it there");
+
     // What a person reads about it afterwards, from the database alone.
     const show = await loop.hail("decisions", "show", "7");
     const parts = [
       "Hail would merge this once these are true \\(it is not a yes yet\\):",
       "- the checks of the commit pass \\(cannot be known, because the fix was not pushed\\)",
+      `found nothing that counts\\. It looked at the fix ${stored.head_sha.slice(0, 12)}`,
       `1\\. REVIEW of ${head.slice(0, 12)}, the pushed commit by .*changes requested, 1 finding`,
       `2\\. FIX ${stored.head_sha.slice(0, 12)}, stored and not pushed.*1 file changed`,
       `3\\. REVIEW of ${stored.head_sha.slice(0, 12)}, the stored fix by .*passed, 0 findings`,
