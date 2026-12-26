@@ -195,8 +195,19 @@ export interface NoticeContext {
   readonly retryTag: string;
 }
 
-function retryAction(context: NoticeContext): string {
+/** The advice to try the same commit again, or to push another. */
+export function retryAction(context: Pick<NoticeContext, "retryTag">): string {
   return `Comment ${tagHint(context.retryTag)} to try again at this commit, or push a new commit.`;
+}
+
+/** The advice at a limit. A plain retry would only reach the limit again, so the reason names what helps. */
+export const LIMIT_ACTION = "Take one of the steps named in the reason above.";
+
+/** What a person can do about any stop of this kind; nothing for a kind that only informs. */
+export function usualActions(kind: NoticeKind, retryTag: string): readonly string[] {
+  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
+  if (kind === "limit-reached" || kind === "limit-parked") return [LIMIT_ACTION];
+  return [retryAction({ retryTag })];
 }
 
 /**
@@ -281,7 +292,7 @@ export function roundBrakeNotice(
     why: detail,
     actions: [
       "Decide the open findings yourself: push a fix, or state the decision in the pull request body.",
-      retryAction(context),
+      ...usualActions(kind, context.retryTag),
     ],
   });
 }

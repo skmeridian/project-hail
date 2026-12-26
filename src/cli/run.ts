@@ -27,6 +27,7 @@ import { logCommand } from "./commands/log.js";
 import { migrateCommand } from "./commands/migrate.js";
 import { patchExportCommand, patchListCommand } from "./commands/patch.js";
 import { pollCommand } from "./commands/poll.js";
+import { repoConfirmCommand, repoListCommand } from "./commands/repo.js";
 import { runsCommand } from "./commands/runs.js";
 import { serveCommand } from "./commands/serve.js";
 import { tickCommand } from "./commands/tick.js";
@@ -51,6 +52,8 @@ export const COMMANDS: readonly Command[] = [
   killSwitchStatusCommand,
   killSwitchOnCommand,
   killSwitchOffCommand,
+  repoListCommand,
+  repoConfirmCommand,
   tickCommand,
   patchListCommand,
   patchExportCommand,

@@ -794,6 +794,48 @@
       ]
     },
     {
+      "id": 36,
+      "type": "timeseries",
+      "title": "Repositories held",
+      "description": "Served names that now belong to another repository. Nothing runs there until an operator confirms it with hail repo confirm.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 43
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(hail_repositories_held)",
+          "legendFormat": "held"
+        }
+      ]
+    },
+    {
       "id": 21,
       "type": "row",
       "title": "Gate, checks and merges",

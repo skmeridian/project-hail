@@ -7,7 +7,7 @@ import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
@@ -27,7 +27,7 @@ import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
-import { consentStop, gateMissing, stopJob, writesOff } from "./stageKit.js";
+import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
@@ -42,9 +42,9 @@ const MAX_READS = 3;
  * and nobody would look at the entry any more.
  */
 async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
-  const { deps, scope, threadKey, head } = run;
+  const { deps, ctx, scope, threadKey, head } = run;
   try {
-    return await readGateFacts(deps, scope, threadKey);
+    return await readGateFacts(deps, ctx, scope);
   } catch (error) {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
@@ -120,7 +120,7 @@ async function mergeHead(
   const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
   if ("kind" in fresh) return fresh;
   const setup = deps.gateFor(scope.repo, fresh.rules);
-  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, scope.settings.tags.retry);
   const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
   const liveKey = await liveKeyOf(deps, key);
   const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
@@ -225,7 +225,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, scope, threadKey, earlier));
+  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {

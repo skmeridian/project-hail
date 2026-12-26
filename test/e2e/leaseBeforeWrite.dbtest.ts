@@ -90,7 +90,12 @@ describe("a worker that lost its job to another one", () => {
         read: () => Promise.resolve(null),
       },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
-      ...{ hostEnv: process.env, pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },
+      ...{
+        hostEnv: process.env,
+        sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
+        pushPolicyFor: () => TEST_POLICY,
+        maxPatchBytes: 100_000,
+      },
       fixChecks: {
         processHost: createNodeProcessHost(),
         tracker: new MemoryResourceTracker(),
