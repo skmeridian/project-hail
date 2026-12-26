@@ -352,6 +352,10 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+    brokenOff: (repo, runId) => {
+      world.enter("ci.brokenOff", repo, runId);
+      return Promise.resolve(copy([...(world.repo(repo).brokenOffJobs.get(runId) ?? [])]));
+    },
   });
 }
 
@@ -370,6 +374,7 @@ export function fakeCiReruns(world: World): CiReruns {
         ref: run.ref,
         headSha: run.headSha,
         status: "queued",
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt + 1 }),
       };
       return Promise.resolve();
     },
