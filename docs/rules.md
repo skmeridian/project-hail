@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) ships a catalogue of **optional rules**: common, mechanical conditions on a pull request that a repository can switch on one by one. A rule is computed by the host from facts it has already read. No model is called, and there is no code to write.
 
-**Status: pre-alpha.** The catalogue, its gate predicates and the `rules` configuration section exist in `src/policy/rules` and `src/config` and are tested. They are **not yet wired in**: no pipeline handler reads the changed files and commits for the rules, builds the predicates or posts their notices, and nothing grants or stores a waiver. Do not read this page as a description of a running feature.
+**Status: pre-alpha.** `hail worker` checks these rules in the merge gate, tested against invented pull requests only. Two things are missing. **`commit-signoff` is not checked:** while it is `required`, every merge is refused by its name, and `hail config check` warns. **Nothing can waive a rule yet.**
 
 ## Four kinds of rule
 
@@ -140,7 +140,9 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 
 ## Notes on single rules
 
-- **`human-approvals`** and **`dependency-added-needs-approval`** count a person's latest review only, and only when it approves exactly the current head commit. The account must be allowed to `approve-merge`; [Whose approval counts](authorization.md#whose-approval-counts) says how that is decided. A bot, the author and an approval the code host ties to no commit count for nothing. `human-approvals` asks the same question as [`approval.human_approvals`](configuration.md#approval); use one of the two.
+- **`human-approvals`** and **`dependency-added-needs-approval`** count a person's latest review only, and only when it approves exactly the current head commit. The account must be allowed to `approve-merge`; [Whose approval counts](authorization.md#whose-approval-counts) says how that is decided. A bot, the author and an approval the code host ties to no commit count for nothing. `human-approvals` asks the same question as [`approval.human_approvals`](configuration.md#approval); use one of the two. If both are set, the higher count holds.
+- **These two wait instead of stopping.** Only a person can meet them, so Hail waits for up to 14 days. An approval, a new commit or a command wakes it, and one notice follows when the wait ends. Meanwhile `hail decisions` shows how many approvals are missing and who can give them. Every other rule is looked at first, so the wait hides nothing the author can put right.
+- **Hail says once in the pull request that it waits for them.** The code host does not show an approval that only Hail asks for. When nothing else is missing and every scan has its result, one comment says what is needed, why, up to three of the files behind it, and who can give it. It comes once per pull request and rule: a new commit does not repeat it, another rule does. The approval itself counts for the current commit only, so look at these points again after a new commit.
 - **`dependency-added-needs-approval`** looks at which files changed, not at what was added inside them: any change to a dependency manifest needs the approvals.
 - **`lockfile-only-change`** and `dependency-added-needs-approval` overlap with the detectors of [`security.risky_changes`](configuration.md#security). The security gate's rules are the ones to use when a risky change should raise a review finding; these are plain gate conditions.
 - **`no-new-skip-markers`** reads the added lines of the diff. A file whose diff the code host does not include (a binary file, a very large change) is not inspected. Patterns are taken from configuration on the base branch, never from the pull request; a pattern with a backreference or a quantified group that contains a quantifier is refused when the configuration loads, lines are cut to 1,000 characters, and at most 20,000 added lines are inspected.

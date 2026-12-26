@@ -10,7 +10,7 @@ import type { PullRequest } from "../../forge/types.js";
 import type { VerifiedFixInput } from "../gate/inputs.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { markDone, standingRow } from "./effect.js";
+import { isDone, markDone, standingRow } from "./effect.js";
 
 /**
  * The effect kind of the record, keyed by the review thread and the claimed
@@ -48,6 +48,16 @@ export function recordVerifiedFix(
 ): Promise<void> {
   const key = keyOf(threadKey, thread, commit);
   return markDone(deps, scope, key, { commit: commit.toLowerCase(), test, head });
+}
+
+/** Whether the host has this fix on record for this thread, whatever the head is now. */
+export function isFixRecorded(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  { thread, sha }: Omit<VerifiedFixInput, "at">,
+): Promise<boolean> {
+  return isDone(deps, scope, keyOf(threadKey, thread, sha));
 }
 
 /**

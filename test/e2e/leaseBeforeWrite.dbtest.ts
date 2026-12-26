@@ -32,6 +32,7 @@ import {
 } from "../workspace/support/harness.js";
 import type { Origin, TempRoot } from "../workspace/support/harness.js";
 import { TEST_POLICY } from "../workspace/support/rig.js";
+import { ON_MAIN } from "../fakes/reviewedBase.js";
 
 const KIND = "run.fixer";
 
@@ -75,11 +76,14 @@ describe("a worker that lost its job to another one", () => {
     const w: World = world({ head: { branch, sha, cloneUrl: origin.url } });
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: sha, source: "internal", verdict: "changes", cycle: 1 },
-      detail: verdictDetail(
-        "A problem.",
-        [{ id: "F1", severity: "MAJOR", title: "Not closed", body: "Close it." }],
-        false,
-      ),
+      detail: {
+        ...verdictDetail(
+          "A problem.",
+          [{ id: "F1", severity: "MAJOR", title: "Not closed", body: "Close it." }],
+          false,
+        ),
+        ...ON_MAIN,
+      },
     });
     const real = await composeCheckouts({
       ...{ workRoot: path.join(root.dir, "work"), hostRoot: path.join(root.dir, "host") },
@@ -100,7 +104,10 @@ describe("a worker that lost its job to another one", () => {
         processHost: createNodeProcessHost(),
         tracker: new MemoryResourceTracker(),
         platform: process.platform,
-        settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 0, recheckMs: 0 }),
+        settingsFor: () => ({
+          ...{ setup: [], commands: [], maxOutputChars: 0, recheckMs: 0 },
+          knownFailures: "push" as const,
+        }),
       },
     });
     const hooks = {

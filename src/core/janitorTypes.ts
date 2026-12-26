@@ -157,6 +157,8 @@ export interface RootListing {
 /** Everything {@link planJanitor} decides from. */
 export interface JanitorInput {
   readonly now: Date;
+  /** The database's clock, on which hosts note that they were seen: this host's own may be wrong. */
+  readonly hostClock: Date;
   /** The identity of the machine this janitor runs on. */
   readonly host: string;
   /** Every non-released ledger row, from every host. */

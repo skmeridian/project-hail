@@ -82,7 +82,7 @@ groups:
           severity: warning
         annotations:
           summary: "A {{ $labels.scope }} budget or provider allowance ran out (action: {{ $labels.action }})"
-          description: "See the notice on the affected pull request, or the budget status, for what was preserved and how to resume."
+          description: "With the action pause, `hail breaker list` shows what waits and until when. With stop, the notice on the affected pull request says how to go on."
 
   - name: hail-code-host
     rules:

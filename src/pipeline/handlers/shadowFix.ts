@@ -59,7 +59,7 @@ export async function runShadowFix(
   const resumed = await resumeShadowedFix(deps, scene, pull, commit);
   if (resumed !== null) return resumed;
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit, pull.baseBranch);
   if (review === null) {
     return {
       kind: "ignored",
@@ -132,9 +132,9 @@ export async function runShadowFix(
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;
-    const { newHead, result, judged, unanswered, mode, unstable } = ended;
+    const { newHead, result, judged, unanswered, mode, checks } = ended;
     const summary = [newHead, result.summary, judged, unanswered, settings] as const;
-    const text = renderFixSummary(...summary, mode !== "answered", unstable);
+    const text = renderFixSummary(...summary, mode !== "answered", checks);
     await keepFixSummary(deps, scene, commit, text);
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
