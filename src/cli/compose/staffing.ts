@@ -1,0 +1,180 @@
+import type { AgentStaffing } from "../../config/check.js";
+import { formatPath } from "../../config/errors.js";
+import type { ConfigIssue } from "../../config/errors.js";
+import { reviewStagesOf } from "../../config/reviewStages.js";
+import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import { assign, preferenceOrder } from "../../runners/assignment.js";
+import { barsFor } from "../../runners/independence.js";
+import type { Bar, RoleAssignment } from "../../runners/types.js";
+import { toRoleAssignment } from "./agentSettings.js";
+
+/** Rounds played to see who gets a turn: several full cycles of any list worth configuring. */
+const ROUNDS = 60;
+
+/** Every agent that may ever take the role: its first choices and its failover list. */
+function mayTake(role: RoleAssignment): string[] {
+  return [...new Set([...preferenceOrder(role, []), ...role.failover])];
+}
+
+/** Whether the role changes agents from round to round. */
+function rotates(role: RoleAssignment): boolean {
+  const several = new Set(role.runners).size > 1;
+  return role.pinned === undefined && (role.rotateEveryRounds ?? 0) > 0 && several;
+}
+
+/**
+ * The assignment for a round in which every agent works. Nothing is known
+ * here about what an adapter enforces: that is checked when the worker starts.
+ */
+function choose(role: RoleAssignment, turns: readonly string[], bars: readonly Bar[]) {
+  const all = mayTake(role).map((id) => [id, "sandboxed"] as const);
+  // "sandboxed" meets every minimum, so no agent is left out for its enforcement.
+  const enforcement = Object.fromEntries(all);
+  return assign({ assignment: role, turns, bars, breakers: [], enforcement });
+}
+
+/** Who reviews and who fixes, round after round, or null when a round could not be staffed. */
+function play(
+  repo: RepoConfig,
+  review: RoleAssignment,
+  fix: RoleAssignment,
+): { readonly review: string[]; readonly fix: string[] } | null {
+  const seats = { review: [] as string[], fix: [] as string[] };
+  while (seats.fix.length < ROUNDS) {
+    const wrote = barsFor(
+      "review.distinct_from_fixer",
+      repo.review.distinct_from_fixer,
+      seats.fix.slice(-1),
+    );
+    const reviewer = choose(review, seats.review, wrote);
+    if (reviewer.kind !== "run") return null;
+    seats.review.push(reviewer.runnerId);
+    const raised = barsFor("fix.distinct_from_reviewer", repo.fix.distinct_from_reviewer, [
+      reviewer.runnerId,
+    ]);
+    const fixer = choose(fix, seats.fix, raised);
+    if (fixer.kind !== "run") return null;
+    seats.fix.push(fixer.runnerId);
+  }
+  return seats;
+}
+
+/** One line: who takes the role, in which order, and what keeps them apart. */
+function describeRole(role: RoleAssignment, settings: RoleConfig, rule?: string): string {
+  const every = settings.rotate_every_rounds;
+  const how =
+    role.pinned !== undefined
+      ? `${role.pinned} (pinned)`
+      : rotates(role)
+        ? `${role.runners.join(", ")} (rotates every ${every === 1 ? "round" : `${String(every)} rounds`})`
+        : `${role.runners.join(", ")}${role.runners.length > 1 ? " (in order of preference, no rotation)" : ""}`;
+  const failover = role.failover.length === 0 ? "" : `; failover ${role.failover.join(", ")}`;
+  return `${role.role}: ${how}${failover}${rule === undefined ? "" : `; ${rule}`}`;
+}
+
+/**
+ * Who works on each repository, for `hail config check`.
+ *
+ * Invariant: it asks the same `assign` and `barsFor` the worker uses, so it
+ * cannot promise a rotation or an independence the worker would not give.
+ *
+ * A `require` that can leave a round with nobody is a warning; a `prefer`
+ * that can only ever be waived, and a rotation in which somebody never gets
+ * a turn, are notes.
+ */
+export function staffingOf(config: HailConfig): AgentStaffing {
+  const agents: Record<string, readonly string[]> = {};
+  const warnings: ConfigIssue[] = [];
+  const notes: ConfigIssue[] = [];
+  for (const repo of Object.values(config.repos)) {
+    if (repo.mode === "off") continue;
+    const { roles } = repo;
+    const reviews = reviewStagesOf(repo).internal !== "off" && roles.review !== undefined;
+    const fixes = repo.fix.enabled && roles.fix !== undefined;
+    const review = roles.review && toRoleAssignment("review", "read-only", roles.review);
+    const fix = roles.fix && toRoleAssignment("fix", "workspace-write", roles.fix);
+    const lines: string[] = [];
+    const apart = reviews && fixes;
+    const own = repo.review.distinct_from_fixer;
+    const answers = repo.fix.distinct_from_reviewer;
+    if (reviews && review && roles.review) {
+      const rule = apart ? `not the agent that wrote the change: ${own}` : undefined;
+      lines.push(describeRole(review, roles.review, rule));
+    }
+    if (fixes && fix && roles.fix) {
+      const rule = apart ? `not the agent that raised the findings: ${answers}` : undefined;
+      lines.push(describeRole(fix, roles.fix, rule));
+    }
+    if (roles.resolve !== undefined) {
+      const resolve = toRoleAssignment("resolve", "workspace-write", roles.resolve);
+      lines.push(describeRole(resolve, roles.resolve));
+    }
+    agents[repo.slug] = lines;
+    if (!apart || review === undefined || fix === undefined) continue;
+
+    /** Agents of `first` after whose work nobody but themselves could take `next`. */
+    const alone = (first: string[], next: string[]): string =>
+      first.filter((id) => next.every((other) => other === id)).join(", ");
+    const at = (section: "review" | "fix", key: string): string =>
+      formatPath(["repos", repo.slug, section, key]);
+    const [reviewers, fixers] = [mayTake(review), mayTake(fix)];
+    // An agent that may never answer its own findings only fixes what another one raised.
+    const canFix = fixers.filter(
+      (id) => answers !== "require" || reviewers.some((other) => other !== id),
+    );
+    const selfReview = alone(canFix, reviewers);
+    if (selfReview !== "" && own !== "off") {
+      const path = at("review", "distinct_from_fixer");
+      if (own === "require") {
+        warnings.push({
+          path,
+          message:
+            `is require, and ${selfReview} is the only agent that may review what it fixed: ` +
+            "every review after such a fix stops with a notice. Add a second agent to roles.review " +
+            "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
+        });
+      } else {
+        notes.push({
+          path,
+          message: `is prefer, and there is no other agent: ${selfReview} reviews what it fixed itself`,
+        });
+      }
+    }
+    const selfFix = alone(reviewers, fixers);
+    if (selfFix !== "" && answers !== "off") {
+      const path = at("fix", "distinct_from_reviewer");
+      if (answers === "require") {
+        warnings.push({
+          path,
+          message:
+            `is require, and ${selfFix} is the only agent that may answer the findings it raised: ` +
+            "every such fix stops with a notice. Add a second agent to roles.fix (agents or failover), " +
+            "or set this to prefer to accept the same agent when there is no other",
+        });
+      } else {
+        notes.push({
+          path,
+          message: `is prefer, and there is no other agent: ${selfFix} answers the findings it raised itself`,
+        });
+      }
+    }
+    const seats = play(repo, review, fix);
+    if (seats === null) continue;
+    for (const [role, name] of [
+      [review, "review"],
+      [fix, "fix"],
+    ] as const) {
+      if (!rotates(role)) continue;
+      const took = new Set(seats[name].slice(-ROUNDS / 2));
+      const never = [...new Set(role.runners)].filter((id) => !took.has(id));
+      if (never.length === 0) continue;
+      notes.push({
+        path: formatPath(["repos", repo.slug, "roles", name, "rotate_every_rounds"]),
+        message:
+          `never reaches ${never.join(", ")} while every agent works, because the reviewer and the fixer ` +
+          "must differ. Rotation in both roles needs three agents in each",
+      });
+    }
+  }
+  return { agents, warnings, notes };
+}

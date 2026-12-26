@@ -57,6 +57,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems, such as a command word that is still the default while `foreign_bots` names another bot. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
+- **Agents**: for each repository, one line per role with its agents, whether they rotate, and what keeps the roles apart.
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
 With `--online` it then asks the code host of every served repository whether Hail could work there. It uses the configured credentials and sends reads only; whether a credential can write is never tried. Without the flag no secret is resolved and nothing is sent. It needs no database.
@@ -197,7 +198,7 @@ A map from a forge id of your choosing (letters, digits, `.`, `_`, `-`) to one c
 | `polling.enabled`         | `false` | Poll the forge for recently updated pull requests instead of, or in addition to, webhooks.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `polling.interval`        | `2m`    | How often to poll. For more than 500 open pull requests, see the request counts in [the polling README](../src/pipeline/poll/README.md#requests-per-poll).                                                                                                                                                                                                                                                                                                                                                                 |
 | `polling.lookback`        | `1h`    | Every poll lists every open pull request, whatever its age. **No effect yet.**                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `pacing.write_spacing`    | `1s`    | Minimum gap between two writes of one account to the forge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `pacing.write_spacing`    | `1s`    | Minimum gap between two writes of one account to the forge. A merge may wait for its turn 10 seconds plus twice this gap; after that everything is checked again.                                                                                                                                                                                                                                                                                                                                                          |
 | `pacing.min_remaining`    | `100`   | Requests of the hourly limit that are kept for finishing what was begun: at least this many, at least 5 % of the limit, at most half of it. With fewer left, no review, fix or poll starts until the reset; results, holds, notices, the gate and merges go on.                                                                                                                                                                                                                                                            |
 
 Each forge needs `webhook` or `polling` enabled; otherwise no event would ever arrive.
@@ -218,18 +219,19 @@ A map from an agent id of your choosing (lowercase letters, digits, `-`) to one 
 
 Keys for both types:
 
-| Key                    | Default  | Meaning                                                                                                   |
-| ---------------------- | -------- | --------------------------------------------------------------------------------------------------------- |
-| `model`                | none     | The model id. Optional for `cli` (the CLI's own default applies), required for `direct`.                  |
-| `effort`               | none     | `low`, `medium`, `high` or `max`. Adapters map it to their own setting.                                   |
-| `auth.mode`            | see text | `subscription` or `api-key`; see below.                                                                   |
-| `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                        |
-| `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                |
-| `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                 |
-| `idle_timeout`         | `20m`    | A run that shows no sign of life for this long is stopped. See below.                                     |
-| `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential. |
-| `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.          |
-| `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                           |
+| Key                    | Default  | Meaning                                                                                                                                                             |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                | none     | The model id. Optional for `cli` (the CLI's own default applies), required for `direct`.                                                                            |
+| `effort`               | none     | `low`, `medium`, `high` or `max`. Adapters map it to their own setting.                                                                                             |
+| `auth.mode`            | see text | `subscription` or `api-key`; see below.                                                                                                                             |
+| `auth.api_key_env`     | none     | Names of the environment variables that hold API keys. Names only.                                                                                                  |
+| `auth.config_home_env` | none     | The variable that points a CLI at its configuration home, when it has one.                                                                                          |
+| `timeout`              | `2h`     | The last bound on one run, however busy it is. See below.                                                                                                           |
+| `idle_timeout`         | `20m`    | A run that shows no sign of life for this long is stopped. See below.                                                                                               |
+| `family`               | none     | The vendor or model family behind the agent, in your own words. `hail config check` compares it between the fixer and the external reviewers. Nothing else uses it. |
+| `env_passthrough`      | `[]`     | Other environment variables the agent may inherit, such as a proxy setting. Never a code-host credential.                                                           |
+| `local`                | `false`  | The endpoint is local: no usage breaker applies, and "model not loaded" is treated as temporary.                                                                    |
+| `max_output_tokens`    | none     | Upper bound on output tokens, for runners that can enforce one.                                                                                                     |
 
 The two time limits do different jobs. `idle_timeout` is the normal way a stuck run ends: a run counts as alive for as long as it produces output, however long it takes. A quiet test or install counts as alive too, as long as a process under the agent uses the processor (2 seconds in a minute). A command that only waits, for a container or a server, does not: set `idle_timeout` above the longest such wait. Where Hail cannot see the processes (an image without `ps`), a tool call the agent waits for counts as alive for up to 60 minutes. After its final answer an agent gets two minutes of silence, whatever `idle_timeout` says. `timeout` is only the last bound, for a run that prints for ever; it is always on. A run that reaches it is reported as timed out and never counts as a review verdict or a finished fix, even when it had printed an answer. A process that is stopped from outside sooner than `timeout` (a container job's own time limit, a unit's stop timeout) cuts agent runs short, so give it more time than `timeout`, or lower `timeout`.
 
@@ -310,6 +312,7 @@ Keys for every type:
 | `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge.                       |
 | `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                                               |
 | `allow_time_bound_approval` | `false` | Changes nothing by itself: Hail cannot tell when a pull request last came to a commit, so it counts no approval by time alone. |
+| `family`                    | none    | The vendor or model family behind the reviewer, in your own words. See `family` under [`agents`](#agents).                     |
 
 A reviewer of type `agent` takes only the first two of these keys, and these of its own:
 
@@ -441,7 +444,7 @@ How long finished rows are kept in the database. All are durations.
 | `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
 | `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                              |
 
-**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
+**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read. A write that waits behind others is asked about again when its turn comes.
 
 **A worker that keeps renewing its claim while its work hangs** is not replaced by this. What a job waits for ends by itself: an agent by its `idle_timeout` and `timeout`, a configured command by its `timeout`, git after 5 minutes (20 for a fetch or push), a request to the code host when it gets no answer for 5 minutes. For a hang anywhere else, restart the worker; the job is then taken back after `lease`. Hail does not take back a job only because it is quiet: a long command that prints nothing would run twice.
 
@@ -703,6 +706,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 - With three or more agents in both roles, every agent keeps getting turns, whatever the order of the lists and however fast each role rotates.
 - With only two agents in both roles there is nothing left to rotate: one keeps reviewing and the other keeps fixing. A pinned or single agent in one role likewise never appears in the other.
 
+`hail config check` lists the agents of every repository and role, whether they rotate, and what keeps them apart. It warns when a `require` can leave a round with nobody, and notes when a `prefer` has no other agent to prefer or a rotation never reaches one of its agents. It assumes that every listed agent can take the role; what an adapter really enforces is checked when a worker starts.
+
 ### `review`
 
 Which review stages run, and the settings of the review by an agent.
@@ -766,6 +771,8 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **When the fixer merges the base branch.** Before the push Hail merges the base's changes into the new commit once more. A file in which that adds something lacks a change of the base, and nothing is pushed (`base-change-lost`): one notice names the files, and a person decides. This holds for every merge of the base branch in what is pushed.
 
 - A file in which both sides changed the same place was settled by hand. It is refused only when it still has exactly the content the branch had before. When only a part of the base's change is missing there, this check does not see it. The missing part then shows up as a removal in the pull request's own diff, which is reviewed again after the push. The log event `workspace.pushed.settled-by-hand` counts such files (`files`).
+- A file the base changed and the fixer deleted is refused. One that the pull request had deleted before stays deleted; it is counted as settled by hand.
+- A lockfile that Hail itself regenerated is not compared, as long as it holds exactly what the regeneration left.
 - A file that the fixer moved or reordered can be named although nothing is missing. The same goes for a change of the base that was taken back on purpose.
 
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.

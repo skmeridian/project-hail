@@ -79,7 +79,7 @@ describe("guardWrites", () => {
     });
   }
 
-  it("asks for the lease before each write, then for the mode, and not in shadow", async () => {
+  it("asks for the lease before each write and when its turn comes, then for the mode, and not in shadow", async () => {
     let asked = 0;
     let mode: WriteMode = "live";
     const fake = new FakeCodeHost();
@@ -88,7 +88,7 @@ describe("guardWrites", () => {
     const post = () => host.comments.post({ kind: "pr", ...pr }, "A notice");
     const check = (): Promise<void> => {
       asked += 1;
-      if (asked === 3) mode = "shadow";
+      if (asked === 5) mode = "shadow";
       return Promise.resolve();
     };
     await withSendCheck(check, async () => {
@@ -99,7 +99,7 @@ describe("guardWrites", () => {
       assert.ok(isShadowed(await post()));
       await post();
     });
-    assert.equal(asked, 3);
+    assert.equal(asked, 5);
     assert.equal(fake.writes().length, 2);
   });
 

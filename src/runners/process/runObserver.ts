@@ -40,6 +40,9 @@ export class RunObserver {
   private readonly guard: LoopGuard;
   private reported: UsageReport = {};
   private outputChars = 0;
+  /** Messages of text, and whether the model was seen thinking. */
+  private texts = 0;
+  private thought = false;
   private stopped = false;
   private finalNotified = false;
   private toolUsed = false;
@@ -104,11 +107,15 @@ export class RunObserver {
 
   /**
    * True only when it is certain that the model produced nothing: no tool was
-   * used and the provider reported zero output tokens. Without a figure,
-   * silence is enough only where {@link silenceIsProof}.
+   * used, nothing was thought, and the provider reported zero output tokens.
+   * Without a figure, silence is enough only where {@link silenceIsProof}.
+   *
+   * To be asked only about an end the adapter classified as the provider's
+   * refusal. That refusal may arrive as text, so one message is taken for it.
+   * With a second one the model may have spoken, whatever figure was reported.
    */
   provesNoOutput(): boolean {
-    if (this.toolUsed) return false;
+    if (this.toolUsed || this.thought || this.texts > 1) return false;
     const { outputTokens } = this.reported;
     if (outputTokens !== undefined) return outputTokens === 0;
     return this.silenceIsProof && this.outputChars === 0;
@@ -136,7 +143,11 @@ export class RunObserver {
         if (event.model !== undefined) this.model = event.model;
         break;
       case "text":
+        if (event.text.trim() !== "") this.texts += 1;
+        this.outputChars += event.text.length;
+        break;
       case "thinking":
+        this.thought = true;
         this.outputChars += event.text.length;
         break;
       case "tool":

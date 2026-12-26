@@ -270,6 +270,54 @@ export type MergeOutcome =
       readonly lockfilesOnly: boolean;
     };
 
+/** A file git could not merge by itself. The path and the text are untrusted. */
+export interface ConflictedFile {
+  readonly path: string;
+  /**
+   * What git left in the working tree: both sides between conflict markers,
+   * or one side without any marker when the other deleted the file. Null when
+   * a side or the merged file is not text (binary, a link or a submodule):
+   * nobody can combine it.
+   */
+  readonly text: string | null;
+}
+
+/** A conflicted merge laid out in the working tree for somebody to settle. */
+export interface OpenConflict {
+  readonly files: readonly ConflictedFile[];
+  /**
+   * Lockfiles that conflict, or that both sides changed: also when their lines
+   * merged, the result may fit neither manifest. The host regenerates them.
+   */
+  readonly lockfiles: readonly string[];
+  /** Git's own account of each conflict, such as a file one side deleted. Untrusted: it names paths. */
+  readonly account: readonly string[];
+}
+
+/** Why a conflicted merge could not be concluded. */
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "not-text" | "lockfile";
+
+/**
+ * What concluding a conflicted merge did. `merged`: one merge commit with
+ * both parents is on the branch; `diff` is what it changes beyond git's own
+ * merge. `unresolved`: no commit was made, and the merge is still open.
+ */
+export type ConcludeOutcome =
+  | {
+      readonly kind: "merged";
+      readonly head: Sha;
+      readonly diff: string;
+      readonly regenerated: readonly string[];
+      /**
+       * Conflicts, lockfiles aside, that are still exactly what git left: files
+       * without markers, such as one that only one side deleted. Nothing in the
+       * tree shows that somebody chose. The caller must know the choice from
+       * elsewhere, or treat the merge as not settled.
+       */
+      readonly untouched: readonly string[];
+    }
+  | { readonly kind: "unresolved"; readonly reasons: readonly UnresolvedReason[] };
+
 /**
  * The remote to push to and the credential for it. The credential is
  * required, and it must be the very object `identity.pushCredentials` of
@@ -329,6 +377,8 @@ export interface PushRequest {
  * was sent and the remote was not contacted. Never record it as a push.
  * `remote-refused` means the remote was asked and did not take the commit,
  * for a reason on a closed list; it was read back at the old head.
+ * `refused` can also come from the last look at the remote: nothing is pushed to
+ * its default branch, nor to any branch while it does not say which one that is.
  */
 export type PushOutcome =
   | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }
@@ -382,6 +432,22 @@ export interface HostGit {
     auth: GitAuth,
     options?: MergeOptions,
   ): Promise<MergeOutcome>;
+  /**
+   * Lays the conflicted merge of `theirs`, a commit `mergeBase` returned, out
+   * in the working tree. The branch does not move and nothing is committed.
+   * Until the merge is concluded or `startOver` puts the workspace back,
+   * every other operation that looks at the branch throws.
+   *
+   * @throws when the two commits merge cleanly.
+   */
+  openConflict(workspace: Workspace, theirs: Sha, signal?: AbortSignal): Promise<OpenConflict>;
+  /**
+   * Concludes the open merge from what the working tree holds now, as the
+   * host: checks that no marker is left and that nothing but the conflicted
+   * files differs from git's own merge, regenerates the lockfiles, and makes
+   * the one merge commit. Commits an agent made itself are not used.
+   */
+  concludeMerge(workspace: Workspace, options?: MergeOptions): Promise<ConcludeOutcome>;
   /** Fetches the remote head of the workspace branch and merges it in, after someone else pushed mid-run. */
   mergeRemoteHead(
     workspace: Workspace,
@@ -399,7 +465,8 @@ export interface HostGit {
    * Puts the workspace back to the commit it was checked out at, before an
    * agent worked in it: the tree, ignored files aside, and the agent's whole
    * repository with its head, index, configuration and hooks. Resolves false
-   * when that did not succeed; the workspace must not be used then.
+   * when that did not succeed; the workspace must not be used then. It also
+   * gives up a merge that `openConflict` laid out.
    */
   startOver(workspace: Workspace, signal?: AbortSignal): Promise<boolean>;
   /**

@@ -4,6 +4,7 @@ import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { DEFAULT_COMMAND_RATE_LIMITS } from "../../../src/authz/rateLimit.js";
 import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import { runJob } from "../../../src/core/jobRunner.js";
+import type { JobRunnerDeps } from "../../../src/core/jobRunner.js";
 import type { JobRunResult } from "../../../src/core/jobRunner.js";
 import type { Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import { threadKeyFor } from "../../../src/forge/types.js";
@@ -129,7 +130,7 @@ export interface Harness {
   /** A job for a pull request, keyed as ingest would key it. */
   jobFor(kind: JobKind, pr: PrRef, payload?: JsonObject, discriminator?: string): NewJob;
   /** Enqueues the job, claims it and runs it through the real job runner with the registered handlers. */
-  run(job: NewJob): Promise<RunReport>;
+  run(job: NewJob, extra?: Partial<JobRunnerDeps>): Promise<RunReport>;
 }
 
 /**
@@ -220,13 +221,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         payload: { forgeId: pr.repo.forgeId, repo: pr.repo.slug, pr: pr.number, ...payload },
       };
     },
-    run: async (job) => {
+    run: async (job, extra = {}) => {
       const { jobId } = await store.enqueue(job);
       const claimed = await store.claim({ workerId: "host-a:1:g1", includeKinds: [job.kind] });
       if (claimed?.job.id !== jobId) throw new Error("the harness could not claim the job");
       const before = new Set((await store.list({ states: ["queued"] })).map(({ id }) => id));
       const registry = registerHandlers(harness.deps, options.factories);
-      const result = await runJob({ store, registry, clock, log }, claimed);
+      const result = await runJob({ store, registry, clock, log, ...extra }, claimed);
       const stored = await store.get(jobId);
       if (stored === null) throw new Error("the job vanished from the store");
       const queued = await store.list({ states: ["queued"] });
