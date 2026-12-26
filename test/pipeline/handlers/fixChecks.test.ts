@@ -5,6 +5,7 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
@@ -43,10 +44,49 @@ async function fix(
   w.fixCheckouts.checkRuns = checkRuns;
   w.agents.script(fixed, fixed, fixed, fixed);
   prepare(w);
-  const outcome = await createFixHandler(w.deps)(w.context("run.fixer"));
+  const outcome = await stoppableStep(createFixHandler)(w.deps)(w.context("run.fixer"));
   const pushes = w.fixCheckouts.calls.filter((call) => call.startsWith("push:"));
   return { w, outcome, pushes };
 }
+
+/** Takes the label off as a person does, and lets the watch look twice. */
+async function takeLabelOff(w: World): Promise<void> {
+  w.revokeConsent();
+  await w.harness.store.enqueue(w.harness.jobFor("pr.unlabeled", w.pr));
+  for (let looks = 0; looks < 3; looks += 1) {
+    w.clock.advance(RUN_LOOK_MS);
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("consent that ends during the checks ends them, and nothing is pushed", async () => {
+  let ended = false;
+  const { w, outcome, pushes } = await fix([PASSED], {}, (made) => {
+    made.fixCheckouts.duringChecks = async (signal) => {
+      await takeLabelOff(made);
+      ended = signal.aborted;
+    };
+  });
+  assert.deepEqual([outcome.reason, ended, pushes], ["no-consent", true, []]);
+  assert.equal(w.fixCheckouts.calls.at(-1), "preserve");
+  assert.deepEqual(w.posted(), []);
+});
+
+test("consent that ends during the push lets the push finish, and the next write refuses", async () => {
+  const seen: (boolean | undefined)[] = [];
+  const { w, outcome, pushes } = await fix([PASSED], {}, (made) => {
+    made.fixCheckouts.duringPush = async () => {
+      await takeLabelOff(made);
+      seen.push(made.fixCheckouts.acquired[0]?.signal.aborted);
+    };
+  });
+  assert.deepEqual([outcome.reason, seen, pushes], ["no-consent", [false], ["push:send"]]);
+  assert.deepEqual(
+    w.log.events.filter(({ name }) => name === "run.stopped"),
+    [],
+  );
+  assert.deepEqual(w.posted(), []);
+});
 
 test("the checks run after the secret scan and before the push", async () => {
   const { w, outcome } = await fix([PASSED]);

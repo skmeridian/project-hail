@@ -23,6 +23,7 @@ import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
+import { watchRuns } from "./runWatch.js";
 import { governRound, refusalStop } from "./shared.js";
 
 /** The turn of a fix round: whose it is and which round of the pull request it is. */
@@ -96,6 +97,7 @@ export async function runFixRound(
     throw error;
   }
 
+  const watch = watchRuns(deps.kit, ctx);
   const keep = { work: true };
   const authors: string[] = [];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
@@ -113,7 +115,7 @@ export async function runFixRound(
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
       headSha,
-      signal: ctx.signal,
+      watch,
       onActivity: () => ctx.activity(),
     };
     const first = await runTurn(deps, turn, run, ticket);

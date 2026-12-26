@@ -15,7 +15,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { AgentStepDeps, RoleSettings } from "./ports.js";
-import { throwIfStopped } from "./runStopped.js";
+import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
 export interface TurnInput {
@@ -85,7 +85,8 @@ export interface TurnRun {
   readonly cwd: string;
   readonly scratchDir: string;
   readonly headSha: string;
-  readonly signal: AbortSignal;
+  /** Ends the agent when the pull request may no longer be worked on, or with the job. */
+  readonly watch: RunWatch;
   readonly onActivity: () => void;
 }
 
@@ -230,7 +231,7 @@ async function decide(
  *   was not recorded is a fault and fails the job: spend is never silently
  *   lost.
  * - The result of a run that was stopped is thrown away, after its usage was
- *   settled ({@link throwIfStopped}).
+ *   settled, by throwing what stopped it.
  * - The agent gets a mandatory result nonce and no code-host credential.
  */
 export async function runTicket(
@@ -240,36 +241,39 @@ export async function runTicket(
   run: TurnRun,
 ): Promise<RunResult> {
   const { settings } = input;
-  let result: RunResult;
+  let ended: Watched<RunResult>;
   try {
-    result = await deps.agents.run(ticket.runner, {
-      runId: ticket.runId,
-      threadKey: input.threadKey,
-      role: input.role,
-      profile: input.profile,
-      cwd: run.cwd,
-      prompt: run.prompt,
-      auth: deps.runnerAuth(ticket.runner.id),
-      timeoutMs: settings.timeoutMs,
-      scratchDir: run.scratchDir,
-      transcriptPath: ticket.transcriptPath,
-      headSha: run.headSha,
-      resultNonce: run.nonce,
-      onActivity: run.onActivity,
-      signal: run.signal,
-      ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
-      ...(ticket.model === undefined ? {} : { model: ticket.model }),
-      ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
-    });
+    ended = await run.watch((signal) =>
+      deps.agents.run(ticket.runner, {
+        runId: ticket.runId,
+        threadKey: input.threadKey,
+        role: input.role,
+        profile: input.profile,
+        cwd: run.cwd,
+        prompt: run.prompt,
+        auth: deps.runnerAuth(ticket.runner.id),
+        timeoutMs: settings.timeoutMs,
+        scratchDir: run.scratchDir,
+        transcriptPath: ticket.transcriptPath,
+        headSha: run.headSha,
+        resultNonce: run.nonce,
+        onActivity: run.onActivity,
+        signal,
+        ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
+        ...(ticket.model === undefined ? {} : { model: ticket.model }),
+        ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
+      }),
+    );
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
+  const { value: result, stopped } = ended;
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
-  throwIfStopped(run.signal);
+  if (stopped !== null) throw stopped;
   return result;
 }
 

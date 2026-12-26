@@ -35,6 +35,7 @@ import {
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
+import { watchRuns } from "./runWatch.js";
 import { unpushedFixJob } from "./shadowLoop.js";
 import { stepJob } from "./stages.js";
 
@@ -300,7 +301,10 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
-  const checks = await checkout.runChecks(commit);
+  // The commands may take minutes, so a stop ends them. Nothing below them gets that signal.
+  const watched = await watchRuns(deps.kit, ctx)((signal) => checkout.runChecks(commit, signal));
+  if (watched.stopped !== null) throw watched.stopped;
+  const checks = watched.value;
   if (checks.kind !== "none") {
     ctx.log.event("fix.checks", {
       ...{ outcome: checks.kind, head: headSha },

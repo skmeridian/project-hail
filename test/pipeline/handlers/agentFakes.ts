@@ -329,7 +329,9 @@ export class FakeFixCheckouts {
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
   /** Called while the checks run, for what a person does meanwhile. */
-  duringChecks: () => void | Promise<void> = () => undefined;
+  duringChecks: (signal: AbortSignal) => void | Promise<void> = () => undefined;
+  /** Called while a push is under way. */
+  duringPush: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
   readonly commits: string[] = [];
   private pushes = 0;
@@ -349,12 +351,12 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
-      runChecks: async (commit) => {
+      runChecks: async (commit, signal) => {
         this.commits.push(commit);
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
         if (rest.length > 0) this.checkRuns = rest;
         if (next.kind !== "none") this.calls.push("runChecks");
-        await this.duringChecks();
+        await this.duringChecks(signal);
         return next;
       },
       head: () => {
@@ -368,6 +370,7 @@ export class FakeFixCheckouts {
         // As the real push does, right before anything leaves.
         if (mode === "send") await assertMaySend();
         this.calls.push(`push:${mode}`);
+        await this.duringPush();
         if (mode === "dry-run") {
           const scripted =
             typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
