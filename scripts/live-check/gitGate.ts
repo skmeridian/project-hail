@@ -131,18 +131,18 @@ function remoteRefusal(args: readonly string[], scope: GitScope): string | null 
     : "a push of something else than one commit to a branch of this run";
 }
 
-/** Why the environment is not the one `GitRunner` builds, or null. */
+/** Why the environment is not the one `GitRunner` builds, or null. It names the variable, never its value. */
 function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): string | null {
   for (const [name, value] of Object.entries(REQUIRED)) {
-    if (env[name] !== value) return "a fixed variable is missing or changed";
+    if (env[name] !== value) return `the variable ${name} is missing or changed`;
   }
   for (const [name, value] of Object.entries(env)) {
     const upper = name.toUpperCase();
-    if (upper.endsWith("_PROXY")) return "a proxy";
+    if (upper.endsWith("_PROXY")) return `the variable ${name}, a proxy`;
     if (!upper.startsWith("GIT_") || name in REQUIRED || PEOPLE.test(name)) continue;
     if (PLACES.some((place) => place === name)) {
       if (!value.split(path.delimiter).every((place) => inside(folder, place))) {
-        return "a place outside the run's own folder";
+        return `the variable ${name} names a place outside the run's own folder`;
       }
       continue;
     }
@@ -151,7 +151,7 @@ function envRefusal(env: ExecSpec["env"], isRemote: boolean, folder: string): st
       (name === "GIT_CONFIG_VALUE_0"
         ? value.startsWith("Authorization: Basic ")
         : name in HEADER && HEADER[name as keyof typeof HEADER] === value);
-    if (!isHeader) return "a variable that is not on the list";
+    if (!isHeader) return `the variable ${name}, which is not on the list`;
   }
   return null;
 }

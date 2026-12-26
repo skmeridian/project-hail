@@ -148,14 +148,15 @@ describe("live check: what git may do", () => {
       ["GIT_CONFIG_KEY_0", "url.x.insteadOf"],
       ["GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader"],
     ] as const) {
-      assert.notEqual(withEnv(push, { [name]: value }), null, name);
+      const why = withEnv(push, { [name]: value }) ?? "";
+      assert.ok(why.includes(`the variable ${name}`), `${name}: ${why}`);
     }
     assert.notEqual(withEnv(local, { GIT_CONFIG_COUNT: "1" }), null, "a header without a remote");
   });
 
   it("is nothing for a host whose environment brings a proxy", async () => {
-    const { run, gate } = setup({ hostEnv: { HTTPS_PROXY: "x" } });
+    const { run, gate } = setup({ hostEnv: { HTTPS_PROXY: "http://invented.example" } });
     await assert.rejects(run(["rev-parse", "HEAD"]), GateRefusedError);
-    assert.deepEqual(gate.refused, ["git: a proxy"]);
+    assert.deepEqual(gate.refused, ["git: the variable HTTPS_PROXY, a proxy"]);
   });
 });
