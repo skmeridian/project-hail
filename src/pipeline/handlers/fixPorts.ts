@@ -34,6 +34,8 @@ export type FixPushOutcome =
         readonly helper?: {
           readonly path: string;
           readonly basis: "only-tests" | "unclear" | "limit";
+          /** It may hold what a test expects, so only `harness-changes` lifts the rule. */
+          readonly data: boolean;
           readonly importedBy?: string;
         };
       }[];

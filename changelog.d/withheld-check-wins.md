@@ -1,0 +1,1 @@
+Fixed: Where the code host requires a check by name only, a passing check of the same name from another workflow no longer stands in for a result that does not count because of its workflow file (`checks-other-workflow`). The texts now say that the branch holds another version of the file, not which version ran.

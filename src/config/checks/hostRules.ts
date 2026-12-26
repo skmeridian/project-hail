@@ -2,7 +2,7 @@ import { formatPath, type ConfigIssue } from "../errors.js";
 import type { HailConfig } from "../types.js";
 
 /** The kinds of code host whose rules about a merge Hail reads. Agrees with the capability `requiredChecks`. */
-const READ_ON: ReadonlySet<string> = new Set(["github"]);
+const READ_ON: ReadonlySet<string> = new Set(["github", "gitea"]);
 
 /**
  * One note per repository on a code host whose rules Hail cannot read.
