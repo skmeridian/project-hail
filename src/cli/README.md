@@ -32,7 +32,9 @@
 
 **Gate stage.** `compose/gateStep.ts` builds what the external review stage and the merge gate decide from: the predicates with the repository's settings, the checks verdict, body trust, budgets, the trusted accounts and the external reviewers (`externalReviewers.ts`; a definition that cannot work stops the start). What it cannot answer yet, it refuses: a required rule, a policy plugin, a risky-change approval, `approval.human_approvals` or a `refuse` in `gate.on_unreadable` blocks with a notice that names the setting. Advisory rules are not evaluated. The operator's stop (`hail kill-switch`) is read from Postgres at every merge decision; a failed read refuses the merge.
 
-Not composed yet: the rules catalogue, policy plugins, the janitor, tick tasks, the supervisor heartbeat, metric exporters and log sinks other than standard output, secret providers that need the network, a live permission lookup, and any forge but GitHub.
+Not composed yet: the rules catalogue, policy plugins, the janitor, tick tasks, the supervisor heartbeat and log sinks other than standard output, secret providers that need the network, a live permission lookup, and any forge but GitHub.
+
+**Metrics (`compose/metrics.ts`):** `composeMetrics` builds the registry of a process and the exporter that `observability.metrics` selects, for every composed command. Sending runs beside the work and is bounded at the end; a failing exporter, a taken port or an unreadable credential is logged once and never fails the process.
 
 **Online check (`compose/onlineCheck.ts`):** `hail config check --online` composes the code hosts and the check of the read tokens as the worker does and asks what a trial needs to know. It sends reads only. What the rules of a branch mean for a merge comes from the gate's own `standingRefusal`, so the check and the gate cannot disagree. `cloneProbe.ts` asks a remote with `git ls-remote`.
 
