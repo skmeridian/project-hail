@@ -568,7 +568,7 @@ describe("command handler", () => {
     assert.equal(report.job.outcome?.reason, "not-a-command");
     assert.deepEqual(report.queued, []);
     const both = await s.say(MONA, "bot:on\nbot:fix");
-    assert.deepEqual(kinds(both), ["run.fix"], "another command beside it still runs");
+    assert.deepEqual(kinds(both), ["run.fixer"], "another command beside it still runs");
   });
 
   it("does nothing more when consent is withdrawn while the command job runs", async () => {
