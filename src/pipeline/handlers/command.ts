@@ -49,6 +49,7 @@ import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
+import { takeStillNeeded } from "./stillNeeded.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
 
@@ -207,6 +208,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         const why = "review is turned off for this repository by configuration";
         await refuse(a, STAGE_OFF_EFFECT, name, `The command ${tag} was not run: ${why}.`);
         return [];
+      }
+      if (stages.internal === "required") {
+        const answered = await takeStillNeeded(a);
+        if (answered !== null) return answered === "again" ? tryAgain(a) : [...answered];
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
