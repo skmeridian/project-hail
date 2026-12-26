@@ -1,0 +1,1 @@
+Added: In shadow mode Hail keeps what a fix changes as a patch, until the pull request has been closed for 14 days (`retention.shadow_patches`). It also keeps the whole text of each comment it would have posted. Both are for people who compare a trial with their own work. Needs `hail migrate`.

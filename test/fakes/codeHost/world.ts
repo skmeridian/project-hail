@@ -35,13 +35,13 @@ import type {
 export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
-  | `labels.${"list" | "add" | "remove" | "ensure"}`
+  | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
   | `reviews.${"list" | "texts" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
-  | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
+  | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
@@ -167,6 +167,8 @@ export interface WorldConfig {
 export class World {
   readonly repos = new Map<string, RepoRecord>();
   readonly calls: FakeCall[] = [];
+  /** The accounts the forge shows, by id. */
+  readonly accounts = new Map<string, Actor>();
   budgets: RateBudget[] = [];
   private injections: Injection[] = [];
   private counter = 0;

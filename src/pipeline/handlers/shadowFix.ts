@@ -11,11 +11,12 @@ import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
+import { renderFixSummary } from "./fixAfter.js";
 import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
-import { announcePause } from "./pausedNotice.js";
+import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
@@ -25,6 +26,7 @@ import {
   markAccepted,
   toShadowGate,
   endShadowRound,
+  keepFixSummary,
   newestUnpushedAt,
   resumeShadowedFix,
   unpushedReviewJob,
@@ -115,7 +117,7 @@ export async function runShadowFix(
     };
     const turn: TurnInput = {
       ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
-      onHeld: (held) => announcePause(deps.kit, ctx, scope, at, held),
+      ...waitNotices(deps.kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
@@ -128,6 +130,9 @@ export async function runShadowFix(
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;
+    const { newHead, result, judged, unanswered, mode } = ended;
+    const summary = [newHead, result.summary, judged, unanswered, settings] as const;
+    await keepFixSummary(deps, scene, commit, renderFixSummary(...summary, mode !== "answered"));
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
       const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));

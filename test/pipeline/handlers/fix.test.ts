@@ -213,6 +213,8 @@ test("a run whose process could not be ended: nothing is taken from its checkout
   assert.equal(w.agents.calls.length, 1);
   assert.deepEqual(w.fixCheckouts.calls, []);
   assert.equal(w.fixCheckouts.released, 1);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
@@ -1098,6 +1100,14 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
+  );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
   );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);

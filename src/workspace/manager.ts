@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { Clock, Logger, ResourceTracker } from "../core/types.js";
+import type { Clock, Logger, ResourceRecord, ResourceTracker } from "../core/types.js";
+import { CHECKOUT_OF } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
@@ -14,6 +15,7 @@ import { assertFullSha, assertSafeBranchName, isSafeSourceRef } from "./refs.js"
 import { clearStaleGitLocks, pathExists, removeTree } from "./remove.js";
 import { HeadMovedError } from "./types.js";
 import type {
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -23,6 +25,8 @@ import type {
 
 const STAMP = "resource.json";
 const HOST_STAMP = "host-resource.json";
+/** In the host's half of a kept checkout that a process may still write to. */
+const LEFT_STAMP = "process-left.json";
 
 /** The two directories of one workspace: one under the work root, one under the host root. */
 interface Dirs {
@@ -54,6 +58,14 @@ export interface GitWorkspaceManagerOptions {
  * directory is made and removed when the lease is released. With the
  * per-thread policy one checkout per pull request is kept between jobs,
  * locked while in use, and given a time-to-live that each use extends.
+ *
+ * A checkout given back with a process still in it is never removed here and
+ * never used again. The row of every process in it depends on the row of
+ * the agent's half, and that one on the row of the host's half, so the janitor
+ * waits until the last process is gone. Until then the thread's jobs get checkouts
+ * of their own: the ledger says so without anything written on release, which
+ * also holds for a checkout whose worker was killed. The time of every
+ * checkout that stays is up at once, so `countLeftCheckouts` finds it.
  */
 export class GitWorkspaceManager implements WorkspaceManager {
   private readonly options: GitWorkspaceManagerOptions;
@@ -64,13 +76,16 @@ export class GitWorkspaceManager implements WorkspaceManager {
 
   async withWorkspace<T>(
     request: WorkspaceRequest,
-    fn: (workspace: Workspace) => Promise<T>,
+    fn: (workspace: Workspace, leave: () => void) => Promise<T>,
   ): Promise<T> {
     const lease = await this.acquire(request);
+    let processLeft = false;
     try {
-      return await fn(lease.workspace);
+      return await fn(lease.workspace, () => {
+        processLeft = true;
+      });
     } finally {
-      await lease.release();
+      await lease.release({ processLeft });
     }
   }
 
@@ -97,40 +112,34 @@ export class GitWorkspaceManager implements WorkspaceManager {
     };
     const expiry = request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt };
     // Register before create: from here on a crash leaves rows the janitor can act on.
-    const record = await tracker.register({
-      kind: "workspace",
-      locator: dirs.agentDir,
-      host,
-      owner: request.owner,
-      ...expiry,
-    });
-    let hostRecordId: string;
+    const common = { kind: "workspace" as const, host, owner: request.owner, ...expiry };
+    const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
+    let record: ResourceRecord;
     try {
-      hostRecordId = (
-        await tracker.register({
-          kind: "workspace",
-          locator: dirs.hostDir,
-          host,
-          owner: request.owner,
-          ...expiry,
-        })
-      ).id;
+      const needs = { dependsOn: hostRecord.id, meta: { [CHECKOUT_OF]: request.threadKey } };
+      record = await tracker.register({ ...common, locator: dirs.agentDir, ...needs });
     } catch (error) {
-      await tracker.release(record.id);
+      await tracker.release(hostRecord.id);
       throw error;
     }
     let released = false;
-    const release = async (): Promise<void> => {
+    const release = async ({ processLeft = false }: ReleaseOptions = {}): Promise<void> => {
       if (released) return;
       released = true;
+      if (processLeft) {
+        log.event("workspace.left", { thread: request.threadKey, mode: "ephemeral" });
+        await this.expire([record.id, hostRecord.id]);
+        return;
+      }
       try {
         await removeTree(layout.root, dirs.agentDir);
         await tracker.release(record.id);
         await removeTree(layout.hostRoot, dirs.hostDir);
-        await tracker.release(hostRecordId);
+        await tracker.release(hostRecord.id);
         log.event("workspace.released", { thread: request.threadKey, mode: "ephemeral" });
       } catch (error) {
         // The ledger row stays, so the janitor retries the removal.
+        await this.expire([record.id, hostRecord.id]);
         log.event("workspace.release-failed", {
           thread: request.threadKey,
           error: error instanceof Error ? error.message : "unknown",
@@ -163,13 +172,24 @@ export class GitWorkspaceManager implements WorkspaceManager {
     // Held for the whole lease: two jobs never share one checkout.
     const unlock: ReleaseLock = await lock.acquire(dirs.agentDir, request.signal);
     let released = false;
-    const release = async (): Promise<void> => {
+    const ids: string[] = [];
+    const release = async ({ processLeft = false }: ReleaseOptions = {}): Promise<void> => {
       if (released) return;
       released = true;
+      if (processLeft) {
+        log.event("workspace.left", { thread: request.threadKey, mode: "per-thread" });
+        // Without the stamp the row of the process still keeps the next job out.
+        await writeFile(path.join(dirs.hostDir, LEFT_STAMP), "", "utf8").catch(() => undefined);
+        await this.expire(ids);
+      }
       await unlock().catch(() => undefined);
       log.event("workspace.released", { thread: request.threadKey, mode: "per-thread" });
     };
     try {
+      if (await this.isLeftBehind(dirs)) {
+        await release();
+        return await this.acquireEphemeral(request);
+      }
       const expiresAt = new Date(clock.now().getTime() + ttlMs);
       // The stamps live in the host's half: an agent cannot point the ledger elsewhere.
       const stamp = path.join(dirs.hostDir, STAMP);
@@ -177,7 +197,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       const repoDir = path.join(dirs.agentDir, "repo");
       const gitDir = path.join(dirs.hostDir, "git");
       let resourceId = await readStamp(stamp);
-      const hostResourceId = await readStamp(hostStamp);
+      let hostResourceId = await readStamp(hostStamp);
       let reused = false;
       if (
         resourceId !== null &&
@@ -185,8 +205,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
         (await pathExists(path.join(gitDir, "HEAD")))
       ) {
         try {
-          await tracker.extend(resourceId, expiresAt);
-          await tracker.extend(hostResourceId, expiresAt);
+          for (const id of [resourceId, hostResourceId]) {
+            // The janitor has begun to remove it.
+            if (!(await tracker.extend(id, expiresAt))) throw new Error("no longer in the ledger");
+          }
           // Nothing written there since the last job is trusted: start from the host's own configuration.
           await resetGitDirConfig(gitDir);
           // The checkout's lock is held: old lock files and worktree records
@@ -212,26 +234,18 @@ export class GitWorkspaceManager implements WorkspaceManager {
         if (resourceId !== null) await tracker.release(resourceId);
         if (hostResourceId !== null) await tracker.release(hostResourceId);
         const owner = { kind: "thread" as const, id: request.threadKey };
-        const record = await tracker.register({
-          kind: "workspace",
-          locator: dirs.agentDir,
-          host,
-          owner,
-          expiresAt,
-        });
-        const hostRecord = await tracker.register({
-          kind: "workspace",
-          locator: dirs.hostDir,
-          host,
-          owner,
-          expiresAt,
-        });
+        const common = { kind: "workspace" as const, host, owner, expiresAt };
+        const hostRecord = await tracker.register({ ...common, locator: dirs.hostDir });
+        const needs = { dependsOn: hostRecord.id, meta: { [CHECKOUT_OF]: request.threadKey } };
+        const record = await tracker.register({ ...common, locator: dirs.agentDir, ...needs });
         resourceId = record.id;
+        hostResourceId = hostRecord.id;
         await makeScratch(dirs);
         await writeFile(stamp, JSON.stringify({ resourceId }), "utf8");
         await writeFile(hostStamp, JSON.stringify({ resourceId: hostRecord.id }), "utf8");
         fromCache = await this.populate(request, dirs);
       }
+      ids.push(...[resourceId, hostResourceId].filter((id) => id !== null));
       return {
         workspace: await this.describe(request, dirs, resourceId ?? "", reused, fromCache),
         release,
@@ -240,6 +254,27 @@ export class GitWorkspaceManager implements WorkspaceManager {
       await release();
       throw error;
     }
+  }
+
+  /** Nobody uses these again, so their time is up; the janitor still waits for their processes. */
+  private async expire(ids: readonly string[]): Promise<void> {
+    const { tracker, clock } = this.options;
+    for (const id of ids) await tracker.extend(id, clock.now()).catch(() => false);
+  }
+
+  /**
+   * Whether a kept checkout belongs to the janitor: a process may still write
+   * to it, or it is half removed. Both halves come and go one after the other,
+   * so a half without the host's stamps counts as well.
+   */
+  private async isLeftBehind({ agentDir, hostDir }: Dirs): Promise<boolean> {
+    if (await pathExists(path.join(hostDir, LEFT_STAMP))) return true;
+    const stamp = path.join(hostDir, STAMP);
+    if (!(await pathExists(stamp))) {
+      return (await pathExists(agentDir)) || (await pathExists(hostDir));
+    }
+    const id = await readStamp(stamp);
+    return id !== null && (await this.options.tracker.isNeeded(id));
   }
 
   /**

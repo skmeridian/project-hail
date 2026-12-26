@@ -118,6 +118,7 @@ export async function postOnce(
     kind: post.effectKind,
     key: post.effectKey,
     ...(post.head === undefined ? {} : { head: post.head }),
+    text: post.body,
   };
   const ownComments = async (): Promise<Comment[]> => {
     const comments = await scope.host.comments.list(target);
