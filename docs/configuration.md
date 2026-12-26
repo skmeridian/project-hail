@@ -685,7 +685,7 @@ These names decide nothing. Who may give Hail commands is set in [`authz`](#auth
 
 ### `roles`
 
-Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
+Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used while `fix.enabled`). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
 
 What a role may do is fixed and cannot be configured: `review` only reads; `fix` and `resolve` write only inside their workspace. No role can push, merge or reach the code host.
 
@@ -776,7 +776,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **When the fixer merges the base branch.** Before the push Hail merges the base's changes into the new commit once more. A file in which that adds something lacks a change of the base, and nothing is pushed (`base-change-lost`): one notice names the files, and a person decides. This holds for every merge of the base branch in what is pushed.
 
 - A file in which both sides changed the same place was settled by hand. It is refused only when it still has exactly the content the branch had before. When only a part of the base's change is missing there, this check does not see it. The missing part then shows up as a removal in the pull request's own diff, which is reviewed again after the push. The log event `workspace.pushed.settled-by-hand` counts such files (`files`).
-- A file the base changed and the fixer deleted is refused. One that the pull request had deleted before stays deleted; it is counted as settled by hand.
+- A file the base changed and the fixer deleted is refused. One that the pull request had deleted before stays deleted; it is counted as settled by hand. A file that the pull request moved and largely rewrote looks the same to git, so nobody has looked for the base's change in its new place. The log event names such paths (`gone` counts them, `gone_paths` holds the first 20).
 - A lockfile that Hail itself regenerated is not compared, as long as it holds exactly what the regeneration left.
 - A file that the fixer moved or reordered can be named although nothing is missing. The same goes for a change of the base that was taken back on purpose.
 
@@ -1132,11 +1132,14 @@ Hail looks at `policy` only when the branch has to contain the tip of the base (
 **A conflict is worked on when an update or the merge gate meets it,** not before a review. The host merges first. The agent of the `resolve` role gets the conflicted files, never the push and no credentials. The host then makes the merge commit from the files, runs `checks.commands` on it and pushes it. The new commit is reviewed like any other. A person is asked instead, with one notice, when:
 
 - `policy` is not `merge-base`, or `resolve_conflicts` is `false`;
+- `roles.resolve` is not set and `fix.enabled` is `false`, so nobody settles conflicts (`hail config check` names who does);
 - a conflicted file is under `fix.protected_paths`, is a lockfile that could not be rebuilt, or is not text;
 - the agent does not settle every file, changes another one, or a check fails on the merge;
 - `limits.update` is reached: by default 2 attempts per file and 5 rounds per pull request (see [limits.md](limits.md#conflicts-in-the-same-file)).
 
 A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
+
+**Wrong content inside a conflicted file is caught only by the checks or by a later review.** Hail sees that no conflict marker is left and that no other file changed. It cannot see that an agent dropped or bent one of the two sides. Configure `checks.commands`: without them, only the review of the new commit looks at the result.
 
 **The checks run code that an agent has just written.** Hail gives `checks.commands` no App key, no token and no database address in their environment. That is not a sandbox: the commands can reach the network and read every file the worker's account can read, so also Hail's configuration and its key file. The real protection is a separate user of the operating system for the worker's commands, or a sandbox around the worker.
 
@@ -1176,12 +1179,15 @@ Hail knows the files of these tools: npm, pnpm, Yarn, Bun and Corepack; pip, uv,
 
 ### `queue`
 
-How much of one repository's work may run at the same time, counted over all workers. See [Limits across workers](deployment.md#limits-across-workers).
+How much of one repository's work may run at the same time, counted over all workers, and in which order its pull requests merge. See [Limits across workers](deployment.md#limits-across-workers).
 
-| Key           | Default | Meaning                                                                                                                                                        |
-| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_working` | `4`     | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count. |
-| `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                  |
+| Key               | Default   | Meaning                                                                                                                                                                                      |
+| ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_working`     | `4`       | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count.                               |
+| `max_sync`        | `1`       | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                                                |
+| `conflict_order`  | `overlap` | Which pull requests for the same base branch take turns to merge. `overlap`: those that change the same file. `serial`: all. `off`: none. See [The merge order](merging.md#the-merge-order). |
+| `conflict_wait`   | `1h`      | The longest time one pull request holds others back, counted from when its turn came. Set it longer than your slowest checks plus one review. At least `1m`.                                 |
+| `conflict_ignore` | `[]`      | Files that do not count as shared, as globs. Meant for files that everybody only adds lines to, such as `CHANGELOG.md`. A pattern without a `/` matches the file name in any directory.      |
 
 ### `instructions`
 

@@ -266,11 +266,35 @@ Two rules keep this safe:
 - **A branch update is a merge of the base into the head. Never a rebase, never a force-push.** A review binds to a commit, and history that was reviewed is not rewritten.
 - **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again. **Carrying is not built yet:** today every update needs a new review and a new approval, whatever `approval.carry_on_base_merge` says.
 
+## The merge order
+
+Two pull requests that change the same files cost more when they become ready together: the first one merges, the second one is behind or in conflict, is updated and has to be reviewed again. So they take turns. A pull request that is about to merge, or to be brought up to date for it, waits (`merge-turn`) while another one for the same base branch that changes the same file was ready first and is on its way.
+
+- **Ready first goes first.** Everybody waits only for one that was ready earlier, so two never wait for each other. Only the one in front is brought up to date with the base; those behind it are not.
+- **An hour at most** (`queue.conflict_wait`), counted from when the turn of the one in front came. Then it is skipped and the next one goes ahead, one and not all. Nobody waits longer than that time for each one before it. Set it longer than your slowest checks plus one review; `hail config check` warns below 15 minutes.
+- **Only one that a machine still works on keeps its place:** a running check, a review of the new commit. Whoever needs a fix or a person holds nobody back: also one whose check waits for an approval, whose external reviewer is late or paused, or whose update ended in a notice. The one in front leaves the line then, and when it is merged, closed, on hold, pointed at another base branch or no longer opted in. Those behind it look again at once, and also when it gets a new commit. It comes back at the end.
+- **One that waits gets no comment.** `hail status` says it: "It waits for #12, which changes the same files (`queue.conflict_order`)." Only the one that was skipped is told so, once.
+- **It is an order, not a safety rule.** It never lets anything merge that the gate would not. Files that cannot be read count as shared; when the order itself cannot be read, the merge goes ahead. When the code host only fails for a moment, the pull request keeps waiting and looks again after five minutes, up to the same hour.
+
+It works in live mode and for `merge.mode: direct` only: a merge queue has an order of its own, and in the other modes Hail merges nothing.
+
+**What it costs.** Nothing at the code host for a pull request that is alone in the line. With others in front: one read of its own changed files, where no rule has read them already, one for each in front whose files are not known yet, and one read of each in front that changes the same files, until one is found that it waits for. While it waits, nothing. A waiting pull request looks again once an hour at most, and that look costs what every look of the gate costs.
+
+A file that everybody only adds lines to makes unrelated pull requests wait for each other. Leave it out:
+
+```yaml
+defaults:
+  queue:
+    conflict_ignore: [CHANGELOG.md]
+```
+
+`conflict_order: serial` lets all pull requests of a base branch take turns, whatever they change; `off` none.
+
 ## Carrying out a plan
 
 The merge is idempotent and verified.
 
-1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (immediately before the call) to confirmed.
+1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (before the call) to confirmed. When the turn of the merge has come and everything was looked at once more, the attempt is marked as leaving, under the claim of the job, and then the request goes out. When the mark cannot be written, nothing is sent.
    This holds in shadow mode too: the mode can change at any moment, so the attempt is on record before the call, whatever the mode. When the mode is no longer the planned one, nothing is sent and the job plans again.
 2. **The call names the expected head.** Where the code host has no such guard, the adapter re-reads the head immediately before merging.
 3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again. The merge may then wait behind other writes of the same account. When its turn comes, the owner, the kill switch, consent with the full stop, the base branch, the holds, new comments and the write mode are read once more, directly before the request. After a wait of more than 10 seconds plus twice the gap between two writes (`pacing.write_spacing`, doubled for a while after a secondary rate limit) nothing is sent, because the checks and reviews count as old too. Its look then may take 10 seconds; the limit is measured again after it, and the owner and the job's claim are asked once more at the very end. An error before the request left sends nothing and is tried again. The gate starts again a minute later (`merge-waited`). After the fifth time for one commit Hail stops with one notice (`merge-waited-often`), and `retry` starts the count again.
@@ -289,7 +313,7 @@ The merge is idempotent and verified.
 | rejected: other             | open                           | A person is told.                                                                                                                                                         |
 | rate limited                | any                            | Retry later without spending an attempt.                                                                                                                                  |
 
-A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head.
+A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds an attempt that may have left (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head. When a job learns after recording the attempt, but before the request left, that it may not send any more, it takes the attempt back while the job is still its own. When it has lost the job it can write nothing; the next job sees that the attempt was never marked as leaving, takes it back and plans the merge anew. A crash between the mark and the request leaves an unknown outcome, although nothing was sent: it is settled by reading. So is an attempt from a version of Hail that wrote no mark.
 
 For `auto-merge` and `queue`, the re-read looks for the armed flag or the queue entry instead of a merged state.
 

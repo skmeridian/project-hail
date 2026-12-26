@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { HostError, RateLimited } from "../../../src/forge/types.js";
+import { HostError, RateLimited, isHostError } from "../../../src/forge/types.js";
 import type { Comment, ConsentGrant, ConsentPolicy } from "../../../src/forge/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import {
@@ -96,6 +96,8 @@ describe("createConsentReader", () => {
       assert.equal(decision.reason, "unreadable");
       const lasting = failure instanceof HostError && failure.kind !== "transient";
       assert.equal(decision.lasting, lasting ? true : undefined, "what will be the same next time");
+      const passing = isHostError(failure, "transient") ? true : undefined;
+      assert.equal(decision.passing, passing, "what passes by itself");
     }
   });
 

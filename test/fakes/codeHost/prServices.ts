@@ -81,6 +81,13 @@ export function fakePullRequests(world: World): PullRequests {
         }),
       );
     },
+    mergedWith: (repo, commit, baseBranch) => {
+      world.enter("prs.mergedWith", repo, commit);
+      const found = [...world.repo(repo).prs.values()].filter(
+        ({ pr }) => pr.mergeCommit === commit && pr.baseBranch === baseBranch,
+      );
+      return Promise.resolve(found.length === 1 ? (found[0]?.pr.ref.number ?? null) : null);
+    },
     behindBase: (pull) => {
       world.enter("prs.behindBase", pull);
       return Promise.resolve(world.pr(pull.ref).behindBase);

@@ -4,10 +4,14 @@
 //   pnpm exec tsx scripts/live-check/main.ts <owner>/<name>-testbed [--write | --clean]
 //
 // This file is the thin shell; the rules are in safety.ts and fetchGate.ts.
-import { stat } from "node:fs/promises";
+import { mkdtemp, realpath, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
+import { NodeExec } from "../../src/workspace/exec.js";
+import { removeTree } from "../../src/workspace/remove.js";
 import { runLiveCheck } from "./run.js";
 
 process.exitCode = await runLiveCheck({
@@ -22,6 +26,11 @@ process.exitCode = await runLiveCheck({
   },
   fetch: (url, init) => fetch(url, init),
   clock: systemClock,
+  exec: new NodeExec(),
+  makeFolder: async () => {
+    const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "hail-live-check-")));
+    return { path: folder, remove: () => removeTree(path.dirname(folder), folder) };
+  },
   write: (line) => {
     console.log(line);
   },

@@ -247,8 +247,13 @@ describe("a request that is not answered", () => {
     const merge = async ({ guarded, clock }: ReturnType<typeof lane>, mode: "direct" | "queue") => {
       const known = { permissions: undefined, roles: new Map(), settings: {}, epoch: 1 };
       const scope = { host: guarded, repo: pr.repo, pr, ...known } as unknown as Scope;
-      const sent = sendMerge({ clock }, scope, { ...plan, mode }, "live", () =>
-        Promise.resolve(null),
+      const sent = sendMerge(
+        { clock },
+        scope,
+        { ...plan, mode },
+        "live",
+        () => Promise.resolve(null),
+        () => Promise.resolve(true),
       );
       // A read after the error is tried again after a pause, which this clock has to pass.
       for (let pause = 0; pause < 5; pause += 1) {

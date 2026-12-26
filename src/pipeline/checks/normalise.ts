@@ -46,7 +46,9 @@ export function normaliseCheck(raw: RawCheck, headSha: string): NormalisedCheck 
   // No commit named: not current. The caller asking "for this head" is not evidence.
   if (raw.headSha === undefined) return { ...base, state: "stale", detail: "no-commit" };
   if (raw.headSha !== headSha) return { ...base, state: "stale" };
-  if (raw.status === "queued") return { ...base, state: "pending" };
+  if (raw.status === "queued") {
+    return { ...base, state: "pending", ...(raw.awaitsPerson ? { awaitsPerson: true } : {}) };
+  }
   if (raw.status === "in_progress") return { ...base, state: "running" };
   switch (raw.conclusion) {
     case "success":
