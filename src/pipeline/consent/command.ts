@@ -44,8 +44,8 @@ export interface CommandConsentReading {
   readonly refused: readonly { readonly commentId: string; readonly reason: UnsureText }[];
 }
 
-/** From when a consent command counts. See {@link deriveCommandConsent}. */
-function countsFrom(comment: Comment, state: "on" | "off"): string {
+/** From when a consent command counts. See {@link deriveCommandConsent}. Pure. */
+export function countsFrom(comment: Comment, state: "on" | "off"): string {
   const { createdAt, updatedAt, edited } = comment;
   const changed = state === "off" && edited !== false && updatedAt !== undefined;
   return changed && Date.parse(updatedAt) > Date.parse(createdAt) ? updatedAt : createdAt;

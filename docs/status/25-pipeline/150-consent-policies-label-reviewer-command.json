@@ -2,12 +2,13 @@
   "item": "Consent policies (`label`, `reviewer`, `command`, `branch`)",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/pipeline/consent/evaluate.test.ts",
     "test/pipeline/consent/policy.test.ts",
     "test/pipeline/consent/command.test.ts",
+    "test/pipeline/handlers/off.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Decisions over supplied facts. Per-forge support is in the code-host table."
+  "limits": "Decisions over supplied facts, and a stop by `off` over in-memory stores. Per-forge support is in the code-host table."
 }

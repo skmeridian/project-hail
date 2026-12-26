@@ -9,10 +9,11 @@ import { holdMarks } from "../../util/holdTag.js";
 import type { HoldMark } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { tagHint } from "../notices.js";
+import { isStopId } from "../consent/index.js";
 import { bodyHolds } from "../trust.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
-import { liftedAlready, writtenAt } from "./commandTime.js";
+import { isAnswered, writtenAt } from "./commandTime.js";
 import type { HandlerDeps } from "./deps.js";
 
 /** What reading and recording holds needs of the handler's dependencies. */
@@ -141,7 +142,8 @@ async function unhandledHolds(
   const unsure: PlacedHold[] = [];
   for (const comment of asking) {
     const id = `${COMMENT}${comment.id}`;
-    if (known.has(id) || (await liftedAlready(deps, threadKey, comment))) continue;
+    if (known.has(id) || (await isAnswered(deps, threadKey, "unhold", writtenAt(comment))))
+      continue;
     const author = accountOf(comment.author);
     const { sources } = settings.authz;
     const authorFacts =
@@ -188,7 +190,7 @@ export async function holdsInForce(
   const unsure = await unhandledHolds(deps, scope, threadKey, written);
   const gone = await descriptionHold(deps, scope, threadKey, pull);
   const placed = (await deps.holds.active(threadKey)).filter(
-    ({ id }) => !id.startsWith(DESCRIPTION) || id === gone?.id,
+    ({ id }) => !isStopId(id) && (!id.startsWith(DESCRIPTION) || id === gone?.id),
   );
   return {
     byCommand: [...placed.map(({ id, reason }) => ({ id, reason })), ...unsure],
