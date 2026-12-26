@@ -234,7 +234,8 @@ describe("GitHubAppTokens", () => {
         request: async (request) => {
           await tokens.token(request);
           const viewer = { __typename: "Bot", login: "hail-bot", databaseId: 9001 };
-          return { status: 200, headers: {}, text: "", json: { data: { viewer } } };
+          const json = { data: { viewer } };
+          return { status: 200, headers: {}, notModified: false, text: "", json };
         },
       },
     });
