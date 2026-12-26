@@ -78,11 +78,17 @@ export interface World {
   readonly events: Logged[];
   /** Moves the janitor's and the ledger's clock forward. */
   advance(ms: number): void;
+  now(): Date;
   deps(
     overrides?: Partial<Omit<JanitorDeps, "policy">> & { policy?: Partial<JanitorPolicy> },
   ): JanitorDeps;
   /** Registers a workspace row and creates its directory with one file of `bytes`. */
-  workspace(name: string, owner: OwnerRef, bytes?: number): Promise<ResourceRecord>;
+  workspace(
+    name: string,
+    owner: OwnerRef,
+    bytes?: number,
+    dependsOn?: string,
+  ): Promise<ResourceRecord>;
   /** Removes the whole layout; call at the end of every test. */
   destroy(): Promise<void>;
 }
@@ -113,6 +119,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
     advance: (ms) => {
       skew += ms;
     },
+    now,
     deps: (overrides = {}) => ({
       store,
       leases,
@@ -131,9 +138,12 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
       ...overrides,
       policy: { ...DEFAULT_JANITOR_POLICY, ...overrides.policy },
     }),
-    workspace: async (name, owner, bytes = 100) => {
+    workspace: async (name, owner, bytes = 100, dependsOn) => {
       const locator = path.join(work, name);
-      const row = await store.register({ kind: "workspace", locator, host: HOST, owner });
+      const row = await store.register({
+        ...{ kind: "workspace", locator, host: HOST, owner },
+        ...(dependsOn === undefined ? {} : { dependsOn }),
+      });
       await fs.mkdir(locator, { recursive: true });
       await fs.writeFile(path.join(locator, "file.txt"), "x".repeat(bytes));
       return row;

@@ -38,6 +38,7 @@ import type {
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -174,7 +175,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   const directories = (lease: WorkspaceLease) => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
-    release: () => lease.release(),
+    workspaceId: lease.workspace.resourceId,
+    release: (options?: ReleaseOptions) => lease.release(options),
   });
 
   /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */

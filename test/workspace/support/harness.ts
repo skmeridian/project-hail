@@ -78,11 +78,15 @@ export class MemoryTracker implements ResourceTracker {
     return Promise.resolve();
   }
 
-  extend(resourceId: string, expiresAt: Date): Promise<void> {
+  extend(resourceId: string, expiresAt: Date): Promise<boolean> {
     const record = this.records.get(resourceId);
-    if (record?.state !== "active") return Promise.reject(new Error("unknown resource"));
+    if (record?.state !== "active") return Promise.resolve(false);
     this.records.set(resourceId, { ...record, expiresAt });
-    return Promise.resolve();
+    return Promise.resolve(true);
+  }
+
+  isNeeded(resourceId: string): Promise<boolean> {
+    return Promise.resolve(this.active().some((row) => row.dependsOn === resourceId));
   }
 
   /** Rows not yet released. */

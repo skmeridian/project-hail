@@ -279,6 +279,19 @@ describe("taking over the commits of an agent", () => {
       const old = await commitTree(git, await git("write-tree"));
       assert.equal(await take({ sha: old, limits: { ...limits, listBytes: 200 } }), "limit");
       assert.equal(await take({ sha: old, limits: { ...limits, listMs: 1 } }), "limit");
+      // A job stopped during that look is stopped, and its commit is not one that was refused.
+      const stop = new AbortController();
+      const exec: Exec = {
+        run: (spec) => {
+          if (spec.args.includes("rev-list")) stop.abort(new Error("the job was stopped"));
+          return root.exec.run(spec);
+        },
+      };
+      const stopped = importAgentCommit(new GitRunner({ exec, hostEnv: process.env }), {
+        ...{ ...input, sha: old, limits },
+        host: { ...input.host, signal: stop.signal },
+      });
+      await assert.rejects(stopped, /the job was stopped/u);
       assert.equal(await take({ sha: old }), null);
       assert.equal(await take({}), null);
     });
