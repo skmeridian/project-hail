@@ -29,6 +29,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { PromptOverlay } from "../prompts.js";
+import type { RepoInstructions } from "./repoInstructions.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
@@ -109,6 +110,31 @@ export interface CheckoutRequest {
   readonly onActivity?: () => void;
 }
 
+/** How much of the base's side a review is given. */
+export interface BaseChangeLimits {
+  /** Files shown with the base's diff. The others are named. */
+  readonly maxFiles: number;
+  /** Lines of diffs in all. */
+  readonly maxLines: number;
+}
+
+/** The files a pull request changes and its base changed too since the two parted. Repository text: untrusted. */
+export interface BaseChanges {
+  /** The commit both sides are compared with. */
+  readonly mergeBase: string;
+  readonly baseTip: string;
+  /** Never empty. */
+  readonly files: readonly {
+    readonly path: string;
+    /** The id of its contents at the tip of the base. Null: not there. */
+    readonly blob: string | null;
+    /** What the base did to it, or the hunks nearest to the pull request's own. Null: nothing is shown. */
+    readonly diff: string | null;
+    /** True when `diff` leaves hunks out. */
+    readonly partial: boolean;
+  }[];
+}
+
 /**
  * A prepared checkout and the duty to give it back. The implementation
  * registers the checkout in the resource ledger before creating anything;
@@ -121,6 +147,11 @@ export interface Checkout {
   readonly scratchDir: string;
   /** Whether a commit is in the history of the head the checkout was made at. The id is untrusted. */
   contains(sha: string): Promise<boolean>;
+  /**
+   * What the base branch, read from the remote now, did to the files of this
+   * change since the two parted. Null when it touched none of them.
+   */
+  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**
@@ -189,6 +220,8 @@ export interface TrustedInstructions {
   /** `Spec:` lines that do not count. The handlers log it, and a review says so in its summary. */
   readonly ignoredSpecLines?: IgnoredSpecLines;
   readonly overlay?: PromptOverlay;
+  /** What became of the repository's own rules file. Absent: none is configured. */
+  readonly repoFile?: RepoInstructions;
 }
 
 /**

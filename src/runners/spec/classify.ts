@@ -79,7 +79,7 @@ export function classifyExit(spec: AdapterSpec, exit: ExitInfo): FailureVerdict 
       const resetAt = resetTime(rule, text);
       return {
         class: failure,
-        detail: match[0].replace(/\s+/gu, " ").trim().slice(0, DETAIL_CHARS),
+        detail: rule.detail ?? match[0].replace(/\s+/gu, " ").trim().slice(0, DETAIL_CHARS),
         ...(resetAt === undefined ? {} : { resetAt }),
       };
     }
