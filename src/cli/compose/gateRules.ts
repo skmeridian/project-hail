@@ -24,7 +24,8 @@ const WORDING = [ruleNoticePolicy(), RISKY_WORDING];
  * that count. Where both are set the higher count holds, so neither place can
  * lower the other.
  */
-export function composedRules({ rules, approval }: RepoConfig): RulesConfig {
+export function composedRules({ approval, ...repo }: RepoConfig): RulesConfig {
+  const rules: RulesConfig = repo.rules;
   const count = approval.human_approvals;
   if (count === 0) return rules;
   const own = rules["human-approvals"];
