@@ -57,6 +57,7 @@ import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
+import { requestReserve } from "./requestReserve.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -392,6 +393,7 @@ export async function composeWorker(
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
+              beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),
             takeExpiredWaits: async () =>

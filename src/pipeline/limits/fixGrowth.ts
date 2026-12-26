@@ -14,8 +14,12 @@ export const FIX_SIZE_EFFECT = "fix-size";
 /**
  * One round, as its row has it. `size` is null while the round has made no
  * commit that could be pushed.
+ *
+ * `unjudged` is set only beside `size: null`, and only from facts of the host:
+ * its checks could not run, so nobody knows whether the commit was good.
  */
 export interface FixSizeRow {
+  readonly unjudged?: "infrastructure";
   readonly size: {
     /** The commit the round made. */
     readonly commit: string;
@@ -32,14 +36,20 @@ const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /** The row as it is stored. */
-export function toFixSizeDetail({ size }: FixSizeRow): JsonObject {
-  return size === null ? { size: null } : { size: { ...size } };
+export function toFixSizeDetail({ size, unjudged }: FixSizeRow): JsonObject {
+  if (size !== null) return { size: { ...size } };
+  return { size: null, ...(unjudged === undefined ? {} : { unjudged }) };
 }
 
 /** Reads a stored row; null for one that does not hold a round whole. */
-function parseRow(detail: JsonObject | null | undefined): FixSizeRow | null {
+export function parseFixSizeRow(detail: JsonObject | null | undefined): FixSizeRow | null {
   const size: unknown = detail?.["size"];
-  if (size === null) return { size };
+  if (size === null) {
+    return {
+      size,
+      ...(detail?.["unjudged"] === "infrastructure" ? { unjudged: "infrastructure" } : {}),
+    };
+  }
   if (typeof size !== "object") return null;
   const { commit, lines, before, landed } = size as Readonly<Record<string, unknown>>;
   if (typeof commit !== "string" || !isCount(lines)) return null;
@@ -142,7 +152,7 @@ export async function readFixTotals(
         { threadKey, kind: FIX_SIZE_EFFECT, key },
         shadow,
       );
-      const row = parseRow(stored?.detail);
+      const row = parseFixSizeRow(stored?.detail);
       if (stored === null || row === null) {
         missing += 1;
         continue;

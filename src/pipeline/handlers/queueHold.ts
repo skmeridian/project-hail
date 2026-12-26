@@ -4,6 +4,7 @@ import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
+import type { ChangeRequest } from "../gate/changeRequests.js";
 import { readChangeRequests } from "./changeRequests.js";
 import { stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -19,6 +20,7 @@ import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./que
 import { isFollowed, mayHaveEntry, queuedAt, readAgain, readOwner } from "./queueEntry.js";
 import { stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
+import { tryTellUncounted } from "./uncounted.js";
 
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
 export const HELD_BY_OTHER = "held-in-queue";
@@ -54,6 +56,11 @@ export async function lookAtQueueNow(
 /** What keeps a queued pull request from merging: a hold, or a person's standing request for changes. */
 type Held = "held" | "requested";
 
+/** Nothing holds the pull request, but there are requests for changes that do not block it. */
+interface Passed {
+  readonly uncounted: readonly ChangeRequest[];
+}
+
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
  * the description, an `off` that nobody handled yet, or a review by a person
@@ -63,7 +70,7 @@ type Held = "held" | "requested";
 async function holdNow(
   run: MergeJob,
   enqueuedAt: string,
-): Promise<Held | "free" | "over" | { error: unknown }> {
+): Promise<Held | "free" | "over" | Passed | { error: unknown }> {
   const { deps, scope, threadKey, head } = run;
   try {
     const pull = await scope.host.prs.get(scope.pr);
@@ -75,8 +82,9 @@ async function holdNow(
     // The queue can merge before the job of an `off` ran. The gate queues that job.
     if ((await readNewComments(deps, scope, threadKey, head, comments)).off) return "held";
     const kept = { threadKey, head, enqueuedAt };
-    const requests = await readChangeRequests(deps, scope, threadKey, kept);
-    return requests.length > 0 ? "requested" : "free";
+    const { standing, uncounted } = await readChangeRequests(deps, scope, threadKey, kept);
+    if (standing.length > 0) return "requested";
+    return uncounted.length > 0 ? { uncounted } : "free";
   } catch (error) {
     return { error };
   }
@@ -135,7 +143,8 @@ function heldByOther(run: MergeJob, hold: Held): StageOutcome {
  *
  * Invariants:
  * - Every hold counts, by command or in the description (`holdsInForce`), and
- *   so does a person's request for changes that stands (`readChangeRequests`).
+ *   so does a standing request for changes that blocks (`readChangeRequests`).
+ *   About one that does not block, people are told, and the entry stays.
  * - Holds that cannot be read count as a hold: they are read again within
  *   seconds or minutes, by the kind of failure (`readAgain`), and then the
  *   entry comes out. Nobody is told that the pull request is on hold then,
@@ -160,7 +169,12 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   const asked = await standingRow(deps, scope, dequeueKey(threadKey, head, enqueuedAt));
   // Hail asked for the removal already, and what became of it was not established.
   const leaving = asked !== null && asked.detail?.[SHADOW_FLAG] !== true;
-  const hold = await holdNow(run, enqueuedAt);
+  const found = await holdNow(run, enqueuedAt);
+  let hold: Exclude<typeof found, Passed>;
+  if (typeof found === "object" && "uncounted" in found) {
+    await tryTellUncounted(deps, ctx, scope, threadKey, found.uncounted);
+    hold = "free";
+  } else hold = found;
   if (typeof hold === "string") await stopClock(run, HOLD_UNREAD_CLOCK);
   if (hold === "over" || (hold === "free" && !leaving)) return null;
   if (typeof hold === "object" && !leaving) {
