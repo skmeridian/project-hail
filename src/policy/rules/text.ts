@@ -58,6 +58,9 @@ export interface HeadApprovals {
  * (`roles`). One by the author, by a bot, by one of `bots`, by an account
  * without an id, of another commit, or one the forge ties to no commit counts
  * for nothing. A role that was not read is never a yes: it is `unread`.
+ *
+ * Hail's own id is always among `bots`: the configuration refuses a code host
+ * without `bot_id`, so no worker starts without it.
  */
 export function humanApprovalsAtHead(
   pr: PullRequest,

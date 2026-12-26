@@ -1,6 +1,6 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review } from "../types.js";
+import type { MergeMethod, PrRef, RepoRef, Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
@@ -87,7 +87,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
-  const ref: PrRef = { repo, number };
+  // The id of the repository that has the name now: what the lease is checked against.
+  const repoId = optInt(json, "base.repo.id", WHAT);
+  const ref: PrRef = {
+    repo: repoId === undefined ? repo : { ...repo, id: String(repoId) },
+    number,
+  };
   return withoutUndefined<GitHubPullRequest>({
     ref,
     hostId: reqString(json, "node_id", WHAT),
@@ -113,7 +118,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
+    // Neither is in the REST answer. `editHistory.bodyHistory` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });
@@ -211,6 +216,25 @@ export function mapReview(json: unknown): Review {
     // A pending review has not been submitted and carries no time.
     submittedAt: optString(json, "submitted_at", WHAT) ?? "",
   });
+}
+
+/**
+ * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
+ * made the review stale; the actor is then whoever pushed, not a decision.
+ */
+export function mapDismissal(json: unknown): ReviewDismissal {
+  const state = optString(json, "dismissed_review.state", WHAT)?.toLowerCase();
+  const actor = at(json, "actor");
+  const id = at(json, "dismissed_review.review_id");
+  return {
+    // Documented as text, sent as a number.
+    reviewId:
+      typeof id === "string" ? id : String(reqInt(json, "dismissed_review.review_id", WHAT)),
+    by: isRecord(actor) ? restActor(actor) : null,
+    previous:
+      state === "approved" || state === "changes_requested" || state === "commented" ? state : null,
+    stale: optString(json, "dismissed_review.dismissal_commit_id", WHAT) !== undefined,
+  };
 }
 
 /** Maps the status of a check run or workflow run. */

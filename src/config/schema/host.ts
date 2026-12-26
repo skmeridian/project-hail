@@ -71,6 +71,8 @@ export const retention = z
     audit: duration.default("365d"),
     /** Commits a fix made in shadow mode. They hold content of the repository. */
     shadow_commits: duration.default("7d"),
+    /** The patches of those commits, for a person, counted from the time the pull request closed. */
+    shadow_patches: duration.default("14d"),
     usage: duration.default("400d"),
   })
   .prefault({});

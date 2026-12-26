@@ -5,6 +5,7 @@ import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
+import { SecretError } from "../../secrets/index.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { composeWorker } from "../compose/root.js";
@@ -57,7 +58,8 @@ export function runtimeOf(context: CliContext): HostRuntime {
 export function reportFailure(context: CliContext, command: string, error: unknown): number {
   if (error instanceof ConfigError) {
     context.stderr(`hail: ${formatIssues(error.issues)}\n`);
-  } else if (error instanceof ComposeError) {
+  } else if (error instanceof ComposeError || error instanceof SecretError) {
+    // Both are written to be printed: they name a setting or a declared secret, never a value.
     context.stderr(`hail: ${command} cannot start: ${error.message}\n`);
   } else {
     context.stderr(`hail: ${command} failed (${describeFailure(error)})\n`);
@@ -125,6 +127,7 @@ export const workerCommand: Command = {
       const worker = await composeWorker(config, runtimeOf(context), {
         mode,
         capabilities: new Set(capabilities),
+        version: context.version,
         warn: context.stderr,
         configOrigin: origin,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),

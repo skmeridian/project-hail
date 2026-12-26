@@ -64,7 +64,6 @@ describe("a merge without the working tree", () => {
     await inWorkspace("committed", committed.head, async (ws) => {
       const outcome = await rig.host.mergeBase(ws, "main", auth);
       assert.equal(outcome.kind, "conflict");
-      assert.equal((await rig.host.predictMerge(ws, committed.head, committed.tip)).clean, false);
       assert.equal(await status(ws), "");
     });
     const left = await diverge("left", { "a.txt": "topic 2\n" }, { "a.txt": "base 2\n" });

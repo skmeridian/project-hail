@@ -134,8 +134,7 @@ export function fakePullRequests(world: World): PullRequests {
       }
       if (patch.title !== undefined) record.titleEditor = world.config.bot;
       if (patch.body !== undefined) {
-        record.bodyEditor = world.config.bot;
-        record.bodyEdited = true;
+        record.bodies.unshift({ body: patch.body, editor: world.config.bot });
       }
       record.pr = {
         ...record.pr,
@@ -230,6 +229,10 @@ export function fakeReviews(world: World, withTexts = true): Reviews {
     list: (ref) => {
       world.enter("reviews.list", ref);
       return Promise.resolve(copy(world.pr(ref).reviews));
+    },
+    dismissals: (ref) => {
+      world.enter("reviews.dismissals", ref);
+      return Promise.resolve(copy(world.pr(ref).dismissals));
     },
     approve: (ref, body, options) => {
       world.enter("reviews.approve", ref, body, options);

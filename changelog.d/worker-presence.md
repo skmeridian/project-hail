@@ -1,0 +1,1 @@
+Added: each `hail worker` process now records in Postgres that it is running (`worker_presence`: instance, host, mode, capabilities, version, last sign of life), so that a missing worker can be told from a busy or idle one. Run `hail migrate` before starting this version.
