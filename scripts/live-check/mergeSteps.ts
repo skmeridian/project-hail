@@ -2,6 +2,7 @@
 import { isHostError } from "../../src/forge/types.js";
 import type { MergeOptions } from "../../src/forge/types.js";
 import type { ReadsAfter } from "./answerLoser.js";
+import { createMergeRow } from "./leaving.js";
 import { TITLE, branchesOf, draftStep, need, settle, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
@@ -116,6 +117,7 @@ const CONFLICT_STEPS: readonly Step[] = [
 /**
  * A merge that was carried out while its answer got lost. It may end as merged
  * or as unknown. Any other end would let Hail go on as if it were not merged.
+ * The first try is stopped right before the request leaves, and must not count as sent.
  */
 const lostStep = (what: string, reads: ReadsAfter): Step => ({
   ...{ op: "prs.merge", what, expected: "ok" },
@@ -131,20 +133,27 @@ const lostStep = (what: string, reads: ReadsAfter): Step => ({
       () => host.prs.mergeability(pr),
       ({ conflicts }) => conflicts !== "unknown",
     );
+    const merge = () => host.prs.merge(pr, { method: "merge", expectedHead, ...MESSAGE });
+    const row = createMergeRow();
+    let stopped: string;
     let end: string;
     let sent: number;
     bench.answers.start(reads);
     try {
-      await host.prs.merge(pr, { method: "merge", expectedHead, ...MESSAGE });
-      end = "said merged";
-    } catch (error) {
-      if (!isHostError(error, "transient")) throw error;
-      end = "said unknown";
+      stopped = await row.stop(merge);
+      end = await row.send(merge).then(
+        () => "said merged",
+        (error: unknown) => {
+          if (!isHostError(error, "transient")) throw error;
+          return "said unknown";
+        },
+      );
     } finally {
       sent = bench.answers.end();
     }
     const { state } = await host.prs.get(pr);
-    return [end, yes(state === "merged", "merged"), yes(sent === 1, "sent once")].join(", ");
+    const facts = [yes(state === "merged", "merged"), yes(sent === 1, "sent once")];
+    return [stopped, end, ...facts, await row.says()].join(", ");
   },
 });
 
