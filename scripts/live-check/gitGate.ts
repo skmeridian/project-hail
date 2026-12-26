@@ -32,17 +32,26 @@ const FIXED: readonly string[] = [
   "core.attributesFile=/dev/null",
 ].flatMap((setting) => ["-c", setting]);
 
-/** The commands of one checkout and one push that talk to nobody. */
+/** The commands of one checkout, one commit by the host and one push that talk to nobody. */
 const LOCAL: ReadonlySet<string> = new Set([
-  ...["init", "checkout", "clean", "reset", "symbolic-ref", "rev-parse", "rev-list", "merge-base"],
-  ...["cat-file", "diff", "pack-objects", "index-pack", "verify-pack"],
+  ...["init", "checkout", "clean", "symbolic-ref", "rev-parse", "rev-list", "merge-base"],
+  ...["read-tree", "write-tree", "update-index", "ls-files", "commit-tree", "update-ref"],
+  ...["cat-file", "diff", "diff-files", "diff-tree"],
 ]);
 
 /** Something git could take for another repository. */
 const ADDRESS = /:\/\/|^[a-z][a-z\d+.-]*::|^[^/\\]+@[^/\\]+:/iu;
-/** Options that make git start a program of somebody's choice, or take a configuration from elsewhere. */
-const PROGRAM =
-  /^(?:-u$|--(?:upload-pack|receive-pack|exec|ext-diff|textconv|template|separate-git-dir)(?:=|$))/u;
+/** Options that start a program of somebody's choice, take a configuration from elsewhere or write a file anywhere. */
+const FORBIDDEN: readonly string[] = [
+  ...["--upload-pack", "--receive-pack", "--exec", "--ext-diff", "--textconv", "--template"],
+  ...["--separate-git-dir", "--output"],
+];
+/** Git also takes the beginning of a long option for the whole. `--text` is an option of its own. */
+function isForbidden(word: string): boolean {
+  const [name = ""] = word.split("=", 1);
+  if (name === "-u") return true;
+  return /^--./u.test(name) && name !== "--text" && FORBIDDEN.some((long) => long.startsWith(name));
+}
 
 /** Values that must be there, as `GitRunner` sets them. */
 const REQUIRED: Readonly<Record<string, string>> = {
@@ -133,8 +142,16 @@ async function placeRefusal(
       }
     }
   }
-  const made = command === "init" && rest.includes("--") ? (rest.at(-1) ?? "") : cwd;
-  return (await inside(folder, cwd, made)) ? null : "a new repository outside the run's own folder";
+  if (command !== "init") return null;
+  const end = rest.indexOf("--");
+  const [options, made] = end < 0 ? [rest, [cwd]] : [rest.slice(0, end), rest.slice(end + 1)];
+  // A folder without `--` before it would not be looked at.
+  if (made.length !== 1 || !options.every((word) => word.startsWith("-"))) {
+    return "a new repository whose folder does not follow --";
+  }
+  return (await inside(folder, cwd, made[0] ?? ""))
+    ? null
+    : "a new repository outside the run's own folder";
 }
 
 function branchRules({ slug, run, defaultBranch }: GitScope) {
@@ -217,8 +234,7 @@ export async function gitRefusal(
   if (isRemote) return remoteRefusal([command, ...rest], scope) ?? (await place());
   if (!LOCAL.has(command)) return "a command that is not on the list";
   if (rest.some((word) => ADDRESS.test(word))) return "an address in a local command";
-  if (rest.some((word) => PROGRAM.test(word)))
-    return "an option that names a program or a template";
+  if (rest.some(isForbidden)) return "an option that names a program, a template or an output file";
   return place();
 }
 

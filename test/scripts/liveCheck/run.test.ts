@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 import { EXIT, runLiveCheck } from "../../../scripts/live-check/run.js";
@@ -64,6 +67,7 @@ async function run(change: Readonly<Record<string, unknown>> = {}, setting: Sett
     });
   };
   const out: string[] = [];
+  const folders: string[] = [];
   const code = await runLiveCheck({
     argv: option === "" ? [SLUG] : [SLUG, option],
     env: {
@@ -80,9 +84,17 @@ async function run(change: Readonly<Record<string, unknown>> = {}, setting: Sett
     },
     sharedFile: () => Promise.resolve(shared),
     ...{ fetch, clock: new SteppingClock() },
+    // The scripted code host makes no branch, so no step gets as far as git.
+    exec: { run: () => assert.fail("a process was started") },
+    makeFolder: async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "hail-live-check-test-")));
+      folders.push(dir);
+      return { path: dir, remove: () => rm(dir, { recursive: true }) };
+    },
     write: (line) => out.push(line),
   });
-  return { code, sent, text: out.join("\n") };
+  for (const dir of folders) await assert.rejects(stat(dir), "a folder was left behind");
+  return { code, sent, folders: folders.length, text: out.join("\n") };
 }
 
 describe("live check: a run", () => {
@@ -165,8 +177,9 @@ describe("live check: a run", () => {
   });
 
   it("cleans up after steps that failed", async () => {
-    const { code, sent, text } = await run(LEFT, { option: "--write" });
+    const { code, sent, folders, text } = await run(LEFT, { option: "--write" });
     assert.equal(code, EXIT.failed);
+    assert.equal(folders, 1, "the checkouts get a folder of the run's own, gone at the end");
     const all = writes(sent);
     assert.equal(all[0], "POST /git/refs", "the first step was tried");
     assert.ok(!all.includes("POST /pulls"), "a step whose set-up failed was not");

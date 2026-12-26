@@ -4,6 +4,8 @@ import { parseAppPrivateKey } from "../../src/forge/github/auth.js";
 import { formatVerifyTable, verifyGitHubReads } from "../../src/forge/github/verify.js";
 import type { VerifiableHost, VerifyRow } from "../../src/forge/github/verify.js";
 import type { FetchFn } from "../../src/forge/transport.js";
+import { GitRunner } from "../../src/workspace/git.js";
+import type { Exec } from "../../src/workspace/exec.js";
 import { createWritePacer } from "../../src/forge/github/pacing.js";
 import { createAnswerLoser } from "./answerLoser.js";
 import type { AnswerLoser } from "./answerLoser.js";
@@ -13,6 +15,8 @@ import { STEPS, compare, formatTable, runSteps } from "./compare.js";
 import { fakeRun } from "./fakeRun.js";
 import { createFetchGate } from "./fetchGate.js";
 import type { FetchGate } from "./fetchGate.js";
+import { createGitGate } from "./gitGate.js";
+import { appIdentity, createGitSide } from "./gitSide.js";
 import { buildHost } from "./host.js";
 import type { LiveHost } from "./host.js";
 import { readInventory } from "./inventory.js";
@@ -37,6 +41,10 @@ export interface LiveCheckIo {
   readonly sharedFile: (file: string) => Promise<boolean | null>;
   readonly fetch: FetchFn;
   readonly clock: Clock;
+  /** Starts git, and nothing else. */
+  readonly exec: Exec;
+  /** Makes an empty folder of the run's own for its checkouts. */
+  readonly makeFolder: () => Promise<{ readonly path: string; remove(): Promise<void> }>;
   readonly write: (line: string) => void;
   /** Calls back when the user wants to stop (Ctrl-C). What was made is still cleaned up. */
   readonly onStop: (stop: () => void) => void;
@@ -52,14 +60,57 @@ const shown = (row: VerifyRow): VerifyRow =>
 /** Between two looks at a change the code host still works on. */
 const PAUSE_MS = 3000;
 
+/** Runs every step on the code host and on the fake, and prints the table. Resolves true when all is as expected. */
+async function tryWrites(
+  io: LiveCheckIo,
+  gate: FetchGate,
+  { host, repo }: LiveHost,
+  { defaultBranch, ...context }: RunContext & { readonly defaultBranch: string },
+  stopped: () => boolean,
+): Promise<boolean> {
+  const folder = await io.makeFolder();
+  let good: boolean;
+  try {
+    const scope = { slug: repo.slug, run: context.run, defaultBranch, folder: folder.path };
+    const gitGate = createGitGate(io.exec, { ...scope, writing: () => gate.writing() });
+    let all: RunContext = context;
+    try {
+      const { login } = await host.identity.whoami("bot", repo);
+      const git = await createGitSide({
+        ...{ host, repo, folder: folder.path, clock: io.clock },
+        git: new GitRunner({ exec: gitGate, hostEnv: io.env }),
+        identity: appIdentity(Number(context.selfId), login),
+      });
+      all = { ...context, git };
+    } catch (error) {
+      io.write(`Nothing is pushed, as it could not be prepared (${kindOf(error)})`);
+    }
+    const real = await runSteps(STEPS, all, stopped);
+    const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
+    io.write(formatTable(rows));
+    for (const line of await describeAuthors(all)) io.write(line);
+    for (const line of gitGate.refused) io.write(`refused before it was started: ${line}`);
+    good = rows.every(({ verdict }) => verdict === "as expected") && gitGate.refused.length === 0;
+  } finally {
+    try {
+      await folder.remove();
+    } catch {
+      io.write("A temporary folder of this run, hail-live-check-*, could not be removed.");
+      good = false;
+    }
+  }
+  return good;
+}
+
 /** Tries the writes unless only a cleanup was asked for, and cleans up whatever happened. */
 async function writeAndClean(
   io: LiveCheckIo,
   { mode, appId }: Request,
   { gate, answers }: { readonly gate: FetchGate; readonly answers: AnswerLoser },
-  { api, repo, host }: LiveHost,
+  live: LiveHost,
   { defaultBranch, selfId }: Inventory,
 ): Promise<boolean> {
+  const { api, repo, host } = live;
   const pacer = createWritePacer({ clock: io.clock });
   let stopped = false;
   io.onStop(() => {
@@ -71,16 +122,12 @@ async function writeAndClean(
   gate.openWrites();
   try {
     if (mode === "write") {
-      const context: RunContext = {
+      const context = {
         ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer, answers) },
         ...{ selfId: String(selfId), hostCommits: new Map() },
-        ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
+        ...{ run, defaultBranch, pause: () => io.clock.sleep(PAUSE_MS) },
       };
-      const real = await runSteps(STEPS, context, () => stopped);
-      const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
-      io.write(formatTable(rows));
-      for (const line of await describeAuthors(context)) io.write(line);
-      good = rows.every(({ verdict }) => verdict === "as expected");
+      good = await tryWrites(io, gate, live, context, () => stopped);
     }
   } finally {
     const cleaned = await cleanUp(api, repo, { appId, selfId, defaultBranch, run }, pacer);
