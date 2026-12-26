@@ -49,14 +49,23 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   fix: "command.fix",
 };
 
-/** The commands a comment names, in the order they run. Whether one counts is for {@link judgeCommand}. Pure. */
+/**
+ * The commands a comment names, in the order they run. Whether one counts is
+ * for {@link judgeCommand}. Pure.
+ *
+ * Invariant: `on` is a command only where a command gives consent. Under a
+ * label or a request it opts nothing in, so it must start nothing either.
+ * `off` is heard in every kind of consent, because it only stops.
+ */
 export function commandsIn(
   body: string,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "consent" | "holdMarker" | "tags">,
 ): CommandName[] {
-  return COMMAND_ORDER.filter((name) =>
-    name === "hold" ? asksToHold(body, settings) : mentionsTag(body, settings.tags[name]),
-  );
+  return COMMAND_ORDER.filter((name) => {
+    if (name === "hold") return asksToHold(body, settings);
+    if (name === "on" && settings.consent.mode !== "command") return false;
+    return mentionsTag(body, settings.tags[name]);
+  });
 }
 
 /**

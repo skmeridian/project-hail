@@ -1,3 +1,4 @@
+import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
@@ -125,6 +126,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       denialNotice: authz.denialNotice,
       tags: {
         ...DEFAULT_COMMAND_TAG_SET,
+        ...consentWords(settings.consent),
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,

@@ -4,18 +4,25 @@ import { it } from "node:test";
 
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
 import { minimal } from "../../config/fixtures.js";
-import { createHarness } from "../../pipeline/handlers/harness.js";
+import { ALICE, MONA, createHarness } from "../../pipeline/handlers/harness.js";
 
-it("listens for every configured command word", () => {
+const WORDS = {
+  ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
+  ...{ extend: "own:extend", approve: "own:approve", unhold: "own:unhold" },
+};
+
+/** What the handlers get for a repository with these settings beside its command words. */
+function settingsOf(defaults: object = {}): RepoSettings {
   const base = minimal();
-  const words = {
-    ...{ fix: "own:fix", review: "own:review", retry: "own:retry" },
-    ...{ extend: "own:extend", approve: "own:approve", unhold: "own:unhold" },
-  };
   const config = parseConfig({
     ...base,
-    defaults: { ...(base["defaults"] as object), commands: { ...words, hold: "own:hold-merge" } },
+    defaults: {
+      ...(base["defaults"] as object),
+      commands: { ...WORDS, hold: "own:hold-merge" },
+      ...defaults,
+    },
     repos: { "octo-org/widgets": {} },
   });
   const { deps } = createHarness({ host: { forgeId: "main" } });
@@ -35,9 +42,32 @@ it("listens for every configured command word", () => {
   });
   const settings = composed.settingsFor({ forgeId: "main", slug: "octo-org/widgets" });
   assert.ok(settings !== null);
-  // `bot:hold` always holds a pull request, beside the configured word. `on` and `off` belong to `consent`.
-  const { hold, on, off, ...configured } = settings.tags;
-  assert.deepEqual([hold, on, off], ["bot:hold", "bot:on", "bot:off"]);
-  assert.deepEqual(configured, words);
-  assert.equal(settings.holdMarker, "own:hold-merge");
+  return settings;
+}
+
+const BY_COMMAND = { consent: { mode: "command", on: "own:on", off: "own:off" } };
+
+it("listens for every configured command word", () => {
+  const { tags, holdMarker } = settingsOf(BY_COMMAND);
+  // `bot:hold` always holds a pull request, beside the configured word.
+  assert.deepEqual(tags, { ...WORDS, hold: "bot:hold", on: "own:on", off: "own:off" });
+  assert.equal(holdMarker, "own:hold-merge");
+  const { on, off } = settingsOf().tags;
+  assert.deepEqual([on, off], ["bot:on", "bot:off"], "consent by label names no words");
+});
+
+it("starts and stops the loop by the configured words of consent, and by no others", async () => {
+  const { consent, tags } = settingsOf(BY_COMMAND);
+  const h = createHarness({ settings: { consent, tags } });
+  const pr = h.host.addPr({ author: ALICE });
+  const say = async (body: string): Promise<string[]> => {
+    h.clock.advance(60_000);
+    const { id } = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, body);
+    const { queued } = await h.run(h.jobFor("comment", pr.ref, { commentId: id }, id));
+    return queued.map(({ kind }) => kind);
+  };
+  assert.deepEqual(await say("bot:on"), []);
+  assert.deepEqual(await say("own:on"), ["run.internal-review"]);
+  assert.deepEqual(await say("bot:off"), ["run.internal-review"]);
+  assert.deepEqual(await say("own:off"), []);
 });

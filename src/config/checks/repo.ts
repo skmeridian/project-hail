@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { consentWords } from "../consentWords.js";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
 import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
@@ -187,7 +188,11 @@ export function checkRepo(
   }
 
   const { commands, consent } = settings;
+  // `off` is heard whatever gives consent, `on` only where a command gives it.
+  const { on, off } = consentWords(consent);
   const tags: [string, string][] = [
+    ["consent.off", off],
+    ...(consent.mode === "command" ? [["consent.on", on] satisfies [string, string]] : []),
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
     ["commands.retry", commands.retry],
@@ -198,8 +203,6 @@ export function checkRepo(
     ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];
-  if (consent.mode === "command")
-    tags.push(["consent.on", consent.on], ["consent.off", consent.off]);
   const firstUse = new Map<string, string>();
   for (const [name, value] of tags) {
     const earlier = firstUse.get(value.toLowerCase());

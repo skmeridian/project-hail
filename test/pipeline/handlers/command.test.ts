@@ -562,6 +562,15 @@ describe("command handler", () => {
     assert.equal((await harness.deps.readConsent(pr.ref)).granted, false);
   });
 
+  it("under label consent, on starts nothing and records nothing", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "bot:on");
+    assert.equal(report.job.outcome?.reason, "not-a-command");
+    assert.deepEqual(report.queued, []);
+    const both = await s.say(MONA, "bot:on\nbot:fix");
+    assert.deepEqual(kinds(both), ["run.fix"], "another command beside it still runs");
+  });
+
   it("does nothing more when consent is withdrawn while the command job runs", async () => {
     const s = await setup();
     const real = s.harness.deps.readConsent;

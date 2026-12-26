@@ -345,6 +345,21 @@ describe("checks and merge", () => {
     );
   });
 
+  it("keeps the words of consent apart from the commands", () => {
+    const own = { mode: "command", on: "own:on", off: "own:off" };
+    const clash = (consent: object | undefined, fix: string): unknown =>
+      inDefaults({ ...(consent === undefined ? {} : { consent }), commands: { fix } });
+    for (const raw of [
+      clash(own, "own:on"),
+      clash(own, "Own:Off"),
+      clash(undefined, "bot:off"), // heard whatever gives consent
+    ]) {
+      assertIssue(raw, "defaults.commands.fix", /same tag as consent\.o/u);
+    }
+    parseConfig(clash(undefined, "bot:on"));
+    parseConfig(clash(own, "bot:off"));
+  });
+
   it("gives no other command a word that always holds", () => {
     for (const unhold of ["bot:hold", "Bot:Hold-Merge"]) {
       assertIssue(

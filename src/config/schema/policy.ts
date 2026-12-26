@@ -43,6 +43,9 @@ export const trust = z
   })
   .prefault({});
 
+/** The words that give and withdraw consent in a comment, where `consent` names no others. */
+export const DEFAULT_CONSENT_WORDS = { on: "bot:on", off: "bot:off" } as const;
+
 /**
  * How a human opts a pull request in. `auto` picks `label` where the forge
  * has pull request labels and `reviewer` elsewhere. Whatever the mode,
@@ -55,8 +58,8 @@ export const consent = z
     z.strictObject({ mode: z.literal("reviewer") }),
     z.strictObject({
       mode: z.literal("command"),
-      on: tag.default("bot:on"),
-      off: tag.default("bot:off"),
+      on: tag.default(DEFAULT_CONSENT_WORDS.on),
+      off: tag.default(DEFAULT_CONSENT_WORDS.off),
     }),
     z.strictObject({ mode: z.literal("branch"), pattern: glob }),
   ])
