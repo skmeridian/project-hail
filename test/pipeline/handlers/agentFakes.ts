@@ -253,6 +253,8 @@ export class SwitchBudget {
 export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
+  /** For each release: whether a process was left in the checkout. */
+  readonly left: boolean[] = [];
   failWith: Error | null = null;
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
@@ -264,8 +266,10 @@ export class FakeCheckouts {
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
       contains: (sha) => Promise.resolve(this.history.includes(sha)),
-      release: () => {
+      workspaceId: `res-${String(this.acquired.length)}`,
+      release: ({ processLeft = false } = {}) => {
         this.released += 1;
+        this.left.push(processLeft);
         return Promise.resolve();
       },
     });
@@ -304,8 +308,13 @@ export class FakeUnpushedCheckouts {
       found === undefined
         ? null
         : {
-            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
             contains: () => Promise.resolve(false),
+            ...{
+              cwd: "unpushed-checkout",
+              scratchDir: "unpushed-scratch",
+              workspaceId: "res-2",
+              ...found,
+            },
             release: () => {
               if (held) this.released += 1;
               held = false;
@@ -321,6 +330,8 @@ export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   readonly calls: string[] = [];
   released = 0;
+  /** For each release: whether a process was left in the checkout. */
+  readonly left: boolean[] = [];
   /** What the diff of the agent's commits looks like. */
   diff = "diff --git a/src/widget.ts b/src/widget.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n";
   /** What `push` answers; a function is called at push time. */
@@ -348,8 +359,10 @@ export class FakeFixCheckouts {
       cwd: "checkout",
       scratchDir: "scratch",
       contains: () => Promise.resolve(false),
-      release: () => {
+      workspaceId: "res-1",
+      release: ({ processLeft = false } = {}) => {
         this.released += 1;
+        this.left.push(processLeft);
         return Promise.resolve();
       },
       commitLeftovers: () => note("commitLeftovers", true),
@@ -444,6 +457,8 @@ export interface AgentFakes {
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Accounts without a free place. */
   readonly fullAccounts: Set<string>;
+  /** Checkouts of the pull request that are still there. */
+  leftCheckouts: number;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -512,6 +527,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     fixCheckouts,
     runs,
     fullAccounts: new Set(),
+    leftCheckouts: 0,
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -536,6 +552,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
         });
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
+      leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),
       runs: {
         startWithin: async (run, { account }) =>
           fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),

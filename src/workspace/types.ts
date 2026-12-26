@@ -145,12 +145,22 @@ export interface Workspace {
   /** The commit that was checked out and verified. */
   readonly headSha: Sha;
   readonly remoteUrl: string;
-  /** The ledger row for `agentDir`. The host's directory has its own row. */
+  /**
+   * The ledger row for `agentDir`. The row of every process that runs in the
+   * workspace depends on it. The host's directory has a row of its own, on
+   * which this one depends.
+   */
   readonly resourceId: string;
   /** True when an existing per-thread checkout was reused. */
   readonly reused: boolean;
   /** True when the objects came from the shared mirror rather than a full fetch. */
   readonly fromCache: boolean;
+}
+
+/** What the user of a workspace knows when it gives the workspace back. */
+export interface ReleaseOptions {
+  /** A process that ran in it could not be ended and may still write there. */
+  readonly processLeft?: boolean;
 }
 
 /** A workspace and the duty to give it back. */
@@ -161,8 +171,12 @@ export interface WorkspaceLease {
    * ledger row released; a per-thread workspace is kept and unlocked.
    * Idempotent, and it never throws: a removal that fails is logged and left
    * to the janitor, so cleanup cannot hide the job's own result.
+   *
+   * With `processLeft` nothing is removed and no later job gets this
+   * workspace: the janitor takes it away once every process whose ledger row
+   * depends on `resourceId` is gone. Only the first call counts.
    */
-  release(): Promise<void>;
+  release(options?: ReleaseOptions): Promise<void>;
 }
 
 /**
@@ -247,11 +261,6 @@ export type MergeOutcome =
       readonly conflictedPaths: readonly string[];
       readonly lockfilesOnly: boolean;
     };
-
-/** The result of merging two commits in memory, without touching any working tree. */
-export type MergePrediction =
-  | { readonly clean: true; readonly tree: string }
-  | { readonly clean: false; readonly conflictedPaths: readonly string[] };
 
 /**
  * The remote to push to and the credential for it. The credential is
@@ -338,7 +347,7 @@ export interface HostGit {
   remoteHead(workspace: Workspace, auth: GitAuth, signal?: AbortSignal): Promise<Sha | null>;
   /**
    * Fetches a branch's tip into the workspace repository without touching
-   * the working tree, and returns it. Needed before predicting a merge or
+   * the working tree, and returns it. Needed before
    * reading carry facts against the base.
    */
   fetchBranch(
@@ -347,13 +356,6 @@ export interface HostGit {
     auth: GitAuth,
     signal?: AbortSignal,
   ): Promise<Sha>;
-  /** Merges two commits in memory. Used to decide whether a conflict needs an agent at all. */
-  predictMerge(
-    workspace: Workspace,
-    ours: Sha,
-    theirs: Sha,
-    signal?: AbortSignal,
-  ): Promise<MergePrediction>;
   /** Fetches the base branch and merges it into the workspace branch. */
   mergeBase(
     workspace: Workspace,

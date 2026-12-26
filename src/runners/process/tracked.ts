@@ -29,6 +29,8 @@ export interface TrackedSpawnOptions {
   readonly owner: ResourceOwner;
   /** When the janitor may remove the process whatever its owner's state. */
   readonly expiresAt?: Date;
+  /** The ledger's row of the directory it runs in, which must outlive it. */
+  readonly dependsOn?: string;
 }
 
 /**
@@ -88,6 +90,7 @@ export async function withTrackedProcess<T>(
     marker,
     ...(starter ? { meta: starterNote({ ...starter, pid: process.pid }) } : {}),
     ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
+    ...(options.dependsOn === undefined ? {} : { dependsOn: options.dependsOn }),
   });
   let child: SpawnedProcess | undefined;
   let gone = false;

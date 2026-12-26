@@ -64,6 +64,12 @@ export interface RunRequest {
    * inspects the resulting commits and applies its checks before any push.
    */
   readonly cwd: string;
+  /**
+   * The ledger's row of the workspace `cwd` is in. The process is registered
+   * as depending on it, so the workspace is not removed before the process is
+   * gone. Every run in a checkout names it.
+   */
+  readonly workspaceId?: string;
   readonly prompt: string;
   /** Resolved by the host from configuration. Model ids are never hard-coded. */
   readonly model?: string;

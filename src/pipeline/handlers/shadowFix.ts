@@ -15,7 +15,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
-import { announcePause } from "./pausedNotice.js";
+import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
@@ -115,7 +115,7 @@ export async function runShadowFix(
     };
     const turn: TurnInput = {
       ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
-      onHeld: (held) => announcePause(deps.kit, ctx, scope, at, held),
+      ...waitNotices(deps.kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);

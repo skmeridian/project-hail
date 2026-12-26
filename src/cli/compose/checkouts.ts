@@ -38,6 +38,7 @@ import type {
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -183,7 +184,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       options
         .hostGitFor(request.pull.ref.repo)
         .contains(workspace, workspace.headSha, sha, request.signal),
-    release: () => lease.release(),
+    workspaceId: lease.workspace.resourceId,
+    release: (options?: ReleaseOptions) => lease.release(options),
   });
 
   /** As in {@link directories}. */
