@@ -114,7 +114,7 @@ function allConditionsComposed(missing: readonly string[]): AnyPredicate {
  * The workflow files behind the results that do not count, and what is true of
  * all of them. Pure.
  *
- * That only the default branch moved on is said just for a pull request into
+ * That only the compared branch moved on is said just for a pull request into
  * that branch: for any other one it helps nobody to bring in the base.
  */
 function otherWorkflowOf(
@@ -124,10 +124,12 @@ function otherWorkflowOf(
   const found = absent.flatMap(({ otherWorkflow }) => otherWorkflow ?? []);
   const paths = [...new Set(found.map(({ path }) => path))].sort();
   const branch = found[0]?.branch;
-  const behind = branch === baseBranch && found.every(({ changedBy }) => changedBy === "branch");
+  const ownBase = branch === baseBranch;
+  const behind = ownBase && found.every(({ changedBy }) => changedBy === "branch");
   return {
     paths,
     ...(branch === undefined ? {} : { branch }),
+    ownBase,
     why: found.some(({ changedBy }) => changedBy === "head")
       ? "changed"
       : behind
