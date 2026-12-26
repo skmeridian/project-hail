@@ -79,7 +79,7 @@ export function renderResolvePrompt(input: ResolvePromptInput): RenderedPrompt {
   const rules = repoInstructionParts(instructions);
   const data: DataBlock[] = conflict.files.map(({ path, text }) => ({
     kind: "conflicts",
-    text: `${path}\n\n${conflictExcerpt(text ?? "", headSha, baseSha)}`,
+    text: `${path}\n\n${text === null ? "[not text, not shown]" : conflictExcerpt(text, headSha, baseSha)}`,
     files: [path],
   }));
   data.push(
