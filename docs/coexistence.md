@@ -28,6 +28,15 @@ Another bot here means any other automation that comments, labels, pushes or mer
 - **Do not share a consent label, command words or marker prefix** with the other system. Hail acts only on a pull request that carries its own opt-in; a label both systems read opts a pull request into both.
 - The other bot does not take part in Hail's lease. Nothing in Hail can stop it from acting; keeping it off Hail's repositories is done in that bot's own configuration.
 
+### What words of its own do not separate
+
+Hail's own label, commands, holds and markers keep the two bots apart. These things belong to the pull request, and both bots see them:
+
+- **`Spec:` lines.** Hail follows each `Spec:` line of a trusted person in the description, and the other bot may read the same line. Write there only what both may follow, or let Hail ignore all of them with [`trust.body_trust: none`](configuration.md#trust). Removing a hold from the description then no longer lifts it; that needs the `unhold` word.
+- **The external reviewer.** It answers whoever asks, and an answer to the current commit counts for both bots. Let only one of them ask: set `auto_reviews_on_push: true` for that reviewer in Hail, or switch the request off in the other bot.
+- **Open review threads.** Hail merges only when every thread is resolved, whoever opened it. Agree on who answers and resolves the threads of each bot, or a thread of one keeps the other from merging.
+- **Pushes.** A push by one bot is a new commit for the other, which reviews again, and earlier verdicts no longer count. Let only one of them push fixes: set `fix.enabled: false` in Hail, or switch the fixer of the other bot off.
+
 ### One hold for both bots, or one each
 
 `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold for Hail also when `commands.hold` names another word. So a hold that somebody writes for the other bot stops Hail too. That is the safe choice, and the default. Lifting is separate: only Hail's own `unhold` word lifts a hold for Hail.
