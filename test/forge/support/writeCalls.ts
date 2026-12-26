@@ -39,6 +39,10 @@ export const CALLS: Record<WriteOp, (host: CodeHost, world: World) => Promise<un
   "prs.update": (host, w) => host.prs.update(w.pr, { title: "Renamed" }),
   "prs.setDraft": (host, w) => host.prs.setDraft(w.pr, true),
   "prs.merge": (host, w) => host.prs.merge(w.pr, { method: "squash", expectedHead: w.head }),
+  "checks.publishOwn": (host, w) => {
+    const check = { name: "hail/review", sha: w.head, state: "success", summary: "Fine" } as const;
+    return host.checks.publishOwn?.(w.repo, check) ?? absent();
+  },
   "comments.post": (host, w) => host.comments.post({ kind: "pr", ...w.pr }, "A notice"),
   "reviews.approve": (host, w) => host.reviews.approve(w.pr, "Fine", { expectedHead: w.head }),
   "reviews.requestReview": (host, w) => host.reviews.requestReview?.(w.pr, ["bob"]) ?? absent(),

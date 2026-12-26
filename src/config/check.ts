@@ -9,6 +9,7 @@ import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
+import { publishWarnings } from "./checks/publish.js";
 import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
@@ -295,6 +296,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...startWarnings(config),
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
+    ...publishWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;

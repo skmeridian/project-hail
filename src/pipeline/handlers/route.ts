@@ -15,6 +15,7 @@ import type { HandlerFactory } from "./registry.js";
 import { arriveAtHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { lookAtReviewCheck, REVIEW_LOOK_MS } from "./reviewLook.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { liftStops } from "./stops.js";
 
@@ -218,6 +219,21 @@ export async function routeOpen(
   }
 }
 
+/** The look at Hail's own check that an event about reviews or checks causes: reviews at once, checks gathered. */
+function reviewLook(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Scope,
+  threadKey: string,
+): Promise<NewJob[]> {
+  const triggers = TRIGGERS[ctx.job.kind] ?? [];
+  if (triggers.includes("review")) return lookAtReviewCheck(deps, scope, threadKey);
+  if (triggers.includes("checks")) {
+    return lookAtReviewCheck(deps, scope, threadKey, REVIEW_LOOK_MS);
+  }
+  return Promise.resolve([]);
+}
+
 async function routeConsented(
   deps: HandlerDeps,
   ctx: HandlerContext,
@@ -295,7 +311,8 @@ async function routeConsented(
     summary:
       followUps.length > 0 ? `enqueued ${followUps[0]?.kind ?? ""}` : `carried by a ${state}`,
     reason: state,
-    followUps,
+    // Beside whatever carries the thread: an answer can come after the reviews had passed.
+    followUps: [...followUps, ...(await reviewLook(deps, ctx, scope, threadKey))],
   };
 }
 

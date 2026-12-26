@@ -74,7 +74,13 @@ export const FORGE_METHOD_ACCESS = {
     requestReview: "write",
   },
   threads: { list: "read", reply: "write", setResolved: "write" },
-  checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
+  checks: {
+    atCommit: "read",
+    requiredFor: "read",
+    annotations: "read",
+    ownSource: "read",
+    publishOwn: "write",
+  },
   repo: {
     stableId: "read",
     defaultBranch: "read",
@@ -237,7 +243,13 @@ export const WRITE_SPECS: WriteSpecs = {
       detail: { threadId, resolved },
     }),
   },
-  checks: {},
+  checks: {
+    publishOwn: (repo, check) => ({
+      repo,
+      target: repo.slug,
+      detail: { name: check.name, sha: check.sha, state: check.state },
+    }),
+  },
   repo: {
     deleteBranch: (repo, branch) => ({ repo, target: repo.slug, detail: { branch } }),
   },

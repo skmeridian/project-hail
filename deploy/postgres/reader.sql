@@ -686,7 +686,7 @@ CREATE OR REPLACE VIEW hail_read.opt_in AS
 CREATE OR REPLACE VIEW hail_read.job AS
   SELECT id, CASE WHEN kind IN ('run.cleanup-workspace', 'run.external-agent', 'run.external-review',
            'run.fixer', 'run.internal-review', 'run.measure', 'run.merge', 'run.notice',
-           'run.resolve-conflict', 'run.scan', 'run.update-branch') THEN kind ELSE 'event' END AS kind,
+           'run.resolve-conflict', 'run.review-check', 'run.scan', 'run.update-branch') THEN kind ELSE 'event' END AS kind,
          thread_key, state, available_at, claimed_at, heartbeat_at, finished_at, created_at,
          hail_read.code(wait_reason) AS wait_reason,
          jsonb_build_object('headSha', hail_read.sha(payload->>'headSha')) AS payload,

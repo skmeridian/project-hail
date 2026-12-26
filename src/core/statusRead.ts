@@ -120,7 +120,7 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
       WHERE d.thread_key = t.thread_key AND d.head_sha = t.head_sha AND o.shadow),
     'lastJob', (SELECT jsonb_build_object('reason', l.outcome->>'reason', 'at', l.finished_at)
       FROM job l WHERE l.thread_key = t.thread_key AND l.state IN ('done', 'failed')
-        AND l.kind NOT IN ('run.notice', 'run.cleanup-workspace')
+        AND l.kind NOT IN ('run.notice', 'run.cleanup-workspace', 'run.review-check')
       ORDER BY l.finished_at DESC, l.id DESC LIMIT 1),
     'holds', (SELECT jsonb_build_object('count', count(*), 'since', min(h.placed_at))
       FROM hold h WHERE h.thread_key = t.thread_key AND h.lifted_at IS NULL HAVING count(*) > 0),

@@ -13,6 +13,7 @@ import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { reviewCheckHandler } from "./reviewLook.js";
 import { stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
 import { checksHandler } from "./wake.js";
@@ -76,6 +77,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
   },
+  "run.review-check": (deps) => reviewCheckHandler(gateDepsOf(deps)),
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": notImplemented("run.update-branch"),
   "reconcile.repo": notImplemented("reconcile.repo"),

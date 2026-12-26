@@ -29,6 +29,7 @@
 | `labels.ts`          | Label reads; add, remove and ensure                                                                              |
 | `reviews.ts`         | Review list and the approval summary; approve at a named commit; request reviewers                               |
 | `checks.ts`          | Check runs and commit statuses at a commit, and the required-check view at a pull request head                   |
+| `ownChecks.ts`       | Hail's own check: a check run of the GitHub App, and the App's id as its source                                  |
 | `requiredChecks.ts`  | The checks a base branch requires and the other rules about a merge, from classic branch protection and rulesets |
 | `repo.ts`            | Default branch, branch head, clone and web URLs; idempotent branch deletion                                      |
 | `identity.ts`        | Who the bot is, self and bot detection, git credentials, rate budget                                             |

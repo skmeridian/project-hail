@@ -171,6 +171,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
+      ...(settings.checks.publish.enabled ? { reviewCheck: settings.checks.publish.review } : {}),
     };
   };
 

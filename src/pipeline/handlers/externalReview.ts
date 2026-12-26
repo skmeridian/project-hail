@@ -12,6 +12,7 @@ import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
+import { publishReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import { stepJob } from "./stages.js";
@@ -257,6 +258,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
         if (mode === "advisory") return done("findings recorded (advisory)", toGate);
+        // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
+        await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
         const limited = await govern("fix");
         if (limited !== null) return limited;
         const fix = stepJob("run.fixer", threadKey, head);

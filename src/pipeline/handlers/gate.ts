@@ -21,6 +21,7 @@ import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import { showReviews, unpublishedBlocker } from "./reviewCheck.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
@@ -196,11 +197,12 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes four things to the code host: an advisory rule's comment,
+ * - The gate writes five things to the code host: an advisory rule's comment,
  *   once per (reason, head); the comment about a request for changes that does
  *   not block, once per account (`tellUncounted`); a thread opened again
- *   (`reopenThreads`); and that only an approval is missing, once per reason
- *   (`askForApproval`). Follow-ups are stored with the job's ending in
+ *   (`reopenThreads`); that only an approval is missing, once per reason
+ *   (`askForApproval`); and Hail's own check for the reviews when its state
+ *   changed (`publishReviewCheck`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -267,6 +269,12 @@ async function evaluate(
     if (outcome !== undefined) ctx.log.event("gate.scan", { head, scan, outcome });
   }
   if (decision.kind !== "skip") {
+    const { reviewCheck } = target.settings;
+    const shown = await showReviews(deps, ctx, target, facts);
+    if (shown === "refused" && decision.kind === "merge" && reviewCheck !== undefined) {
+      const blocker = unpublishedBlocker(reviewCheck);
+      decision = { kind: "refuse", blocker, blockers: [blocker], notice: true };
+    }
     if (facts.snapshot.changeRequests.ok) {
       // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
       const { uncounted } = facts.snapshot.changeRequests.value;

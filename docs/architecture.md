@@ -123,7 +123,7 @@ A pull request that a human opted in goes through these job kinds:
 4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`).
 5. `run.merge`: the gate evaluates an ordered list of predicates over a fresh snapshot. If every one passes, the host merges with the expected head.
 
-Supporting kinds measure a change before an external review where the internal one is switched off (`run.measure`), scan a head for secrets and vulnerabilities before the gate can pass (`run.scan`), update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).
+Supporting kinds measure a change before an external review where the internal one is switched off (`run.measure`), scan a head for secrets and vulnerabilities before the gate can pass (`run.scan`), correct Hail's own check when an external review answers late (`run.review-check`), update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).
 
 Every stop is one of six kinds (`skip`, `wait`, `retry`, `park`, `refuse`, `route`). A stop that needs a person posts exactly one notice saying what stopped, why, and what a human can do: `refuse` always; `park` and `wait` only when they wait for a person or the calendar; `skip`, `retry` and `route` never. [`AGENTS.md`](../AGENTS.md) invariant 7 is the binding statement of that rule.
 

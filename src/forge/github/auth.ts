@@ -4,7 +4,7 @@ import type { KeyObject } from "node:crypto";
 import type { Clock, Logger } from "../../core/types.js";
 import { FetchTransport } from "../transport.js";
 import type { FetchFn } from "../transport.js";
-import { HostError } from "../types.js";
+import { HostError, isHostError } from "../types.js";
 import type { AccessToken, ForgeIdentity, HttpResponse, HttpTransport } from "../types.js";
 import type { RepoRef, TokenProvider } from "../types.js";
 
@@ -139,7 +139,7 @@ export function splitGitHubSlug(slug: string): { owner: string; name: string } {
 }
 
 /** What an installation token will be used for. Each use gets its own token with its own permissions. */
-export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push" | "ci-rerun";
+export type GitHubTokenUse = "read" | "write" | "checks" | "git-fetch" | "git-push" | "ci-rerun";
 
 /** The `permissions` object of a token request: permission name to access level. */
 export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
@@ -154,7 +154,10 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  *   source and can never satisfy a required check bound to one.
  * - `write`: the host's API writes. Comments and labels (`issues`), reviews
  *   and pull request edits (`pull_requests`), merging and deleting a branch
- *   (`contents`), publishing Hail's own status (`statuses`).
+ *   (`contents`).
+ * - `checks`: publishing Hail's own check, and nothing else. Apart from
+ *   `write`, because GitHub refuses the whole request for a token when the
+ *   app lacks one of its permissions: an app without this one can do all else.
  * - `git-fetch`: cloning and fetching.
  * - `git-push`: pushing a branch. `workflows` is deliberately absent, so a
  *   pushed commit cannot change CI workflow files.
@@ -183,8 +186,9 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
     pull_requests: "write",
     issues: "write",
     checks: "read",
-    statuses: "write",
+    statuses: "read",
   },
+  checks: { metadata: "read", checks: "write" },
   "git-fetch": { metadata: "read", contents: "read" },
   "git-push": { metadata: "read", contents: "write" },
   "ci-rerun": { metadata: "read", actions: "write" },
@@ -253,8 +257,33 @@ export class GitHubAppTokens implements TokenProvider {
   private readonly tokens = new Map<string, CachedToken>();
   private readonly pending = new Map<string, Promise<CachedToken>>();
   private readonly generations = new Map<string, number>();
+  private app: Promise<number> | undefined;
 
   constructor(private readonly options: GitHubAppTokensOptions) {}
+
+  /**
+   * The App's numeric id, asked of GitHub once: the configured issuer may be
+   * a client id, and check runs name the App by its id.
+   */
+  appId(): Promise<number> {
+    this.app ??= this.readAppId();
+    return this.app;
+  }
+
+  private async readAppId(): Promise<number> {
+    try {
+      const { json } = await this.options.app.request({ method: "GET", path: "/app" });
+      const id = field(json, "id");
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+        throw new HostError("validation", "GitHub did not name the App's id");
+      }
+      return id;
+    } catch (error) {
+      // A failed read is not remembered; the next call asks again.
+      this.app = undefined;
+      throw error;
+    }
+  }
 
   /**
    * A token for the configured default use: `read` unless set otherwise, so
@@ -395,13 +424,24 @@ export class GitHubAppTokens implements TokenProvider {
   private async create(repo: RepoRef, use: GitHubTokenUse): Promise<CachedToken> {
     const installation = await this.installationId(repo);
     const { name } = splitGitHubSlug(repo.slug);
-    const response = await this.options.app.request({
+    const asked = this.options.app.request({
       method: "POST",
       path: `/app/installations/${installation}/access_tokens`,
       body: {
         ...(this.options.scope === "installation" ? {} : { repositories: [name] }),
         permissions: this.options.permissions?.[use] ?? GITHUB_TOKEN_PERMISSIONS[use],
       },
+    });
+    const response = await asked.catch((error: unknown) => {
+      // GitHub's answer to a permission the app does not hold. Every other use is needed to run at all.
+      if (use === "checks" && isHostError(error, "validation")) {
+        throw new HostError(
+          "forbidden",
+          "GitHub gave no token that may publish checks; the App needs the repository permission Checks: write",
+          error.status,
+        );
+      }
+      throw error;
     });
     const value = field(response.json, "token");
     const expires = field(response.json, "expires_at");

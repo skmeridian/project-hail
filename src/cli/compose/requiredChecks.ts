@@ -15,6 +15,7 @@ import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
+import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
 
 /** Counts required checks that have not reported yet as waited for. Pure. */
 function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
@@ -157,7 +158,11 @@ export async function failingChecksAt(
     ? await host.checks.requiredFor?.(pull.ref.repo, pull.baseBranch)
     : undefined;
   const required = stated === undefined ? null : ({ ok: true, value: stated } as const);
-  const verdict = requiredChecksOf(repo, headSha, { ok: true, value: runs }, required);
+  const left = withoutOwnCheck(await ownCheckOf(host, repo), {
+    ...{ repo, runs: { ok: true, value: runs } },
+    host: required,
+  });
+  const verdict = requiredChecksOf(left.repo, headSha, left.runs, left.host);
   if (verdict.verdict === "unreadable") {
     const text = `the required checks could not be judged (${verdict.reason})`;
     throw verdict.transient === true ? new TransientError(text) : new Error(text);

@@ -151,13 +151,18 @@ const STEPS: Readonly<Record<string, string>> = {
   "run.scan": "the security scan",
   "run.notice": "posting a notice",
   "run.cleanup-workspace": "cleaning up",
+  "run.review-check": "correcting Hail's own check",
 };
 
 /** A step in words. Everything else that is queued is an event of the code host. */
 export const stepName = (kind: string): string => STEPS[kind] ?? "reading an event";
 
 /** Jobs that carry nothing forward. */
-export const HOUSEKEEPING: readonly string[] = ["run.notice", "run.cleanup-workspace"];
+export const HOUSEKEEPING: readonly string[] = [
+  "run.notice",
+  "run.cleanup-workspace",
+  "run.review-check",
+];
 
 /** How much a job says about its pull request, 0 the most: a step of the loop, an event that may lead to one, housekeeping. */
 export function jobRank(kind: string): 0 | 1 | 2 {

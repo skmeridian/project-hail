@@ -749,6 +749,20 @@ test("a review that is switched on without an agent says so once and runs nothin
   assert.equal(w.agents.calls.length, 0);
 });
 
+test("a verdict that asks for changes takes back an earlier pass on the code host at once", async () => {
+  const w = world({ reviewCheck: "hail/review" });
+  w.agents.script(review("changes", [BUG]));
+  assert.deepEqual(followUpKinds(await run(w)), ["run.fixer"], "the gate is not asked in between");
+  const [published, ...more] = w.host.callsTo("checks.publishOwn");
+  assert.deepEqual(more, []);
+  assert.match(JSON.stringify(published?.args), /"state":"failure"/u);
+
+  const passes = world({ reviewCheck: "hail/review" });
+  passes.agents.script(review("pass"));
+  await run(passes);
+  assert.deepEqual(passes.host.callsTo("checks.publishOwn"), [], "a pass is the gate's to show");
+});
+
 for (const advice of ["Set the example setting.", undefined]) {
   const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
   test(`a run that failed is told with ${shown}`, async () => {

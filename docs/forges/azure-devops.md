@@ -189,7 +189,7 @@ Merge methods map to `mergeStrategy`: `squash` to `squash`, `merge` to `noFastFo
 - **Requesting reviewers** takes identity ids; the adapter cannot turn a sign-in name into an id. A reviewer already on the pull request is skipped, because adding one again would reset their vote.
 - **Labels** are created by the service on first use, so `ensure` has nothing to do and answers `exists`.
 - **Branch deletion** updates the ref from the commit just read to the zero id, so a branch that moved in between is not deleted. A branch that is already gone is not an error.
-- **Publishing a status** (`extras.publishStatus`) ties the status to the newest iteration, and only if that iteration's source commit is the expected head. A later push leaves the status behind as stale instead of letting it vouch for a commit it never saw. A branch policy of type "status" can then require `hail/gate` or `hail/review`.
+- **Publishing a status** (`extras.publishStatus`) ties the status to the newest iteration, and only if that iteration's source commit is the expected head. A later push leaves the status behind as stale instead of letting it vouch for a commit it never saw. A branch policy of type "status" could then require it. Nothing calls this yet: `checks.publish` works on GitHub only.
 - **Draft flag and retargeting.** The reference lists the updatable properties and says others may be silently ignored; `isDraft` is not on the list. The adapter checks the answer and reports `unsupported` when the flag or the target did not change.
 - **Enum values in requests.** The adapter sends enum names (`closed`, `text`, `fixed`) as the reference defines them. The reference's own request samples send numbers. Unverified that names are accepted in requests.
 
