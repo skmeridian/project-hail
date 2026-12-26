@@ -74,6 +74,8 @@ export const retention = z
     usage: duration.default("400d"),
     /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
     preserved_work: duration.default("30d"),
+    /** Counted from the closing. Then the pull request is forgotten, but not its limits or a hold in force. */
+    closed_pull_requests: duration.default("180d"),
   })
   .prefault({});
 
@@ -128,5 +130,7 @@ export const notices = z
     quote_limit: size.default("4KB"),
     /** Retries when a notice could not be posted. */
     post_attempts: count.default(3),
+    /** After how long people are reminded once of a hold by comment that still stands. `0`: never. */
+    stop_reminder: z.union([z.literal(0), z.literal("0"), duration]).default("3d"),
   })
   .prefault({});

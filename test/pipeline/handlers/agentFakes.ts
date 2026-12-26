@@ -20,6 +20,7 @@ import type {
   FixPushOutcome,
   FailingCheck,
   FixSettings,
+  PreparedCheckout,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
@@ -379,6 +380,10 @@ export class FakeFixCheckouts {
   duringPush: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
   readonly commits: string[] = [];
+  /** What the setup makes of each checkout, in order; `ready` when nothing is left here. */
+  readonly setups: PreparedCheckout[] = [];
+  /** Called while the setup runs. */
+  duringSetup: (signal: AbortSignal) => void | Promise<void> = () => undefined;
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -397,6 +402,11 @@ export class FakeFixCheckouts {
         this.released += 1;
         this.left.push(processLeft);
         return Promise.resolve();
+      },
+      prepare: async (signal) => {
+        await this.duringSetup(signal);
+        signal.throwIfAborted();
+        return this.setups.shift() ?? { kind: "ready" };
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),

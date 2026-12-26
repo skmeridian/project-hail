@@ -200,6 +200,13 @@ describe("commit-signoff", () => {
     assert.match(result[0]?.message ?? "", /^2 commit/u);
   });
 
+  it("asks for none in a commit that Hail pushed itself", () => {
+    const own = { ...commit("Fix the widget"), own: true };
+    assert.equal(findings("commit-signoff", {}, { commits: [commit(signed), own] }).length, 0);
+    const [found] = findings("commit-signoff", {}, { commits: [commit("Add a widget"), own] });
+    assert.match(found?.message ?? "", /^1 commit/u);
+  });
+
   it("skips merge commits unless told otherwise", () => {
     const merge = [commit("Merge branch 'main'", 2)];
     assert.equal(findings("commit-signoff", {}, { commits: merge }).length, 0);

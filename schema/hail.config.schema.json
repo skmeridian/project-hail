@@ -342,7 +342,8 @@
         "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
         "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
         "usage": { "default": "400d", "$ref": "#/$defs/__schema3" },
-        "preserved_work": { "default": "30d", "$ref": "#/$defs/__schema3" }
+        "preserved_work": { "default": "30d", "$ref": "#/$defs/__schema3" },
+        "closed_pull_requests": { "default": "180d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
     },
@@ -381,7 +382,15 @@
       "properties": {
         "max_size": { "default": "48KB", "$ref": "#/$defs/__schema41" },
         "quote_limit": { "default": "4KB", "$ref": "#/$defs/__schema41" },
-        "post_attempts": { "default": 3, "$ref": "#/$defs/__schema12" }
+        "post_attempts": { "default": 3, "$ref": "#/$defs/__schema12" },
+        "stop_reminder": {
+          "default": "3d",
+          "anyOf": [
+            { "type": "number", "const": 0 },
+            { "type": "string", "const": "0" },
+            { "$ref": "#/$defs/__schema3" }
+          ]
+        }
       },
       "additionalProperties": false
     },

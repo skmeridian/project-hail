@@ -8,7 +8,8 @@ import type { RepoConfig } from "../../../src/config/types.js";
 import { evaluateGate } from "../../../src/pipeline/gate/evaluate.js";
 import { gateBlockedNotice } from "../../../src/pipeline/notices.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
-import type { PrSnapshot } from "../../../src/pipeline/types.js";
+import type { PrSnapshot, Readable } from "../../../src/pipeline/types.js";
+import type { RuleCommit } from "../../../src/policy/index.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { context } from "../../pipeline/gate/fixtures.js";
@@ -24,9 +25,13 @@ function repo(settings: Raw): RepoConfig {
 }
 
 /** The rules of a repository on the facts of one decision, as the gate handler gets them. */
-function rulesOf(settings: Raw, paths: readonly string[] = ["src/widget.ts"]) {
-  const unread = unreadable("unreadable", "not-wired");
-  const facts = { head: HEAD, files: readable(files(...paths)), commits: unread, waivers: unread };
+function rulesOf(
+  settings: Raw,
+  paths: readonly string[] = ["src/widget.ts"],
+  commits: Readable<readonly RuleCommit[]> = unreadable("unreadable", "not-wired"),
+) {
+  const waivers = unreadable("unreadable", "not-wired");
+  const facts = { head: HEAD, files: readable(files(...paths)), commits, waivers };
   return gateRules(repo(settings), facts, BOTS);
 }
 
@@ -61,11 +66,6 @@ describe("composedRules", () => {
     assert.deepEqual(both(rule("advisory", 3)), required(2), "an advisory rule asks for nothing");
     assert.deepEqual(both({ rules: { "human-approvals": "off" } }), required(2));
   });
-
-  it("leaves out the rule about commits, which blocks by its name elsewhere", () => {
-    const settings = { rules: { "commit-signoff": "required", "linked-issue": "required" } };
-    assert.deepEqual(Object.keys(composedRules(repo(settings))), ["linked-issue"]);
-  });
 });
 
 describe("rulesRead", () => {
@@ -81,10 +81,24 @@ describe("rulesRead", () => {
     assert.deepEqual(reads({ approval: { human_approvals: 1 } }), [false, true]);
     const manifest = { rules: { "dependency-added-needs-approval": "required" } };
     assert.deepEqual(reads(manifest), [true, true]);
+    const commits = (settings: Raw) => rulesRead(repo(settings), "commits");
+    assert.equal(commits({ rules: { "commit-signoff": "advisory" } }), true);
+    const risky = [{ id: "ci", paths: ["ci/**"], action: "require-approval" }];
+    assert.equal(commits({ ...manifest, security: { risky_changes: risky } }), false);
   });
 });
 
 describe("gateRules", () => {
+  it("holds the merge for a commit without a sign-off, and when the commits cannot be read", () => {
+    const signed = `Add\n\nSigned-off-by: Alice <${["alice", "users.example"].join("@")}>`;
+    const of = (commits: Readable<readonly RuleCommit[]>) =>
+      against(rulesOf({ rules: { "commit-signoff": "required" } }, [], commits));
+    const commit = (message: string, own = false) => ({ sha: HEAD, message, parents: 1, own });
+    assert.deepEqual(of(readable([commit(signed), commit("Fix the widget", true)])), []);
+    assert.deepEqual(of(readable([commit("Fix the widget")])), ["rule-commit-signoff"]);
+    assert.equal(of(unreadable("unreadable", "truncated")).length, 1);
+  });
+
   it("adds nothing for a repository without rules", () => {
     const { required, advisories } = rulesOf({});
     assert.deepEqual(required, []);
