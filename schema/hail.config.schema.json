@@ -1131,6 +1131,7 @@
       "properties": {
         "enabled": { "default": true, "type": "boolean" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
+        "on_change_request": { "default": false, "type": "boolean" },
         "verify_checks": { "default": true, "type": "boolean" },
         "protected_paths": {
           "default": [".gitattributes", ".gitmodules"],
