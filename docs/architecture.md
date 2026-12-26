@@ -120,7 +120,7 @@ A pull request that a human opted in goes through these job kinds:
 1. `run.internal-review`: an agent in the read-only profile reviews the diff and returns a verdict with findings.
 2. `run.fixer`: on findings, an agent in the workspace-write profile commits fixes locally. The host inspects the commits, runs the repository's configured checks, and pushes.
 3. The push produces a new head, which is reviewed again. A verdict applies only to the commit it names.
-4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`).
+4. `run.external-review`: optionally, a chain of external reviewers gives a second opinion (`all`, `any` or `quorum`). A reviewer that is a local agent is run by `run.external-agent`, which stores and posts the result and hands the thread back.
 5. `run.merge`: the gate evaluates an ordered list of predicates over a fresh snapshot. If every one passes, the host merges with the expected head.
 
 Supporting kinds measure a change before an external review where the internal one is switched off (`run.measure`), scan a head for secrets and vulnerabilities before the gate can pass (`run.scan`), update a branch from its base (`run.update-branch`), resolve a real content conflict (`run.resolve-conflict`), recover from lost events (`reconcile.repo`) and post the one notice of a failed job (`run.notice`, stored in the same transaction as the failure).

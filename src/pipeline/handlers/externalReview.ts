@@ -8,6 +8,7 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
@@ -133,6 +134,10 @@ async function recordVerdicts(
       verdict: outcome,
       cycle,
       detail: { ...detail, ...baseDetail(await base()) },
+      // Known only for a local agent: Hail cannot see what a hosted reviewer runs.
+      ...(verdict.independence === undefined
+        ? {}
+        : { runner: verdict.independence.reviewerRunner }),
     });
   }
 }
@@ -162,6 +167,8 @@ async function recordVerdicts(
  * - Nobody is asked before the loop governor agreed to one more `external`
  *   round, and a request that ended without a verdict spends the commit's
  *   allowance the governor reads.
+ * - A review asked of a local agent is run by a job of its own
+ *   (`run.external-agent`), queued with this job's ending.
  * - On another base branch than the one last seen at this head nothing is
  *   asked or recorded: the thread starts over, with the internal review first.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
@@ -355,7 +362,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const unreported = verdict.on.some((id) => setup.unreported?.includes(id) === true);
         await park(unreported ? Math.min(now + PARK_LOOK_MS, limit) : limit);
         const on = `waiting on ${verdict.on.join(", ")}`;
-        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, []);
+        // Derived from what is asked and unanswered, not from having asked now: a job lost to a crash is queued again.
+        const runs = reading.toRun.map((run) => externalAgentJob(threadKey, head, run));
+        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, runs);
       }
     }
   };
