@@ -129,6 +129,13 @@ describe("run.external-review handler", () => {
     assert.equal(s.summons().length, 1);
   });
 
+  it("never summons inside a review thread, also when one is open", async () => {
+    const s = scene();
+    s.h.host.addThread(s.pr.ref, { author: HELPER, body: "Rename this." });
+    await s.run();
+    assert.equal(s.h.host.callsTo("threads.reply").length, 0);
+  });
+
   it("summons once through the effect ledger and parks with an expiry; a redelivery does not summon again", async () => {
     const s = scene();
     const first = await s.run();

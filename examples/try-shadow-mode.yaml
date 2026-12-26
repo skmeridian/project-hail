@@ -11,7 +11,7 @@ routing:
   instance_id: my-hail-trial
 
 secrets:
-  app_key: file:/home/you/hail-trial/app-key.pem # CHANGE: absolute path
+  app_key: file:/home/you/hail-trial-key/app-key.pem # CHANGE: absolute path
 
 forges:
   main:

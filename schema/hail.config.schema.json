@@ -2029,6 +2029,11 @@
         "title_template": { "$ref": "#/$defs/__schema88" },
         "body_template": { "$ref": "#/$defs/__schema88" },
         "co_author_trailers": { "default": true, "type": "boolean" },
+        "base_branches": {
+          "default": [],
+          "type": "array",
+          "items": { "$ref": "#/$defs/__schema2" }
+        },
         "delete_branch": { "default": false, "type": "boolean" },
         "ready_label": { "$ref": "#/$defs/__schema2" },
         "windows": {

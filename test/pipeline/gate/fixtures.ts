@@ -81,6 +81,7 @@ export function passingInputs(over: Partial<GateInputs> = {}): GateInputs {
     secrets: { head: HEAD, outcome: "clean" },
     vulnerabilities: { head: HEAD, outcome: "clean" },
     budget: { stopped: false },
+    base: readable({ branch: "main", mergesInto: true, stackedOn: null }),
     pendingInstruction: readable(false),
     newComments: readable(false),
     waitingSince: null,

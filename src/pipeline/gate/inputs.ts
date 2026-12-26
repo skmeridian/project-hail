@@ -122,12 +122,24 @@ export interface VerifiedFixInput {
   readonly at: "measured" | "contained";
 }
 
+/** The base branch of the pull request, read just now. */
+export interface BaseInput {
+  /** Its name. Untrusted text. */
+  readonly branch: string;
+  /** True for the default branch and for one the operator listed. */
+  readonly mergesInto: boolean;
+  /** The open pull request whose head is the base branch. Null: none is open, or `mergesInto`. */
+  readonly stackedOn: number | null;
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
+  /** Whether Hail merges into the branch the pull request points at. */
+  readonly base: Readable<BaseInput>;
   /**
    * True when a trusted instruction is newer than the review verdict: fix
    * work is still queued for this thread.

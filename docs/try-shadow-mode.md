@@ -12,7 +12,8 @@ This page takes you from nothing to the first result, on one machine. Allow abou
 - **It costs real tokens.** The agents really run. [What it costs](#what-it-costs-and-what-limits-it) says what limits that.
 - **Your code goes to the companies behind your agents,** as when you use those agents yourself.
 - **Hail runs your project's install and test commands on this machine,** on the code of the pull request. Give it only pull requests from people you trust.
-- **Agents and test commands can read other files of your user.** They run as the same user as Hail. Codex has read any such file when that was tried, and your test commands can always. That includes the key file from step 4, with which Hail signs in to GitHub. In this trial that does little harm: the key can only read, and only the one repository, and Hail takes only pull requests of the people you list. So never give the app more rights or more repositories than step 4 says, and delete it after the trial. Safer: run Hail as a user of its own, or in a virtual machine, without your files, SSH keys or `gh` sign-in. The key is still readable there, but nothing else of yours is.
+- **Agents and test commands can read other files of your user.** They run as the same user as Hail. Codex has read any such file when that was tried, and your test commands can always. **Safer: run Hail as a user of its own,** or in a virtual machine, without your files, SSH keys or `gh` sign-in.
+- **They can read Hail's own key, too,** the one from step 4 with which Hail signs in to GitHub. **Today there is no place for the key that an agent cannot read:** no file, variable or command, and not with a user of its own for Hail either. What Hail can read, its agents can read, because they run as the same user. In this trial that does little harm, because the key can only read, and only the one repository, and Hail takes only pull requests of the people you list. So never give the app more rights or more repositories than step 4 says, and delete it after the trial.
 
 ## 1. What you need
 
@@ -74,7 +75,7 @@ The app must belong to the account that owns the repository. GitHub lets a priva
 2. Choose a name, for example `my-hail-trial`. Enter any address as the homepage. Under **Webhook**, switch **Active** off.
 3. Under **Repository permissions**, set these to **Read-only**, and nothing else: **Actions, Checks, Commit statuses, Contents, Issues, Pull requests**. GitHub adds **Metadata** by itself.
 4. Leave **Where can this GitHub App be installed?** on **Only on this account**, and create the app. Note the **App ID** on its page.
-5. Under **Private keys**, generate one. Move the downloaded file to `~/hail-trial/app-key.pem` and run `chmod 600 ~/hail-trial/app-key.pem`.
+5. Under **Private keys**, generate one. Keep it apart from the directory in which the agents work: run `mkdir -m 700 ~/hail-trial-key`, move the downloaded file to `~/hail-trial-key/app-key.pem`, and run `chmod 600 ~/hail-trial-key/app-key.pem`. That guards against an accident, not against an agent that looks for it.
 6. Choose **Install App**, and install it on **only** the repository of the trial.
 
 Use an app rather than a personal access token. A fine-grained token cannot read the results of checks in a private repository, because GitHub offers no such permission for it. A classic token that can read a private repository can also write to it, and Hail then refuses to clone with it (the log says `credential.withheld`).
@@ -116,7 +117,7 @@ routing:
   instance_id: my-hail-trial
 
 secrets:
-  app_key: file:/home/you/hail-trial/app-key.pem # CHANGE: absolute path
+  app_key: file:/home/you/hail-trial-key/app-key.pem # CHANGE: absolute path
 
 forges:
   main:
@@ -194,6 +195,8 @@ If your set-up differs:
 | Your project has no checks on GitHub | Replace the `required` list with `allow_no_checks: true`.                                                                                                                                                                                                           |
 | Your project needs no install step   | Remove `setup`.                                                                                                                                                                                                                                                     |
 | You want reviews only, and no fixes  | Add `fix: { enabled: false }` under `defaults`. This saves the most tokens.                                                                                                                                                                                         |
+
+**Another bot already works on this repository?** Then Hail needs a label and command words of its own, and has to know the other bot. [Beside another bot](coexistence.md#beside-another-bot) has the lines to add.
 
 Create a label named exactly `bot` in the repository. Then let Hail check the file, and ask GitHub about it:
 
@@ -364,7 +367,7 @@ If the machine crashed, or you ended Hail with `kill -9`, start it again as in s
 
 1. Stop Hail (Ctrl+C) and wait until it has ended.
 2. Delete the database: `docker rm -f -v hail-db`.
-3. Delete the files: `rm -rf ~/hail-trial ~/project-hail`.
+3. Delete the files: `rm -rf ~/hail-trial ~/hail-trial-key ~/project-hail`.
 4. On GitHub, uninstall and delete the app: in the settings where you made it, **Developer settings > GitHub Apps**, your app, **Advanced**.
 5. Delete the label `bot`.
 

@@ -145,7 +145,7 @@ Two notes on the agent worker:
 
 ### A step that no worker starts
 
-A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later.
+A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later. When the message could not be posted, it is tried again after 6 hours, at most three times in all.
 
 | What Hail sees                                                                 | The message comes after                                                                |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |

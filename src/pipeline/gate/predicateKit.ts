@@ -50,6 +50,11 @@ export function unread(
 
 /** A short untrusted name as inline code: only characters a path or a rule type needs, and cut. Pure. */
 export function inlineName(name: string): string {
+  return `\`${cleanName(name)}\``;
+}
+
+/** The name of {@link inlineName} without the code marks. Pure. */
+export function cleanName(name: string): string {
   const clean = name.replace(/[^\w./ -]/gu, "?");
-  return `\`${clean.length > 120 ? `${clean.slice(0, 120)}...` : clean}\``;
+  return clean.length > 120 ? `${clean.slice(0, 120)}...` : clean;
 }
