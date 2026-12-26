@@ -91,12 +91,35 @@ export const codex: AdapterSpecInput = {
       {
         when: { type: "item.completed", "item.type": "command_execution" },
         emit: "tool-result",
-        fields: { id: "item.id", exitCode: "item.exit_code", output: "item.aggregated_output" },
+        fields: {
+          id: "item.id",
+          ok: "item.status=completed",
+          exitCode: "item.exit_code",
+          output: "item.aggregated_output",
+        },
       },
       {
         when: { type: "item.completed", "item.type": "file_change" },
         emit: "tool",
         fields: { id: "item.id", name: "item.type", input: "item.changes" },
+      },
+      // The CLI reports a change of files once, when it has succeeded or failed.
+      {
+        when: { type: "item.completed", "item.type": "file_change" },
+        emit: "tool-result",
+        fields: { id: "item.id", ok: "item.status=completed" },
+      },
+      // A tool without an item type of its own. It has a name and nothing else. `exec` is reported
+      // when it starts, before the commands it runs; most others only when they have ended.
+      {
+        when: { type: "item.started", "item.type": "tool_call" },
+        emit: "tool",
+        fields: { id: "item.id", name: "item.tool" },
+      },
+      {
+        when: { type: "item.completed", "item.type": "tool_call" },
+        emit: "tool-result",
+        fields: { id: "item.id", name: "item.tool" },
       },
       {
         when: { type: "turn.completed" },
