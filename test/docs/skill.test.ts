@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { describe, it } from "node:test";
+
+import { jsonOf, workerOf } from "../../src/cli/commands/status.js";
+import { STATUS_STATES, statusOf } from "../../src/core/status.js";
+import type { StatusFacts } from "../../src/core/status.js";
+
+const NOW = new Date("2031-03-04T12:00:00Z");
+const HEAD = "2b".repeat(20);
+const FACTS: StatusFacts = {
+  ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
+  ...{ closedAt: null, shadow: false, optedInAt: NOW, job: null, agent: null, wait: null },
+  stop: {
+    ...{ reason: "size-limit", at: NOW },
+    ...{ retryLimit: null, retryAtCeiling: false, extendedAt: null },
+  },
+  gate: { head: HEAD, at: NOW, reasons: ["conflict"] },
+  ...{ decision: null, lastJob: null, holds: null, done: [], polled: null, workerRunning: false },
+  reviews: [{ source: "internal", verdict: "pass", head: HEAD, at: NOW }],
+};
+
+describe("skills/hail-status", () => {
+  it("has the form that assistants read", async () => {
+    const text = await readFile(
+      new URL("../../skills/hail-status/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const [, head = ""] = text.split(/^---\r?$/mu);
+    assert.match(head, /^name: hail-status\r?$/mu);
+    const description = /^description: (.+)$/mu.exec(head)?.[1] ?? "";
+    assert.ok(description.length > 100 && description.length <= 1024);
+    assert.doesNotMatch(description, /: |^["'[{]/u, "plain YAML");
+  });
+
+  it("names only fields, values and states that an answer has", async () => {
+    const text = await readFile(
+      new URL("../../skills/hail-status/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const answer = JSON.stringify(jsonOf({ facts: FACTS, status: statusOf(FACTS, NOW) }));
+    const list = ["total", "shown", "counts", "worker", "readAt", "access", "full", "nobody"];
+    const worker = workerOf({
+      ...{ readAt: NOW, entries: [], total: 0, counts: new Map() },
+      workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true },
+    });
+    const values = [...Object.keys(worker), worker.state, "assumption", "shadow", "false", "null"];
+    const known = [...answer.matchAll(/"(\w+)":/gu)].map(([, key = ""]) => key);
+    const named = [...text.matchAll(/`([a-zA-Z-]+)(?:: ([a-z]+))?`/gu)].flatMap(([, a = "", b]) =>
+      b === undefined ? [a] : [a, b],
+    );
+    const all = new Set<string>([...known, ...list, ...values, ...STATUS_STATES, "hail"]);
+    assert.deepEqual(
+      named.filter((name) => !all.has(name)),
+      [],
+    );
+  });
+});

@@ -61,6 +61,7 @@ export function comment(login: string, body: string): Comment {
     author: actor(login),
     body,
     createdAt: `2026-01-01T00:${minute}:00Z`,
+    edited: false,
   };
 }
 
@@ -73,6 +74,7 @@ export function capabilities(patch: Partial<ForgeCapabilities> = {}): ForgeCapab
     mergeHeadGuard: "native",
     mergeQueue: true,
     checks: true,
+    requiredChecks: true,
     approvals: "commit-bound",
     webhookAuth: "hmac-sha256",
     editHistory: true,

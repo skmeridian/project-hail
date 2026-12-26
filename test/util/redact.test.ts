@@ -28,6 +28,12 @@ describe("redact", () => {
 
   it("redacts JWT-shaped values", () => {
     assert.equal(redact(`jwt=${jwt};`), "jwt=[REDACTED:jwt];");
+    assert.equal(redact(`id-${jwt} a.${jwt}`), "id-[REDACTED:jwt] a.[REDACTED:jwt]");
+  });
+
+  it("redacts a JWT whose header holds a certificate chain", () => {
+    const long = [["ey", "J"].join("") + filler(9_000), filler(16), filler(20)].join(".");
+    assert.equal(redact(`jwt=${long};`), "jwt=[REDACTED:jwt];");
   });
 
   it("redacts a PEM private key block, including CRLF text", () => {
@@ -127,6 +133,50 @@ describe("looksLikeSecret", () => {
       "a-perfectly-ordinary-lowercase-setting-value-1",
     ]) {
       assert.equal(looksLikeSecret(value), false, value);
+    }
+  });
+});
+
+describe("redact on hostile text", () => {
+  it("leaves one unbroken run of millions of characters as it is", () => {
+    const run = "a".repeat(8_000_000);
+    for (const text of [run, `${run}.txt`, `${run}.aaaaaaaaa.aaaaaaaaa`, `x.${run}`]) {
+      // Not assert.equal: it would print both texts.
+      assert.ok(redact(text) === text);
+    }
+  });
+
+  it("drops all of a text that the regex engine cannot search, and never throws", () => {
+    const run = "a1".repeat(4_000_000);
+    const header = ["ey", "J"].join("") + run;
+    const starts = [
+      ["gh", "p_"],
+      ["s", "k-"],
+      ["client_sec", "ret="],
+      ["Authorization: Bea", "rer "],
+    ];
+    for (const text of [
+      `${header}.${run}.${run}`,
+      ...starts.map((start) => start.join("") + run),
+    ]) {
+      const clean = redact(`before ${text} after`);
+      assert.ok(clean === "[REDACTED:unreadable]", clean.slice(0, 100));
+      assert.ok(redact(clean) === clean);
+      assert.equal(looksLikeSecret(text), true);
+    }
+  });
+
+  it("takes time in proportion to the length, not to its square", () => {
+    const start = `-${["ey", "J"].join("")}aaaaaaaaa`;
+    const tails = ["", ".aaaaaaaa", ".aaaaaaaa.aaaaaaa", ".aaaaaaaa.aaaaaaaa"];
+    const texts = ["key", "a.", start, `${start}.`, "-"].flatMap((unit) =>
+      tails.map((tail) => [unit, unit.repeat(Math.ceil(100_000 / unit.length)) + tail] as const),
+    );
+    for (const [unit, text] of texts) {
+      const began = performance.now();
+      redact(text);
+      // Well under a second; without a bound on the repeats it is most of a minute.
+      assert.ok(performance.now() - began < 5_000, unit);
     }
   });
 });

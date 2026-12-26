@@ -1,6 +1,7 @@
 import { isValidForgeId, isValidRepoSlug } from "../../util/threadKey.js";
 import { HostError } from "../types.js";
 import type { ForgeCapabilities, PrRef, RepoRef } from "../types.js";
+import { isCommitId } from "../../util/commitId.js";
 
 /** The REST base of Bitbucket Cloud. */
 export const BITBUCKET_API_BASE = "https://api.bitbucket.org/2.0";
@@ -55,6 +56,7 @@ export const BITBUCKET_CAPABILITIES: ForgeCapabilities = Object.freeze({
   mergeHeadGuard: "emulated",
   mergeQueue: false,
   checks: true,
+  requiredChecks: false,
   approvals: "unbound",
   webhookAuth: "hmac-sha256",
   editHistory: false,
@@ -154,11 +156,11 @@ export function numericId(id: string, what: string): string {
   return id;
 }
 
-/** A commit id as Bitbucket accepts it in a path: 7 to 40 hex digits. */
+/** A commit id as Bitbucket accepts it in a path: a full one, or its first 7 digits or more. */
 export function commitId(sha: string): string {
   const lower = sha.toLowerCase();
-  if (!/^[0-9a-f]{7,40}$/u.test(lower)) {
-    throw new HostError("validation", "bitbucket: a commit id is 7 to 40 hex digits");
+  if (!isCommitId(lower)) {
+    throw new HostError("validation", "bitbucket: a commit id is 7 to 64 hex digits");
   }
   return lower;
 }

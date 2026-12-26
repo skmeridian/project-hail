@@ -8,6 +8,7 @@ import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 // Runs the real handlers one after another, for every mix of stages, until
 // nothing is queued. The rule under test: a pull request always ends at the
@@ -101,7 +102,7 @@ async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest
     await h.agent.verdicts.record({
       ...{ threadKey: key, headSha: pr.headSha, source: "internal", cycle: 1 },
       verdict: changes ? "changes" : "pass",
-      detail: { summary: "Read it.", findings: changes ? [finding] : [] },
+      detail: { summary: "Read it.", findings: changes ? [finding] : [], ...ON_MAIN },
     });
   }
   if (mix.external !== "off") {
@@ -184,6 +185,25 @@ describe("every mix of stages ends in the merge step, a wait or one notice", () 
       assert.equal(end.merges, 0);
       assert.equal(end.agentRuns > 0, mix.fixer && mayMerge);
       if (mix.fixer && mayMerge) assert.match(end.prompt, /Required check "build" failed/u);
+    });
+  }
+});
+
+describe("in shadow mode every pull request that stops has a row that says why", () => {
+  const events: readonly Event[] = ["reviews ask for changes", "a required check fails"];
+  for (const mix of MIXES.filter(({ merge }) => merge === "direct")) {
+    it(label(mix), async () => {
+      for (const event of events) {
+        const h = setUp(mix, (own) => (own.mode = "shadow"));
+        const end = await play(h, mix, event);
+        endsOnce(end, mix);
+        assert.deepEqual(end.writes, []);
+        const rows = [...h.shadowDecisions.rows.values()];
+        if (end.notices === 0) continue;
+        assert.equal(rows.length, 1, `${event}: ${end.reasons.join(", ")}`);
+        assert.ok(["would-not-merge", "undecided"].includes(rows[0]?.outcome ?? ""));
+        assert.ok(end.reasons.includes(rows[0]?.notice?.reason ?? "none"));
+      }
     });
   }
 });

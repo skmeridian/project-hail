@@ -2,7 +2,17 @@ import type { Db } from "../../core/db.js";
 import { writeState } from "../../core/stateRows.js";
 import type { StateStoreOptions } from "../../core/stateRows.js";
 import type { IsoTime } from "../../forge/types.js";
-import type { OptInStore } from "../handlers/deps.js";
+import type { OptInStore, OptInTime } from "../handlers/deps.js";
+
+interface OptInRow {
+  readonly opted_in_at: Date;
+  readonly at_stated: boolean;
+}
+
+const timeOf = (row: OptInRow): OptInTime => ({
+  at: row.opted_in_at.toISOString(),
+  stated: row.at_stated,
+});
 
 /**
  * Opt-in times on Postgres. The first `open` fixes the time and every later
@@ -18,30 +28,30 @@ export class PgOptInStore implements OptInStore {
     private readonly options: StateStoreOptions,
   ) {}
 
-  async get(threadKey: string): Promise<{ readonly at: IsoTime } | null> {
+  async get(threadKey: string): Promise<OptInTime | null> {
     const shadow = this.options.isShadow(threadKey);
     const result = await this.db.retry("replay-safe", () =>
-      this.db.query<{ opted_in_at: Date }>(
-        `SELECT opted_in_at FROM opt_in WHERE thread_key = $1 AND shadow = $2`,
+      this.db.query<OptInRow>(
+        `SELECT opted_in_at, at_stated FROM opt_in WHERE thread_key = $1 AND shadow = $2`,
         [threadKey, shadow],
       ),
     );
     const row = result.rows[0];
-    return row === undefined ? null : { at: row.opted_in_at.toISOString() };
+    return row === undefined ? null : timeOf(row);
   }
 
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }> {
+  open(threadKey: string, at: IsoTime, byId?: string, stated = false): Promise<OptInTime> {
     return writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
-      const result = await tx.query<{ opted_in_at: Date }>(
-        `INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by)
-         VALUES ($1, $2, $3::timestamptz, $4)
+      const result = await tx.query<OptInRow>(
+        `INSERT INTO opt_in (thread_key, shadow, opted_in_at, opted_in_by, at_stated)
+         VALUES ($1, $2, $3::timestamptz, $4, $5)
          ON CONFLICT (thread_key, shadow) DO UPDATE SET opted_in_at = opt_in.opted_in_at
-         RETURNING opted_in_at`,
-        [threadKey, shadow, at, byId ?? null],
+         RETURNING opted_in_at, at_stated`,
+        [threadKey, shadow, at, byId ?? null, stated],
       );
       const row = result.rows[0];
       if (row === undefined) throw new Error("opt-in: the row was not returned");
-      return { at: row.opted_in_at.toISOString() };
+      return timeOf(row);
     });
   }
 

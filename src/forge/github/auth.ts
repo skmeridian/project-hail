@@ -5,7 +5,7 @@ import type { Clock, Logger } from "../../core/types.js";
 import { FetchTransport } from "../transport.js";
 import type { FetchFn } from "../transport.js";
 import { HostError } from "../types.js";
-import type { AccessToken, ForgeIdentity, HttpTransport } from "../types.js";
+import type { AccessToken, ForgeIdentity, HttpResponse, HttpTransport } from "../types.js";
 import type { RepoRef, TokenProvider } from "../types.js";
 
 /**
@@ -22,7 +22,7 @@ import type { RepoRef, TokenProvider } from "../types.js";
  * - Installation lookup, token creation, one-hour lifetime, `repositories`
  *   in the body, `x-access-token` as the git user name:
  *   https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
- * - Response fields `id`, `token` and `expires_at`:
+ * - Response fields `id`, `permissions`, `token` and `expires_at`:
  *   https://docs.github.com/en/rest/apps/apps
  */
 
@@ -139,7 +139,7 @@ export function splitGitHubSlug(slug: string): { owner: string; name: string } {
 }
 
 /** What an installation token will be used for. Each use gets its own token with its own permissions. */
-export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push";
+export type GitHubTokenUse = "read" | "write" | "git-fetch" | "git-push" | "ci-rerun";
 
 /** The `permissions` object of a token request: permission name to access level. */
 export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
@@ -158,6 +158,10 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  * - `git-fetch`: cloning and fetching.
  * - `git-push`: pushing a branch. `workflows` is deliberately absent, so a
  *   pushed commit cannot change CI workflow files.
+ * - `ci-rerun`: starting a workflow run again. `actions: write` also allows
+ *   starting, stopping, approving, disabling and deleting runs and workflows,
+ *   so it is asked for by this use alone, and an app needs it only where an
+ *   operator turned re-runs on.
  *
  * GitHub refuses a request for a permission the app was not granted, so the
  * app must hold at least these; narrow or widen a use with the `permissions`
@@ -183,6 +187,7 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
   },
   "git-fetch": { metadata: "read", contents: "read" },
   "git-push": { metadata: "read", contents: "write" },
+  "ci-rerun": { metadata: "read", actions: "write" },
 };
 
 /** Options for {@link GitHubAppTokens}. */
@@ -292,6 +297,24 @@ export class GitHubAppTokens implements TokenProvider {
     this.installations.delete(slug);
   }
 
+  /**
+   * Whether the installation grants the app to write contents in `repo`. The
+   * token's own permissions cannot tell: a token for reading asks for less than
+   * was granted. Read anew every time, because an owner can change it.
+   */
+  async mayWriteContents(repo: RepoRef): Promise<boolean> {
+    const { json } = await this.lookUp(repo);
+    return field(field(json, "permissions"), "contents") === "write";
+  }
+
+  private lookUp(repo: RepoRef): Promise<HttpResponse> {
+    const { owner, name } = splitGitHubSlug(repo.slug);
+    return this.options.app.request({
+      method: "GET",
+      path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`,
+    });
+  }
+
   private generation(slug: string): number {
     return this.generations.get(slug) ?? 0;
   }
@@ -353,22 +376,13 @@ export class GitHubAppTokens implements TokenProvider {
     const key = repo.slug.toLowerCase();
     let lookup = this.installations.get(key);
     if (lookup === undefined) {
-      const { owner, name } = splitGitHubSlug(repo.slug);
-      lookup = this.options.app
-        .request({
-          method: "GET",
-          path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`,
-        })
-        .then((response) => {
-          const id = field(response.json, "id");
-          if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
-            throw new HostError(
-              "validation",
-              "the installation lookup returned no installation id",
-            );
-          }
-          return String(id);
-        });
+      lookup = this.lookUp(repo).then((response) => {
+        const id = field(response.json, "id");
+        if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+          throw new HostError("validation", "the installation lookup returned no installation id");
+        }
+        return String(id);
+      });
       this.installations.set(key, lookup);
       lookup.catch(() => {
         // A failed lookup is not remembered; the next call asks again.

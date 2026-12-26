@@ -1,1 +1,1 @@
-Added: External reviewers can take turns (`external_review.rotate_every_rounds`): one of them reviews each commit, and only that one can approve it. The worker does not run the external review stage yet.
+Added: External reviewers can take turns (`external_review.rotate_every_rounds`): one of them reviews each commit, and only that one can approve it.

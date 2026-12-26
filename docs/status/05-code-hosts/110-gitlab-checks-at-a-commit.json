@@ -1,0 +1,12 @@
+{
+  "item": "GitLab: checks at a commit",
+  "level": "docs",
+  "wired": "no",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/forges/gitlab.md",
+    "test/forge/gitlab/trustFields.test.ts",
+    "test/pipeline/handlers/shadowDecision.test.ts"
+  ],
+  "limits": "The only producer identity is the status author, which for a CI job is whoever triggered the pipeline: not stable enough to bind a required check to a producer. Hail does not read the target branch's rules about a merge here (required checks, approvals, merge method, queue): only the code host enforces them, and shadow mode answers `would-merge-if` with `host-rules: unchecked-on-this-forge`, never `would-merge`."
+}

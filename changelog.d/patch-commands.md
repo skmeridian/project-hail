@@ -1,0 +1,1 @@
+Added: `hail patch list` shows the stored work of agent runs that ended without a push, and `hail patch export <id>` writes one to a new file for a person to read. Nothing is applied, and no existing file is overwritten.

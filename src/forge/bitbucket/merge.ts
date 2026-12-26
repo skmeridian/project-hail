@@ -1,5 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeMethod, MergeOptions, PrRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { BitbucketClient } from "./client.js";
 import { commitId, prPath } from "./config.js";
 import { asRecord, dig, digString, needString, toPrState } from "./wire.js";
@@ -65,7 +66,7 @@ export async function mergePullRequest(
 ): Promise<{ mergeCommit?: Sha }> {
   const path = prPath(client.options, pr);
   const expectedHead = commitId(options.expectedHead);
-  if (expectedHead.length !== 40) {
+  if (!isFullCommitId(expectedHead)) {
     throw new HostError("validation", "bitbucket: expectedHead must be a full commit id");
   }
 

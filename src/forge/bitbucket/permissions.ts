@@ -3,6 +3,7 @@ import type { RepoRef } from "../types.js";
 import type { BitbucketClient } from "./client.js";
 import { parseBitbucketSlug } from "./config.js";
 import { accountIdOf, asString, digString, unexpected } from "./wire.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** The forge-neutral permission levels, as the authorization module spells them. */
 export type BitbucketPermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
@@ -61,7 +62,7 @@ export function createPermissionLookup(client: BitbucketClient): BitbucketPermis
         const uuid = accountIdOf(digString(entry, "user", "uuid"));
         if (uuid === undefined) throw unexpected("repository permission names no user uuid");
         if (uuid !== wanted) continue;
-        const level = PERMISSIONS[asString(entry["permission"]) ?? ""];
+        const level = ownValue(PERMISSIONS, asString(entry["permission"]) ?? "");
         if (level === undefined)
           throw unexpected("repository permission is not a documented value");
         if (found !== undefined && found !== level) {

@@ -64,11 +64,16 @@ Never commit real names, logins, e-mail addresses, tokens, private repository na
 5. Update the documentation the change makes untrue, and for a user-visible change add a fragment in [`changelog.d/`](changelog.d/README.md): one small file named `<short-slug>.md` whose first line starts with the category, for example `Added: ...`. Do not edit [CHANGELOG.md](CHANGELOG.md) directly; CI refuses it, and fragments are folded in with `pnpm changelog:collect`.
 6. Fill in the pull request checklist, including the CLA checkbox.
 
-`main` accepts changes only through pull requests with a green `ci` check.
+`main` accepts changes only through pull requests with green `ci` and `dependency-review` checks. If you are not a member of this repository, your workflows wait for a maintainer's approval. Until then the checks are shown as pending; [docs/supply-chain.md](docs/supply-chain.md#what-an-outside-contributor-sees) says more.
 
 ## Raising a verification level
 
-[docs/status.md](docs/status.md) says what is confirmed to work and on what evidence. It is generated from `docs/status.data.json`: edit the data, run `pnpm status:write`, and commit both files. `pnpm status:check` and `pnpm test` fail when they disagree, when a row links to a missing file, or when something new in the tree (a code-host adapter, a bundled runner adapter, a command, a job kind, a secrets provider, an exporter, an audit format, a deployment directory) has no row.
+[docs/status.md](docs/status.md) says what is confirmed to work and on what evidence. It is generated from the facts under `docs/status/`, one small file for each row:
+
+- **Edit the file of the row, and do not commit the page.** `docs/status.md` may be older than the facts, and says from which day it is. This way two pull requests conflict only when they change the same row.
+- A new row is a new file, `docs/status/<section>/<number>-<slug>.json`. The number gives its place in the table; two rows may have the same one.
+- `pnpm status:check` and `pnpm test` fail when a fact is malformed, when a row links to a missing file, or when something new in the tree (a code-host adapter, a bundled runner adapter, a command, a job kind, a secrets provider, an exporter, an audit format, a deployment directory) has no row.
+- A maintainer refreshes the page with `pnpm status:write` before a release and from time to time, in a pull request of its own or together with `pnpm changelog:collect`.
 
 A row's level is raised only in the pull request that adds the evidence, and the row must link to it:
 

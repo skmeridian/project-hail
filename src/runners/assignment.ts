@@ -66,11 +66,14 @@ function retryTime(breaker: Breaker): Date | null {
 
 /**
  * Decides the runner for one run, giving up `prefer` bars only when nobody
- * can run now: the last bar first, and never a `require` bar.
+ * can run now: the last bar first, and never a `require` bar. While a runner
+ * is only busy no bar is given up.
  */
 export function assign(input: AssignmentInput): AssignmentDecision {
   let bars = input.bars ?? [];
   let decision = decide(input, bars);
+  // The place of a busy runner becomes free by itself, so nobody stands in for it against a bar.
+  if ((input.busy ?? []).length > 0) return decision;
   for (const bar of [...bars].reverse()) {
     if (decision.kind === "run") break;
     if (bar.strength !== "prefer") continue;
@@ -174,6 +177,7 @@ function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecisio
 
   const blocked: Breaker[] = [];
   for (const runner of candidates) {
+    if (input.busy?.includes(runner) === true) continue;
     const pause = pauseFor(breakers, runner);
     if (pause !== undefined) {
       blocked.push(pause);
@@ -193,6 +197,9 @@ function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecisio
     };
   }
 
+  if (blocked.length === 0) {
+    return { kind: "paused", reason: `Every sign-in for role "${role}" is in use.` };
+  }
   const wide = blocked.find((breaker) => breaker.scope !== "runner");
   const retryAt = earliest(wide === undefined ? blocked.map(retryTime) : [retryTime(wide)]);
   const what =
@@ -201,7 +208,12 @@ function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecisio
           .map((breaker) => `${breaker.scopeId}: ${breaker.reason}`)
           .join(", ")}).`
       : `Agent work is paused at ${wide.scope} scope (${wide.reason}).`;
-  return { kind: "paused", reason: what, ...(retryAt === undefined ? {} : { retryAt }) };
+  return {
+    kind: "paused",
+    reason: what,
+    held: wide === undefined ? blocked : [wide],
+    ...(retryAt === undefined ? {} : { retryAt }),
+  };
 }
 
 /** Cheaper settings chosen by the exhaustion policy's `downgrade` action. */

@@ -6,6 +6,7 @@ import { gitlabCapabilities, normaliseBaseUrl } from "../../../src/forge/gitlab/
 import { budgetFromHeaders, rateLimitFromResponse } from "../../../src/forge/gitlab/rateLimit.js";
 import { createGitLabTokenProvider } from "../../../src/forge/gitlab/tokens.js";
 import { HostError, RateLimited } from "../../../src/forge/types.js";
+import { assertLinear } from "../../util/growth.js";
 import { PROJECT, repo } from "./fixtures.js";
 import { StubTransport, ok } from "./stubTransport.js";
 
@@ -112,6 +113,7 @@ describe("gitlab api client", () => {
     assert.equal(nextLink('<https://a/1>; rel="prev", <https://a/3>; rel="next"'), "https://a/3");
     assert.equal(nextLink('<https://a/1>; rel="last"'), null);
     assert.equal(nextLink(undefined), null);
+    assertLinear(nextLink, ["<", "<a>", "<a> ", "<a>;", " "]);
   });
 });
 

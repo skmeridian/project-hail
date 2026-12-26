@@ -4,14 +4,19 @@ import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/type
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
 import { externalAgentHandler } from "./externalAgent.js";
+import { measureHandler } from "./externalLimit.js";
 import { externalReviewHandler } from "./externalReview.js";
 import { createFixHandler } from "./fix.js";
 import { gateHandler } from "./gate.js";
 import { gateDepsOf } from "./gateFacts.js";
+import { announceWarnings } from "./limitWarning.js";
 import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { stoppableStep } from "./runWatch.js";
+import { scanHandler } from "./scanStep.js";
+import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
 export type HandlerFactory = (deps: HandlerDeps) => Handler;
@@ -57,15 +62,17 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "pr.labeled": routeHandler,
   "pr.unlabeled": routeHandler,
   push: notImplemented("push"),
-  check_suite: routeHandler,
-  workflow_run: routeHandler,
+  check_suite: checksHandler,
+  workflow_run: checksHandler,
 
-  "run.fixer": createFixHandler,
+  "run.fixer": stoppableStep(createFixHandler),
 
-  "run.internal-review": createReviewHandler,
+  "run.internal-review": stoppableStep(createReviewHandler),
 
+  "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
-  "run.external-agent": (deps) => externalAgentHandler(gateDepsOf(deps)),
+  "run.external-agent": stoppableStep((deps) => externalAgentHandler(gateDepsOf(deps))),
+  "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
   "run.merge": (deps) => {
     const stage = gateDepsOf(deps);
@@ -73,7 +80,6 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   },
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": notImplemented("run.update-branch"),
-  "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),
 
   "run.notice": noticeHandler,
@@ -85,7 +91,9 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
  * swaps one handler).
  *
  * Invariant: every kind gets exactly one handler, built from the same
- * dependency bundle, so a claimed job can never meet "no handler".
+ * dependency bundle, so a claimed job can never meet "no handler". Every
+ * one is wrapped by {@link announceWarnings}, so no handler has to remember
+ * to pass on a warning of the loop governor.
  */
 export function registerHandlers(
   deps: HandlerDeps,
@@ -93,7 +101,7 @@ export function registerHandlers(
   registry: HandlerRegistry = createHandlerRegistry(),
 ): HandlerRegistry {
   for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
-    registry.register(kind, (factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
+    registry.register(kind, announceWarnings(factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
   }
   return registry;
 }

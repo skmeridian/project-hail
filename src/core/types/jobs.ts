@@ -2,7 +2,8 @@ import type { JsonObject, JsonValue } from "./json.js";
 
 /**
  * Every job kind the queue accepts. The names are a stable contract (they are
- * stored in rows and appear in dedupe keys and log events): add, never rename.
+ * stored in rows and appear in dedupe keys and log events): add, never rename,
+ * and move a removed one to {@link RETIRED_JOB_KINDS}.
  */
 export const JOB_KINDS = [
   "comment",
@@ -20,10 +21,11 @@ export const JOB_KINDS = [
   "run.fixer",
   "run.internal-review",
   "run.external-review",
+  "run.measure",
+  "run.scan",
   "run.merge",
   "run.resolve-conflict",
   "run.update-branch",
-  "run.cleanup-workspace",
   "reconcile.repo",
   "run.notice",
   "run.external-agent",
@@ -31,6 +33,16 @@ export const JOB_KINDS = [
 
 /** One of {@link JOB_KINDS}. */
 export type JobKind = (typeof JOB_KINDS)[number];
+
+/**
+ * Kinds that existed once and whose work nothing needs any more. The queue
+ * ends a waiting job of one of these; no claim would ever take it.
+ *
+ * A kind that is on neither list belongs to a newer version of Hail: this one
+ * leaves it alone, for the newer worker beside it or the next upgrade. So a
+ * removed kind must come here, and a name on this list is never used again.
+ */
+export const RETIRED_JOB_KINDS: readonly string[] = ["run.cleanup-workspace"];
 
 /** Narrows an arbitrary string (a row value, a CLI argument) to a known job kind. */
 export function isJobKind(value: string): value is JobKind {
@@ -73,10 +85,13 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.fixer": ["workspace", "agent"],
   "run.internal-review": ["workspace", "agent"],
   "run.external-review": [],
+  // Reads the size of a change from a checkout; starts no agent.
+  "run.measure": ["workspace"],
+  // Security scans of a checkout; starts no agent.
+  "run.scan": ["workspace"],
   "run.merge": [],
   "run.resolve-conflict": ["workspace", "agent"],
   "run.update-branch": ["workspace"],
-  "run.cleanup-workspace": ["workspace"],
   "reconcile.repo": [],
   // Posting the one notice of a stop needs only the store and the code host.
   "run.notice": [],
@@ -92,6 +107,39 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
 export const LONG_KINDS: ReadonlySet<JobKind> = new Set(
   JOB_KINDS.filter((kind) => JOB_NEEDS[kind].includes("agent")),
 );
+
+/**
+ * Kinds that load the machine they run on for minutes: every agent run, and
+ * the work on a checkout that a pull request waits for. `run.scan` clones the
+ * repository afresh and runs the configured audit programs over two trees.
+ * `run.measure` fetches the repository, and clones it where no object cache
+ * is kept.
+ */
+export const HEAVY_KINDS: ReadonlySet<JobKind> = new Set([
+  ...LONG_KINDS,
+  "run.measure",
+  "run.scan",
+]);
+
+/**
+ * Which kinds compete with each other for a claim. Repositories take turns
+ * per lane, so one repository's flood of webhook events does not use up the
+ * turn of its own agent work, and the other way round.
+ *
+ * - `heavy`: what loads the machine for minutes ({@link HEAVY_KINDS}).
+ * - `sync`: background work nobody waits for: bringing a branch up to date
+ *   with its base, re-deriving a repository's state.
+ * - `short`: everything else.
+ */
+export type ClaimLane = "heavy" | "sync" | "short";
+
+const SYNC_KINDS: ReadonlySet<JobKind> = new Set(["run.update-branch", "reconcile.repo"]);
+
+/** The {@link ClaimLane} of a kind. */
+export function claimLane(kind: JobKind): ClaimLane {
+  if (HEAVY_KINDS.has(kind)) return "heavy";
+  return SYNC_KINDS.has(kind) ? "sync" : "short";
+}
 
 /** True when a worker offering `capabilities` can run `kind`: every need is offered. */
 export function canRun(kind: JobKind, capabilities: ReadonlySet<JobNeed>): boolean {

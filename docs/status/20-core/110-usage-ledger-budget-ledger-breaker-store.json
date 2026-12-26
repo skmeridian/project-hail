@@ -1,0 +1,13 @@
+{
+  "item": "Usage ledger, budget ledger, breaker store, preserved-work store",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-24",
+  "evidence": [
+    "test/core/budgetStores.dbtest.ts",
+    "test/pipeline/budgetLedger.test.ts",
+    "test/core/usage.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
+  ],
+  "limits": "The review handler reserves and settles budgets through the worker's composition, tested with a scripted agent. No real run was ever charged. A run that is still going counts with its estimate, so a pause can open earlier than the real spend asks for."
+}

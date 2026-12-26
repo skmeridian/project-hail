@@ -1,5 +1,6 @@
 import { clampToBound } from "../../util/limitBounds.js";
 import type { LoopVerdict } from "../handlers/deps.js";
+import { warningText } from "./loopNotice.js";
 import type { LoopDecision } from "./loopTypes.js";
 
 /**
@@ -28,11 +29,25 @@ export function toLoopVerdict(
   now: Date,
   parkTimeoutMs: number,
 ): LoopVerdict {
-  if (decision.kind === "continue") return { action: "continue" };
+  if (decision.kind === "continue") {
+    const { lineAllowance } = decision;
+    const warning = warningText(
+      decision.warnings.flatMap(({ finding }) =>
+        // A file that was too long before and did not grow is not this change's doing.
+        finding === undefined || finding.preexisting === true ? [] : [finding],
+      ),
+    );
+    return {
+      action: "continue",
+      ...(lineAllowance === undefined ? {} : { lineAllowance }),
+      ...(warning === undefined ? {} : { warning }),
+    };
+  }
   const reason = decision.notice.reason;
-  const { what, why, actions } = decision.notice;
+  const { what, why, actions, atCeiling } = decision.notice;
   const detail = [what, why, ...actions].join(" ");
-  if (decision.kind === "stop") return { action: "stop", reason, detail };
+  const said = { reason, detail, ...(atCeiling === true ? { atCeiling } : {}) };
+  if (decision.kind === "stop") return { action: "stop", ...said };
   const until = new Date(now.getTime() + clampToBound("park_timeout", parkTimeoutMs));
-  return { action: "park", reason, detail, until };
+  return { action: "park", ...said, until };
 }

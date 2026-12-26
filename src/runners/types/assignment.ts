@@ -56,6 +56,8 @@ export interface AssignmentInput {
   readonly enforcement: Readonly<Record<string, Enforcement | undefined>>;
   /** Runners kept from the turn, failover included; the most important bar first. */
   readonly bars?: readonly Bar[];
+  /** Runners whose sign-in has no free place now. They are passed over like paused ones. */
+  readonly busy?: readonly string[];
   /**
    * Runners that, with the auth mode they are configured with, read
    * configuration from the repository checkout (see
@@ -94,5 +96,11 @@ export type AssignmentDecision =
       /** Set when no other runner could run now: the `prefer` setting this run goes against. */
       readonly waived?: string;
     }
-  | { readonly kind: "paused"; readonly retryAt?: Date; readonly reason: string }
+  | {
+      readonly kind: "paused";
+      readonly retryAt?: Date;
+      readonly reason: string;
+      /** The breakers that pause the role; absent when they could not be read. */
+      readonly held?: readonly Breaker[];
+    }
   | { readonly kind: "halt"; readonly reason: string };

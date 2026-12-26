@@ -102,7 +102,11 @@ describe("external reviewers that take turns", () => {
 
   it("the merge gate reads the same reviewer and claims no turn itself", async () => {
     const s = scene();
-    const facts = async () => readGateFacts(s.h.stage, await s.scope(), s.key);
+    const { jobId } = await s.h.store.enqueue(s.h.jobFor("run.merge", s.pr.ref));
+    const job = await s.h.store.get(jobId);
+    assert.ok(job !== null);
+    const { signal } = new AbortController();
+    const facts = async () => readGateFacts(s.h.stage, { job, signal }, await s.scope());
     await facts();
     assert.equal(await s.h.effects.get(s.key, SEAT_EFFECT, s.head()), null);
     await s.run();

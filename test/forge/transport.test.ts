@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { inspect } from "node:util";
 
 import { MemoryEtagCache } from "../../src/forge/etagCache.js";
 import { RateBudgetTracker } from "../../src/forge/rateBudget.js";
@@ -255,6 +256,18 @@ describe("FetchTransport retry", () => {
     );
   });
 
+  it("keeps the text of a cut-off body out of the error, also out of its cause", async () => {
+    const { stub, transport } = setup({ retry: { attempts: 1 } });
+    const body = '{"temp_clone_token": invented-clone-value';
+    stub.reply({ body, headers: { "content-type": "application/json" } });
+    await assert.rejects(transport.request({ method: "GET", path: "x" }), (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.cause, undefined);
+      assert.ok(!inspect(err, { depth: null }).includes("invented"));
+      return true;
+    });
+  });
+
   it("fails a try that exceeds the time limit as transient and aborts the request", async () => {
     const stub = new StubFetch();
     const clock = new FakeClock();
@@ -298,6 +311,59 @@ describe("FetchTransport retry", () => {
       (err) => err === reason,
     );
     assert.equal(stub.sent.length, 1);
+  });
+});
+
+describe("FetchTransport reading the end of a body", () => {
+  const streamed = (parts: readonly string[], taken: string[] = []) => ({
+    status: 200,
+    headers: {
+      forEach: (each: (value: string, name: string) => void) => {
+        each("application/json", "content-type");
+        each('"v1"', "etag");
+      },
+    },
+    text: () => Promise.reject(new Error("the body must not be read whole")),
+    body: (async function* () {
+      for (const part of parts) {
+        await Promise.resolve();
+        taken.push(part);
+        yield Buffer.from(part, "utf8");
+      }
+    })(),
+  });
+  const get = (parts: readonly string[], tailBytes: number) => {
+    const { transport } = setup({ fetch: () => Promise.resolve(streamed(parts)) });
+    return transport.request({ method: "GET", path: "log", tailBytes });
+  };
+
+  it("keeps only the last bytes, says so, and parses nothing", async () => {
+    for (const [limit, text, truncated] of [
+      [4, "ghij", true],
+      [7, "defghij", true],
+      [10, "abcdefghij", false],
+      [99, "abcdefghij", false],
+      [0, "", true],
+    ] as const) {
+      const answer = await get(["abc", "def", "", "ghij"], limit);
+      assert.deepEqual([answer.text, answer.truncated], [text, truncated], String(limit));
+      assert.equal(answer.json, undefined);
+    }
+  });
+
+  it("never puts such a body into the response cache", async () => {
+    const cache = new MemoryEtagCache({ maxEntries: 5 });
+    let sent: Record<string, string> = {};
+    const { transport } = setup({
+      etagCache: cache,
+      fetch: (_url, init) => {
+        sent = init.headers;
+        return Promise.resolve(streamed(["{}"]));
+      },
+    });
+    await transport.request({ method: "GET", path: "log", tailBytes: 10 });
+    await transport.request({ method: "GET", path: "log", tailBytes: 10 });
+    assert.equal(sent["if-none-match"], undefined);
   });
 });
 
@@ -391,7 +457,7 @@ describe("FetchTransport rate limits", () => {
 
   it("stops sending once the budget is spent, until the reset", async () => {
     const budget = new RateBudgetTracker();
-    const { stub, clock, transport } = setup({ budget });
+    const { stub, clock, transport } = setup({ budgetFor: () => budget });
     const headers = {
       "x-ratelimit-limit": "5000",
       "x-ratelimit-remaining": "0",
@@ -412,11 +478,87 @@ describe("FetchTransport rate limits", () => {
   });
 
   it("holds every request back while a secondary limit is in force", async () => {
-    const { stub, transport } = setup({ budget: new RateBudgetTracker() });
+    const budget = new RateBudgetTracker();
+    const { stub, transport } = setup({ budgetFor: () => budget });
     stub.reply({ status: 429, headers: { "retry-after": "120" } });
-    await assert.rejects(transport.request({ method: "POST", path: "x", body: {} }), RateLimited);
+    await assert.rejects(transport.request({ method: "GET", path: "x" }), RateLimited);
     await assert.rejects(transport.request({ method: "GET", path: "y" }), RateLimited);
+    await assert.rejects(transport.request({ method: "POST", path: "y", body: {} }), RateLimited);
     assert.equal(stub.sent.length, 1);
+  });
+
+  it("still reads after a write was refused for its pace, but writes nothing", async () => {
+    const budget = new RateBudgetTracker();
+    const { stub, transport } = setup({ budgetFor: () => budget });
+    stub.reply({ status: 429, headers: { "retry-after": "120" } }, { body: [] });
+    const write = { method: "POST", path: "x", body: {} } as const;
+    await assert.rejects(transport.request(write), RateLimited);
+    await transport.request({ method: "GET", path: "x" });
+    await assert.rejects(transport.request(write), RateLimited);
+    assert.equal(stub.sent.length, 2);
+  });
+
+  describe("a write that must not wait for a pause of writes", () => {
+    const write = { method: "POST", path: "x", body: {} } as const;
+    const urgent = { ...write, pastWritePause: true } as const;
+    const read = { method: "GET", path: "x" } as const;
+    const paced = { status: 429, headers: { "retry-after": "120" } };
+
+    it("goes out during one, and other writes still wait", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, { body: {} });
+      await assert.rejects(transport.request(write), RateLimited);
+      await transport.request(urgent);
+      await assert.rejects(transport.request(write), RateLimited);
+      assert.equal(stub.sent.length, 2);
+    });
+
+    it("waits during a pause of everything", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced);
+      await assert.rejects(transport.request(read), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      assert.equal(stub.sent.length, 1);
+    });
+
+    it("waits while the hourly limit is spent, also when writes are paused as well", async () => {
+      for (const first of [[], [paced]]) {
+        const budget = new RateBudgetTracker();
+        const { stub, transport } = setup({ budgetFor: () => budget });
+        const reset = String(Date.parse("2026-01-01T00:30:00Z") / 1000);
+        const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset };
+        stub.reply(...first, { status: 403, headers: spent });
+        if (first.length > 0) await assert.rejects(transport.request(write), RateLimited);
+        await assert.rejects(transport.request(read), RateLimited);
+        await assert.rejects(
+          transport.request(urgent),
+          (error) => error instanceof RateLimited && error.scope === "primary",
+        );
+        assert.equal(stub.sent.length, first.length + 1);
+      }
+    });
+
+    it("stops everything when it is refused during the pause, for the time stated", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, paced);
+      await assert.rejects(transport.request(write), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await assert.rejects(transport.request(read), RateLimited);
+      assert.equal(stub.sent.length, 2);
+    });
+
+    it("leaves reads free when it is the first to be refused, like any write", async () => {
+      const budget = new RateBudgetTracker();
+      const { stub, transport } = setup({ budgetFor: () => budget });
+      stub.reply(paced, { body: [] });
+      await assert.rejects(transport.request(urgent), RateLimited);
+      await transport.request(read);
+      assert.equal(stub.sent.length, 2);
+    });
   });
 });
 

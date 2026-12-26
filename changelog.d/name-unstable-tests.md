@@ -1,0 +1,1 @@
+Changed: when a command of `checks.commands` with a `report` fails once and then passes on the same commit, the summary of the fix names the tests that failed the first time, and not only the command.
