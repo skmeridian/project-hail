@@ -14,3 +14,5 @@ export * from "./types/optional.js";
 export * from "./types/webhook.js";
 export * from "./types/transport.js";
 export * from "./types/codeHost.js";
+export { isListedBot } from "../util/botAccounts.js";
+export type { BotAccounts } from "../util/botAccounts.js";

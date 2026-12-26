@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+
+import { nativeProgram } from "../util/programPath.js";
 
 /** One child process to run to completion. */
 export interface ExecSpec {
@@ -67,8 +70,26 @@ function killTree(pid: number, endRoot: () => void): void {
   }
 }
 
+/** Whether the path is a file this process may start. */
+function isProgram(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The result of a child that never ran. */
+const notStarted = (how: Partial<ExecResult>): ExecResult => ({
+  ...{ exitCode: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) },
+  ...{ timedOut: false, aborted: false, truncated: false, ...how },
+});
+
 /**
  * Runs a native executable with `node:child_process`, without a shell.
+ * The program is a name on the child's `PATH` or a full path; the working
+ * directory, which can be a checkout, is never searched for it.
  * A timeout, an abort or an output overrun kills the whole process tree
  * (a process group on POSIX, `taskkill /T` on Windows).
  */
@@ -86,18 +107,18 @@ export class NodeExec implements Exec {
       let settled = false;
 
       if (spec.signal?.aborted === true) {
-        resolve({
-          exitCode: null,
-          stdout: Buffer.alloc(0),
-          stderr: Buffer.alloc(0),
-          timedOut: false,
-          aborted: true,
-          truncated: false,
-        });
+        resolve(notStarted({ aborted: true }));
+        return;
+      }
+      const program = nativeProgram(spec.command, spec.env, process.platform, {
+        isFile: isProgram,
+      });
+      if (program === null) {
+        resolve(notStarted({ launchError: `spawn ${spec.command} ENOENT` }));
         return;
       }
 
-      const child = spawn(spec.command, [...spec.args], {
+      const child = spawn(program, [...spec.args], {
         cwd: spec.cwd,
         env: { ...spec.env },
         stdio: ["pipe", "pipe", "pipe"],

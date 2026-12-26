@@ -20,6 +20,8 @@ export type StatsdDialect = "statsd" | "dogstatsd";
 export interface StatsdOptions {
   readonly sender: DatagramSender;
   readonly dialect: StatsdDialect;
+  /** Replaces the leading `hail` of every metric name. Default: `hail`. */
+  readonly prefix?: string;
   /**
    * Largest datagram payload in bytes. The default of 1432 fits one Ethernet
    * frame; use a smaller value across tunnels and a larger one on loopback.
@@ -58,9 +60,13 @@ function number(value: number): string {
  * Labels with an empty value are left out of DogStatsD tags; in plain StatsD
  * every declared label becomes one name segment so the series stay distinct.
  */
-export function formatStatsdLines(sample: AcceptedSample, dialect: StatsdDialect): string[] {
+export function formatStatsdLines(
+  sample: AcceptedSample,
+  dialect: StatsdDialect,
+  prefix = "hail",
+): string[] {
   const { definition, labels, value, op } = sample;
-  let name = definition.name;
+  let name = definition.name.replace(/^hail/u, () => prefix);
   let tags = "";
   if (dialect === "dogstatsd") {
     const pairs = definition.labels
@@ -83,9 +89,8 @@ export function formatStatsdLines(sample: AcceptedSample, dialect: StatsdDialect
 /**
  * Builds the StatsD exporter. Lines are packed into datagrams of at most
  * `maxPacketBytes`, separated by `\n`; a full datagram is sent at once and
- * the remainder on `flush`. There is no timer: the worker flushes after each
- * job and at exit, which also makes it correct for run-once and serverless
- * hosts. A single line longer than a datagram is sent on its own.
+ * the remainder on `flush`. There is no timer here: the caller flushes at an
+ * interval and before it exits. A single line longer than a datagram is sent on its own.
  */
 export function createStatsdExporter(options: StatsdOptions): StatsdExporter {
   const maxBytes = Math.max(64, options.maxPacketBytes ?? DEFAULT_MAX_PACKET_BYTES);
@@ -106,7 +111,7 @@ export function createStatsdExporter(options: StatsdOptions): StatsdExporter {
 
   return {
     onSample: (sample) => {
-      for (const line of formatStatsdLines(sample, options.dialect)) {
+      for (const line of formatStatsdLines(sample, options.dialect, options.prefix)) {
         const bytes = Buffer.byteLength(line, "utf8");
         const joined = pending.length === 0 ? bytes : pendingBytes + 1 + bytes;
         if (pending.length > 0 && joined > maxBytes) {

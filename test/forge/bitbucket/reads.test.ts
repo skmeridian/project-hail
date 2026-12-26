@@ -60,6 +60,18 @@ describe("bitbucket pull request reads", () => {
     });
   });
 
+  it("names the repository by the same id as stableId", async () => {
+    const uuid = "{4E900000-0000-4000-8000-00000000000B}";
+    const destination = {
+      branch: { name: "main" },
+      commit: { hash: "c0ffee000000" },
+      repository: { ...repository(), uuid },
+    };
+    const transport = new StubTransport().on(`GET ${PULL}`, pullRequest({ destination }));
+    const { ref } = await reads(transport).prs.get(PR);
+    assert.deepEqual(ref, { ...PR, repo: { ...PR.repo, id: bareUuid(uuid) } });
+  });
+
   it("marks a fork head and resolves its commit in the source repository", async () => {
     const source = {
       branch: { name: "patch" },
@@ -210,7 +222,7 @@ describe("bitbucket comments, threads and approvals", () => {
   const inline = { path: "src/a.ts", from: null, to: 12 };
   const discussion = page([
     comment(1),
-    comment(2, { inline, resolution: { type: "comment_resolution" } }),
+    comment(2, { inline, resolution: { type: "comment_resolution", user: account(BOB) } }),
     comment(3, { parent: { id: 2 }, user: account(BOB) }),
     comment(4, { parent: { id: 3 }, pending: true }),
     comment(5, { parent: { id: 1 } }),
@@ -235,14 +247,18 @@ describe("bitbucket comments, threads and approvals", () => {
         ["6", false, "src/b.ts", 3, 0],
       ],
     );
+    assert.deepEqual(threads[0]?.resolvedBy, { login: BOB, id: bareUuid(BOB), isBot: false });
+    assert.equal(threads[1]?.resolvedBy, undefined);
     assert.deepEqual(threads[0]?.replies, [
       {
+        ...{ id: "3", createdAt: "2026-01-04T00:00:00.000000+00:00" },
         author: { login: BOB, id: bareUuid(BOB), isBot: false },
         body: "comment 3",
         published: true,
         edited: false,
       },
       {
+        ...{ id: "4", createdAt: "2026-01-05T00:00:00.000000+00:00" },
         author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
         body: "comment 4",
         published: false,

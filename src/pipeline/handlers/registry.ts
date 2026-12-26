@@ -13,7 +13,8 @@ import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
-import { scanHandler } from "./scan.js";
+import { stoppableStep } from "./runWatch.js";
+import { scanHandler } from "./scanStep.js";
 import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -63,9 +64,9 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   check_suite: checksHandler,
   workflow_run: checksHandler,
 
-  "run.fixer": createFixHandler,
+  "run.fixer": stoppableStep(createFixHandler),
 
-  "run.internal-review": createReviewHandler,
+  "run.internal-review": stoppableStep(createReviewHandler),
 
   "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
@@ -77,7 +78,6 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   },
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
   "run.update-branch": notImplemented("run.update-branch"),
-  "run.cleanup-workspace": notImplemented("run.cleanup-workspace"),
   "reconcile.repo": notImplemented("reconcile.repo"),
 
   "run.notice": noticeHandler,

@@ -1,9 +1,9 @@
+import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
-import { tagHint } from "../notices.js";
+import { INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
@@ -20,7 +20,7 @@ import { recordStop } from "./shadowDecision.js";
 /** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
 const RECORD_TRIES = 3;
 
-/** What stopped, per notice kind. Host text; the reason and the detail say why. */
+/** What stopped, per notice kind, for a job that does not say it. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
   "gate-blocked": "The pull request was not merged.",
   "review-unusable": "The review of this commit did not count.",
@@ -40,6 +40,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
+  "step-waiting": "The next step of this pull request has not started.",
 };
 
 function isNoticeKind(value: unknown): value is NoticeKind {
@@ -51,17 +52,25 @@ function text(payload: JsonObject, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** What a person can do. At a limit the reason says it: a plain retry would only reach the limit again. */
-function actionsFor(kind: NoticeKind, retry: string): readonly string[] {
-  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
-  if (kind === "limit-reached" || kind === "limit-parked") {
-    return ["Take one of the steps named in the reason above."];
-  }
-  return [`Comment ${retry} to try again at this commit, or push a new commit.`];
+/** Most actions one notice lists. With the cap per line it keeps the comment within what a code host accepts. */
+const MAX_ACTIONS = 20;
+
+/** What the stop itself says a person can do; empty when the job says nothing usable. */
+function ownActions(payload: JsonObject): readonly string[] {
+  const { actions } = payload;
+  if (!Array.isArray(actions)) return [];
+  const listed: readonly unknown[] = actions;
+  return listed
+    .filter((action): action is string => typeof action === "string" && action.trim() !== "")
+    .slice(0, MAX_ACTIONS);
 }
+
+const SWITCH_UNREAD =
+  "Hail could not read whether an operator stopped all merging, so it did not merge. It tried several times. The answer is in Hail's own database: an operator can check it with `hail kill-switch status`.";
 
 /** Why a failed job stopped: its stored outcome, read from the job row, never from the notice job's payload. */
 async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<string> {
+  if (payload["reason"] === KILL_SWITCH_UNREAD) return SWITCH_UNREAD;
   const kind = text(payload, "failedKind") ?? "a step";
   const id = text(payload, "failedJobId");
   const failed = id === null ? null : await deps.jobs.get(id);
@@ -73,7 +82,9 @@ async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<st
 
 /**
  * Builds the notice a `run.notice` job asks for, or null when the payload
- * names no known notice kind or no valid reason code.
+ * names no known notice kind or no valid reason code. What stopped and what a
+ * person can do are the stop's own words where the job carries them. A failed
+ * job, an expired wait and a job of an earlier version carry none.
  */
 export async function noticeFor(
   deps: HandlerDeps,
@@ -90,6 +101,7 @@ export async function noticeFor(
     kind === "job-failed" && text(payload, "detail") === null
       ? await failureDetail(deps, payload)
       : (text(payload, "detail") ?? "No further detail was recorded.");
+  const own = ownActions(payload);
   try {
     return buildNotice({
       kind,
@@ -97,9 +109,9 @@ export async function noticeFor(
       head,
       reason,
       ...(step === null ? {} : { step }),
-      what: WHAT[kind],
+      what: text(payload, "what") ?? WHAT[kind],
       why,
-      actions: actionsFor(kind, tagHint(scope.settings.tags.retry)),
+      actions: own.length > 0 ? own : usualActions(kind, scope.settings.tags.retry),
     });
   } catch {
     return null;

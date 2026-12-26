@@ -65,7 +65,8 @@ export const codex: AdapterSpecInput = {
   auth: {
     api_key_env: ["OPENAI_API_KEY", "CODEX_API_KEY"],
     config_home_env: "CODEX_HOME",
-    subscription: { sign_in: { command: "codex login" } },
+    // ChatGPT sign-ins are renewed in `auth.json`; the vendor allows no concurrent use of one file.
+    subscription: { renews_sign_in: true, sign_in: { command: "codex login" } },
     "api-key": { isolate_config_home: true },
   },
   output: {
@@ -90,12 +91,65 @@ export const codex: AdapterSpecInput = {
       {
         when: { type: "item.completed", "item.type": "command_execution" },
         emit: "tool-result",
-        fields: { id: "item.id", output: "item.aggregated_output" },
+        fields: {
+          id: "item.id",
+          ok: "item.status=completed",
+          exitCode: "item.exit_code",
+          output: "item.aggregated_output",
+        },
       },
       {
         when: { type: "item.completed", "item.type": "file_change" },
         emit: "tool",
         fields: { id: "item.id", name: "item.type", input: "item.changes" },
+      },
+      // The CLI reports a change of files once, when it has succeeded or failed.
+      {
+        when: { type: "item.completed", "item.type": "file_change" },
+        emit: "tool-result",
+        fields: { id: "item.id", ok: "item.status=completed" },
+      },
+      {
+        when: { type: "item.started", "item.type": "mcp_tool_call" },
+        emit: "tool",
+        fields: {
+          id: "item.id",
+          name: "item.type",
+          input: "item.server, item.tool, item.arguments",
+        },
+      },
+      {
+        when: { type: "item.completed", "item.type": "mcp_tool_call" },
+        emit: "tool-result",
+        fields: {
+          id: "item.id",
+          ok: "item.status=completed",
+          output: "item.error.message|item.result.content",
+        },
+      },
+      // The query may not be known when a search starts. It is taken from the end, so that a few
+      // searches in a row, each with an empty query, are not mistaken for the same call.
+      {
+        when: { type: "item.started", "item.type": "web_search" },
+        emit: "tool",
+        fields: { id: "item.id", name: "item.type" },
+      },
+      {
+        when: { type: "item.completed", "item.type": "web_search" },
+        emit: "tool-result",
+        fields: { id: "item.id", name: "item.type", output: "item.query, item.action" },
+      },
+      // A tool without an item type of its own. It has a name and nothing else. `exec` is reported
+      // when it starts, before the commands it runs; most others only when they have ended.
+      {
+        when: { type: "item.started", "item.type": "tool_call" },
+        emit: "tool",
+        fields: { id: "item.id", name: "item.tool" },
+      },
+      {
+        when: { type: "item.completed", "item.type": "tool_call" },
+        emit: "tool-result",
+        fields: { id: "item.id", name: "item.tool" },
       },
       {
         when: { type: "turn.completed" },

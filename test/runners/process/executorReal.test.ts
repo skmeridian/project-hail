@@ -29,6 +29,9 @@ const executor = createAgentExecutor({
   ledger,
   runs,
   limits: { postFinalMs: 1_500 },
+  scrub: (text) => text,
+  transcriptMaxBytes: 1024 ** 2,
+  freeSpace: () => Promise.resolve({ disk: null, memory: null }),
   hostName: "worker-a",
   clock: {
     now: () => new Date(),
@@ -83,7 +86,8 @@ const runner = (mode: string, ...rest: string[]) =>
 
 after(async () => {
   assert.deepEqual(host.activePids(), []);
-  assert.deepEqual(ledger.active(), [], "every process row was released");
+  const kept = ledger.active().filter((row) => row.kind !== "transcript");
+  assert.deepEqual(kept, [], "every process row was released");
   await assertAllGone((pid) => host.isAlive(pid), pids);
   work.remove();
 });
