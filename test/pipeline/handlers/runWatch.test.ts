@@ -88,7 +88,9 @@ describe("a running agent", () => {
       };
       const target = { kind: "pr" as const, ...w.pr };
       const on = w.host.addComment(target, who, "bot:on");
-      await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: who.id ?? "" }));
+      await harness.run(
+        harness.jobFor("comment", w.pr, { commentId: on.id, authorId: who.id ?? "" }),
+      );
       const off = (): Comment => {
         w.clock.advance(1_000);
         return w.host.addComment(target, who, "bot:off");
