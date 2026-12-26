@@ -5,6 +5,8 @@
  * editor is trusted.
  */
 
+import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
+
 /** The values a template may use. */
 export interface CommitMessageFields {
   readonly number: number;
@@ -58,6 +60,9 @@ function fill(template: string, values: Readonly<Record<string, string>>): strin
  *   trailer or a second paragraph of its own.
  * - An unknown placeholder or a malformed trailer is an error, never text
  *   that is passed through.
+ * - The body is never empty. A code host may take an empty one for none and
+ *   write its own message, which can be made of the pull request's commits.
+ * - Both parts went through the outbound guard, so they carry no secret.
  */
 export function renderCommitMessage(
   templates: {
@@ -95,5 +100,13 @@ export function renderCommitMessage(
   }
   const body = rawBody.trim();
   const trailers = templates.trailers.join("\n");
-  return { ok: true, title, body: [body, trailers].filter((part) => part !== "").join("\n\n") };
+  const parts = [body, trailers].filter((part) => part !== "");
+  const text = parts.length === 0 ? `Head commit: ${values["head"] ?? ""}` : parts.join("\n\n");
+  const guarded = (part: string): string =>
+    guardOutbound(part, {
+      origin: "host",
+      maxChars: DEFAULT_MAX_COMMENT_CHARS,
+      commandTags: [],
+    }).text;
+  return { ok: true, title: guarded(title), body: guarded(text) };
 }

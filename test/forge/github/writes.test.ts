@@ -40,6 +40,21 @@ describe("GitHub merge", () => {
     assert.equal(transport.requests.length, 1);
   });
 
+  it("sends the title and the body of the commit, and none for a rebase", async () => {
+    const message = { commitTitle: "Add a widget (#7)", commitBody: "Head commit: abc" };
+    for (const method of ["squash", "merge", "rebase"] as const) {
+      const { transport, host } = setup();
+      transport.on("PUT", `${R}/pulls/7/merge`, { json: { merged: true, sha: MERGE } });
+      await host.prs.merge(pr, { method, expectedHead: HEAD, ...message });
+      assert.deepEqual(transport.requests[0]?.body, {
+        ...{ sha: HEAD, merge_method: method },
+        ...(method === "rebase"
+          ? {}
+          : { commit_title: message.commitTitle, commit_message: message.commitBody }),
+      });
+    }
+  });
+
   it("refuses an abbreviated expected head before any request", async () => {
     const { transport, host } = setup();
     await assert.rejects(host.prs.merge(pr, { method: "merge", expectedHead: "abc1234" }), (err) =>
