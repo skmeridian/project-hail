@@ -49,7 +49,8 @@ import { expiredWaitsSweep } from "./expiredWaits.js";
 import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { composeMetrics } from "./metrics.js";
-import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { foreignReposReader } from "./foreignRepos.js";
+import { toClaimLimits, toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { followStops } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
@@ -382,6 +383,11 @@ export async function composeWorker(
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
+            claimLimits: { configured: toClaimLimits(config), store: runtimeConfig },
+            excludeRepos: foreignReposReader(db, {
+              ...{ config, instanceId },
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+            }),
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             // A full disk and the end of the time are asked together: either leaves a kind in the queue.
             excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],

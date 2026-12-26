@@ -222,16 +222,51 @@ It says why on standard error, exits 1 and has claimed nothing. No message conta
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
 
-- `jobs.concurrency` is the most agent jobs one worker runs at a time.
+- `jobs.concurrency` is the most heavy jobs one worker runs at a time: agent runs, and the security scans and measuring, which clone the repository and may take minutes.
 - `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
 
-Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
+Below the minimum the worker logs `worker.claim.hold` once, leaves heavy jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no heavy job always takes one, so a small host is slow but never stuck.
 
 Several workers of one installation, on one host or on many, use the same `routing.instance_id` and the same database. They share the [ownership of the repositories](coexistence.md), and one that ends or starts does not disturb the runs of the others. One exception, once: during the upgrade that applies migration `183`, a worker of the old version that ends still gives up the repositories for all, so a run in progress on another worker may be done again.
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
 What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
+
+### Limits across workers
+
+`jobs.concurrency` limits one worker. Two more limits are counted in Postgres over every worker, so they hold however many workers run:
+
+| Setting                             | Default | Why this default                                                                                                                                                      |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs.max_heavy_jobs`               | `8`     | Agents share provider accounts, and every push they make starts a CI run. This is four workers at their default. Raise it when the accounts and the CI can take more. |
+| `queue.max_working`, per repository | `4`     | The more pull requests of one repository are worked on at once, the more often one merge makes the others out of date.                                                |
+| `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
+
+A pull request counts only while a heavy job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. Limits of repositories that only another instance lists are kept. After a change of these settings one restarted worker is enough.
+
+When a worker has a free place and jobs are due but it may claim none, it logs `worker.claim.waiting`, so a queue that stands still does not look like an empty one. The line has the number of due jobs, how many each reason holds back, the repositories at their limit or not owned, and the longest wait. A job counts under every reason that applies to it:
+
+| Field               | What holds the jobs back                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------- |
+| `overall_limit`     | `jobs.max_heavy_jobs`                                                                                     |
+| `repository_limit`  | `queue.max_working` or `queue.max_sync` of the job's repository                                           |
+| `not_owned`         | Another instance serves the repository, or this one does not hold its lease at the moment                 |
+| `agents_paused`     | Jobs that were put back because an agent, the repository or everything is paused; see `hail breaker list` |
+| `memory`            | `jobs.min_free_memory` on this host                                                                       |
+| `worker_paused`     | The runtime setting `worker.max_jobs` or `worker.max_long_jobs` is `0`                                    |
+| `excluded`          | This host cannot take the kind now, for example because its disk is full                                  |
+| `unexplained`       | None of these, at two looks in a row. Please report it                                                    |
+| `worker_limit`      | This worker's own places for heavy jobs are taken. Ordinary, so it gives no line alone                    |
+| `pull_request_busy` | Another job of the same pull request is running. Ordinary as well                                         |
+
+`reasons` lists the ones that gave cause for the line. A worker looks at most once a minute and repeats the line at growing intervals of up to 6 hours; a reason it has not named yet is logged at once. An empty queue gives no line.
+
+A job of a repository that this instance does not hold is left out of the claim. It takes no turn, spends nothing and stays due for the instance that serves the repository. A job whose agents are paused is still claimed, because that is how the pull request is told. It is then put back until the pause is expected to end, or for half an hour when no end is known, and takes no turn meanwhile.
+
+How many runs may share one vendor sign-in is a limit of its own ([`accounts`](configuration.md#accounts)). A runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
 
 ## Receiving webhooks
 

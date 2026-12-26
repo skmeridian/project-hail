@@ -19,8 +19,18 @@ import { DEFAULT_MAX_ABANDONED_CLAIMS, DEFAULT_MAX_ATTEMPTS } from "./storeTypes
 import { DEFAULT_MAX_REQUEUES } from "./storeTypes.js";
 import type { ClaimStopReason, JobStoreExt, JobStoreOptions, OnExhausted } from "./storeTypes.js";
 import { JOB_KINDS } from "./types.js";
+import { readDueJobs } from "./unclaimed.js";
 import type { ClaimOptions, ClaimedJob, EnqueueResult, IngestResult } from "./types.js";
-import type { Job, JobFilter, JobKind, JobState, Lease, NewDelivery, NewJob } from "./types.js";
+import type {
+  DueJobs,
+  Job,
+  JobFilter,
+  JobKind,
+  JobState,
+  Lease,
+  NewDelivery,
+  NewJob,
+} from "./types.js";
 import type { Outcome, PayloadMergers, QueueStats, ReapResult, RequeueOptions } from "./types.js";
 import type { FailOptions, IngestAdmission, RequeueResult, SupersedeGuard } from "./types.js";
 
@@ -201,7 +211,7 @@ export class PgJobStore implements JobStoreExt {
     const excluded = new Set(options.excludeKinds);
     const kinds = (options.includeKinds ?? JOB_KINDS).filter((kind) => !excluded.has(kind));
     if (kinds.length === 0) return null;
-    const { workerId, priorityThreads = [] } = options;
+    const { workerId, priorityThreads = [], limits, excludeRepos = [] } = options;
     const token = this.newToken();
 
     return this.db.retry("replay-safe", async (attempt) => {
@@ -212,7 +222,7 @@ export class PgJobStore implements JobStoreExt {
       for (let race = 0; race < MAX_CLAIM_RACES; race += 1) {
         try {
           return await this.db.transaction((tx) =>
-            claimNext(tx, { workerId, kinds, priorityThreads, token }),
+            claimNext(tx, { workerId, kinds, priorityThreads, token, limits, excludeRepos }),
           );
         } catch (err) {
           if (!isUniqueViolation(err, CLAIMED_THREAD_INDEX)) throw err;
@@ -497,6 +507,10 @@ export class PgJobStore implements JobStoreExt {
 
   reapSilent(idleSeconds: number, kinds: readonly JobKind[]): Promise<ReapResult> {
     return this.recover(silentWork(idleSeconds, kinds));
+  }
+
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]> {
+    return this.db.retry("replay-safe", () => readDueJobs(this.db, kinds));
   }
 
   async stats(): Promise<QueueStats> {
