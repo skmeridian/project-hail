@@ -179,6 +179,11 @@ export interface RunResult {
   readonly postFinalKilled: boolean;
   /** Always present: reported figures, or an estimate marked `estimated: true`. */
   readonly usage: UsageAmount;
+  /**
+   * True when the agent's process could not be ended. It may still write to
+   * the checkout, so nothing may be taken over from there.
+   */
+  readonly processLeft?: true;
   /** Set when the run was interrupted and the host captured its uncommitted work. */
   readonly preservedWork?: PreservedWork;
   /** The result file the run was asked to write, echoed from {@link RunRequest.resultPath}. Its content is untrusted. */
