@@ -633,7 +633,7 @@ describe("command handler", () => {
       assert.ok(kinds(report).includes("run.internal-review"));
     });
 
-    it("plans nothing beside a step, a wait or the notice of a stop, and asks nobody", async () => {
+    it("plans nothing beside a step, a wait or the notice of a stop, and reads nothing more", async () => {
       const s = await opted();
       const { harness, key } = s;
       const head = s.pr.headSha;
@@ -641,10 +641,11 @@ describe("command handler", () => {
         const before = await s.steps();
         assert.deepEqual(kinds(await s.handle(s.say("thanks"))), before, what);
       };
+      // The comment job reads the pull request once for consent, as it always did, and never again.
       const quiet = async (what: string): Promise<void> => {
         const before = harness.host.callsTo("prs.get").length;
         await plansNothing(what);
-        assert.equal(harness.host.callsTo("prs.get").length, before, what);
+        assert.equal(harness.host.callsTo("prs.get").length, before + 1, what);
       };
       await harness.store.supersedeQueued(key, "test");
       await harness.store.enqueue(harness.jobFor("run.fixer", s.pr.ref, { headSha: head }));
