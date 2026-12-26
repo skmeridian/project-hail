@@ -39,12 +39,10 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
   const branch = first.ok ? first.value.headBranch : null;
   const still = branch !== null && (await unmoved(run, branch));
   const { granted } = await readConsentOrRetry(deps, scope.pr);
-  // The last reads: that the pull request IS merged, of which a record of a merge is no proof, and
-  // that nothing else uses the branch.
-  const [now, use] = await Promise.all([
-    read(),
-    first.ok ? attempt(() => readBranchUse(host, first.value)) : Promise.resolve(first),
-  ]);
+  // Next to last: that the pull request IS merged. A record of a merge is no proof of one.
+  const now = await read();
+  // Last: that nothing else uses the branch. Another pull request can be pointed at it at any time.
+  const use = now.ok ? await attempt(() => readBranchUse(host, now.value)) : now;
   const facts = now.ok ? readable(prFacts(now.value)) : now;
   const decided = decideBranchDeletion(facts, head, use, setup.merge);
   const same = still && now.ok && now.value.headBranch === branch;
