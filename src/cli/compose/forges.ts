@@ -14,7 +14,9 @@ import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.
 import { createWritePacer } from "../../forge/github/pacing.js";
 import { MemoryEtagCache } from "../../forge/etagCache.js";
 import type { EtagCache } from "../../forge/etagCache.js";
-import { DEFAULT_BUCKET, RateBudgetTracker } from "../../forge/rateBudget.js";
+import { DEFAULT_BUCKET } from "../../forge/rateBudget.js";
+import type { RateBudgetTracker } from "../../forge/rateBudget.js";
+import { SharedPauses } from "../../forge/sharedPauses.js";
 import { FetchTransport } from "../../forge/transport.js";
 import type { FetchFn } from "../../forge/transport.js";
 import type { CodeHost, ForgeRegistry, HttpRequest, RepoRef } from "../../forge/types.js";
@@ -32,6 +34,8 @@ export interface ForgeDeps {
   readonly fetch: FetchFn;
   readonly clock: Clock;
   readonly log: Logger;
+  /** What other processes were refused. Omitted: this process is alone. */
+  readonly pauses?: SharedPauses;
 }
 
 /** The settings of a repository, or undefined when it is not listed for the forge it lives on. */
@@ -77,6 +81,8 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
+  readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
 }
 
 /**
@@ -132,6 +138,7 @@ async function githubTokens(
       write: tokens.forUse("write"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
+      mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
   }
   if (auth.type === "token") {
@@ -163,20 +170,21 @@ async function githubTokens(
  * account, whatever token and forge id it is used with, and for an App one
  * per installation, which is one per owner of repositories.
  */
-export function requestBudgets(): (
+export function requestBudgets(
+  pauses: Pick<SharedPauses, "tracker">,
   apiUrl: string,
-  forge: Pick<ForgeConfig, "auth" | "bot_id">,
-) => (request: HttpRequest) => RateBudgetTracker {
-  const trackers = new Map<string, RateBudgetTracker>();
-  return (apiUrl, { auth, bot_id: bot }) =>
-    ({ identity, repo }) => {
-      const owner = auth.type === "app" ? (repo?.slug.split("/")[0] ?? "").toLowerCase() : "";
-      const holder = identity === "operator" ? "operator" : `${bot} ${owner}`;
-      const key = `${apiUrl.replace(/\/+$/u, "")} ${holder}`;
-      const tracker = trackers.get(key) ?? new RateBudgetTracker();
-      trackers.set(key, tracker);
-      return tracker;
-    };
+  { auth, bot_id: bot }: Pick<ForgeConfig, "auth" | "bot_id">,
+): (request: HttpRequest) => RateBudgetTracker {
+  return ({ identity, repo }) => {
+    const owner = (repo?.slug.split("/")[0] ?? "").toLowerCase();
+    const own = auth.type === "app" ? `installation:${bot}:${owner}` : `account:${bot}`;
+    return pauses.tracker(addressOf(apiUrl), identity === "operator" ? "account:operator" : own);
+  };
+}
+
+/** The address that names a forge in the shared pauses. */
+function addressOf(apiUrl: string): string {
+  return apiUrl.replace(/\/+$/u, "");
 }
 
 /** GitHub counts GraphQL apart from REST; it names the two buckets like this. */
@@ -188,7 +196,7 @@ async function githubHost(
   forge: ForgeConfig,
   defaultForgeId: string,
   deps: ForgeDeps,
-  budgets: ReturnType<typeof requestBudgets>,
+  pauses: SharedPauses,
 ): Promise<CodeHost> {
   const { secret } = forge.webhook;
   if (secret === undefined && forge.webhook.enabled) {
@@ -196,7 +204,7 @@ async function githubHost(
   }
   const apiUrl = forge.base_url ?? DEFAULT_API_URL;
   const tokens = await githubTokens(forgeId, forge, apiUrl, deps);
-  const budgetFor = budgets(apiUrl, forge);
+  const budgetFor = requestBudgets(pauses, apiUrl, forge);
   const transport = (provider: TokenProvider, etagCache?: EtagCache): FetchTransport =>
     new FetchTransport({
       baseUrl: apiUrl,
@@ -227,6 +235,7 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
+    ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [
       secret === undefined
@@ -239,6 +248,7 @@ async function githubHost(
     pacer: createWritePacer({
       clock: deps.clock,
       minIntervalMs: parseDuration(forge.pacing.write_spacing),
+      lastPauseEnd: () => pauses.lastWritePauseEnd(addressOf(apiUrl)),
     }),
     ...selfHosted,
   });
@@ -252,18 +262,22 @@ async function githubHost(
  * - Only the guarded host leaves this function. The unguarded one is not
  *   returned, stored or logged, so no caller can write around shadow mode or
  *   around a repository that is off.
- * - The mode is decided per write from configuration ({@link writeModeFor}).
+ * - The mode is decided per write by `modeOf`; without it, from `config` ({@link writeModeFor}).
  * - API reads travel with a read-only credential; only the write transport
- *   holds one that can change anything.
+ *   holds one that can change anything. One read goes out with that one: the
+ *   question whether it may push to a protected branch, which is about itself.
  * - A forge whose kind has no composed adapter is an error when a served
  *   repository needs it, never a silent skip.
  *
  * @throws {ComposeError} for a forge kind that is not composed yet or a missing setting.
  */
-export async function composeForges(config: HailConfig, deps: ForgeDeps): Promise<ForgeRegistry> {
-  const decide = writeModeFor(config);
+export async function composeForges(
+  config: HailConfig,
+  deps: ForgeDeps,
+  modeOf: (repo: RepoRef) => WriteMode = writeModeFor(config),
+): Promise<ForgeRegistry> {
   const hosts = new Map<string, CodeHost>();
-  const budgets = requestBudgets();
+  const pauses = deps.pauses ?? new SharedPauses(deps);
   for (const forgeId of forgesInUse(config)) {
     const forge = config.forges[forgeId];
     if (forge === undefined) throw new ComposeError(`forge ${forgeId} is not configured`);
@@ -272,8 +286,8 @@ export async function composeForges(config: HailConfig, deps: ForgeDeps): Promis
         `forges.${forgeId}: kind ${forge.kind} is not wired into the command line yet; only github is`,
       );
     }
-    const host = await githubHost(forgeId, forge, config.default_forge, deps, budgets);
-    hosts.set(forgeId, guardWrites(host, decide, { log: deps.log, clock: deps.clock }));
+    const host = await githubHost(forgeId, forge, config.default_forge, deps, pauses);
+    hosts.set(forgeId, guardWrites(host, modeOf, { log: deps.log, clock: deps.clock }));
   }
   return {
     defaultForgeId: config.default_forge,

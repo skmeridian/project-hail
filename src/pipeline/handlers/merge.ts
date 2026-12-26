@@ -2,10 +2,12 @@ import { LeaseLostError, RateLimitedError, TransientError } from "../../core/typ
 import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { openPush } from "../gate/hostRules.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
+import type { Blocker } from "../types.js";
 
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
@@ -15,7 +17,7 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -138,6 +140,8 @@ async function mergeHead(
       const state = row?.detail?.["state"];
       if (row?.detail?.[SHADOW_FLAG] === true) {
         // The gate passed this head again, or the worker died before it recorded the first time.
+        const open = openPush(fresh.inputs.checks.hostRules);
+        if (open !== null) return leftOpen(run, mode, open, fresh);
         await recordDecision(run, { ...reviewsUsed(fresh.snapshot), outcome: "would-merge" });
         return finishShadowed(run, "merge-already-done");
       }
@@ -187,6 +191,11 @@ async function mergeHead(
     await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
     return last;
   }
+  if (last.mode === "queue") {
+    // Before the request, so an entry whose answer got lost has it too. The queue's hold check reads it.
+    await deps.effects.reserve(threadKey, QUEUED_BASE_EFFECT, head, head);
+    await deps.effects.confirm(threadKey, QUEUED_BASE_EFFECT, head, { branch: last.baseBranch });
+  }
   // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
     throw new LeaseLostError();
@@ -219,8 +228,41 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
     return replan(run, facts.pr.value.headSha, "head-moved");
   }
   const plan = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
-  if (plan.kind === "plan") return plan;
+  if (plan.kind === "plan") {
+    const open = openPush(gateFacts.inputs.checks.hostRules);
+    return open === null ? plan : leftOpen(run, plan.mode, open, gateFacts);
+  }
   return refused(run, plan, facts.eligibility.result.kind === "blocked", gateFacts);
+}
+
+/**
+ * Ends the job at a condition of the gate that shadow mode left open: every
+ * other one holds, and nobody can know this one. No plan leaves here, so
+ * nothing is sent, held back or recorded as a merge.
+ *
+ * Where the repository is no longer in shadow mode the facts were read for
+ * another one, and the gate looks again.
+ */
+async function leftOpen(
+  run: MergeRun,
+  mergeMode: MergeMode,
+  open: Pick<Blocker, "predicate" | "reason">,
+  { snapshot }: GateFacts,
+): Promise<StageOutcome> {
+  const { reason, predicate: condition } = open;
+  if (writeModeOf(run.scope.host, run.scope.repo) !== "shadow") {
+    return replan(run, run.head, reason, RECHECK_MS);
+  }
+  const byHand = mergeMode === "manual" || mergeMode === "dry-run";
+  await recordDecision(run, {
+    ...reviewsUsed(snapshot),
+    outcome: "would-merge-if",
+    onlyIf: [
+      { condition, reason },
+      ...(byHand ? [{ condition: "merge-mode", reason: mergeMode }] : []),
+    ],
+  });
+  return ended(reason, "shadow mode: one condition stays open; nothing was sent");
 }
 
 /**
@@ -241,6 +283,7 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
+  const plannedBase = facts.snapshot.pr.ok ? facts.snapshot.pr.value.baseBranch : null;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
@@ -251,6 +294,8 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   // The description is read again for this: a hold may have been written since the facts were read.
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
+  // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
+  if (pull.baseBranch !== plannedBase) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
@@ -397,7 +442,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
   }
   return ended(outcome.reason, "the code host did not merge", [
     tell(run, outcome.reason, "The code host refused to merge the pull request.", [
-      `Check the merge requirements on the code host, then comment \`${run.scope.settings.tags.retry}\` or merge by hand.`,
+      `Check the merge requirements on the code host, or merge by hand. When they hold, comment \`${run.scope.settings.tags.retry}\`.`,
     ]),
   ]);
 }
@@ -429,7 +474,7 @@ async function refused(
     run,
     notice ??
       stopNotice(run, reason, "A merge condition does not hold.", [
-        `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
+        `Resolve the condition. Then comment \`${run.scope.settings.tags.retry}\`.`,
       ]),
   );
   // An operator's stop of all merging has no known end, so it is a "no" and not an "if".

@@ -19,14 +19,15 @@ export function mergeEffectKey(threadKey: string, head: string): string {
 /**
  * What would become of the head branch once the pull request is merged.
  *
- * Invariants: a branch that another open pull request targets is never
- * deleted, and "could not find out" counts as "it is targeted"; a fork's
- * branch, the base branch and protected branches are never deleted. The
- * answer permits nothing: only {@link decideBranchDeletion} does.
+ * Invariants: a branch that another open pull request merges into or comes
+ * from is never deleted, and "could not find out" counts as "it is used"; a
+ * fork's branch, the default branch, the base branch and protected branches
+ * are never deleted. The answer permits nothing: only
+ * {@link decideBranchDeletion} does.
  */
 export function forecastBranchDeletion(
   pr: Pick<MergePrFacts, "headBranch" | "baseBranch" | "headIsFork">,
-  openPrsTargetingHead: MergeFacts["openPrsTargetingHead"],
+  use: MergeFacts["branchUse"],
   config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
 ): BranchForecast {
   const keep = (reason: string): BranchForecast => ({ wouldDelete: false, reason });
@@ -34,8 +35,10 @@ export function forecastBranchDeletion(
   if (pr.headIsFork) return keep("fork-branch");
   if (pr.headBranch === pr.baseBranch) return keep("is-base-branch");
   if (matchesAny(config.protectedBranches, pr.headBranch)) return keep("protected-branch");
-  if (!openPrsTargetingHead.ok) return keep("dependents-unreadable");
-  if (openPrsTargetingHead.value !== 0) return keep("has-dependent-pull-requests");
+  if (!use.ok) return keep("branch-use-unreadable");
+  if (use.value.isDefault) return keep("is-default-branch");
+  if (use.value.openInto !== 0) return keep("has-dependent-pull-requests");
+  if (use.value.openFrom !== 0) return keep("has-other-pull-requests");
   return { wouldDelete: true, reason: "safe" };
 }
 
@@ -51,13 +54,13 @@ export function forecastBranchDeletion(
 export function decideBranchDeletion(
   pr: MergeFacts["pr"],
   expectedHead: string,
-  openPrsTargetingHead: MergeFacts["openPrsTargetingHead"],
+  use: MergeFacts["branchUse"],
   config: Pick<MergeConfig, "deleteBranch" | "protectedBranches">,
 ): BranchDeletion {
   if (!pr.ok) return { delete: false, reason: "pull-request-unreadable" };
   if (pr.value.state !== "merged") return { delete: false, reason: "not-merged" };
   if (pr.value.headSha !== expectedHead) return { delete: false, reason: "merged-other-head" };
-  const { wouldDelete, reason } = forecastBranchDeletion(pr.value, openPrsTargetingHead, config);
+  const { wouldDelete, reason } = forecastBranchDeletion(pr.value, use, config);
   return { delete: wouldDelete, reason };
 }
 
@@ -124,10 +127,11 @@ export function planMerge(
     mode: config.mode,
     strategy: config.mode === "manual" ? null : config.strategy,
     expectedHead: facts.expectedHead,
+    baseBranch: pr.baseBranch,
     effectKey: mergeEffectKey(facts.threadKey, facts.expectedHead),
     commitTitle,
     commitBody,
-    deleteBranch: forecastBranchDeletion(pr, facts.openPrsTargetingHead, config),
+    deleteBranch: forecastBranchDeletion(pr, facts.branchUse, config),
     headGuard: capabilities.headGuard,
   };
 }

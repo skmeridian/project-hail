@@ -60,6 +60,8 @@ export interface StandingRequests {
 export interface ChangeRequests extends StandingRequests {
   /** The command tag. It is followed by a review id, or by {@link ACCOUNT_PREFIX} and an account id. */
   readonly clearTag: string;
+  /** The command that starts the fixer. */
+  readonly fixTag: string;
 }
 
 /** What {@link standingReviews} decides from. */
@@ -146,6 +148,7 @@ function byAccount(standing: readonly ChangeRequest[]): (readonly [ChangeRequest
 export function describeChangeRequests({
   standing,
   clearTag,
+  fixTag,
 }: Omit<ChangeRequests, "uncounted">): string {
   const accounts = byAccount(standing);
   const named = accounts.slice(0, MAX_NAMED).map(([latest, ...reviewIds]) => {
@@ -166,6 +169,9 @@ export function describeChangeRequests({
     `${String(accounts.length)} account(s) request changes.`,
     ...named,
     ...(more > 0 ? [`${String(more)} more do.`] : []),
+    ...(standing.some(({ trusted }) => trusted)
+      ? [`\`${fixTag}\` hands the requests of trusted accounts to the fixer, if there is one.`]
+      : []),
     "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, nor an approval that was dismissed, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");
 }

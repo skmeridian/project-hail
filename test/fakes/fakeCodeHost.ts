@@ -1,6 +1,6 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -306,6 +306,7 @@ export class FakeCodeHost implements CodeHost {
       edited: seed.edited ?? false,
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
+      ...(seed.resolvedBy === undefined ? {} : { resolvedBy: seed.resolvedBy }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
       ...(seed.url === undefined ? {} : { url: seed.url }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
@@ -329,6 +330,11 @@ export class FakeCodeHost implements CodeHost {
     const checks = this.world.repo(repo).checks;
     const others = (checks.get(sha) ?? []).filter((entry) => entry.name !== run.name);
     checks.set(sha, [...others, { headSha: sha, ...run }]);
+  }
+
+  /** Sets the remarks of the check result with this `CheckRun.annotationsId`. */
+  setAnnotations(repo: RepoRef, id: string, annotations: readonly CheckAnnotation[]): void {
+    this.world.repo(repo).annotations.set(id, annotations);
   }
 
   /** Sets what the forge answers when asked which checks a branch requires. */
@@ -418,6 +424,11 @@ export class FakeCodeHost implements CodeHost {
     record.files = [...files];
     record.diff = extra.diff ?? null;
     record.size = extra.size ?? null;
+  }
+
+  /** Puts a file into a commit, for `repo.fileAt`. */
+  setFile(repo: RepoRef, commit: Sha, path: string, text: string): void {
+    this.world.repo(repo).files.set(`${commit}:${path}`, text);
   }
 
   /** Sets a branch head (or deletes the branch with null) and records the commit. */

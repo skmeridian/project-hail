@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
@@ -21,9 +22,10 @@ import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
-import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
+import type { ShownText } from "./threadVoices.js";
 import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -34,6 +36,7 @@ import {
   ownershipLost,
   stopNotice,
   stopWith,
+  withAdvice,
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
@@ -72,14 +75,16 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
@@ -98,8 +103,8 @@ export interface Pushed {
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
   readonly kept?: "kept" | "too-large";
-  /** Configured commands that failed first and passed when they ran again on the same commit. */
-  readonly unstable?: readonly string[];
+  /** What failed in the host's checks and did not hold the fix back. */
+  readonly checks?: CheckNotes;
 }
 
 /** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
@@ -123,6 +128,8 @@ export interface FixScene {
   readonly internalIds: readonly string[];
   /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
+  /** What the fixer was shown of each of these threads, by thread id. */
+  readonly shown: Readonly<Record<string, readonly ShownText[]>>;
   /**
    * The lines this round may change, added plus removed, as the governor
    * computed them and the fixer was told. Null when no limit gave a number.
@@ -225,6 +232,7 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
+  failure: FailureVerdict,
 ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
@@ -252,7 +260,10 @@ export async function finishInCheckout(
     const notice = stopNotice("fix-failed", at, {
       reason,
       what: "The fixer produced no usable result.",
-      why: "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+      why: withAdvice(
+        "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+        failure,
+      ),
     });
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }
@@ -306,8 +317,12 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
+  const proofs = result.dispositions.filter((one) => one.kind === "fixed");
   // The commands may take minutes, so a stop ends them. Nothing below them gets that signal.
-  const watched = await watchRuns(deps.kit, ctx)((signal) => checkout.runChecks(commit, signal));
+  const watched = await watchRuns(
+    deps.kit,
+    ctx,
+  )((signal) => checkout.runChecks(commit, proofs, signal));
   if (watched.stopped !== null) throw watched.stopped;
   const checks = watched.value;
   if (checks.kind !== "none") {
@@ -325,7 +340,7 @@ export async function finishInCheckout(
     }
     return noAnswerStop(checks, at);
   }
-  const unstable = checks.kind === "passed" ? (checks.unstable ?? []) : [];
+  const notes: CheckNotes = checks.kind === "passed" ? checks : {};
 
   const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
   if (size !== null && "stopped" in size) return size.stopped;
@@ -344,8 +359,8 @@ export async function finishInCheckout(
     if (commit !== headSha) {
       await recordAuthors(deps, scope, threadKey, commit, authors);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
-      const { internalIds, threadIds } = scene;
-      const kept = { result, internalIds, threadIds, unanswered };
+      const { internalIds, threadIds, shown } = scene;
+      const kept = { result, internalIds, threadIds, shown, unanswered };
       await keepAnswer(deps, scope, threadKey, commit, kept);
       await size?.record(null);
     }
@@ -376,13 +391,20 @@ export async function finishInCheckout(
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept, unstable };
+      return {
+        newHead: push.head,
+        result,
+        judged: await judge(),
+        mode: "shadow",
+        kept,
+        checks: notes,
+      };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
       await pushed(push.head, push.files);
-      return { newHead: push.head, result, judged: await judge(), mode: "pushed", unstable };
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed", checks: notes };
     }
     case "nothing-to-push": {
       keep.work = false;

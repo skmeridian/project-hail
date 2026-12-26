@@ -20,6 +20,8 @@ import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
+import { passingInputs } from "../../pipeline/gate/fixtures.js";
+import { snapshot } from "../../policy/fixtures.js";
 
 const SLUG = "octo-org/widgets";
 const REPO = { forgeId: "main", slug: SLUG };
@@ -74,15 +76,6 @@ describe("asksForApproval", () => {
 });
 
 describe("uncomposedConditions", () => {
-  it("names required approvals by people, which nothing counts yet", () => {
-    const missing = (human_approvals: number) => {
-      const config = configured({ approval: { human_approvals } });
-      return uncomposedConditions(config, repoOf(config));
-    };
-    assert.deepEqual(missing(1), ["approval.human_approvals"]);
-    assert.deepEqual(missing(0), []);
-  });
-
   it("names an unreadable input that must refuse at once, which Hail waits for instead", () => {
     const missing = (action: string) => {
       const config = configured({ gate: { on_unreadable: { "checks-green": action } } });
@@ -96,7 +89,8 @@ describe("uncomposedConditions", () => {
     assert.deepEqual(uncomposedConditions(configured(), repoOf(configured())), []);
     const config = configured(
       {
-        rules: { "linked-issue": "advisory", "description-not-empty": "required" },
+        rules: { "linked-issue": "required", "commit-signoff": "required" },
+        approval: { human_approvals: 1 },
         security: {
           risky_changes: [{ id: "ci", paths: [".github/**"], action: "require-approval" }],
         },
@@ -105,7 +99,7 @@ describe("uncomposedConditions", () => {
     );
     assert.deepEqual(uncomposedConditions(config, repoOf(config)), [
       "policy.plugins",
-      "rules.description-not-empty",
+      "rules.commit-signoff",
       "security.risky_changes",
     ]);
   });
@@ -217,6 +211,21 @@ describe("composeGateStep", () => {
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
   });
 
+  it("puts the optional rules and the required approvals in the gate, after what is always on", () => {
+    const { gateFor, facts } = step(
+      configured({ rules: { "linked-issue": "required" }, approval: { human_approvals: 1 } }),
+    );
+    const unread = { ok: false, why: "unreadable" } as const;
+    const rules = { head: HEAD, files: unread, commits: unread, waivers: unread };
+    const setup = gateFor(REPO, rules);
+    const result = setup?.gate.evaluate(snapshot(), passingInputs());
+    assert.ok(result?.kind === "blocked");
+    const reasons = result.blockers.map(({ reason }) => reason);
+    assert.deepEqual(reasons.slice(-2), ["rule-linked-issue", "rule-human-approvals"]);
+    assert.ok(!reasons.includes("condition-not-composed"));
+    assert.equal(facts.rulesReadFiles?.(REPO), false);
+  });
+
   it("tells the gate which accounts are bots: Hail's own and the listed ones", () => {
     const base = configured();
     const main = { ...base.forges["main"], bot_login: "hail-bot" } as HailConfig["forges"][string];
@@ -227,6 +236,12 @@ describe("composeGateStep", () => {
       logins: ["hail-bot", "helper"],
     });
     assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
+  });
+
+  it("tells the gate which branches the operator listed, and none unless configured", () => {
+    const listed = configured({ merge: { base_branches: ["release/1.x"] } });
+    assert.deepEqual(step(listed).facts.baseBranches(REPO), ["release/1.x"]);
+    assert.deepEqual(step(configured()).facts.baseBranches(REPO), []);
   });
 
   it("answers the configured external reviewers, and null when none is configured", () => {

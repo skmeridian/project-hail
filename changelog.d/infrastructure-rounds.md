@@ -1,0 +1,1 @@
+Changed: A fix round whose commit the host could not check, because a command of `checks.commands` could not start or ran out of time, no longer counts towards `limits.fix.max_rounds_per_head`. At most two rounds at one commit are left out. They still count towards `limits.fix.max_rounds_per_pr` and the budget.

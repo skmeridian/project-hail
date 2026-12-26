@@ -198,6 +198,23 @@ describe("in the merge queue", () => {
     assert.equal(await s.gate(), "threads-unresolved");
   });
 
+  it("a bot's reply takes the entry out only where the gate would count the thread", async () => {
+    for (const conversations of [false, true, undefined]) {
+      const s = scene("queue");
+      const { id } = s.open(STRANGER);
+      await s.merge();
+      await s.merge();
+      s.h.world.hostRules = {
+        ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+        ...(conversations === undefined ? {} : { conversations }),
+      };
+      s.h.host.changeThread(s.pr.ref, id, { replies: [reply(APP)] });
+      await s.merge();
+      assert.equal((await s.queued()) !== null, conversations === false, String(conversations));
+      assert.equal(await s.gate(), conversations === false ? "merge" : "threads-unresolved");
+    }
+  });
+
   it("new threads get into one comment per look, three times, and then into none", async () => {
     const s = scene("queue");
     s.open(STRANGER);

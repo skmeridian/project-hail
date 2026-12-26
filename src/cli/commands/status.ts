@@ -1,5 +1,6 @@
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
+import type { Db } from "../../core/db.js";
 import { SILENT_WORKER_MS } from "../../core/status.js";
 import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
@@ -15,6 +16,12 @@ import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { plain, short, time } from "./decisions.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
+
+/** The connection string of an account that can read answers and nothing else (`deploy/postgres/reader.sql`). */
+export const ENV_READ_DATABASE_URL = "HAIL_READ_DATABASE_URL";
+/** The schema with the views of that account. */
+const READER_SCHEMA = "hail_read";
+const FULL_ACCESS = `this used ${ENV_DATABASE_URL}, which can change everything. For an AI assistant set ${ENV_READ_DATABASE_URL} instead (deploy/postgres/reader.sql)`;
 
 const ACTS: Readonly<Record<WhoActs, string>> = {
   nobody: "nobody has to act",
@@ -39,20 +46,35 @@ export function spanOf(from: Date, to: Date): string {
   return hours > 0 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(minutes)} min`;
 }
 
-/** Whether a worker is at work, from what the listed pull requests show. An idle worker leaves no trace. Pure. */
-export function workerOf({ entries, readAt }: StatusList) {
+/** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. Pure. */
+export function workerOf({ entries, readAt, workers }: StatusList) {
+  const { running, withAgent, stoppedCleanly } = workers;
   const signs = entries.flatMap(({ facts: { job } }) =>
-    job?.claimed === true ? [(job.lastSign ?? job.since).getTime()] : [],
+    job?.claimed === true ? [job.lastSign ?? job.since] : [],
   );
-  const last = signs.length === 0 ? null : new Date(Math.max(...signs));
-  const alive = last !== null && readAt.getTime() - last.getTime() <= SILENT_WORKER_MS;
-  return {
-    state: alive ? "at-work" : "unknown",
-    lastSign: last,
-    note: alive
-      ? "A worker is at work."
-      : "Unknown: no worker is at work on these pull requests, and an idle worker leaves no trace.",
-  };
+  const held = signs.filter((sign) => readAt.getTime() - sign.getTime() <= SILENT_WORKER_MS);
+  const lastSign = [
+    ...signs,
+    ...(workers.lastSign === null ? [] : [workers.lastSign]),
+  ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const say = (state: "running" | "stopped" | "lost" | "unknown", note: string) => ({
+    ...{ state, running, lastSign, note },
+  });
+  if (running > 0) {
+    const agents = withAgent ? "" : " None of them can run an AI agent, so reviews and fixes wait.";
+    return say("running", `${String(running)} worker(s) running.${agents}`);
+  }
+  if (held.length > 0) return say("running", "A worker is at work.");
+  if (workers.lastSign === null) {
+    return say("unknown", "Unknown: no worker has signed in. One of an older version does not.");
+  }
+  const ago = `${spanOf(workers.lastSign, readAt)} ago`;
+  return stoppedCleanly
+    ? say(
+        "stopped",
+        `No worker is running. The last one was stopped or was done ${ago}. That is normal when Hail runs on a schedule.`,
+      )
+    : say("lost", `No worker is running. The last one fell silent ${ago} without stopping.`);
 }
 
 /** One pull request for `--json`. Pure. The shape is a contract with scripts and assistants. */
@@ -72,6 +94,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
   if (status.state === "not-opted-in") return base;
   return {
     ...base,
+    doing: status.doing,
     next: status.next,
     command: status.command,
     ...(status.defaultWord ? { commandNote: COMMAND_NOTE } : {}),
@@ -103,6 +126,7 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   if (status.state === "not-opted-in") return `${lines[0] ?? ""}\n`;
   if (status.defaultWord) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
+  if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;
   if (next !== null) lines.push(`Next: ${next.step}${at}`);
   if (gate !== null) {
@@ -186,12 +210,13 @@ async function wordsFrom(
  * Exit codes: 0 whatever the answer is, 1 when the database could not be
  * read, 2 when the pull request is not named so that it can be found.
  *
- * Invariants: it changes nothing and asks no code host (`readStatus`); and
- * it prints no text of a pull request, a person, a log or an agent.
+ * Invariants: it changes nothing and asks no code host (`readStatus`); it
+ * says so whenever it used the full database URL; and it prints no text of a
+ * pull request, a person, a log or an agent.
  */
 export const statusCommand: Command = {
   path: ["status"],
-  summary: `Say how the pull requests stand: who must act, why and since when (reads ${ENV_DATABASE_URL})`,
+  summary: `Say how the pull requests stand: who must act, why and since when (reads ${ENV_READ_DATABASE_URL}, else ${ENV_DATABASE_URL})`,
   positionals: [
     {
       name: "pr",
@@ -218,7 +243,10 @@ export const statusCommand: Command = {
       return EXIT_USAGE;
     }
     const words = await wordsFrom(context, typeof config === "string" ? config : undefined);
-    return withDb(context, args, "status", async (db) => {
+    const url = context.env[ENV_READ_DATABASE_URL]?.trim() ?? "";
+    const reader = url === "" ? undefined : { connectionString: url, schema: READER_SCHEMA };
+    const work = async (db: Db): Promise<number> => {
+      if (reader === undefined) context.stderr(`hail: ${FULL_ACCESS}\n`);
       const list = await readStatus(
         db,
         {
@@ -237,9 +265,11 @@ export const statusCommand: Command = {
         const shown = entries.slice(0, MAX_LINES);
         const answer = {
           ...{ schema: 1, readAt, total, shown: shown.length },
+          access: reader === undefined ? "full" : "read-only",
           ...(threadKey === null
-            ? { counts: Object.fromEntries(list.counts), worker: workerOf(list) }
+            ? { counts: Object.fromEntries(list.counts) }
             : { asked: threadKey, found: shown.length > 0 }),
+          worker: workerOf(list),
           pullRequests: shown.map(jsonOf),
         };
         context.stdout(`${safeJson(answer)}\n`);
@@ -250,7 +280,8 @@ export const statusCommand: Command = {
       else if (one !== undefined) context.stdout(safeLines(textOf(one, readAt)));
       else context.stdout(`Hail has no record of ${plain(threadKey)}.\n`);
       return EXIT_OK;
-    });
+    };
+    return withDb(context, args, "status", work, reader);
   },
 };
 

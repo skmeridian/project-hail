@@ -45,6 +45,14 @@ export type HostRules =
       readonly conversations?: boolean;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
+      /**
+       * Whether Hail's account may push to the branch is not known
+       * (`RequiredChecks.pushUnknown`). `refuse`: the condition does not hold.
+       * `leave-open`: it lets the gate pass, so that shadow mode goes on to its
+       * end. Only for a repository in shadow mode, where no merge is sent: the
+       * merge step ends at it (`openPush`) and never says "would merge".
+       */
+      readonly pushUnknown?: "refuse" | "leave-open";
     }
   /** The read failed just now. */
   | { readonly state: "unread"; readonly cause: Unread };
@@ -71,7 +79,8 @@ export interface ChecksInput {
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
    * of waiting can fix either. `required-workflow` and `unknown-rule` mean
-   * the code host has a rule that Hail cannot evaluate.
+   * the code host has a rule that Hail cannot evaluate, and
+   * `checks-other-workflow` that a result does not count (`otherWorkflow`).
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
@@ -86,6 +95,19 @@ export interface ChecksInput {
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
+  /**
+   * With `checks-other-workflow`: the workflow files the branch holds in
+   * another version than the default branch has now, and why. `outdated`: only that
+   * branch changed them, and the pull request goes into it. `changed`: the
+   * pull request changes one of them. `differs`: neither is known.
+   */
+  readonly otherWorkflow?: {
+    /** Untrusted text. */
+    readonly paths: readonly string[];
+    /** The default branch. */
+    readonly branch?: string;
+    readonly why: "outdated" | "changed" | "differs";
+  };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
   readonly unevaluated?: readonly {
     readonly kind: "workflow" | "unknown";
@@ -131,12 +153,32 @@ export interface VerifiedFixInput {
   readonly at: "measured" | "contained";
 }
 
+/** A reply in which the bot declined or deferred the finding of a review thread. */
+export interface SettledReplyInput {
+  readonly thread: string;
+  readonly reply: string;
+  /** As in {@link VerifiedFixInput}: written at this very head, or at one that this head contains. */
+  readonly at: VerifiedFixInput["at"];
+}
+
+/** The base branch of the pull request, read just now. */
+export interface BaseInput {
+  /** Its name. Untrusted text. */
+  readonly branch: string;
+  /** True for the default branch and for one the operator listed. */
+  readonly mergesInto: boolean;
+  /** The open pull request whose head is the base branch. Null: none is open, or `mergesInto`. */
+  readonly stackedOn: number | null;
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
+  /** Whether Hail merges into the branch the pull request points at. */
+  readonly base: Readable<BaseInput>;
   /**
    * True when a trusted instruction is newer than the review verdict: fix
    * work is still queued for this thread.
@@ -173,18 +215,31 @@ export interface GateInputs {
      */
     readonly verifiedFixes?: readonly VerifiedFixInput[];
     /**
-     * The threads for which the host recorded that the bot's reply declines or
-     * defers the finding in the canonical form. Such a reply answers only
-     * these, whatever its text says now: an account with write access can
+     * The replies of the bot's that the host recorded as a decline or a
+     * deferral in the canonical form. Only these very replies answer their
+     * threads, whatever their text says now: an account with write access can
      * change it. Absent: none.
      */
-    readonly settledThreads?: readonly string[];
+    readonly settledReplies?: readonly SettledReplyInput[];
     /**
      * The threads the merge passes over: a person opened each who cannot write
      * to the repository and has no role in Hail, and nobody who counts replied
-     * (`sortThreads`). Absent: no thread may be passed over here.
+     * (`strangersThreads`). Absent: no thread may be passed over here.
      */
     readonly passedThreads?: readonly ReviewThread[];
+    /**
+     * The ids of the replies in review threads by a configured external
+     * reviewer that no passing verdict of the same reviewer on this head
+     * followed. Such a reply ends an earlier answer of the bot's. Absent: none.
+     */
+    readonly openRemarks?: readonly string[];
+    /**
+     * The names (`replyName`) of the replies in review threads by a person who is not in
+     * `trustedIds` but can write to the repository or holds a role, or whose
+     * access could not be read, or whose author the code host no longer names. After an answer of the bot's such a reply
+     * objects like a trusted person's. It never answers a thread. Absent: none.
+     */
+    readonly objections?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
     /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */

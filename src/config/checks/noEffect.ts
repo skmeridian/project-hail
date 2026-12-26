@@ -1,5 +1,6 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
 import type { HailConfig, RepoConfig } from "../types.js";
+import { hasForeignBots } from "./sharedWords.js";
 
 /** A setting the loader accepts and nothing acts on yet. */
 export interface SettingWithoutEffect {
@@ -22,7 +23,6 @@ export interface SettingWithoutEffect {
  * the list against the schema, the code and the table.
  */
 export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
-  { path: "repos.*.approval.human_approvals", normal: 0, blocks: true },
   { path: "repos.*.gate.on_unreadable", normal: {}, blocks: true },
   { path: "forges.*.auth.installation_id" },
   { path: "forges.*.polling.lookback", normal: "1h" },
@@ -30,8 +30,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "cleanup.delete_merged_branches", normal: false },
-  { path: "retention.usage", normal: "400d" },
   { path: "reconcile.enabled", normal: true },
   { path: "reconcile.lookback", normal: "24h" },
   { path: "reconcile.settle", normal: "2m" },
@@ -71,7 +69,9 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.merge.close_linked_issues", normal: false },
   { path: "repos.*.merge.notify_on_red_default_branch", normal: false },
   { path: "repos.*.sync.resolve_conflicts", normal: true },
+  { path: "repos.*.sync.max_attempts", normal: 3 },
   { path: "repos.*.sync.backoff", normal: "10m" },
+  { path: "repos.*.sync.lockfiles", normal: [] },
 ];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -98,6 +98,12 @@ const served = (config: HailConfig): HailConfig => ({
 
 /** A setting in one repository, by its name and its place there. */
 type Setting = { readonly name: string; readonly at: readonly string[] };
+
+/**
+ * Rules whose facts this build does not read. While one is `required` the
+ * gate refuses every merge by its name, and an `advisory` one says nothing.
+ */
+export const UNREAD_RULES: readonly string[] = ["commit-signoff"];
 
 /** What {@link uncheckedRules} warns about: which settings, and what becomes of them. */
 const UNCHECKED: readonly {
@@ -129,6 +135,7 @@ const UNCHECKED: readonly {
 
 function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[] {
   return Object.entries(rules)
+    .filter(([id]) => UNREAD_RULES.includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
     .map(([name]) => ({ name, at: ["rules", name] }));
 }
@@ -172,11 +179,15 @@ export function unreadableRefusals(rules: Readonly<Record<string, string | undef
 /**
  * One warning per setting that somebody changed and nothing acts on, naming
  * the first place and how many more there are, and one per secret store,
- * because none is part of this build.
+ * because none is part of this build. Command words are left out beside
+ * another bot: there they should be renamed before they do anything.
  */
 export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
   const seen = served(config);
+  // The words mostly stand under `defaults`, which the repositories of every code host share.
+  const renamed = Object.values(seen.repos).some((repo) => hasForeignBots(seen, repo));
   const unread = SETTINGS_WITHOUT_EFFECT.flatMap(({ path, normal, blocks }) => {
+    if (renamed && path.startsWith("repos.*.commands.")) return [];
     const usual = JSON.stringify(normal);
     const [first, ...others] = valuesAt(seen, path.split(".")).filter(
       ({ value }) => JSON.stringify(value) !== usual,

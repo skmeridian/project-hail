@@ -2,13 +2,13 @@
   "item": "`aider` adapter (aider)",
   "level": "docs",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-26",
   "evidence": [
     "docs/runners.md",
     "test/runners/adapters/bundled.test.ts",
     "test/runners/adapters/streams.test.ts",
     "test/cli/compose/agentStep.test.ts"
   ],
-  "limits": "Experimental. Flags from the documentation only. Plain-text output: failures are read from stderr only. `subscription` mode is refused for untrusted pull requests. Enforcement is prompt-only.",
+  "limits": "Experimental. Started with version 0.86.2 on Linux in api-key mode, in a container without a network, against a local stand-in for the model; no real model was asked. Plain-text output: failures are read from stderr only. It reads configuration files of the checkout, so both modes are refused for untrusted pull requests. Enforcement is prompt-only.",
   "covers": ["adapter:aider"]
 }

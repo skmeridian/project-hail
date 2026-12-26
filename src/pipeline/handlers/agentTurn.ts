@@ -12,6 +12,7 @@ import {
 } from "../../core/types.js";
 import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
+import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
 import type {
   AssignmentDecision,
@@ -86,7 +87,7 @@ export interface Ticket {
   readonly effort?: string;
 }
 
-/** Why no run may start. Both are stops that need one notice. */
+/** Why no run may start. Both are stops that need one notice. A budget whose policy pauses is not one. */
 export type TicketRefusal =
   | { readonly kind: "halt"; readonly reason: string }
   | { readonly kind: "budget"; readonly status: BudgetStatus };
@@ -139,7 +140,10 @@ type TurnDeps = Pick<
  *   the job waits (`CheckoutsLeftError`, no attempt spent).
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
- * - Nothing is reserved when a budget would be exceeded.
+ * - Nothing is reserved when a budget would be exceeded. The exhaustion
+ *   policy then decides: a pause makes this job wait like any other pause,
+ *   without a notice; a failover takes the next runner; only a stop is
+ *   returned as a refusal. This goes on for as many refusals as there are runners.
  */
 export async function openTicket(
   deps: TurnDeps,
@@ -157,6 +161,7 @@ export async function openTicket(
   }
   /** Agents found without a free place in this call. */
   const busy: string[] = [];
+  let refusals = 0;
   for (;;) {
     const decision = await decide(deps, input, busy);
     if (decision.kind === "halt") return decision;
@@ -189,7 +194,14 @@ export async function openTicket(
     );
     if (!reserved.ok) {
       await deps.runs.finish(row.id, { state: "exited", exitCode: null, failure: "budget" });
-      return { kind: "budget", status: reserved.status };
+      const { status } = reserved;
+      const subject = { threadKey, role, runner: runner.id };
+      if (!(await deps.onExhaustion({ kind: "budget", status }, subject))) {
+        return { kind: "budget", status };
+      }
+      refusals += 1;
+      if (refusals <= deps.runners.ids().length) continue;
+      throw new RunnersPausedError("no runner for the role has budget left");
     }
     return {
       runId: row.id,
@@ -247,7 +259,10 @@ async function decide(
     // A time that has passed and still pauses is a probe nobody made: it does not end by itself.
     const ends = retryAt !== undefined && retryAt > input.now;
     if (held !== undefined && !ends) await input.onHeld?.(held);
-    throw new RunnersPausedError(decision.reason, decision.retryAt);
+    // A budget of the operator opens again by itself, however long that takes.
+    const untilReset =
+      ends && held?.some(({ reason, until }) => reason === BUDGET_PAUSE && until !== null) === true;
+    throw new RunnersPausedError(decision.reason, retryAt, { untilReset });
   }
   return decision;
 }
@@ -273,10 +288,10 @@ export async function runTicket(
   run: TurnRun,
 ): Promise<RunResult> {
   const { settings } = input;
-  let ended: Watched<RunResult>;
+  let ended: Watched<{ readonly result: RunResult; readonly signal: AbortSignal }>;
   try {
-    ended = await run.watch((signal) =>
-      deps.agents.run(ticket.runner, {
+    ended = await run.watch(async (signal) => ({
+      result: await deps.agents.run(ticket.runner, {
         runId: ticket.runId,
         jobId: input.jobId,
         threadKey: input.threadKey,
@@ -298,18 +313,22 @@ export async function runTicket(
         ...(ticket.model === undefined ? {} : { model: ticket.model }),
         ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
       }),
-    );
+      signal,
+    }));
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
-  const { value: result, stopped } = ended;
+  const { value, stopped } = ended;
+  const { result, signal } = value;
   if (result.processLeft === true) run.onProcessLeft();
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
   if (stopped !== null) throw stopped;
+  // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
+  if (!result.ok) signal.throwIfAborted();
   return result;
 }
 
@@ -337,6 +356,8 @@ export type TurnOutcome =
  *   pause. The loop is bounded by the number of configured runners.
  * - Overload and launch failures are transient: retried with backoff by the
  *   worker, never treated as exhaustion and never as a verdict.
+ * - A run that was interrupted because the worker stops throws the reason. The
+ *   worker gives the job back and its attempt does not count.
  */
 export async function runTurn(
   deps: TurnDeps,
@@ -356,7 +377,8 @@ export async function runTurn(
       ? null
       : exhaustionEventFor(ticket.runner.id, failure, ticket.runner.local);
     if (event !== null) {
-      await deps.onExhaustion(event, { threadKey: input.threadKey, role: input.role });
+      const { threadKey, role } = input;
+      await deps.onExhaustion(event, { threadKey, role, runner: ticket.runner.id });
       ticket = undefined;
       continue;
     }

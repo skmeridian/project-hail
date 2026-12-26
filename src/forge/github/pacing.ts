@@ -1,4 +1,5 @@
 import type { Clock } from "../../core/types.js";
+import { AFTER_SECONDARY_LIMIT } from "../rateBudget.js";
 import { RateLimited } from "../types.js";
 import type { ForgeIdentity } from "../types.js";
 
@@ -21,18 +22,17 @@ export interface WritePacer {
    * and the minimum spacing has passed. While the identity is backing off it
    * does not wait: it throws `RateLimited` at once, so the job is re-queued
    * past the reset instead of holding a worker.
+   *
+   * With `pastWritePause` the back-off does not hold the write back. Once such
+   * a write was refused during a pause, the next one waits for the end that
+   * this refusal stated.
    */
-  run<T>(identity: ForgeIdentity | undefined, write: () => Promise<T>): Promise<T>;
+  run<T>(
+    identity: ForgeIdentity | undefined,
+    write: () => Promise<T>,
+    options?: { readonly pastWritePause?: true },
+  ): Promise<T>;
 }
-
-/** What follows a secondary rate limit. Starting values from experience, not from GitHub. */
-export const AFTER_SECONDARY_LIMIT = {
-  /** Shortest pause of all writes, whatever reset GitHub stated. */
-  pauseMs: 3 * 60_000,
-  /** How long after the pause writes keep a wider gap, and how much wider it is. */
-  slowMs: 10 * 60_000,
-  slowFactor: 2,
-} as const;
 
 /** Configuration of {@link createWritePacer}. */
 export interface WritePacerOptions {
@@ -41,12 +41,20 @@ export interface WritePacerOptions {
   readonly minIntervalMs?: number;
   /** Shortest back-off after a secondary rate limit. Default {@link AFTER_SECONDARY_LIMIT}. */
   readonly minBackoffMs?: number;
+  /**
+   * When the last pause of writes that anybody met ends or ended, in epoch
+   * milliseconds. After it the wider gap holds here too. The pause itself is
+   * the transport's to keep.
+   */
+  readonly lastPauseEnd?: () => number;
 }
 
 interface Lane {
   tail: Promise<unknown>;
   lastWriteAt: number;
   backoffUntil: number;
+  /** Until when also a write that need not wait for the back-off is held. */
+  heldUntil: number;
 }
 
 /**
@@ -64,22 +72,27 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
     const key = identity ?? "bot";
     let lane = lanes.get(key);
     if (lane === undefined) {
-      lane = { tail: Promise.resolve(), lastWriteAt: -Infinity, backoffUntil: -Infinity };
+      lane = {
+        ...{ tail: Promise.resolve(), lastWriteAt: -Infinity },
+        ...{ backoffUntil: -Infinity, heldUntil: -Infinity },
+      };
       lanes.set(key, lane);
     }
     return lane;
   };
 
-  async function paced<T>(lane: Lane, write: () => Promise<T>): Promise<T> {
+  async function paced<T>(lane: Lane, write: () => Promise<T>, past: boolean): Promise<T> {
     const now = clock.now().getTime();
-    if (now < lane.backoffUntil) {
+    const until = past ? lane.heldUntil : lane.backoffUntil;
+    if (now < until) {
       throw new RateLimited(
         "writes are paused after a secondary rate limit",
         "secondary",
-        new Date(lane.backoffUntil),
+        new Date(until),
       );
     }
-    const slow = now < lane.backoffUntil + AFTER_SECONDARY_LIMIT.slowMs;
+    const pauseEnd = Math.max(lane.backoffUntil, options.lastPauseEnd?.() ?? -Infinity);
+    const slow = now < pauseEnd + AFTER_SECONDARY_LIMIT.slowMs;
     const gap = slow ? minInterval * AFTER_SECONDARY_LIMIT.slowFactor : minInterval;
     const wait = lane.lastWriteAt + gap - now;
     if (wait > 0) await clock.sleep(wait);
@@ -87,6 +100,7 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
       return await write();
     } catch (err) {
       if (err instanceof RateLimited && err.scope === "secondary") {
+        if (past && now < pauseEnd) lane.heldUntil = err.resetAt.getTime();
         lane.backoffUntil = Math.max(err.resetAt.getTime(), clock.now().getTime() + minBackoff);
       }
       throw err;
@@ -96,9 +110,13 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
   }
 
   return {
-    run<T>(identity: ForgeIdentity | undefined, write: () => Promise<T>): Promise<T> {
+    run<T>(
+      identity: ForgeIdentity | undefined,
+      write: () => Promise<T>,
+      { pastWritePause }: { readonly pastWritePause?: true } = {},
+    ): Promise<T> {
       const lane = laneFor(identity);
-      const result = lane.tail.then(() => paced(lane, write));
+      const result = lane.tail.then(() => paced(lane, write, pastWritePause === true));
       // The chain must survive a failed write; the caller still sees the failure.
       lane.tail = result.catch(() => undefined);
       return result;

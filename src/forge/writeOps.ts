@@ -74,11 +74,12 @@ export const FORGE_METHOD_ACCESS = {
     requestReview: "write",
   },
   threads: { list: "read", reply: "write", setResolved: "write" },
-  checks: { atCommit: "read", requiredFor: "read" },
+  checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
   repo: {
     stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
+    fileAt: "read",
     deleteBranch: "write",
     cloneUrl: "read",
     prHeadRefspec: "read",

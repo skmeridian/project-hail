@@ -4,6 +4,7 @@ import { looksLikeSecret } from "../util/redact.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
+import { geminiSettingsNotes } from "./checks/geminiSettings.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
@@ -11,6 +12,7 @@ import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
 import { ConfigError, formatPath, issueLines } from "./errors.js";
@@ -321,7 +323,9 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...claimTestNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
+      ...sharedWordNotes(config),
       ...readTokenNotes(config),
+      ...geminiSettingsNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),

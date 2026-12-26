@@ -138,6 +138,30 @@ describe("composeCheckouts", () => {
     assert.deepEqual(tracker.active(), [], "both directories are gone from the ledger");
   };
 
+  it("reads what the base did to the same files, from the remote and at that moment", async () => {
+    const ports = await compose();
+    const request = await requestFor({ "src/shared.txt": "ours\n" });
+    const checkout = await ports.checkouts.acquire(request);
+    try {
+      const limits = { maxFiles: 20, maxLines: 200 };
+      assert.equal(await checkout.baseChanges(limits), null);
+      const baseTip = await origin.commit(
+        "main",
+        { "src/shared.txt": "on the base\n" },
+        "base work",
+      );
+      const found = await checkout.baseChanges(limits);
+      assert.ok(found !== null && found !== "unknown");
+      assert.equal(found.baseTip, baseTip);
+      assert.deepEqual(
+        found.files.map(({ path: file, diff }) => [file, /^\+on the base$/mu.test(diff ?? "")]),
+        [["src/shared.txt", true]],
+      );
+    } finally {
+      await checkout.release();
+    }
+  });
+
   it("keeps the commit a dry run accepted, and no other", async () => {
     mode = "shadow";
     const ports = await compose();
@@ -416,7 +440,12 @@ describe("composeCheckouts", () => {
     const seed = { "src/stub.js": "0;\n", "test/stub.test.js": 'import "../src/stub.js";\n' };
     await withFix(ports, await requestFor(seed), async (checkout) => {
       await commitFiles(root.git, checkout.cwd, { "src/stub.js": "1;\n" }, "commit");
-      const helper = { path: "src/stub.js", basis: "only-tests", importedBy: "test/stub.test.js" };
+      const helper = {
+        path: "src/stub.js",
+        basis: "only-tests",
+        data: true,
+        importedBy: "test/stub.test.js",
+      };
       assert.deepEqual(await checkout.push("dry-run", await checkout.head()), {
         kind: "refused",
         violations: [{ rule: "test-helper-changed", action: "needs-human", helper }],

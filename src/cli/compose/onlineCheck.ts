@@ -7,10 +7,12 @@ import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { isHostError, isListedBot } from "../../forge/types.js";
 import type { Actor, CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
-import { standingRefusal } from "../../pipeline/gate/hostRules.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import { PUSH_UNKNOWN_TEXT, standingRefusal } from "../../pipeline/gate/hostRules.js";
 import { listedBots } from "./access.js";
 import type { CloneAnswer, CloneProbe } from "./cloneProbe.js";
 import { composeForges } from "./forges.js";
+import { bytes } from "./host.js";
 import { toConsentPolicy } from "./loop.js";
 import { checkReadTokens } from "./readTokens.js";
 import { hiddenRules } from "./requiredChecks.js";
@@ -90,11 +92,14 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
   try {
     const rules = await host.checks.requiredFor(repo, branch);
     const { mode, strategy } = settings.merge;
+    const shadow = writeModeOf(host, repo) === "shadow";
+    const { pushUnknown = false } = rules;
     const refusal = standingRefusal(
       {
         sources: rules.leftToHost ?? [],
         hidden: hiddenRules(rules),
         seesSignatures: host.prs.unsignedCommits !== undefined,
+        ...(pushUnknown ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
       },
       { mode, strategy },
     );
@@ -106,6 +111,12 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
       found.warnings.push({ path, message });
     }
     if (refusal !== null || unknown > 0) return;
+    if (pushUnknown) {
+      const message =
+        `${PUSH_UNKNOWN_TEXT} In shadow mode this stays an open condition: Hail says at best that it would merge ` +
+        "once that is known. In live mode it would refuse every merge into the default branch until its account may write contents";
+      found.warnings.push({ path, message });
+    }
     const parts = rules.unread?.parts.map((part) => `${part.rules} (needs ${part.permission})`);
     found.notes.push({
       path,
@@ -141,6 +152,32 @@ async function labelFindings({ settings, repo, host, found }: Asked): Promise<vo
   } catch (error) {
     const message = `could not ask for the label ${label} (${why(error)})`;
     found.warnings.push({ path, message });
+  }
+}
+
+/** Whether the repository's own rules file is there and can be used. */
+async function instructionFindings(asked: Asked, branch: string): Promise<void> {
+  const { settings, repo, host, found } = asked;
+  const { file, max_size: limit } = settings.instructions;
+  if (file === undefined || host.repo.fileAt === undefined) return;
+  const path = formatPath(["repos", settings.slug, "instructions", "file"]);
+  const none = "so agents get no rules of the repository. Each review says so";
+  try {
+    const head = await host.repo.branchHead(repo, branch);
+    const read = head === null ? null : await host.repo.fileAt(repo, file, head, bytes(limit));
+    if (read?.kind === "text") {
+      const message = `is on the default branch: ${String(read.bytes)} bytes, sent with every run of an agent`;
+      found.notes.push({ path, message });
+      return;
+    }
+    const problem = {
+      "too-large": `is larger than instructions.max_size (${limit}) on the default branch`,
+      "not-text": "is no text file on the default branch",
+      missing: "is not on the default branch",
+    }[read?.kind ?? "missing"];
+    found.warnings.push({ path, message: `${problem}, ${none}` });
+  } catch (error) {
+    found.warnings.push({ path, message: `could not be read (${why(error)})` });
   }
 }
 
@@ -289,6 +326,7 @@ export async function trialFindings(
     await cloneFindings(asked, probe);
     await ruleFindings(asked, branch);
     await labelFindings(asked);
+    await instructionFindings(asked, branch);
     await accountFindings(asked, ask);
   }
   return {

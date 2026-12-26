@@ -1,11 +1,16 @@
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { createLogger } from "../../core/log.js";
+import { PgForgePauses } from "../../core/forgePauses.js";
 import type { Logger } from "../../core/types.js";
+import { SharedPauses } from "../../forge/sharedPauses.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
+import { fixedConfig } from "./configNow.js";
+import type { ConfigNow } from "./configNow.js";
 import { composeForges } from "./forges.js";
 import type { ForgeDeps } from "./forges.js";
+import { JobModes } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
@@ -20,6 +25,8 @@ export interface ProcessBase {
   readonly log: Logger;
   /** The guarded code host of every forge a served repository lives on. */
   readonly forges: ForgeRegistry;
+  /** Where the guard of `forges` gets the write mode of a repository. */
+  readonly modes: JobModes;
   /** What the code hosts were built from, for a check before the first claim. */
   readonly forgeDeps: ForgeDeps;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
@@ -114,6 +121,7 @@ export async function composeStore(
 /**
  * Builds what the worker and the scheduled commands share: secrets, the
  * logger, the guarded code hosts and a database whose schema was checked.
+ * With `follow`, the write mode follows the configuration file downwards.
  *
  * Invariants:
  * - The database URL and every declared secret are registered for redaction
@@ -126,14 +134,18 @@ export async function composeBase(
   config: HailConfig,
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
+  follow: (log: Logger) => ConfigNow = () => fixedConfig(config),
 ): Promise<ProcessBase> {
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
-  const forgeDeps = { secrets, log, fetch: runtime.fetch, clock: runtime.clock };
-  const forges = await composeForges(config, forgeDeps);
+  const modes = new JobModes(config, follow(log), log);
+  const pauses = new SharedPauses({ clock: runtime.clock, log });
+  const forgeDeps = { secrets, log, pauses, fetch: runtime.fetch, clock: runtime.clock };
+  const forges = await composeForges(config, forgeDeps, modes.of);
   const db = await logging.openDb();
+  pauses.use(new PgForgePauses(db));
   return {
-    ...{ log, forges, forgeDeps, db },
+    ...{ log, forges, forgeDeps, modes, db },
     secrets: secrets.registry,
     readSecret: (setting) => secrets.read(setting),
     protect: (value) => {

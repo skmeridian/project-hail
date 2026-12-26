@@ -99,6 +99,7 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   const other = { ...request, trusted: false, writes: "no" } as const;
   const text = describeChangeRequests({
     clearTag: "bot:clear-review",
+    fixTag: "bot:fix",
     standing: [
       request,
       { ...other, reviewId: "8", accountId: "`@x`" },
@@ -110,6 +111,12 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   assert.match(text, /not on the list of trusted accounts and cannot write to this repository/u);
   assert.match(text, /1 more do\./u);
   assert.doesNotMatch(text, /@x/u);
+  assert.match(text, /`bot:fix` hands the requests of trusted accounts/u);
+  const strangers = {
+    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix" },
+    standing: [{ ...request, trusted: false }],
+  };
+  assert.doesNotMatch(describeChangeRequests(strangers), /bot:fix/u);
 });
 
 test("the notice counts an account once, by its id and its latest request", () => {
@@ -119,7 +126,7 @@ test("the notice counts an account once, by its id and its latest request", () =
   };
   const later = { ...first, reviewId: "8", trusted: true, submittedAt: "2026-01-02T12:00:00Z" };
   const say = (standing: ChangeRequest[]): string =>
-    describeChangeRequests({ clearTag: "bot:clear-review", standing });
+    describeChangeRequests({ clearTag: "bot:clear-review", fixTag: "bot:fix", standing });
   const text = say([first, later]);
   assert.match(text, /^1 account\(s\)/u);
   assert.match(
@@ -138,7 +145,9 @@ test("the notice says when a request blocks only because an access could not be 
     ...{ reviewId: "7", accountId: "42", submittedAt: "2026-01-01T12:00:00Z" },
     ...{ unread: false, trusted: false, listed: false, writes: "unread" as const },
   };
-  const text = describeChangeRequests({ clearTag: "bot:clear-review", standing: [request] });
+  const text = describeChangeRequests({
+    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix", standing: [request] },
+  });
   assert.match(text, /id 42, whose role or access Hail could not read, so its request counts,/u);
   assert.doesNotMatch(text, /cannot write/u);
 });

@@ -54,8 +54,6 @@ export const cleanup = z
         max_total_size: size.default("1GB"),
       })
       .prefault({}),
-    /** Delete branches the bot itself created once their pull request is merged. Never a branch an open pull request targets. */
-    delete_merged_branches: z.boolean().default(false),
     /** Rows or resources handled per pass, so one run stays short. */
     batch_size: positiveInt.default(500),
   })
@@ -74,6 +72,8 @@ export const retention = z
     /** The patches of those commits, for a person, counted from the time the pull request closed. */
     shadow_patches: duration.default("14d"),
     usage: duration.default("400d"),
+    /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
+    preserved_work: duration.default("30d"),
   })
   .prefault({});
 

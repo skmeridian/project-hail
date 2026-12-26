@@ -147,7 +147,13 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "blocking-findings": "The review found problems that must be fixed.",
   "changes-requested": "A person asked for changes in a review.",
   "checks-failed": "A required check failed.",
+  "checks-other-workflow":
+    "The branch holds another version of a required check's workflow file than the default branch has now.",
   "checks-red": "A required check failed.",
+  "checks-workflow-differs":
+    "The branch holds another version of a required check's workflow file than the default branch has now.",
+  "checks-workflow-outdated":
+    "The default branch changed the workflow file of a required check. The branch needs an update.",
   closed: "The pull request is closed.",
   "commits-not-signed": "The code host wants signed commits, and some are not signed.",
   conflict: "The branch conflicts with its base branch.",
@@ -188,11 +194,15 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "base-not-allowed": "Hail does not merge into the base branch of this pull request.",
   "base-stacked": "It builds on the branch of another pull request, which comes first.",
   "change-superseded":
-    "The review says that the base branch already does what this pull request is for.",
+    "The base branch seems to do the same already. Close this, or merge the base in if it is still needed.",
   "changes-without-findings": "The review asked for changes without naming any.",
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
   "check-fails-without-fix": "A command of the project fails with the fix and without it.",
+  "known-failures-wait":
+    "Tests fail without the fix too, and this repository wants a person to look at such a fix.",
+  "fix-test-not-seen":
+    "Tests fail without the fix too, and no report shows that the test of the fix passed.",
   "check-not-compared":
     "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
@@ -202,6 +212,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "checks-rerun-unavailable": "A check failed, and Hail cannot start it again.",
   "checks-stuck": "A required check runs far too long and looks stuck.",
   "checks-timeout": "The required checks did not finish in time.",
+  "checks-workflow-changed":
+    "The pull request changes the workflow file of a required check, so a person has to look.",
   "claims-abandoned": "A step lost its worker again and again, and Hail gave up.",
   "claims-untestable": "The fixes cannot be proved by a test, so Hail stopped.",
   "commit-not-recorded": "The fix could not be stored, so Hail stopped.",
@@ -365,12 +377,16 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "provider-auth": "The sign-in of an AI agent does not work.",
   "provider-outdated": "The program of an AI agent is too old.",
   "provider-usage-exhausted": "The quota of an AI agent is used up.",
+  "push-permission-unknown":
+    "Hail cannot tell whether a rule of the code host lets it push to the base branch.",
   "rate-limited-too-long":
     "A step was put off for too long, because a service allowed no more requests.",
   "rebase-loses-signatures": "The merge method that is set would lose the signatures.",
   "replan-build-failed": "Hail could not plan the next step.",
   "replan-not-built": "Hail could not plan the next step.",
   "repo-not-configured": "The repository is not in Hail's settings.",
+  "repository-not-listed":
+    "The repository is missing from the configuration file or switched off there, so its work waits.",
   "required-stage-off": "A review is required, and it is switched off.",
   "required-unbound": "A required check does not name the system that must report it.",
   "required-unread": "The rules of the code host for this branch could not be read.",
@@ -401,6 +417,7 @@ export const CONDITIONS: readonly string[] = [
   ...[
     "already-requested",
     "approval-at-head",
+    "base-branch",
     "budget",
     "checks-green",
     "consent",

@@ -10,6 +10,9 @@ import { data } from "./stubTransport.js";
 const ACTIONS = { id: 15, slug: "github-actions" };
 const CI = ".github/workflows/ci.yml";
 const ADDED = ".github/workflows/added.yml";
+/** The commit at which the head and the default branch parted. */
+const PARTED = "e".repeat(40);
+const COMPARE = `${R}/compare/${BASE}...${HEAD}?per_page=1`;
 
 /**
  * Answers the blob comparison: `changed` lists the workflow files whose
@@ -28,7 +31,7 @@ const blobs =
     });
   };
 const defaultHead = (): ReturnType<typeof data> =>
-  data({ repository: { defaultBranchRef: { target: { oid: BASE } } } });
+  data({ repository: { defaultBranchRef: { name: "main", target: { oid: BASE } } } });
 
 const runs = (items: unknown[]): unknown => ({ total_count: items.length, check_runs: items });
 const workflowRuns = (items: unknown[]): unknown => ({
@@ -71,6 +74,7 @@ describe("GitHub checks: workflow identity at a commit", () => {
           { id: 902, check_suite_id: 501, run_attempt: 1, path: ADDED, head_sha: HEAD },
         ]),
       })
+      .on("GET", COMPARE, { json: { merge_base_commit: { sha: PARTED } } })
       .onGraphql("defaultBranchRef", defaultHead)
       .onGraphql("object(expression", blobs([], [ADDED], asked));
     const checks = await host.checks.atCommit(repo, HEAD);
@@ -93,6 +97,7 @@ describe("GitHub checks: workflow identity at a commit", () => {
     assert.deepEqual(asked, [
       [`${HEAD}:${CI}`, `${BASE}:${CI}`],
       [`${HEAD}:${ADDED}`, `${BASE}:${ADDED}`],
+      [`${HEAD}:${ADDED}`, `${PARTED}:${ADDED}`],
     ]);
   });
 
@@ -106,13 +111,76 @@ describe("GitHub checks: workflow identity at a commit", () => {
       .on("GET", /actions\/runs/u, {
         json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
       })
+      .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
       .onGraphql("object(expression", blobs([CI], [], asked));
     const [check] = await host.checks.atCommit(repo, HEAD, { baseSha: other });
+    const withheldSourceId = `app:15:workflow:${CI}`;
+    assert.deepEqual(check?.otherWorkflow, { withheldSourceId, path: CI }, "the side is not known");
     // The file exists on the base, but the pull request's copy is what ran.
     assert.equal(check?.workflowMatchesBase, false);
     assert.equal(check?.sourceId, undefined);
     assert.deepEqual(asked, [[`${HEAD}:${CI}`, `${other}:${CI}`]]);
     await assert.rejects(host.checks.atCommit(repo, HEAD, { baseSha: "main" }), HostError);
+  });
+
+  it("says which side changed a workflow file that is not the default branch's", async () => {
+    /** The blob of the file at the head, on the default branch and where the two parted. */
+    const read = async (head: string, main: string | null, shared: string | null, path = CI) => {
+      const at: Readonly<Record<string, string | null>> = {
+        ...{ [HEAD]: head, [BASE]: main, [PARTED]: shared },
+      };
+      const blob = (expression: unknown): unknown => {
+        const oid = at[String(expression).split(":")[0] ?? ""];
+        return oid == null ? null : { __typename: "Blob", oid: oid.repeat(40) };
+      };
+      const { transport, host } = setup();
+      transport
+        .on("GET", /check-runs/u, { json: runs([two[0]]) })
+        .on("GET", /statuses/u, { json: [] })
+        .on("GET", /actions\/runs/u, {
+          json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path }]),
+        })
+        .on("GET", COMPARE, { json: { merge_base_commit: { sha: PARTED } } })
+        .onGraphql("defaultBranchRef", defaultHead)
+        .onGraphql("object(expression", ({ head: a, base: b }) =>
+          data({ repository: { head: blob(a), base: blob(b) } }),
+        );
+      const [check] = await host.checks.atCommit(repo, HEAD);
+      const compared = transport.calls.some((call) => call.includes("/compare/"));
+      return { sourceId: check?.sourceId, other: check?.otherWorkflow, compared };
+    };
+    const other = { withheldSourceId: `app:15:workflow:${CI}`, path: CI, branch: "main" };
+    for (const [head, main, shared, changedBy] of [
+      ["1", "2", "1", "branch"],
+      ["1", null, "1", "branch"],
+      ["1", "2", "2", "head"],
+      ["1", "2", "3", "head"],
+      ["1", null, null, "head"],
+    ] as const) {
+      const found = await read(head, main, shared);
+      assert.equal(found.sourceId, undefined, "it never counts, whoever changed the file");
+      assert.deepEqual(found.other, { ...other, changedBy }, [head, main, shared].join());
+    }
+    const same = await read("2", "2", "1");
+    assert.deepEqual([same.other, same.compared], [undefined, false], "nothing more is asked");
+    assert.equal(same.sourceId, other.withheldSourceId);
+    const elsewhere = await read("1", "2", "1", "octo-org/shared/.github/workflows/ci.yml@main");
+    assert.deepEqual([elsewhere.sourceId, elsewhere.other], [undefined, undefined]);
+  });
+
+  it("reads again where the histories parted when that may work later", async () => {
+    const { transport, host } = setup();
+    const later = new HostError("transient", "bad gateway", 502);
+    transport
+      .on("GET", /check-runs/u, { json: runs([two[0]]) })
+      .on("GET", /statuses/u, { json: [] })
+      .on("GET", /actions\/runs/u, {
+        json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
+      })
+      .on("GET", COMPARE, later)
+      .onGraphql("defaultBranchRef", defaultHead)
+      .onGraphql("object(expression", blobs([CI]));
+    await assert.rejects(host.checks.atCommit(repo, HEAD), later);
   });
 
   it("withholds the source id of an Actions check whose workflow cannot be read", async () => {
@@ -186,6 +254,7 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       .onGraphql("statusCheckRollup", () =>
         rollup([node(1, CI), node(2, ADDED), node(3, CI, { name: "lint" }), node(4, EDITED)]),
       )
+      .on("GET", COMPARE, { json: { merge_base_commit: { sha: PARTED } } })
       .onGraphql("object(expression", blobs([EDITED], [ADDED], asked));
     const { checks } = await host.checks.atPullRequestHead(pr);
     assert.deepEqual(
@@ -199,7 +268,7 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
         ["build", undefined, false],
       ],
     );
-    assert.equal(asked.length, 3, "one comparison per workflow file");
+    assert.equal(asked.length, 5, "one comparison per workflow file, and one more for the cause");
     assert.deepEqual(asked[0], [`${HEAD}:${CI}`, `${BASE}:${CI}`]);
   });
 
@@ -233,5 +302,31 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       checks.map((check) => check.status),
       ["queued"],
     );
+  });
+});
+
+describe("GitHub check run annotations", () => {
+  const url = `${R}/check-runs/7/annotations?per_page=100`;
+
+  it("reads path, line, level and text, and calls a new level unknown", async () => {
+    const { transport, host } = setup();
+    const raw = { path: "a.ts", start_line: 3, end_line: 3, title: null, message: "boom" };
+    transport.on("GET", url, {
+      json: [
+        { ...raw, annotation_level: "failure" },
+        { ...raw, annotation_level: "severe", title: "t" },
+      ],
+    });
+    assert.deepEqual(await host.checks.annotations(repo, "7"), [
+      { path: "a.ts", line: 3, level: "failure", message: "boom" },
+      { path: "a.ts", line: 3, level: "unknown", title: "t", message: "boom" },
+    ]);
+    assert.deepEqual(transport.writes, []);
+  });
+
+  it("refuses an id that is no number before a request is built", async () => {
+    const { transport, host } = setup();
+    await assert.rejects(host.checks.annotations(repo, "7/../8"));
+    assert.equal(transport.requests.length, 0);
   });
 });
