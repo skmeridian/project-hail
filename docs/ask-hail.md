@@ -34,6 +34,8 @@ Whoever has `HAIL_DATABASE_URL` is an operator (see [authorization.md](authoriza
 
 The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. Names of tools have such a list too. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
 
+**After each update of Hail** an administrator runs `hail migrate` and then the same file again. Until then, `hail status` with this account can stop with `status failed (error 42703)`, because a view lacks a column that the new version asks for, or it does not know a new reason and says so.
+
 The views hold on to the columns they read. When a later `hail migrate` is refused because of that, an administrator runs `DROP SCHEMA hail_read CASCADE`, migrates, and runs the file again.
 
 Without `HAIL_READ_DATABASE_URL`, `hail status` uses `HAIL_DATABASE_URL` and says so each time.
@@ -44,14 +46,27 @@ What an assistant reads goes to its vendor: names of repositories, numbers of pu
 
 [`skills/hail-status`](../skills/hail-status/SKILL.md) is a skill in the open Agent Skills format: a file that tells an assistant to run `hail status` and how to read it. Copy the folder:
 
-| Assistant   | For you             | For one repository |
-| ----------- | ------------------- | ------------------ |
-| Claude Code | `~/.claude/skills/` | `.claude/skills/`  |
-| Codex       | `~/.agents/skills/` | `.agents/skills/`  |
-| Grok Build  | `~/.agents/skills/` | `.agents/skills/`  |
+| Assistant                                      | For you                                    | For one repository                     |
+| ---------------------------------------------- | ------------------------------------------ | -------------------------------------- |
+| Claude Code                                    | `~/.claude/skills/`                        | `.claude/skills/`                      |
+| Codex                                          | `~/.agents/skills/`                        | `.agents/skills/`                      |
+| Grok Build                                     | `~/.agents/skills/`                        | `.agents/skills/`                      |
+| Gemini CLI (from its documentation, not tried) | `~/.gemini/skills/` or `~/.agents/skills/` | `.gemini/skills/` or `.agents/skills/` |
 
 Then ask, for example, "Where are we with the pull requests in Hail?" or "Why has octo-org/widgets#12 not merged?".
 
 Tried once by hand on Linux on 2026-12-25, with the skill in the repository and an invented database: Claude Code 2.1.358, codex-cli 0.180.0 and Grok 1.0.116. Codex runs commands in a sandbox without a network, so it needs `sandbox_workspace_write.network_access = true` to reach the database.
+
+The fields `doing` and `worker` were tried on 2026-12-26 in the same way: Claude Code and Codex read them correctly. Grok gave no answer within the time limit of the trial (at most 165 seconds), so they are not confirmed for it.
+
+### Why a skill and not an MCP server
+
+This is a choice. Hail has no MCP server today.
+
+- A skill is one text file, and `hail status` is an ordinary command. Nothing runs all the time and no port is open.
+- It works with any assistant that can run commands. One that does not read skills can be given the text of the file.
+- An assistant without a shell, such as a chat app on a phone, cannot use the skill. Those apps connect only to a remote server, through a connector (MCP underneath). Hail does not offer that yet.
+
+### What the skill does not protect
 
 The skill tells the assistant to show commands and never to run them. That is an instruction and no protection; the reader account is the protection.

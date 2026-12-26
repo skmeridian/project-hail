@@ -2,6 +2,7 @@ import type { ProbingBreakerStore } from "../../core/breakers.js";
 import { probeAttempts } from "../../core/breakers.js";
 import type {
   BreakerRecord,
+  BudgetLimit,
   Clock,
   ExhaustionEvent,
   Logger,
@@ -71,6 +72,8 @@ export interface OnExhaustionOptions {
     readonly threadKey: string;
     readonly role: string;
   }): Promise<readonly RunnerAvailability[]>;
+  /** What the smallest configured run that counts against a budget adds to it; null when there is none. */
+  smallestRun(limit: BudgetLimit): number | null;
 }
 
 /**
@@ -85,8 +88,9 @@ export interface OnExhaustionOptions {
  *   `manual: true`; there is no operator channel in this build.
  * - However many pull requests find a budget used up at the same moment, one
  *   of them opens the pause and logs it. The others find it open.
- * - False, which stops the one pull request, only where the policy says stop
- *   or names nothing that would keep the next assignment from being refused.
+ * - False, which stops the one pull request, only where the policy says stop,
+ *   names nothing that would keep the next assignment from being refused, or
+ *   where a smaller run still fits into the budget.
  */
 export function createOnExhaustion(
   options: OnExhaustionOptions,
@@ -112,6 +116,7 @@ export function createOnExhaustion(
         downgradeAllowed: false,
         interrupted: event.kind === "provider",
         resultValid: false,
+        smallestRun: event.kind === "budget" ? options.smallestRun(event.status.limit) : null,
         probeAttempts: failedReturns(await breakers.get(scope, scopeId), now),
       },
       options.policy,
