@@ -55,6 +55,8 @@ export interface MergeConfig {
   readonly deleteBranch: boolean;
   /** Names or globs of branches that are never deleted. */
   readonly protectedBranches: readonly string[];
+  /** Branches Hail merges into besides the default branch, by exact name; never deleted either. */
+  readonly baseBranches: readonly string[];
   /** Commit title template; see `renderCommitMessage` for the placeholders. */
   readonly titleTemplate: string;
   /** Commit body template. */
