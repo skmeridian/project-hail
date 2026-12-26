@@ -1,3 +1,4 @@
+import { isFullCommitId } from "../../util/commitId.js";
 import type { Checks, OwnCheck, RepoRef } from "../types.js";
 import { HostError } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";

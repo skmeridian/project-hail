@@ -762,6 +762,7 @@ test("a verdict that asks for changes takes back an earlier pass on the code hos
   await run(passes);
   assert.deepEqual(passes.host.callsTo("checks.publishOwn"), [], "a pass is the gate's to show");
 });
+
 for (const advice of ["Set the example setting.", undefined]) {
   const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
   test(`a run that failed is told with ${shown}`, async () => {
