@@ -180,7 +180,7 @@ Everything else is a real scan: a result that blocks, changed scanner rules, a b
 
 In shadow mode a fix is [stored and not pushed](coexistence.md#the-loop-after-a-fix-in-shadow-mode). The audit commands need only files, so Hail checks such a commit as well, before it decides about it:
 
-- **The fix changed no dependency file:** the result of the pushed commit holds for it, whether it found something or not. It keeps its age and is not used beyond `max_age`. The list of changed files must be whole; when it was cut or is missing, the stored commit is scanned.
+- **The fix changed nothing but documents and pictures** (`.md`, `.markdown`, `.rst`, `.adoc` and common picture formats): the result of the pushed commit holds for it, whether it found something or not. Any other file counts, because an audit command gets nearly every file and may read a lockfile Hail has never heard of. It keeps its age and is not used beyond `max_age`. The list of changed files must be whole; when it was cut or is missing, the stored commit is scanned.
 - **Otherwise, and when the pushed commit has no result:** one `run.scan` job checks the stored commit, with the same commands, limits and settings, in a checkout of its own. The stored commit is checked whole before it is used.
 - **The result is a record of shadow mode, bound to that commit.** The merge gate of a live repository never reads it, also not when somebody pushes the same commit later.
 - **A check that does not complete** is tried three times, as above. Then the condition stays open in the decision (`vulnerability-check-failed`). It never counts as passed, and there is no notice for it.
