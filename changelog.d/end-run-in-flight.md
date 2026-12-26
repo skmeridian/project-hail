@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** when a pull request loses its opt-in while an agent works on it, Hail ends the agent within seconds instead of letting it finish. Its result does not count; what it used does.

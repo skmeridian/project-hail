@@ -1,9 +1,9 @@
 {
   "item": "Docker Compose (`deploy/compose`)",
-  "level": "not-built",
+  "level": "docs",
   "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["deploy/README.md", "docs/deployment.md"],
-  "limits": "Its services run commands that do not exist. Never started.",
+  "date": "2026-12-25",
+  "evidence": ["test/deploy/manifests.test.ts", "deploy/README.md", "docs/deployment.md"],
+  "limits": "Never started. A test checks that every command of the services exists, with its flags; nothing checks the rest of the file. `hail worker` runs in shadow mode only.",
   "covers": ["deploy:compose"]
 }

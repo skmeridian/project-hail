@@ -1,0 +1,1 @@
+Security: Taking over an agent's commit has limits for the time and the output of looking through the history, and refuses the commit with the reason `limit` when one is reached. A commit that could not be read is looked at a second time.

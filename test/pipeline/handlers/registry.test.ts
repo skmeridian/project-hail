@@ -125,7 +125,8 @@ describe("effect and scope helpers", () => {
     const pr = harness.addOptedInPr();
     const host = harness.deps.forges.get(pr.ref.repo.forgeId);
     const threadKey = harness.threadKey(pr.ref);
-    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1 };
+    const known = { permissions: undefined, roles: new Map() };
+    const scope = { host, repo: pr.ref.repo, pr: pr.ref, epoch: 1, ...known };
     const settings = harness.settings;
     assert.ok(settings);
     const post = (key = "k1") =>
@@ -184,7 +185,7 @@ describe("effect and scope helpers", () => {
     assert.deepEqual(harness.host.writes(), []);
     assert.deepEqual(
       harness.effects.all().map((row) => [row.key, row.state, row.detail]),
-      [["k1", "confirmed", { shadow: true }]],
+      [["k1", "confirmed", { shadow: true, text: "Hello from the host." }]],
     );
     assert.ok(harness.log.names().includes("effect.would"));
     harness.mode = "live";

@@ -30,7 +30,11 @@ test("with nothing configured, tests and what runs them are guarded", () => {
     assert.ok(!harness(path) && !tests(path), path);
   }
   assert.equal(found.mayChangeTests, false);
-  assert.equal(found.maxChangedLines, 300);
+  assert.equal(
+    found.maxChangedLines,
+    5000,
+    "the hard ceiling: the governor judges the configured limit",
+  );
 });
 
 test("only the operator's allow list lifts a guard, one at a time", () => {
@@ -48,9 +52,4 @@ test("allowing test helpers opens neither workflows nor test configuration", () 
     assert.ok(harness(path), path);
   }
   assert.equal(policy().mayChangeTestHelpers, false);
-});
-
-test("the older line cap can only tighten", () => {
-  assert.equal(policy({ fix: { max_changed_lines: 40 } }).maxChangedLines, 40);
-  assert.equal(policy({ fix: { max_changed_lines: 900 } }).maxChangedLines, 300);
 });

@@ -59,7 +59,7 @@ function pullJson(pull: {
     base: {
       ref: CONFORMANCE.defaultBranch,
       sha: CONFORMANCE.baseSha,
-      repo: { full_name: CONFORMANCE.slug },
+      repo: { id: 4711, full_name: CONFORMANCE.slug },
     },
     labels: isOpen ? open.labels.map((name) => ({ name })) : [],
     requested_reviewers: [],

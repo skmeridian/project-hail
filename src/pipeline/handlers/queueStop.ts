@@ -3,6 +3,7 @@ import {
   LeaseLostError,
   RateLimitedError,
   TransientError,
+  isLeaseNotHeld,
 } from "../../core/types.js";
 import type { EffectRecord, HandlerContext } from "../../core/types.js";
 import { HostError, isHostError } from "../../forge/types.js";
@@ -10,7 +11,7 @@ import { leaveQueueAfterStop, writeModeOf } from "../../forge/writeGuard.js";
 import type { QueueStop } from "../../forge/writeGuard.js";
 import { buildNotice } from "../notices.js";
 
-import { ownership } from "./common.js";
+import { ownership, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { liveKeyOf } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
@@ -19,7 +20,6 @@ import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue } from "./mergeRun.js";
 import { NOT_LEFT_CLOCK, STOP_UNREAD_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
 import { isFollowed, isGone, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import { stepJob } from "./stages.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Effect kind of the one write allowed after a stop: key = the head and when it was enqueued. */
@@ -155,7 +155,7 @@ export async function leaveQueueWhenStopped(
       head,
       reason: QUEUE_NOT_LEFT,
       what: "The pull request may still be in the merge queue.",
-      why: `${WHY[stop]}, and Hail could not confirm that its entry left the merge queue. A person must take the pull request out of the queue, or it can still merge.`,
+      why: `${WHY[stop]}, and Hail could not confirm that its entry left the merge queue. While the entry is there, the pull request can still merge.`,
       actions: ["Take the pull request out of the merge queue on the code host."],
     });
     return ended(QUEUE_NOT_LEFT, summary, [stopJob(notice), next]);
@@ -183,7 +183,11 @@ export async function leaveQueueWhenStopped(
 /** The entry Hail made, as a ledger key: the same head may be queued again later. */
 const entryKey = (row: EffectRecord): string => `${row.head ?? row.key}:${queuedAt(row)}`;
 
-/** Asks for the removal, once per entry. A failure is not thrown: the caller reads what became of it. */
+/**
+ * Asks for the removal, once per entry. A failure is not thrown: the caller
+ * reads what became of it. Except a lease that is lost or cannot be read:
+ * nothing was sent, and the job must not go on.
+ */
 async function remove(
   deps: GateDeps,
   ctx: HandlerContext,
@@ -219,7 +223,7 @@ async function remove(
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();
   } catch (error) {
     if (lost) return "not-owned";
-    if (error instanceof LeaseLostError || isHostError(error, "rate_limited")) throw error;
+    if (isLeaseNotHeld(error) || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }
   return "asked";

@@ -26,6 +26,7 @@ The check fails closed: a file it needs but cannot find, or a manifest it cannot
 | Publisher trust does not go backwards                             | pnpm `trustPolicy: no-downgrade`                                                                                                                                                                                               |
 | No unpinned fetch-and-run tools                                   | Checker (`unpinned-tool`) over workflows, scripts, source files, `package.json` and code in Markdown                                                                                                                           |
 | Actions pinned to a full commit SHA, version in a comment         | Checker (`action-pin`, `action-version-comment`)                                                                                                                                                                               |
+| Only allowed actions                                              | Checker (`action-allow-list`) over workflows and `action.yml` files: GitHub's own (`actions/*`, `github/*`) and `ossf/scorecard-action`. The code host's settings hold the same list                                           |
 | Least-privilege workflow tokens                                   | Checker (`workflow-permissions`, `job-permissions`): read-only top level, and every job declares its own                                                                                                                       |
 | No `pull_request_target`; no secrets in pull-request workflows    | Checker (`pull-request-target`, `pr-secrets`)                                                                                                                                                                                  |
 | Images pinned by digest                                           | Checker (`image-digest`) over Dockerfiles, Compose files and workflow `image:` keys. A `FROM` that names a build argument is judged by the argument's default; a Compose image beside a `build:` key is a local tag and exempt |
@@ -61,7 +62,11 @@ First ask whether it is needed. A few dozen lines of our own code are usually ch
 5. **A runtime dependency** also needs the allow-list in `scripts/supply-chain/shared.mjs` and the rule in `AGENTS.md` changed in the same pull request, by a maintainer or with a maintainer's explicit approval.
 6. **Run `pnpm check:supply-chain`** and the rest of the checks, then get maintainer approval.
 
-Routine upgrades come from Dependabot, grouped and after the cooldown. Review the lockfile diff as code: an upgrade that adds unexpected packages or install scripts is not routine.
+Upgrades come from Dependabot. Version updates are grouped and wait for the cooldown; security updates are grouped apart from them and do not wait. A major version always has a pull request of its own. **None of these pull requests is merged automatically:** each goes through the same checks and the same review as any other change, a security update included. Review the lockfile diff as code: an upgrade that adds unexpected packages or install scripts is not routine.
+
+### What an outside contributor sees
+
+Workflows of a pull request from outside do not start by themselves. The pull request says that they await approval, and the required checks stay pending until a maintainer has looked at the change and approved the run. It can happen again after a push. Nothing is wrong with the pull request, and there is nothing to do but wait. GitHub marks a run that nobody approved within 30 days as failed; ask in the pull request for a new one.
 
 ### A security fix inside the cooldown
 
@@ -79,24 +84,31 @@ Avoid it if there is an alternative. Otherwise set `allowBuilds: { <name>: true 
 
 ## Repository settings
 
-These live in the repository's settings on the code host, not in files, so no pull request can turn them on and the checker cannot see them. The maintainer should enable:
+These live in the repository's settings on the code host, not in files, so no pull request can turn them on and the checker cannot see them.
 
-- **Actions policy:** allow only selected actions, and require actions to be pinned to a full-length commit SHA.
+On since 2026-12-25, as the maintainer reported it:
+
+- **Actions policy:** only GitHub's own actions and `ossf/scorecard-action` may run, and each must be pinned to a full-length commit SHA. A new action needs the setting and `ACTION_ALLOW_LIST` in `scripts/supply-chain/shared.mjs` changed together.
+- **Pull requests from outside:** the workflows of every outside contributor wait for approval.
+- **Branch rules for `main`:** the `dependency-review` check is required, beside `ci`.
+- **Dependabot security updates:** a pull request is opened for a dependency with a known vulnerability.
+- **Code scanning** with GitHub's default setup.
+
+The maintainer should also enable, or confirm:
+
 - **Workflow permissions:** read-only default for `GITHUB_TOKEN`; do not allow Actions to create or approve pull requests.
-- **Fork pull requests:** require approval before workflows run for all outside contributors.
-- **Branch rules for `main`:** require the `ci` status check and the `dependency-review` check, require a pull request with code-owner review, and block force pushes and deletion.
+- **Branch rules for `main`:** require a pull request with code-owner review, and block force pushes and deletion.
 - **Tag rules** for release tags, before the first release: restrict who can create, move or delete them.
-- **Dependency graph, Dependabot alerts and Dependabot security updates.**
+- **Dependency graph and Dependabot alerts.**
 - **Secret scanning with push protection.**
 - **Private vulnerability reporting,** which `SECURITY.md` relies on.
-- **Code scanning** default setup.
 
 ## What was verified, and when
 
 Checked on 2026-12-24 against the vendors' current documentation and the pinned pnpm 10.34.10:
 
 - pnpm settings reference for 10.x: `minimumReleaseAge` and `minimumReleaseAgeExclude` (exact-version exemptions since 10.19), `strictDepBuilds`, `allowBuilds` (since 10.26), `blockExoticSubdeps`, `trustPolicy`; and that pnpm 10 does not run dependency lifecycle scripts by default. Tried locally: a clean frozen install succeeds with these settings, and fails when a dependency has a build script that is neither allowed nor denied.
-- Dependabot options reference: `cooldown` with `default-days` for the `npm`, `github-actions` and `docker-compose` ecosystems; it applies to version updates only.
+- Dependabot options reference (read again on 2026-12-25): `groups` with `applies-to` and `update-types`, where a group without `applies-to` is for version updates and a dependency in no group gets its own pull request; security updates exist for `npm` (pnpm too) and `github-actions`, not for `docker` and `docker-compose`; `cooldown` with `default-days` for the `npm`, `github-actions` and `docker-compose` ecosystems; it applies to version updates only.
 - The dependency review action's `fail-on-severity` and `fail-on-scopes` options.
 
 Not verified: whether Dependabot rewrites a digest-pinned image in a Compose file.

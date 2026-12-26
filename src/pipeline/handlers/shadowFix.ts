@@ -6,22 +6,27 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
+import type { TurnInput } from "./agentTurn.js";
 import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { FIX_STEP } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
+import { renderFixSummary } from "./fixAfter.js";
 import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
 import { openUnpushed } from "./reviewSubject.js";
 import { governRound, heldStop, refusalStop, stopNotice, stopWith } from "./shared.js";
 import type { StepEntry } from "./shared.js";
 import {
-  endShadowLoop,
+  markAccepted,
+  toShadowGate,
   endShadowRound,
+  keepFixSummary,
   newestUnpushedAt,
   resumeShadowedFix,
   unpushedReviewJob,
@@ -49,7 +54,7 @@ export async function runShadowFix(
   fix: FixSettings | null,
 ): Promise<OutcomeWithFollowUps> {
   const { ctx, scope, threadKey, settings } = scene;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   const resumed = await resumeShadowedFix(deps, scene, pull, commit);
   if (resumed !== null) return resumed;
 
@@ -67,7 +72,7 @@ export async function runShadowFix(
     fixSeverities: settings.fixSeverities,
     answeredBefore: await answeredAt(deps, scope, threadKey, commit),
   });
-  if (findings.length === 0) return endShadowLoop(deps, scene, pull, commit);
+  if (findings.length === 0) return toShadowGate(scene, pull, commit);
   if (fix === null) {
     const notice = stopNotice("gate-blocked", at, {
       reason: "no-fixer",
@@ -110,7 +115,10 @@ export async function runShadowFix(
       lineAllowance,
       checkOutput: "",
     };
-    const turn = fixTurn(scene, fix, spent, entry.consent.authorTrusted);
+    const turn: TurnInput = {
+      ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
+      ...waitNotices(deps.kit, ctx, scope, at),
+    };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return refusalStop(ticket, at);
     const round: FixScene = {
@@ -122,10 +130,17 @@ export async function runShadowFix(
       Promise.resolve(opened),
     );
     if (!("newHead" in ended)) return ended;
+    const { newHead, result, judged, unanswered, mode, unstable } = ended;
+    const summary = [newHead, result.summary, judged, unanswered, settings] as const;
+    const text = renderFixSummary(...summary, mode !== "answered", unstable);
+    await keepFixSummary(deps, scene, commit, text);
     if (ended.mode === "answered") {
       const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
       const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));
-      if (open.length === 0) return await endShadowLoop(deps, scene, pull, commit);
+      if (open.length === 0) {
+        await markAccepted(deps, scene, commit);
+        return toShadowGate(scene, pull, commit);
+      }
       const notice = stopNotice("gate-blocked", at, {
         reason: "findings-open",
         what: "The fixer answered every finding without changing the code, and some stay open.",

@@ -10,7 +10,7 @@ import { isNamedAfter } from "./testSubject.js";
  * Why a changed file is held back as a helper of the tests:
  * - `only-tests`: tests import it, or files that only tests use, and no other code;
  * - `unclear`: an import that cannot be resolved may decide it;
- * - `limit`: the repository was too large to find out.
+ * - `limit`: the repository was too large, or a file too deeply nested, to find out.
  */
 export type HelperBasis = "only-tests" | "unclear" | "limit";
 
@@ -151,10 +151,24 @@ export async function findTestHelpers(
       own.filter(({ path: file }) => SETTINGS.test(file)),
       (file, text) => settings.set(file, text),
     );
-    const resolver = createResolver(
+    const inTime = (): void => {
+      if (performance.now() >= deadline) throw new LimitReached();
+    };
+    const resolving = createResolver(
       all.map(({ path: file }) => file),
       settings,
     );
+    const resolver: Resolver = {
+      match: (...link) => (inTime(), resolving.match(...link)),
+      mayMatch: (...link) => (inTime(), resolving.mayMatch(...link)),
+      isEntry: (file) => (inTime(), resolving.isEntry(file)),
+      textsOf: (file) => (inTime(), resolving.textsOf(file)),
+    };
+    const readWhole = (text: string): FileImports => {
+      const imports = readImports(text);
+      if (!imports.complete) throw new LimitReached();
+      return imports;
+    };
     const sources = own.filter(
       ({ path: file, size }) => IMPORTS.test(file) && (isTest(file) || size <= MAX_PRODUCT_FILE),
     );
@@ -162,7 +176,7 @@ export async function findTestHelpers(
       read(
         entries.filter(({ path: file }) => !graph.has(file)),
         (file, text) =>
-          graph.set(file, file.endsWith(".html") ? readPageScripts(text) : readImports(text)),
+          graph.set(file, file.endsWith(".html") ? readPageScripts(text) : readWhole(text)),
       );
     const look = (file: string): Importers => importersOf(file, graph, resolver, isTest);
 

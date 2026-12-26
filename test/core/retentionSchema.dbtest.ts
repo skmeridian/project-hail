@@ -1,7 +1,7 @@
 // The retention rules against the migrated schema: a rule that names a table
 // or a column that does not exist would never delete anything.
 import assert from "node:assert/strict";
-import { after, before, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 
 import type { SqlParam } from "../../src/core/db.js";
 import type { Queryable } from "../../src/core/resourcesPg.js";
@@ -48,4 +48,88 @@ it("deletes the audit rows of runtime settings after their time, and not before"
   assert.equal(await pass(keep + 1), 1);
   assert.equal((await store.audit()).length, 0);
   assert.equal(await store.get("worker.max_jobs"), 2, "the setting itself stays");
+});
+
+describe("what limits and earlier-work checks read about a pull request", () => {
+  /** One finished row per table, three years old. `$1` is the thread key and `$2` a text that tells rows apart. */
+  const OLD = "now() - interval '3 years'";
+  const OLD_ROW: Readonly<Record<string, string>> = {
+    effect: `INSERT INTO effect (thread_key, kind, key, state, created_at)
+             VALUES ($1, 'merge', $2, 'confirmed', ${OLD})`,
+    work_log: `INSERT INTO work_log (thread_key, kind, started_at, ended_at)
+               VALUES ($1, $2, ${OLD}, ${OLD})`,
+    conflict_try: `INSERT INTO conflict_try (thread_key, shadow, head, base, files, started_at)
+                   VALUES ($1, false, $2, 'b', '[{"path": "a.ts"}]', ${OLD})`,
+    shadow_decision: `INSERT INTO shadow_decision
+                        (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
+                      SELECT $1, sha, sha, 'undecided', '{}', ${OLD}, ${OLD}
+                      FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
+    shadow_patch: `INSERT INTO shadow_patch
+                     (thread_key, head_sha, parent_sha, remote_sha, files, file_count, created_at)
+                   SELECT $1, sha, sha, sha, '[]', 0, ${OLD}
+                   FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
+    job: `INSERT INTO job (kind, dedupe_key, thread_key, state, finished_at)
+          VALUES ('run.fixer', $2, $1, 'failed', ${OLD})`,
+    processed_event: `INSERT INTO processed_event (forge_id, repo, object_id, edit_version,
+                        first_delivery_id, recorded_at, thread_key)
+                      VALUES ('main', 'octo-org/widgets', $2, 'v', 'd', ${OLD}, $1)`,
+  };
+  const TABLES = Object.keys(OLD_ROW);
+  const THREADS: Readonly<Record<string, string | null>> = {
+    "octo-org/widgets#1": null,
+    "octo-org/widgets#2": "now() - interval '1 day'",
+    "octo-org/widgets#3": OLD,
+  };
+
+  it("has the rule on every table with a thread key, or says here why age is enough", async () => {
+    const withThread = await testDb.db.query(
+      `SELECT table_name AS name FROM information_schema.columns
+       WHERE table_schema = current_schema() AND column_name = 'thread_key'`,
+    );
+    const names = new Set(withThread.rows.map((row) => row["name"]));
+    const byAge = rules
+      .filter((rule) => names.has(rule.table) && rule.pullRequest === undefined)
+      .map((rule) => rule.table);
+    // Nothing decides from a run that has ended: usage is counted from `usage_ledger`.
+    // A commit of shadow mode holds repository content; its reader takes a missing one for gone.
+    // The newest decision of shadow mode has a rule of its own; one of an earlier head goes by age.
+    assert.deepEqual(byAge, ["agent_run", "shadow_decision", "shadow_commit"]);
+    const kept = rules.filter((rule) => rule.pullRequest !== undefined).map(({ table }) => table);
+    assert.deepEqual([...kept, "shadow_decision"].sort(), [...TABLES].sort());
+  });
+
+  it("stays while the pull request is open or lately closed, and goes long after it closed", async () => {
+    for (const [key, closedAt] of Object.entries(THREADS)) {
+      await testDb.db.query(
+        `INSERT INTO thread (thread_key, repo, pr, created_at, closed_at)
+         VALUES ($1, 'octo-org/widgets', split_part($1, '#', 2)::int, ${OLD}, ${closedAt ?? "NULL"})`,
+        [key],
+      );
+      for (const table of TABLES) await testDb.db.query(OLD_ROW[table] ?? "", [key, key]);
+    }
+    // The key an open pull request had before a rename, and one Hail never took up.
+    await testDb.db.query(
+      "UPDATE thread SET former_keys = '{octo-org/gadgets#1}' WHERE thread_key = 'octo-org/widgets#1'",
+    );
+    for (const key of ["octo-org/gadgets#1", "octo-org/widgets#99"]) {
+      for (const table of TABLES) await testDb.db.query(OLD_ROW[table] ?? "", [key, key]);
+    }
+    await testDb.db.query(OLD_ROW["processed_event"] ?? "", [null, "written by an older worker"]);
+
+    const dry = await runRetention(db, rules, { dryRun: true });
+    const real = await runRetention(db, rules);
+    assert.deepEqual(real, dry, "a dry run counts what a real one deletes");
+
+    const open = ["octo-org/gadgets#1", "octo-org/widgets#1", "octo-org/widgets#2"];
+    const unknown = "octo-org/widgets#99";
+    const left = async (table: string): Promise<unknown[]> => {
+      const rows = await testDb.db.query(`SELECT thread_key AS key FROM ${table} ORDER BY 1`);
+      return rows.rows.map((row) => row["key"]);
+    };
+    for (const table of ["effect", "work_log", "conflict_try", "shadow_decision"]) {
+      assert.deepEqual(await left(table), [...open, unknown], table);
+    }
+    assert.deepEqual(await left("job"), open);
+    assert.deepEqual(await left("processed_event"), [...open, null]);
+  });
 });

@@ -9,7 +9,7 @@
     "test/observability/labelGuard.test.ts",
     "test/cli/compose/root.test.ts"
   ],
-  "limits": "The worker counts in memory; nothing is sent anywhere.",
+  "limits": "Only part of the catalogue is recorded: the numbers from the database, repositories by write mode, gate blocks, merges and notices.",
   "covers": [
     "observability:registry.ts",
     "observability:catalogue.ts",

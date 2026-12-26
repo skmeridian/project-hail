@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { trustOfBody } from "../../../src/cli/compose/bodyTrust.js";
 import {
+  asksForApproval,
   bodyTrustOf,
   checksInputOf,
   composeGateStep,
@@ -43,16 +44,34 @@ function step(config: HailConfig) {
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
   const scans = { scans: both, runScans: both };
   const runtimeConfig = { get: () => Promise.reject(new Error("no test here asks for it")) };
+  const registry = { spans: () => [] };
   return composeGateStep({
-    config,
-    forges,
-    db: {} as Db,
-    clock: new FakeClock(),
-    log: new MemoryLogger(),
-    scans,
-    runtimeConfig,
+    ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
+    ...{ scans, runtimeConfig, registry },
   });
 }
+
+describe("asksForApproval", () => {
+  it("is true for everything that can ask for a human approval, and only then", () => {
+    const asks = (repo: Raw = {}, patch: Raw = {}) => {
+      const config = configured(repo, patch);
+      const answer = asksForApproval(config, repoOf(config));
+      assert.equal(step(config).facts.asksForApproval?.(REPO), answer);
+      return answer;
+    };
+    const risky = (action: string) => ({
+      security: { risky_changes: [{ id: "ci", paths: [".github/**"], action }] },
+    });
+    assert.equal(asks(), false);
+    assert.equal(asks({ rules: { "linked-issue": "required", "human-approvals": "off" } }), false);
+    assert.equal(asks(risky("finding")), false);
+    assert.equal(asks({ rules: { "human-approvals": "required" } }), true);
+    assert.equal(asks({ rules: { "dependency-added-needs-approval": "advisory" } }), true);
+    assert.equal(asks({ approval: { human_approvals: 1 } }), true);
+    assert.equal(asks(risky("require-approval")), true);
+    assert.equal(asks({}, { policy: { plugins: ["./policy.js"] } }), true);
+  });
+});
 
 describe("uncomposedConditions", () => {
   it("names required approvals by people, which nothing counts yet", () => {
@@ -119,6 +138,24 @@ describe("checksInputOf", () => {
     assert.equal(failed.verdict, "unreadable");
   });
 
+  it("names who reported a check that is bound to nobody, at this head only", () => {
+    const named = { checks: { required: ["build", "deploy"] } };
+    const runs = [
+      run({ sourceId: "user:77" }),
+      run({ sourceId: "app:4242" }),
+      run({ sourceId: "app:4242", conclusion: "failure" }),
+      run({ sourceId: "app:9", headSha: "b".repeat(40) }),
+      { name: "build", status: "completed", conclusion: "success", headSha: HEAD } as const,
+    ];
+    const read = verdict(named, { ok: true, value: runs });
+    assert.deepEqual([read.verdict, read.reason], ["missing", "required-unbound"]);
+    assert.deepEqual(read.unbound, [
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.equal(verdict(bound, { ok: true, value: runs }).unbound, undefined);
+  });
+
   it("adds a check the forge says its branch protection requires", () => {
     const red = run({ name: "audit", conclusion: "failure", required: true });
     assert.equal(verdict(bound, { ok: true, value: [run(), red] }).verdict, "red");
@@ -128,10 +165,16 @@ describe("checksInputOf", () => {
 });
 
 describe("bodyTrustOf", () => {
-  const trust = (patch: Parameters<typeof pull>[0]) => {
-    const config = configured({ commands: { hold: "bot-hold" } });
+  const trust = (patch: Parameters<typeof pull>[0], commands: object = {}) => {
+    const config = configured({ commands: { hold: "bot-hold", ...commands } });
     return bodyTrustOf(config, repoOf(config), pull({ author: ALICE, ...patch }));
   };
+
+  it("counts the default hold word beside a renamed one, unless it is switched off", () => {
+    const body = "bot-hold ours\nbot:hold-merge theirs";
+    assert.deepEqual(trust({ body }).holds, ["ours", "theirs"]);
+    assert.deepEqual(trust({ body }, { default_hold_words: false }).holds, ["ours"]);
+  });
 
   it("trusts a body by the id of its last editor, and never without an edit history", () => {
     const body = "Spec: keep it small";
@@ -172,6 +215,24 @@ describe("composeGateStep", () => {
     const unlisted = { forgeId: "main", slug: "octo-org/other" };
     assert.throws(() => gateFor(unlisted, rules), GatePartUnavailableError);
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
+  });
+
+  it("tells the gate which accounts are bots: Hail's own and the listed ones", () => {
+    const base = configured();
+    const main = { ...base.forges["main"], bot_login: "hail-bot" } as HailConfig["forges"][string];
+    const foreign_bots = ["9100", { id: "9200", login: "helper" }];
+    const { facts } = step({ ...base, forges: { main: { ...main, foreign_bots } } });
+    assert.deepEqual(facts.bots(REPO), {
+      ids: ["4000", "9100", "9200"],
+      logins: ["hail-bot", "helper"],
+    });
+    assert.deepEqual(facts.bots({ ...REPO, forgeId: "other" }), { ids: [], logins: [] });
+  });
+
+  it("tells the gate which branches the operator listed, and none unless configured", () => {
+    const listed = configured({ merge: { base_branches: ["release/1.x"] } });
+    assert.deepEqual(step(listed).facts.baseBranches(REPO), ["release/1.x"]);
+    assert.deepEqual(step(configured()).facts.baseBranches(REPO), []);
   });
 
   it("answers the configured external reviewers, and null when none is configured", () => {

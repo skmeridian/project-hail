@@ -37,7 +37,10 @@ describe("GitHub review threads", () => {
             [
               thread(
                 "T1",
-                page([comment("bob", "Please rename."), comment("hail-bot", "Done.", "PENDING")]),
+                page([
+                  comment("bob", "Please rename."),
+                  { ...(comment("hail-bot", "Done.", "PENDING") as object), id: "C7" },
+                ]),
               ),
             ],
             "c1",
@@ -45,6 +48,7 @@ describe("GitHub review threads", () => {
         : threadsReply([
             thread("T2", page([comment("bob", "Typo.")]), {
               isResolved: true,
+              resolvedBy: { login: "carol", databaseId: 7 },
               isOutdated: true,
               line: null,
               originalLine: 9,
@@ -63,11 +67,17 @@ describe("GitHub review threads", () => {
         createdAt: "2026-01-02T00:00:00Z",
         reviewId: "4242",
         reviewCommit: HEAD,
-        replies: [{ author: { login: "hail-bot", isBot: false }, body: "Done.", published: false }],
+        replies: [
+          {
+            ...{ id: "C7", createdAt: "2026-01-02T00:00:00Z" },
+            ...{ author: { login: "hail-bot", isBot: false }, body: "Done.", published: false },
+          },
+        ],
       },
       {
         id: "T2",
         resolved: true,
+        resolvedBy: { login: "carol", id: "7", isBot: false },
         outdated: true,
         path: "src/widget.ts",
         line: 9,
@@ -79,6 +89,44 @@ describe("GitHub review threads", () => {
         replies: [],
       },
     ]);
+  });
+
+  it("says that GitHub names nobody who resolved a thread, as with an app", async () => {
+    const { transport, host } = setup();
+    const resolved = thread("T1", page([comment("bob", "Typo.")]), {
+      ...{ isResolved: true, resolvedBy: null },
+    });
+    transport.onGraphql("reviewThreads", () => threadsReply([resolved]));
+    assert.equal((await host.threads.list(pr))[0]?.resolvedBy, null);
+  });
+
+  it("says who changed a comment last, also when that account is gone, and what is hidden", async () => {
+    const { transport, host } = setup();
+    const changed = (lastEditedAt: string | null, editor: unknown) => ({
+      ...(comment("bob", "Text.") as object),
+      ...{ lastEditedAt, editor },
+    });
+    const at = "2026-01-03T00:00:00Z";
+    const carol = { __typename: "User", login: "carol", databaseId: 7 };
+    const hidden = { ...changed(null, null), isMinimized: true };
+    const comments = [changed(at, carol), changed(at, null), changed(null, null), hidden];
+    transport.onGraphql("lastEditedAt editor {", () =>
+      threadsReply([thread("T1", page(comments))]),
+    );
+    const [only] = await host.threads.list(pr);
+    assert.deepEqual(
+      [only, ...(only?.replies ?? [])].map((text) => [
+        text?.edited,
+        text?.lastEditor?.id,
+        text?.minimized,
+      ]),
+      [
+        [true, "7", undefined],
+        [true, undefined, undefined],
+        [false, undefined, undefined],
+        [false, undefined, true],
+      ],
+    );
   });
 
   it("reads a long thread's comments to the end", async () => {

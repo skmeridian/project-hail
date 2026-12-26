@@ -311,6 +311,8 @@ describe("findTestHelpers", () => {
       const limits = { ...HELPER_SCAN_LIMITS, ...low };
       assert.deepEqual(await find(files, [STUB], limits), limit, JSON.stringify(low));
     }
+    const nested = { "test/a.test.ts": RELATIVE, "test/b.test.ts": "`${".repeat(1_000) };
+    assert.deepEqual(await find(nested), limit);
     const few = { ...HELPER_SCAN_LIMITS, maxFiles: 5 };
     const used = { ...files, "src/main.ts": 'import "./lib/stub.js";\n' };
     assert.deepEqual(await find(used, [STUB], few), []);

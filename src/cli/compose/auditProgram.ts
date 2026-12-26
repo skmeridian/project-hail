@@ -1,5 +1,4 @@
 import { realpathSync, statSync } from "node:fs";
-import path from "node:path";
 
 import {
   findOnPosixPath,
@@ -41,11 +40,6 @@ export const nodeProgramFs: ProgramFs = {
     }
   },
 };
-
-/** Whether a configured program is found the same way whatever tree is scanned: by name, or by full path. */
-export function isHostProgram(command: string): boolean {
-  return path.isAbsolute(command) || !/[\\/]/u.test(command);
-}
 
 /**
  * The full path of an audit program, or null when it must not be started.

@@ -47,6 +47,19 @@ budgets:
 jobs:
   concurrency: 3
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # `hail worker` does not start until you choose. The agent that fixes runs as the same user as the
+  # worker, so it could change what Hail keeps in host_root. The safer way: an agent with a sandbox,
+  # and `min_enforcement: sandboxed` in roles.fix. Or accept that Hail only notices it afterwards:
+  # accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -67,9 +80,9 @@ defaults:
   external_review:
     reviewers: [second-opinion]
   limits:
-    # Aim for under 500 lines. Over this, a person decides.
+    # Aim for under 450 lines, so that fixes have room. Over this, a person decides.
     pr:
-      max_changed_lines: { max: 800, action: park }
+      max_changed_lines: { max: 600, action: park }
   fix:
     test_paths: ["test/**"]
   security:
@@ -77,6 +90,12 @@ defaults:
       - { id: ci-config, paths: [".github/**"], action: require-approval }
   merge:
     mode: manual
+  checks:
+    # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
+    setup:
+      - { name: install, run: [pnpm, install, --frozen-lockfile] }
+    commands:
+      - { name: test, run: [pnpm, test] }
 
 repos:
   # Start with one repository; take the next one out of `off` when this one runs well.
