@@ -58,6 +58,13 @@ export function conflictExcerpt(text: string, headSha: string, baseSha: string):
   return out.join("\n");
 }
 
+/** Names the lockfiles the host makes again after the agent, or nothing when none is in conflict. */
+function lockfileBlock(lockfiles: readonly string[]): DataBlock[] {
+  if (lockfiles.length === 0) return [];
+  const text = `Lockfiles in conflict, which the host regenerates:\n${lockfiles.join("\n")}`;
+  return [{ kind: "conflicts", text, maxChars: 4_000 }];
+}
+
 /**
  * Renders the resolver's prompt.
  *
@@ -77,6 +84,7 @@ export function renderResolvePrompt(input: ResolvePromptInput): RenderedPrompt {
   }));
   data.push(
     { kind: "conflicts", text: conflict.account.join("\n"), maxChars: 4_000 },
+    ...lockfileBlock(conflict.lockfiles),
     { kind: "pr-title", text: pull.title, maxChars: 300 },
     { kind: "branches", text: `${pull.headBranch}\n${pull.baseBranch}`, maxChars: 600 },
   );
