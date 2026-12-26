@@ -3,7 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { ORIGIN_LIMITS } from "../../src/workspace/conflictOrigins.js";
+import { conflictOrigins, ORIGIN_LIMITS } from "../../src/workspace/conflictOrigins.js";
 import { holdsMarkers } from "../../src/workspace/conflict.js";
 import type { MergeOptions, OpenConflict, Workspace } from "../../src/workspace/types.js";
 import type { Origin, TempRoot } from "./support/harness.js";
@@ -317,6 +317,37 @@ describe("GitHost and a conflicted merge", () => {
       assert.deepEqual(await origins("two", ours, theirs), [["src/a.txt", undefined, second]]);
     });
 
+    it("gives each command what is left of one time, and starts none when nothing is", async () => {
+      /** The time each command was given, when the first one takes `slowMs` and the others none. */
+      const given = async (slowMs: number): Promise<(number | undefined)[]> => {
+        const limits: (number | undefined)[] = [];
+        let clock = 0;
+        await conflictOrigins(
+          {
+            text: (_args, options) => {
+              if (limits.length === 0) clock += slowMs;
+              limits.push(options.timeoutMs);
+              return Promise.resolve(PAIR.ours);
+            },
+            run: (_args, options) => {
+              limits.push(options.timeoutMs);
+              return Promise.reject(new Error("nothing found"));
+            },
+          },
+          { cwd: root.dir },
+          PAIR,
+          ["src/a.txt"],
+          () => clock,
+        );
+        return limits;
+      };
+      const total = ORIGIN_LIMITS.totalMs;
+      assert.deepEqual(await given(total), [total]);
+      const [first, ...others] = await given(total - 1_000);
+      assert.equal(first, total);
+      assert.ok(others.length > 0 && others.every((ms) => ms === 1_000));
+    });
+
     it("leaves the commit out past the limit of commits and when the search fails", async (t) => {
       await parted("lost", { "src/a.txt": body("four") });
       const ours = await origin.commit("lost-topic", { "src/a.txt": body("us") }, "ours");
@@ -332,7 +363,7 @@ describe("GitHost and a conflicted merge", () => {
       t.mock.method(git, "run", (...call: Parameters<typeof run>) => {
         if (call[0][0] !== "log") return run(...call);
         searches += 1;
-        assert.equal(call[1].timeoutMs, ORIGIN_LIMITS.timeoutMs);
+        assert.ok((call[1].timeoutMs ?? Infinity) <= ORIGIN_LIMITS.totalMs);
         return Promise.reject(new Error("the search ran out of time"));
       });
       assert.deepEqual(await origins("lost", ours, theirs), nobody);

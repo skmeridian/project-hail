@@ -185,7 +185,9 @@ describe("GitHub pull requests: the one that brought in a commit", () => {
 
   it("asks for a full commit id only", async () => {
     const { transport, prs } = setup();
-    await assert.rejects(async () => prs.mergedWith?.(repo, "main/../x", "main"), HostError);
+    for (const commit of ["main/../x", MERGE.slice(0, 12), `${MERGE}0`]) {
+      await assert.rejects(async () => prs.mergedWith?.(repo, commit, "main"), HostError);
+    }
     assert.deepEqual(transport.calls, []);
   });
 });

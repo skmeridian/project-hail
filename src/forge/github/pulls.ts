@@ -1,3 +1,4 @@
+import { isFullCommitId } from "../../util/commitId.js";
 import { HostError, isHostError } from "../types.js";
 import type { ChangedFile, PrFilter, PrRef, PrSize } from "../types.js";
 import type { PullRequests, RepoRef, Sha } from "../types.js";
@@ -189,7 +190,7 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
     },
 
     async mergedWith(repo: RepoRef, commit: Sha, baseBranch: string): Promise<number | null> {
-      if (!/^[0-9a-f]{40,64}$/u.test(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "a commit is named by its full id");
       }
       // Outside the default branch GitHub lists open pull requests too: only a merged one counts.
