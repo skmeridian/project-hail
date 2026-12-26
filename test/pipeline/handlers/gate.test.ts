@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import { holdWords } from "../../../src/util/holdTag.js";
@@ -581,6 +582,30 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(kinds(queued), ["run.notice"], "and no fixer");
     const text = JSON.stringify(notices(queued)[0]?.payload);
     assert.match(text, /Only a maintainer named in Hail's configuration can settle it/u);
+  });
+
+  it("a comment after Hail's answer holds the merge when its author can write here, or nobody can tell", async () => {
+    const eve: Actor = { login: "eve", id: "u-eve" };
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      ...{ author: BOT, resolved: true, resolvedBy: BOT },
+      replies: [
+        { author: BOT, body: "Declined. Spec: caching is opt-in", published: true },
+        { author: eve, body: "No, wrong.", published: true },
+      ],
+    });
+    const settled = `${thread.id}:${thread.replies[0]?.id ?? ""}`;
+    await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+    const reason = async () => (await s.run()).job.outcome?.reason;
+    assert.equal(await reason(), "gate-pass", "a stranger");
+    s.h.permissions.setPermission("u-eve", "write");
+    assert.equal(await reason(), "threads-unresolved");
+    s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
+    assert.equal(await reason(), "threads-unresolved", "a failure that stays");
+    s.h.permissions.failTransiently();
+    const { job, queued } = await s.run();
+    assert.notEqual(job.state, "done", "read again");
+    assert.deepEqual(notices(queued), []);
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {

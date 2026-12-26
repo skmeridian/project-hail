@@ -35,6 +35,7 @@ import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 import { openRemarksOf, readSettledReplies } from "./threadRecord.js";
+import { readObjections } from "./threadVoices.js";
 import { isFixVerified } from "./verifiedFix.js";
 
 /**
@@ -347,13 +348,16 @@ export async function readGateFacts(
   ]);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [approval, standing, mergeability, checks, talk, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
       attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
-      attempt(() => host.threads.list(ref)),
+      attempt(async () => {
+        const list = await host.threads.list(ref);
+        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+      }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
@@ -371,6 +375,7 @@ export async function readGateFacts(
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
+  const threads = talk.ok ? readable(talk.value.list) : talk;
   const clearTag = scope.settings.tags.clearReview;
   const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
   const externalVerdict = await attempt(async () => {
@@ -474,6 +479,7 @@ export async function readGateFacts(
       replyAuthors: {
         ...replyAuthors,
         settledReplies,
+        objections: talk.ok ? talk.value.objections : [],
         openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
         ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
       },

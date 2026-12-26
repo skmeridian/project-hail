@@ -89,6 +89,28 @@ describe("a trusted person's comment after Hail's answer", () => {
   });
 });
 
+describe("a comment after Hail's answer by another person whose word counts", () => {
+  const counts = { objections: ["c1"] };
+  const replies = [answer, says("c1", EVE, "No, this is wrong.")];
+
+  it("waits for a trusted person to resolve the thread", () => {
+    assert.equal(stand(thread(replies, HAIL), counts), "objected");
+    assert.equal(stand(thread(replies, undefined, { resolved: false }), counts), "objected");
+    assert.equal(stand(thread(replies, EVE), counts), "objected", "it settles nothing by itself");
+    assert.equal(stand(thread(replies, MONA), counts), "answered");
+  });
+
+  it("waits for a trusted person's word where the code host does not say who resolved it", () => {
+    assert.equal(stand(thread(replies), counts), "objected");
+    assert.equal(stand(thread([...replies, says("c2", MONA)]), counts), "answered");
+  });
+
+  it("answers no thread", () => {
+    const none = { ...counts, settledReplies: [] };
+    assert.equal(stand(thread([says("c1", EVE)], HAIL), none), "unanswered");
+  });
+});
+
 describe("a comment of anybody else after Hail's answer", () => {
   it("changes nothing when it is a stranger's", () => {
     const more = [says("c1", EVE), says("c2", { login: "mona" }), says("c3", HAIL, "Done.")];
