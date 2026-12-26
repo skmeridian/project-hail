@@ -196,8 +196,8 @@ export function fakeIdentity(world: World): Identity {
   const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/u, "");
   return settled<Identity>(
     {
-      whoami: (as) => {
-        world.enter("identity.whoami", as);
+      whoami: (as, repo) => {
+        world.enter("identity.whoami", as, repo);
         return Promise.resolve(copy(world.actor(as)));
       },
       account: (id, repo) => {
