@@ -283,7 +283,7 @@ describe("hail status against Postgres", () => {
       );
     }
     await sql(
-      "INSERT INTO hold (thread_key, id, reason, placed_by_id) VALUES ($1, 'h', 'r', '1001')",
+      "INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login) VALUES ($1, 'h', 'r', '1001', 'alice')",
       key,
     );
     assert.match((await ask("--config", "own.yaml")).text, /: \/go$/mu);
