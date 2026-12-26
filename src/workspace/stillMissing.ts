@@ -2,14 +2,28 @@
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { compareSides, entryAt, holdsChange, linesAt } from "./lostBase.js";
 import type { Sides } from "./lostBase.js";
-import { linesAdded, isPlainlyGone, telling } from "./plainlyGone.js";
+import { linesAdded, linesThePullRequestAdds, readPlainlyGone, telling } from "./plainlyGone.js";
 
-/** Files with a missing change. Paths are untrusted. */
+/**
+ * One file whose change is missing, and what of its distinctive added lines
+ * was found elsewhere. The path and `missing` are untrusted.
+ */
+export interface MissingFile {
+  readonly path: string;
+  /** How many distinctive added lines stand elsewhere. */
+  readonly found: number;
+  /** How many distinctive added lines the base's change has. */
+  readonly distinctive: number;
+  /** Those that were not found, as they are in the base, bounded. */
+  readonly missing: readonly string[];
+}
+
+/** Files with a missing change, each with the evidence of the search. */
 export interface StillMissing {
-  /** Plainly gone ({@link isPlainlyGone}). */
-  readonly lost: readonly string[];
+  /** Plainly gone ({@link readPlainlyGone}). */
+  readonly lost: readonly MissingFile[];
   /** Not found, but it can have been moved, rewritten or settled by hand. */
-  readonly unsure: readonly string[];
+  readonly unsure: readonly MissingFile[];
 }
 
 /** What a merge left out, and where it is asked about. */
@@ -39,7 +53,10 @@ export interface MissingQuestion {
  *   the head has not, that is a guess.
  * - A file that was moved after the merge without the change is named by its
  *   new name, as a guess.
- * - What was settled by hand is never more than a guess.
+ * - What was settled by hand is never more than a guess. It carries the same
+ *   evidence as a file that is plainly gone.
+ * - A file the comparison names under a new path is a guess, with the
+ *   evidence of that path.
  */
 export async function stillMissing(
   git: GitRunner,
@@ -82,22 +99,37 @@ export async function stillMissing(
     return own && (await renamed(inTip.missing)).length > 0 ? "part" : "all";
   };
 
-  const plain = new Set<string>();
-  const unsure = new Set<string>();
+  const plain = new Map<string, MissingFile>();
+  const unsure = new Map<string, MissingFile>();
+  let adds: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  const evidenceFor = async (
+    path: string,
+  ): Promise<{ readonly file: MissingFile; readonly plainly: boolean }> => {
+    adds ??= await linesThePullRequestAdds(git, at, baseTip, head);
+    const decision = await readPlainlyGone(git, at, { ...sides, newHead: head, merge }, path, adds);
+    const file = {
+      path,
+      found: decision.found,
+      distinctive: decision.distinctive,
+      missing: decision.missing,
+    };
+    return { file, plainly: decision.plainly };
+  };
   for (const path of [...lost, ...settled]) {
     if (await inHead.misses(path)) {
       const held = await heldByTip(path);
       if (held === "none") continue;
-      const sure =
-        held === "all" &&
-        lost.includes(path) &&
-        (await isPlainlyGone(git, at, { ...sides, newHead: head, baseTip }, path));
-      (sure ? plain : unsure).add(path);
+      const evidence = await evidenceFor(path);
+      const plainly = held === "all" && lost.includes(path) && evidence.plainly;
+      (plainly ? plain : unsure).set(path, evidence.file);
     } else if (!(await has(head, path)) && (await has(merge, path))) {
       for (const now of await renamed(inHead.missing)) {
-        if (!(await inTip.misses(now))) unsure.add(now);
+        if (!(await inTip.misses(now))) unsure.set(now, (await evidenceFor(now)).file);
       }
     }
   }
-  return { lost: [...plain], unsure: [...unsure] };
+  for (const path of plain.keys()) unsure.delete(path);
+  const byPath = (files: Iterable<MissingFile>): MissingFile[] =>
+    [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { lost: byPath(plain.values()), unsure: byPath(unsure.values()) };
 }
