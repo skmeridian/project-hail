@@ -101,6 +101,7 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   const text = describeChangeRequests({
     clearTag: "bot:clear-review",
     fixTag: "bot:fix",
+    startsFixer: false,
     standing: [
       request,
       { ...other, reviewId: "8", accountId: "`@x`" },
@@ -114,7 +115,7 @@ test("the notice names accounts and commands, and nothing a reviewer can choose"
   assert.doesNotMatch(text, /@x/u);
   assert.match(text, /`bot:fix` hands the requests of trusted accounts/u);
   const strangers = {
-    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix" },
+    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix", startsFixer: false },
     standing: [{ ...request, trusted: false }],
   };
   assert.doesNotMatch(describeChangeRequests(strangers), /bot:fix/u);
@@ -127,7 +128,9 @@ test("the notice counts an account once, by its id and its latest request", () =
   };
   const later = { ...first, reviewId: "8", trusted: true, submittedAt: "2026-01-02T12:00:00Z" };
   const say = (standing: ChangeRequest[]): string =>
-    describeChangeRequests({ clearTag: "bot:clear-review", fixTag: "bot:fix", standing });
+    describeChangeRequests({
+      ...{ clearTag: "bot:clear-review", fixTag: "bot:fix", startsFixer: false, standing },
+    });
   const text = say([first, later]);
   assert.match(text, /^1 account\(s\)/u);
   assert.match(
@@ -147,7 +150,7 @@ test("the notice says when a request blocks only because an access could not be 
     ...{ unread: false, trusted: false, listed: false, writes: "unread" as const },
   };
   const text = describeChangeRequests({
-    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix", standing: [request] },
+    ...{ clearTag: "bot:clear-review", fixTag: "bot:fix", startsFixer: false, standing: [request] },
   });
   assert.match(text, /id 42, whose role or access Hail could not read, so its request counts,/u);
   assert.doesNotMatch(text, /cannot write/u);

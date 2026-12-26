@@ -41,7 +41,7 @@ describe("the longest a job may take", () => {
     assert.equal(bound("run.fixer", { fix: { enabled: true } }), 100, "failover agents count");
   });
 
-  it("adds the checks before a push and one claimed test, with the fix and without it", () => {
+  it("adds the setup of the checkout, the checks before a push and one claimed test, with the fix and without it", () => {
     const checks = {
       setup: [command("install", "5m")],
       commands: [command("lint", "3m"), command("test", "4m")],
@@ -55,12 +55,17 @@ describe("the longest a job may take", () => {
       ],
     };
     const plain = 100 + 12 + 2 * (5 + 6);
+    const prepared = plain + 5;
     const fixer = (fix: Raw, more: Raw = {}) =>
       bound("run.fixer", { fix: { enabled: true, ...fix }, checks: { ...checks, ...more } });
-    assert.equal(fixer({}), plain + 2 * 30, "a failed command runs again, and without the fix");
-    assert.equal(fixer({}, { recheck_timeout: "8m" }), plain + 2 * 8);
-    assert.equal(fixer({ verify_checks: false }), plain, "nothing is run again");
-    assert.equal(fixer({}, { commands: [] }), plain - 7, "nothing to run again");
+    assert.equal(fixer({}), prepared + 2 * 30, "a failed command runs again, and without the fix");
+    assert.equal(fixer({}, { recheck_timeout: "8m" }), prepared + 2 * 8);
+    assert.equal(
+      fixer({ verify_checks: false }),
+      plain,
+      "no setup for the agent, nothing run again",
+    );
+    assert.equal(fixer({}, { commands: [] }), prepared - 7, "nothing to run again");
   });
 
   it("counts every audit twice for a scan: at the head and where the branch started", () => {

@@ -205,6 +205,10 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.ok(auto);
     assert.deepEqual(toConsentPolicy(auto, caps(true)), { mode: "label", label: "hail-go" });
     assert.deepEqual(toConsentPolicy(auto, caps(false)), { mode: "reviewer" });
+    const bare = { ...caps(false), reviewerRequest: false };
+    const words = { on: "own:on", off: "own:off" };
+    const own = { ...auto, consent: { ...auto.consent, ...words } };
+    assert.deepEqual(toConsentPolicy(own, bare), { mode: "command", ...words });
   });
 
   it("maps checks strictly", () => {
@@ -245,6 +249,8 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
     assert.equal(winter.strategy, "squash");
     assert.equal(winter.deleteBranch, true);
     assert.deepEqual(winter.protectedBranches, ["develop", "release/*"]);
+    const listing = { ...widgets, merge: { ...widgets.merge, base_branches: ["next"] } };
+    assert.deepEqual(toMergeConfig(config, listing, new Date(0)).baseBranches, ["next"]);
     assert.equal(winter.titleTemplate, "{title} (#{number})");
     assert.deepEqual(winter.sync, { policy: "merge-base", requireUpToDate: true });
     assert.deepEqual(winter.windows, [

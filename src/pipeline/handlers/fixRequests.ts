@@ -28,6 +28,8 @@ export const REQUEST_ANSWERED_EFFECT = "fix-request-answered";
 /** One thing a trusted reviewer asks for. */
 export interface RequestedWork {
   readonly finding: StoredFinding;
+  /** The review it belongs to. */
+  readonly reviewId: string;
   /** The key of its {@link REQUEST_ANSWERED_EFFECT} row. */
   readonly answerKey: string;
 }
@@ -38,6 +40,8 @@ export interface RequestedWorkInput {
   readonly scope: Scope;
   readonly threadKey: string;
   readonly job: Pick<Job, "payload">;
+  /** Whether a request may start this round by itself (`requestsThatStart`). */
+  readonly starts: boolean;
   /** The other findings of the round. An id among them is not handed on twice. */
   readonly findings: readonly StoredFinding[];
   /** What the fixer may read of an account's text (`fixTrust`). */
@@ -55,17 +59,17 @@ export interface RequestedWorkInput {
  * - A text counts only as far as it is still that account's (`isAuthorsOwn`):
  *   one that somebody else changed or hid, or of which the code host cannot
  *   say so, gives nothing. The request goes on blocking the merge.
- * - A request alone starts no model run. It goes along when the round has
- *   other findings, or when a person asked for the fix by command.
+ * - A request goes along when the round has other findings, when a person
+ *   asked for the fix by command, or when a request may start one by itself.
  * - What an earlier round settled goes along as MINOR, for context: it needs
  *   no second answer until the reviewer replies there or changes the text, or a person
  *   asks again.
  * - A read that fails throws; it is never "nobody asks for anything".
  */
 export async function readRequestedWork(input: RequestedWorkInput): Promise<RequestedWork[]> {
-  const { deps, scope, threadKey, job, findings, trust } = input;
+  const { deps, scope, threadKey, job, findings, trust, starts } = input;
   const byCommand = answerIsAsked(job);
-  if (findings.length === 0 && !byCommand) return [];
+  if (findings.length === 0 && !byCommand && !starts) return [];
   const requests = await readTrustedRequests(deps, scope, threadKey);
   if (requests.length === 0) return [];
   const texts = requests.some(({ body }) => body.trim() !== "")
@@ -75,6 +79,7 @@ export async function readRequestedWork(input: RequestedWorkInput): Promise<Requ
   const taken = new Set(findings.map(({ id }) => id));
   const work: RequestedWork[] = [];
   const add = async (
+    reviewId: string,
     ref: Parameters<typeof quotedFinding>[0],
     text: string,
     replies: number,
@@ -88,7 +93,7 @@ export async function readRequestedWork(input: RequestedWorkInput): Promise<Requ
     const settled = !byCommand && (await isDone(deps, scope, row));
     const finding = quotedFinding(ref, text);
     work.push({
-      answerKey,
+      ...{ reviewId, answerKey },
       finding: settled
         ? {
             ...finding,
@@ -101,7 +106,7 @@ export async function readRequestedWork(input: RequestedWorkInput): Promise<Requ
   for (const { id: reviewId, author } of requests) {
     const text = texts.find((item) => item.reviewId === reviewId);
     if (text !== undefined && (await isAuthorsOwn({ ...text, author }, trust))) {
-      await add({ source: "review", id: reviewId }, text.body, 0);
+      await add(reviewId, { source: "review", id: reviewId }, text.body, 0);
     }
     for (const thread of threads) {
       if (thread.reviewId !== reviewId || thread.author?.id !== author.id) continue;
@@ -112,7 +117,7 @@ export async function readRequestedWork(input: RequestedWorkInput): Promise<Requ
         ...(path === null ? {} : { path }),
         ...(line === null ? {} : { line }),
       };
-      await add({ source: "thread", id, ...where }, thread.body, replies);
+      await add(reviewId, { source: "thread", id, ...where }, thread.body, replies);
     }
   }
   return work;
