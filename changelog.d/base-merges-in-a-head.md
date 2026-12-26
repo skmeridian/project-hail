@@ -1,0 +1,1 @@
+Added: Lost base changes (`src/workspace/baseMerges.ts`): a read-only comparison of every merge of the base branch that is already in a pull request, whoever made it, with what git makes of the same commits. It names the merge and the files in which a change of the base is missing. Nothing calls it yet.

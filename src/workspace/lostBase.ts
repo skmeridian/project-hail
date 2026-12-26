@@ -75,7 +75,7 @@ export async function readMergedBase(
     const points = await common(remoteHead, merged);
     if (points.length === 0) return { ...none, lost: "unknown" };
     for (const point of points) {
-      const found = await compare(git, at, { point, merged, remoteHead, newHead });
+      const found = await compareSides(git, at, { point, merged, remoteHead, newHead });
       const judged = (path: string): boolean => !rebuilt.includes(path);
       found.missing.filter(judged).forEach((path) => lost.add(path));
       found.settled.filter(judged).forEach((path) => settled.add(path));
@@ -87,7 +87,8 @@ export async function readMergedBase(
   return { lost: sorted(lost), settledByHand: settled.size, goneFromBranch: sorted(gone) };
 }
 
-interface Sides {
+/** The commits of one comparison. */
+export interface Sides {
   /** Where the branch left the base. */
   readonly point: string;
   /** The commit of the base that was merged in. */
@@ -96,7 +97,8 @@ interface Sides {
   readonly newHead: string;
 }
 
-async function compare(
+/** Looks once for the change `point`..`merged` in `newHead`. */
+export async function compareSides(
   git: GitRunner,
   at: GitRunOptions,
   sides: Sides,
@@ -154,7 +156,7 @@ async function entryAt(
  * removed is there more often. Endings of lines count. False for a binary
  * file, and for one that git cannot show.
  */
-async function holdsChange(
+export async function holdsChange(
   git: GitRunner,
   at: GitRunOptions,
   { point, merged, newHead }: Sides,

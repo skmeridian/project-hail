@@ -63,6 +63,7 @@
 | `scanBase.ts`         | `sameScanInput`: whether a scan against a moved base would be given nothing new, so that a clean result can be kept                  |
 | `inspect.ts`          | Reads the policy's facts from git; scans added lines for secrets and disabled tests                                                  |
 | `lostBase.ts`         | Files in which a change of the base branch is missing after the run merged it                                                        |
+| `baseMerges.ts`       | The same for every merge of the base that is in a head already, whoever made it; nothing calls it yet                                |
 | `ownChange.ts`        | What a push is compared with (less what a merge of the base brought in), and what it does to the tests                               |
 | `testChanges.ts`      | Pure: tells new tests from changes to existing ones, and finds the files test scripts name                                           |
 | `imports.ts`          | Pure: reads what a JavaScript or TypeScript file imports                                                                             |
