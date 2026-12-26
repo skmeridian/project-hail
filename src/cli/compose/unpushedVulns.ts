@@ -6,8 +6,6 @@ import type { RepoRef } from "../../forge/types.js";
 import type { UnpushedVulnSource } from "../../pipeline/handlers/shadowVulns.js";
 import type { SecuritySettings } from "../../security/fromConfig.js";
 import { vulnScanDigest } from "../../security/outcome.js";
-import { matchesPath } from "../../security/pathMatch.js";
-import { DEPENDENCY_LOCKFILES, DEPENDENCY_MANIFESTS } from "../../security/riskyChanges.js";
 import { BundleDamagedError } from "../../workspace/commitBundle.js";
 import { HeadMovedError } from "../../workspace/types.js";
 import { endsJob, errorName, logScan, scanVulnerabilities } from "./headScans.js";
@@ -23,9 +21,17 @@ export interface UnpushedVulnDeps {
   readonly settingsOf: (repo: RepoRef) => SecuritySettings | undefined;
 }
 
-/** True for a file of the pull request that the audit commands are given. Pure. */
-export const isAuditInput = (file: string): boolean =>
-  [...DEPENDENCY_LOCKFILES, ...DEPENDENCY_MANIFESTS].some((pattern) => matchesPath(pattern, file));
+/** Documents and pictures: files for people, in which no package manager keeps a dependency. */
+const HARMLESS = /\.(?:md|markdown|rst|adoc|png|jpe?g|gif|webp|svg|ico)$/iu;
+
+/**
+ * True when a change of the file may change what the audit commands find. Pure.
+ *
+ * Invariant: they are given nearly every file, and which of them they read is
+ * their own affair. So every file counts unless it is known to be harmless: a
+ * lockfile nobody thought of costs a scan too many, never a stale "clean".
+ */
+export const isAuditInput = (file: string): boolean => !HARMLESS.test(file);
 
 /**
  * The vulnerability check of a stored fix: the same commands, settings, limits
