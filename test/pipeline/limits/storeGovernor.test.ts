@@ -447,6 +447,21 @@ describe("storeGovernor", () => {
     assert.equal(await s.may("review", "h1"), "park limit-max-elapsed");
   });
 
+  it("a question that starts nothing says what an extension allows and spends none", async () => {
+    const s = await setup();
+    for (let i = 0; i < MAX.fix.perHead.max; i += 1) await s.spend("fix", "h1");
+    const about = { threadKey: THREAD, headSha: "h1", step: "fix", planning: true } as const;
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "stop");
+    s.grants.add(THREAD, "c1", "h1", START);
+    const spentOn = () => s.grants.rows.map(({ use }) => use?.limit);
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "continue");
+    assert.deepEqual(spentOn(), [undefined]);
+    const told = s.log.events.filter(({ name }) => /^limit\.(reached|extended)$/u.test(name));
+    assert.deepEqual(told, []);
+    assert.equal((await s.ask(about)).action, "continue");
+    assert.deepEqual(spentOn(), ["fix.max_rounds_per_head"]);
+  });
+
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
     const totals = { changedLines: null, files: null };
     const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;
@@ -557,10 +572,11 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
+      const limit = DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max;
+      const s = await setup({ measure: () => Promise.resolve(sized(2 * limit - 100)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
+      assert.equal(s.grants.rows[0]?.use?.amount, limit);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 

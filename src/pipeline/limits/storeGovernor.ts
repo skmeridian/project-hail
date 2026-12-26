@@ -10,6 +10,8 @@ import type { StepLedger } from "../handlers/ports.js";
 import type { GrantUseRecord, LimitGrantLog, StoredLimitGrant } from "../stores/limitGrants.js";
 import { countFileTries, repeatedConflicts } from "./conflictTries.js";
 import type { ConflictTries } from "./conflictTries.js";
+import { readFixTotals } from "./fixGrowth.js";
+import type { FixTotalsDeps } from "./fixGrowth.js";
 import { decideLoop } from "./governor.js";
 import { fixAnswers, reviewHistory, reviewedUpdates, roundCount } from "./loopFacts.js";
 import type { FixAnswers } from "./loopFacts.js";
@@ -18,7 +20,7 @@ import type { ExtendGrant, LimitId, LoopDecision, LoopLimitsConfig } from "./loo
 import type { FixedHead, LoopState, LoopStep } from "./loopTypes.js";
 import { CLEAN_UPDATE_STEP, ROUND_STEPS, UNANSWERED_STEP } from "./roundSteps.js";
 import { NOT_MEASURED_YET } from "./sizeTypes.js";
-import type { SizeReading } from "./sizeTypes.js";
+import type { FixTotals, SizeReading } from "./sizeTypes.js";
 import { toLoopVerdict } from "./verdict.js";
 
 type ByHead = Readonly<Record<string, number>>;
@@ -40,13 +42,18 @@ export interface StoreGovernorDeps {
   limitsFor(threadKey: string): ThreadLimits;
   readonly verdicts: Pick<VerdictLog, "history">;
   readonly steps: Pick<StepLedger, "byHead">;
-  /** Read for what the fixer pushed and claimed: which head answered which reviewed head. */
-  readonly effects: Pick<EffectLedger, "get">;
+  /**
+   * Read for what the fixer pushed, claimed and changed. Written only to settle
+   * whether a push that ended without an answer arrived.
+   */
+  readonly effects: Pick<EffectLedger, "get" | "confirm">;
   /**
    * Whether the thread's repository is in shadow mode now: the same reader the verdict log uses,
    * so the findings and the answers to them are always those of one mode.
    */
   isShadow(threadKey: string): boolean;
+  /** See {@link FixTotalsDeps}. Absent on a worker without git. */
+  readonly isOnCodeHost?: NonNullable<FixTotalsDeps["isOnCodeHost"]>;
   /** Every conflict resolution that was started, and which of them the host confirmed. */
   readonly conflicts: Pick<ConflictTries, "list">;
   readonly optIns: Pick<OptInStore, "get">;
@@ -149,6 +156,11 @@ function conflictFilesOf(question: LoopQuestion): readonly ConflictFile[] | null
   throw new Error("a question about a conflict must name the conflicting files");
 }
 
+const withRound = (totals: FixTotals, lines: number): FixTotals => ({
+  ...totals,
+  changedLinesByFixes: totals.changedLinesByFixes + lines,
+});
+
 /** How far one grant raises a limit: one round, or for size and time as much again as is configured. */
 function amountFor(decision: Extract<LoopDecision, { limit: LimitId }>, limits: LoopLimitsConfig) {
   if (decision.finding !== undefined) return decision.finding.max;
@@ -220,7 +232,8 @@ export function decideWithGrants(
  * - A change that could not be measured throws too: retried, then one
  *   failure notice. It never passes in silence.
  * - A grant is recorded as spent before the answer is `continue`. If another
- *   job spent it first the question fails and is asked again.
+ *   job spent it first the question fails and is asked again. Only a question
+ *   that starts nothing (`onlyAsking`) spends none.
  * - Asking twice about one round is harmless: a spent grant stays in force
  *   for what it bought.
  */
@@ -267,6 +280,17 @@ export function storeGovernor(
       review: reviews,
       external: externals,
     });
+    const { push } = question;
+    const measured = "unmeasured" in size ? null : size;
+    const totals =
+      step !== "fix" || (measured === null && push === undefined)
+        ? null
+        : await readFixTotals(deps, {
+            ...{ threadKey, headSha, rounds: fixes, shadow },
+            when: push !== undefined ? "push" : question.planning === true ? "plan" : "start",
+            seen: new Set([headSha, spentAt, ...[reviews, fixes, externals].flatMap(Object.keys)]),
+            sizeNow: measured?.pr.changedLines ?? null,
+          });
     const now = deps.clock.now();
     const counts =
       files === null ? null : countFileTries(tries, { files, headSha, baseSha: question.baseSha });
@@ -286,13 +310,16 @@ export function storeGovernor(
       conflict: counts === null ? null : { files: counts, extensions },
       fixedHeads: fixed,
       history: reviewHistory(log, answers, blockingSeverities, checksConfigured),
-      size,
+      size: measured === null || totals === null ? size : { ...measured, fixes: totals },
+      ...(push === undefined || totals === null
+        ? {}
+        : { push: { ...push, fixes: withRound(totals, push.changedLines) } }),
       work,
       loopStartedAt: new Date(optIn.since),
       now,
     };
     const { decision, uses } = decideWithGrants(state, limits, grants);
-    for (const [commentId, use] of uses) {
+    for (const [commentId, use] of question.onlyAsking === true ? [] : uses) {
       if (!(await deps.grants.use(threadKey, commentId, use))) {
         throw new TransientError("a limit extension was spent by another job");
       }
@@ -304,7 +331,7 @@ export function storeGovernor(
     if (decision.kind === "unmeasured") {
       throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
-    if (decision.kind !== "continue") {
+    if (decision.kind !== "continue" && question.onlyAsking !== true) {
       const { limit, reached } = decision;
       deps.log.event("limit.reached", { threadKey, step, action: decision.kind, limit, reached });
     }
@@ -315,6 +342,7 @@ export function storeGovernor(
     return {
       ...verdict,
       ...(size === NOT_MEASURED_YET ? { unmeasured: true as const } : {}),
+      ...(push === undefined ? {} : { sizeBefore: totals?.changedLinesBefore ?? null }),
       ...(counts === null ? {} : { conflictTry: { ordinal: tries.length + 1, extension } }),
       ...(again.length === 0 ? {} : { repeated: again }),
     };

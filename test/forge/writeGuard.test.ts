@@ -254,6 +254,11 @@ describe("onceWhenLive", () => {
     // Recorded as done, bound to the head, flagged, and with no id of anything on the forge.
     assert.deepEqual(await row(effect.key), ["confirmed", world.head, { shadow: true }]);
     assert.deepEqual(fake.writes(), []);
+    // The text of a write is kept whole, however long, with nothing Postgres would refuse.
+    const long = "word ".repeat(1_000);
+    await onceWhenLive(target, { ...effect, key: "text", text: `${long}\0\ud800` }, post, options);
+    const kept = { shadow: true, text: `${long}\uFFFD\uFFFD` };
+    assert.deepEqual(await row("text"), ["confirmed", world.head, kept]);
     // A repeat in shadow is answered as already done, exactly as it would be live.
     assert.deepEqual(await onceWhenLive(target, effect, post, options), {
       ran: false,
@@ -428,7 +433,7 @@ describe("leaveQueueAfterStop", () => {
     state: "confirmed",
     head: "c1",
     detail: { mode: "queue", state: "requested" },
-    updatedAt: new Date(0),
+    ...{ updatedAt: new Date(0), readAt: new Date(0) },
   } as const;
   const scene = (mode: WriteMode) => {
     const { fake, host, log } = setup(mode);

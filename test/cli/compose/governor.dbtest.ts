@@ -12,14 +12,17 @@ import { parseConfig } from "../../../src/config/parse.js";
 import type { SqlParam } from "../../../src/core/db.js";
 import { PgEffectLedger } from "../../../src/core/effects.js";
 import { TransientError } from "../../../src/core/types.js";
+import type { JsonObject } from "../../../src/core/types.js";
 import { unfenced } from "../../../src/core/ownershipFence.js";
 import {
   DEFAULT_RETENTION_DAYS,
   retentionRules,
   runRetention,
 } from "../../../src/core/retention.js";
+import { PgThreadStore } from "../../../src/core/threads.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { ForgeRegistry } from "../../../src/forge/types.js";
+import { guardWrites } from "../../../src/forge/writeGuard.js";
 import { DEFAULT_LOOP_LIMITS } from "../../../src/pipeline/limits/loopTypes.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
@@ -79,13 +82,16 @@ describe("composeLoopGovernor", () => {
     const stores = createStateStores(db, w.deps.forges, fence);
     const effects = new PgEffectLedger(db, { fence });
     // The local repository has branches only, not the ref a code host keeps per pull request.
+    const plain = w.deps.forges.get(w.pr.repo.forgeId);
+    const local = guardWrites(
+      { ...plain, repo: { ...plain.repo, prHeadRefspec: () => null } },
+      () => "live",
+      { log: new MemoryLogger() },
+    );
     const forges: ForgeRegistry = {
       ...w.deps.forges,
       defaultForgeId: w.deps.forges.defaultForgeId,
-      get: (id) => {
-        const host = w.deps.forges.get(id);
-        return { ...host, repo: { ...host.repo, prHeadRefspec: () => null } };
-      },
+      get: () => local,
     };
     // The fake code host has no commits of its own: its base branch is where the repository's is.
     w.host.setBranch(w.pr.repo, "main", baseTip);
@@ -140,7 +146,7 @@ describe("composeLoopGovernor", () => {
       const claims = [{ fingerprint: A, claimed: "fixed", judged }];
       await effects.record(THREAD, "fix-claims", headSha, { claims });
     };
-    return { ask, askShort, head, stores, may, lap, processes: () => processes };
+    return { ask, askShort, head, baseTip, effects, stores, may, lap, processes: () => processes };
   };
 
   it("measures the real change, lets a round start and leaves nothing behind", async () => {
@@ -148,7 +154,9 @@ describe("composeLoopGovernor", () => {
     assert.equal(await s.may("review"), "continue");
     const fix = await s.ask({ threadKey: THREAD, headSha: s.head, step: "fix" });
     assert.ok(fix.action === "continue");
-    assert.equal(fix.lineAllowance, DEFAULT_LOOP_LIMITS.size.fix.maxChangedLinesPerRound.max);
+    const { maxGrowth, maxChangedLinesPerRound } = DEFAULT_LOOP_LIMITS.size.fix;
+    assert.ok(maxGrowth.floorLines < maxChangedLinesPerRound.max);
+    assert.equal(fix.lineAllowance, maxGrowth.floorLines, "a small change may only grow a little");
     const open = await testDb.db.query("SELECT 1 FROM resource WHERE state <> 'released'");
     assert.equal(open.rows.length, 0);
     const { rows } = await testDb.db.query("SELECT 1 FROM resource");
@@ -176,6 +184,46 @@ describe("composeLoopGovernor", () => {
   it("stops a change that is too large before any round", async () => {
     const s = await setup({ lines: DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max + 1 });
     assert.equal(await s.may("review"), "stop limit-pr-max-changed-lines");
+  });
+
+  it("adds up what fixes changed, and finds out whether a push without an answer arrived", async () => {
+    const s = await setup();
+    const { floorLines } = DEFAULT_LOOP_LIMITS.size.fix.maxGrowth;
+    const round = async (start: string, size: JsonObject): Promise<void> => {
+      await s.stores.steps.spend({ threadKey: THREAD, headSha: start, step: ROUND_STEPS.fix });
+      await s.effects.confirm(THREAD, "fix-size", start, { size: { before: 5, ...size } });
+    };
+    const allowed = async () => {
+      const answer = await s.ask({ threadKey: THREAD, headSha: s.head, step: "fix" });
+      return answer.action === "continue" ? answer.lineAllowance : answer.reason;
+    };
+    await round("h1", { commit: "h2", lines: 50, landed: true });
+    assert.equal(await allowed(), floorLines - 50);
+    await round("h2", { commit: "f".repeat(40), lines: 60, landed: null });
+    assert.equal(await allowed(), floorLines - 50, "nobody has this commit");
+    await round("h3", { commit: s.baseTip, lines: 70, landed: null });
+    assert.equal(await allowed(), floorLines - 120, "the branch contains this commit");
+    const settled = async (key: string) => {
+      const size = (await s.effects.get(THREAD, "fix-size", key))?.detail?.["size"];
+      return (size as { landed: unknown }).landed;
+    };
+    assert.deepEqual([await settled("h2"), await settled("h3")], [false, true]);
+    const before = s.processes();
+    assert.equal(await allowed(), floorLines - 120);
+    assert.equal(s.processes(), before, "looked up once");
+
+    // The daily clean-up keeps the figures of an open pull request, however old they are.
+    const { db } = testDb;
+    const threads = new PgThreadStore(db, { fence: unfenced("this test has no ownership lease") });
+    await threads.ensure(THREAD, "octo-org/widgets", 7);
+    await db.query("UPDATE effect SET created_at = now() - interval '900 days'");
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter(({ table }) => table === "effect");
+    const queryable = {
+      query: (sql: string, values?: unknown[]) => db.query(sql, values as SqlParam[]),
+    };
+    const [pruned] = await runRetention(queryable, rules, systemClock);
+    assert.equal(pruned?.status, "done");
+    assert.equal(await allowed(), floorLines - 120);
   });
 
   it("counts the rounds other commits spent, and one extension buys one more", async () => {

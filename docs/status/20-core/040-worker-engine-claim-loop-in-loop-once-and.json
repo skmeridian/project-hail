@@ -9,7 +9,8 @@
     "test/core/workerJob.test.ts",
     "test/core/tick.test.ts",
     "test/core/retry.test.ts",
-    "test/e2e/shadowOnce.dbtest.ts"
+    "test/e2e/shadowOnce.dbtest.ts",
+    "test/cli/compose/unstartedSteps.dbtest.ts"
   ],
-  "limits": "All three modes run over `PgJobStore` in end-to-end tests, the loop only for its stop. The rest of the loop is tested against the in-memory job store."
+  "limits": "All three modes run over `PgJobStore` in end-to-end tests, the loop only for its stop. The rest of the loop is tested against the in-memory job store. The message about a step that no worker starts is tested over Postgres by calling the sweep, not through a worker left running for hours, and with schedules of 5 minutes, an hour and a night as stored rows, not as real runs. An installation in which no worker runs at all says nothing."
 }

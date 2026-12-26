@@ -31,6 +31,8 @@ const ROWS: Readonly<Record<string, string>> = {
             VALUES (gen_random_uuid(), $1, false, 1, 'h', 'internal', 'pass', 1, '{}')`,
   shadow_commit: `INSERT INTO shadow_commit (thread_key, head_sha, parent_sha, remote_sha, sha256, bundle, created_at)
                   VALUES ($1, '${SHA}', '${SHA}', '${SHA}', 's', 'x', now())`,
+  shadow_patch: `INSERT INTO shadow_patch (thread_key, head_sha, parent_sha, remote_sha, files, file_count, created_at)
+                 VALUES ($1, '${SHA}', '${SHA}', '${SHA}', '[]', 0, now())`,
   shadow_decision: `INSERT INTO shadow_decision (thread_key, head_sha, commit_sha, outcome, detail, first_at, decided_at)
                     VALUES ($1, '${"b".repeat(64)}', '${"b".repeat(64)}', 'undecided', '{}', now(), now())`,
   breaker:

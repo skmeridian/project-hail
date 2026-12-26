@@ -1,0 +1,1 @@
+Changed: two stops have a notice of their own instead of the general one for a failed job. A fix step in a repository that is not in shadow mode stops before any agent runs (`fix-live-unsupported`), and a merge whose kill switch stays unreadable says so (`kill-switch-unreadable`).

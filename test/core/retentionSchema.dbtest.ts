@@ -66,6 +66,10 @@ describe("what limits and earlier-work checks read about a pull request", () => 
                       FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
     command_consent: `INSERT INTO command_consent (thread_key, shadow, stale, generation, updated_at)
                       VALUES ($1, $2 = '', false, 1, ${OLD})`,
+    shadow_patch: `INSERT INTO shadow_patch
+                     (thread_key, head_sha, parent_sha, remote_sha, files, file_count, created_at)
+                   SELECT $1, sha, sha, sha, '[]', 0, ${OLD}
+                   FROM (SELECT encode(sha256(convert_to($2, 'UTF8')), 'hex') AS sha) AS made`,
     job: `INSERT INTO job (kind, dedupe_key, thread_key, state, finished_at)
           VALUES ('run.fixer', $2, $1, 'failed', ${OLD})`,
     usage_ledger: `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state,

@@ -29,8 +29,8 @@
 | `pgStores.ts`     | `PgAuditStore` and `PgCommandSpendStore` (migrations `130_audit.sql` and `131_authz_account_ids.sql`) |
 | `adminToken.ts`   | `checkAdminBearer` (constant-time) and `isLoopbackHost` for the optional admin API                    |
 
-`PermissionLookup` is an optional forge capability declared here. No adapter implements it yet; until one does, the forge-permission and team sources are reported unreadable and grant nothing.
+`PermissionLookup` is the optional forge service `CodeHost.permissionLookup`, declared in `src/forge/types` and exported again here. A forge without it, and a team on a forge that cannot read teams (GitHub), is reported unreadable and grants nothing. `askedOnce` keeps the answers for one job. Read access never grants a role, whatever the mapping says.
 
 The operator guide is [docs/authorization.md](../../docs/authorization.md).
 
-Status: the decisions, the role reader and the stores are implemented and tested (the stores against real Postgres). Nothing calls them yet: the pipeline, the CLI and the configuration schema adopt them in later changes.
+Status: the decisions, the role reader and the stores are implemented and tested (the stores against real Postgres). The worker decides every command with them (`src/pipeline/handlers/command.ts`).
