@@ -32,6 +32,8 @@ export interface ExternalReviewSetup {
   readonly unreported?: readonly string[];
   /** How the chain's `agent` reviewers are run, by reviewer id. Absent: there are none. */
   readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
+  /** The branches Hail merges into besides the default branch (`merge.base_branches`). Absent: none. */
+  readonly baseBranches?: readonly string[];
 }
 
 /** How Hail runs a local agent on behalf of one external reviewer. */

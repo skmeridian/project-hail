@@ -185,8 +185,14 @@ describe("human-approvals", () => {
 
 describe("commit-signoff", () => {
   // Assembled so that no address-shaped literal sits in the repository.
-  const signed = `Add a widget\r\n\r\nSigned-off-by: Alice Example <${["alice", "users.example"].join("@")}>\r\n`;
-  const commit = (message: string, parents = 1) => ({ sha: HEAD, message, parents });
+  const address = (name: string): string => [name, "users.example"].join("@");
+  const alice = address("alice");
+  const signed = `Add a widget\r\n\r\nSigned-off-by: Alice Example <${alice}>\r\n`;
+  const commit = (message: string, parents = 1, emails = [alice, alice]) => ({
+    ...{ sha: HEAD, message, parents, emails },
+  });
+  const missing = (...commits: ReturnType<typeof commit>[]): number =>
+    findings("commit-signoff", {}, { commits }).length;
 
   it("needs a sign-off line in every commit, accepting CRLF", () => {
     assert.equal(findings("commit-signoff", {}, { commits: [commit(signed)] }).length, 0);
@@ -198,6 +204,27 @@ describe("commit-signoff", () => {
       },
     );
     assert.match(result[0]?.message ?? "", /^2 commit/u);
+  });
+
+  it("counts only a line with the address of the commit's author or committer, in any case", () => {
+    const bob = address("bob");
+    assert.equal(missing(commit(signed, 1, [bob, bob])), 1, "somebody else signed off");
+    assert.equal(missing(commit(signed, 1, [bob, alice])), 0, "the committer did");
+    assert.equal(missing(commit(signed, 1, [alice, bob])), 0, "the author did");
+    assert.equal(missing(commit(signed, 1, [address("ALICE")])), 0);
+    assert.equal(missing(commit(signed, 1, [])), 1, "the commit states no address");
+    const both = `${signed}Signed-off-by: Bob <${bob}>\n`;
+    assert.equal(missing(commit(both, 1, [bob])), 0, "one of several lines is enough");
+  });
+
+  it("names the commits it is about, at most three, and never an address", () => {
+    const other = Array.from({ length: 4 }, (_, n) => ({
+      ...commit(signed, 1, [address("bob")]),
+      sha: String(n).repeat(40),
+    }));
+    const [found] = findings("commit-signoff", {}, { commits: other });
+    assert.match(found?.message ?? "", /: 000000000000, 111111111111, 222222222222, and more\.$/u);
+    assert.doesNotMatch(JSON.stringify(found), /@|users\.example|alice|bob/iu);
   });
 
   it("asks for none in a commit that Hail pushed itself", () => {

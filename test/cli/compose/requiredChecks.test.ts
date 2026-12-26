@@ -167,3 +167,24 @@ describe("the checks that failed on the commit of a merge queue", () => {
     await assert.rejects(at(run()), /no check reported/u, "a result for another commit");
   });
 });
+
+describe("the branch whose workflow files say which checks count", () => {
+  it("is the base when it is listed, and otherwise the default branch", async () => {
+    const listed = { ...repo, merge: { ...repo.merge, base_branches: ["release/1"] } };
+    const asked: unknown[] = [];
+    const host = {
+      checks: {
+        atCommit: (_repo: unknown, sha: string, options: unknown) => {
+          asked.push(options);
+          return Promise.resolve([run({ headSha: sha })]);
+        },
+      },
+    } as unknown as Pick<CodeHost, "checks">;
+    for (const baseBranch of ["release/1", "Release/1", "feature/one"]) {
+      await failingChecksAt(host, listed, { ...pull, baseBranch });
+      await queueChecksAt(host, listed, pull.ref.repo, HEAD, baseBranch);
+    }
+    const own = { baseBranch: "release/1" };
+    assert.deepEqual(asked, [own, own, {}, {}, {}, {}]);
+  });
+});
