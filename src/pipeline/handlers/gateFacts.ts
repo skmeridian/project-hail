@@ -16,6 +16,8 @@ import { namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import type { RerunSettings } from "../merge/rerun.js";
+import type { MergeLineStore } from "../ordering/line.js";
+import type { MergeOrder } from "../ordering/turn.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
@@ -55,6 +57,8 @@ export interface GateSetup {
   readonly gate: Gate;
   readonly merge: MergeConfig;
   readonly capabilities: MergeCapabilities;
+  /** How overlapping pull requests take turns. Absent: not at all. */
+  readonly order?: MergeOrder;
   /**
    * What the advisory rules have to say about this snapshot. An advisory
    * never blocks; the gate handler posts each once per (reason, head).
@@ -68,6 +72,8 @@ export interface GateSetup {
 export interface GateAdvisory {
   /** Stable lowercase reason; the advisory is posted once per (`reason`, `head`). */
   readonly reason: string;
+  /** What it is posted once for instead of the head. Fixed by Hail, never pull request text. */
+  readonly once?: string;
   readonly head: string;
   readonly what: string;
   readonly why: string;
@@ -181,7 +187,7 @@ export interface GateFactSources {
  */
 export type MergeStepPorts = Pick<
   GateDeps,
-  "externalReview" | "agentReviews" | "gateFor" | "facts"
+  "externalReview" | "agentReviews" | "gateFor" | "facts" | "mergeLine"
 >;
 
 /** The bundle the stage handlers take, from the one every handler is built from. */
@@ -199,6 +205,8 @@ export interface GateDeps extends StageDeps {
    */
   gateFor(repo: RepoRef, rules: GateRuleFacts): GateSetup | null;
   readonly facts: GateFactSources;
+  /** The pull requests that are ready to merge. Absent: nobody waits for a turn. */
+  readonly mergeLine?: MergeLineStore;
 }
 
 /**
