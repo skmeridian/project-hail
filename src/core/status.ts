@@ -69,6 +69,15 @@ export interface StatusFacts {
     readonly at: Date;
   } | null;
   readonly holds: { readonly count: number; readonly since: Date } | null;
+  /** A person switched Hail off with a comment, and no later opt-in answered it. */
+  readonly off: {
+    /** When the comment said so; null when that is not known. */
+    readonly since: Date | null;
+    /** The same, or else when Hail took note of it: it is off at least since then. */
+    readonly notedAt: Date;
+    /** Whether Hail knows who it was. The name is never read. */
+    readonly byKnown: boolean;
+  } | null;
   /** The newest verdict of each source, at whatever commit it is about. */
   readonly reviews: readonly {
     readonly source: string;
@@ -99,6 +108,7 @@ export const STATUS_STATES = [
   "queued",
   "waiting",
   "unknown",
+  "off",
   "not-opted-in",
   "merged",
   "closed",
@@ -170,15 +180,16 @@ export interface CommandWords {
   readonly extend: string;
   readonly unhold: string;
   readonly clearReview: string;
+  readonly on: string;
 }
 
 const DEFAULT_WORDS: CommandWords = {
   ...{ retry: "bot:retry", extend: "bot:extend", unhold: "bot:unhold" },
-  clearReview: "bot:clear-review",
+  ...{ clearReview: "bot:clear-review", on: "bot:on" },
 };
 
 /** The place of a word in a command, filled in by {@link statusOf}. */
-const WORD = /\{(retry|extend|unhold|clearReview)\}/u;
+const WORD = /\{(retry|extend|unhold|clearReview|on)\}/u;
 const RETRY = "comment on the pull request: {retry}";
 const EXTEND = "comment on the pull request: {extend}";
 
@@ -334,6 +345,12 @@ function answer(facts: StatusFacts, now: number): Answer {
       facts.closedAt,
     );
   }
+  if (facts.off !== null) {
+    const cause =
+      "A person switched Hail off here with a comment. It does nothing until somebody who may opt pull requests in switches it on.";
+    const command = "comment on the pull request: {on}";
+    return { ...nobody("off", cause, facts.off.since), command };
+  }
   if (facts.shadow === null) {
     return {
       ...because("not-opted-in", "not-opted-in", facts.optedInAt ?? new Date(now), false),
@@ -429,6 +446,10 @@ export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | nu
     unknown: over
       ? []
       : [
+          ...(found.state === "off" && facts.off?.since === null
+            ? ["when it was switched off"]
+            : []),
+          ...(found.state === "off" && facts.off?.byKnown === false ? ["who switched it off"] : []),
           ...(head === null ? ["the current commit"] : []),
           `whether a newer commit came after ${polled === null ? "the last event from the code host" : "the last look at the repository"}`,
           ...(conditions ? [] : ["the merge conditions: they were not looked at yet"]),
