@@ -638,7 +638,8 @@ describe("command handler", () => {
       const { harness, key } = s;
       const head = s.pr.headSha;
       const plansNothing = async (what: string): Promise<void> => {
-        assert.deepEqual(kinds(await s.handle(s.say("thanks"))), [], what);
+        const before = await s.steps();
+        assert.deepEqual(kinds(await s.handle(s.say("thanks"))), before, what);
       };
       const quiet = async (what: string): Promise<void> => {
         const before = harness.host.callsTo("prs.get").length;
