@@ -256,6 +256,16 @@ test("a run whose process could not be ended: its checkout is given back as stil
   assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
+test("a run that throws with its process still there: the checkout is given back as still in use", async () => {
+  const w = world();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.checkouts.left, [true]);
+});
+
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {
   const w = world();
   w.agents.script(noBlock, review("pass"));
