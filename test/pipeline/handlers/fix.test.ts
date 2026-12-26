@@ -217,6 +217,17 @@ test("a run whose process could not be ended: nothing is taken from its checkout
   assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
+test("a run that throws with its process still there: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+});
+
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
   const w = await ready();
   w.agents.script((runner, request) => {
@@ -466,10 +477,16 @@ test("the loop governor is asked before every fix round and can park it", async 
   const head = w.head();
   w.agents.script(fixed());
   await run(w);
+  const [start, push] = w.governor.questions;
   assert.deepEqual(
-    w.governor.questions,
-    [{ threadKey: THREAD, headSha: head, step: "fix" }],
+    start,
+    { threadKey: THREAD, headSha: head, step: "fix" },
     "no counter is passed",
+  );
+  assert.deepEqual(
+    [push?.headSha, push?.step, push?.push?.changedLines, push?.push?.pull.changedLines],
+    [head, "fix", 10, 10],
+    "the second question is about the push",
   );
 
   // The next review finds the same problem at the new head: the governor parks the second round.
@@ -482,7 +499,7 @@ test("the loop governor is asked before every fix round and can park it", async 
     until,
   };
   const parked = await run(w);
-  assert.equal(w.governor.questions[1]?.headSha, w.head());
+  assert.equal(w.governor.questions[2]?.headSha, w.head());
   assert.equal(w.agents.calls.length, 1, "a parked round calls no model");
   assert.equal(notices(parked).length, 1);
   assert.equal(notices(parked)[0]?.["notice"], "limit-parked", "a limit, not a failed fix");
@@ -791,7 +808,13 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
-  assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
+  const verified = w.effects.all().filter(({ kind }) => kind === "fix-verified");
+  assert.deepEqual(
+    verified.map(({ key }) => key).sort(),
+    [farAway.id, named.id].map((id) => `${id}:${COMMIT}`).sort(),
+    "the gate's record, one for each thread whose own claim was proven",
+  );
+  assert.equal(verified[0]?.detail?.["test"], "test/widget.test.ts");
   const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
   assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
   for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
@@ -996,6 +1019,17 @@ test("accepted declines are that head's pass, and the head is not handed to a mo
   assert.equal(w.agents.calls.length, 1);
 });
 
+test("a pass from accepted declines keeps the base branch of the review it stands on", async () => {
+  const w = await answering(decline(SPEC));
+  const [review] = w.verdicts.rows;
+  assert.ok(review !== undefined);
+  const base = { branch: "main", tip: "a".repeat(40) };
+  await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
+  assert.equal((await run(w)).reason, "fix-answered");
+  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
+  assert.deepEqual(pass?.detail["base"], base);
+});
+
 test("a rejected decline is not an answer: one notice, no pass", async () => {
   const w = await answering(decline("S-00000000"));
   const outcome = await run(w);
@@ -1091,6 +1125,7 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     "fix-post",
     "fix-push",
     "fix-shadowed",
+    "fix-size",
     "fix-verified",
     "notice.terminal",
     "thread-reply",
@@ -1100,6 +1135,14 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
+  );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
   );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);
@@ -1263,8 +1306,10 @@ test("a mode that leaves live right before the push: no push is recorded and the
   // Only what belongs to the commit that was about to leave, which no pull request has as its head.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-author", "fix-answer"],
+    ["fix-size", "fix-author", "fix-answer"],
   );
+  const size = w.effects.all()[0]?.detail?.["size"] as { landed: unknown } | undefined;
+  assert.equal(size?.landed, false, "the round counts nothing");
   assert.deepEqual(w.posted(), []);
 });
 
@@ -1335,4 +1380,20 @@ test("the registered handler runs through the real job runner and stores the nex
     report.queued.map((job) => [job.kind, job.payload["headSha"]]),
     [["run.internal-review", w.head()]],
   );
+});
+
+test("a repository where the fixer may not run yet stops with one notice of its own, before anything runs", async () => {
+  const w = await ready();
+  w.agent.fixUnsupported = true;
+  const outcome = await run(w);
+  assert.deepEqual([outcome.kind, outcome.reason], ["done", "fix-live-unsupported"]);
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "fix-live-unsupported"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
+  assert.deepEqual(w.host.writes(), [], "no write");
+  w.host.editPr(w.pr, { state: "closed" });
+  assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });

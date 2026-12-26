@@ -5,12 +5,14 @@ import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
+import { SecretError } from "../../secrets/index.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { composeWorker } from "../compose/root.js";
 import { ComposeError } from "../compose/runtime.js";
 import type { HostRuntime } from "../compose/runtime.js";
 import { describeFailure } from "./migrate.js";
+import { metricsPortOf } from "./ports.js";
 
 const MODES = ["loop", "once", "drain"] as const;
 
@@ -57,7 +59,8 @@ export function runtimeOf(context: CliContext): HostRuntime {
 export function reportFailure(context: CliContext, command: string, error: unknown): number {
   if (error instanceof ConfigError) {
     context.stderr(`hail: ${formatIssues(error.issues)}\n`);
-  } else if (error instanceof ComposeError) {
+  } else if (error instanceof ComposeError || error instanceof SecretError) {
+    // Both are written to be printed: they name a setting or a declared secret, never a value.
     context.stderr(`hail: ${command} cannot start: ${error.message}\n`);
   } else {
     context.stderr(`hail: ${command} failed (${describeFailure(error)})\n`);
@@ -95,6 +98,12 @@ export const workerCommand: Command = {
       help: "short (default): jobs that need no workspace. agent: also workspace and agent jobs",
     },
     {
+      name: "metrics-port",
+      kind: "value",
+      placeholder: "<number>",
+      help: "The port of the metrics endpoint, for a second process on one host. Omitted: the configured one",
+    },
+    {
       name: "config",
       kind: "value",
       placeholder: "<file>",
@@ -113,6 +122,8 @@ export const workerCommand: Command = {
       context.stderr("hail: worker needs --mode loop, once or drain\n");
       return EXIT_FAILURE;
     }
+    const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
+    if (metricsPort === null) return EXIT_FAILURE;
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
@@ -125,9 +136,11 @@ export const workerCommand: Command = {
       const worker = await composeWorker(config, runtimeOf(context), {
         mode,
         capabilities: new Set(capabilities),
+        version: context.version,
         warn: context.stderr,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
+        ...metricsPort,
       });
       if (!capabilities.includes("agent")) {
         for (const advice of agentWorkerAdvice(Object.values(config.repos).map(stagesOf))) {

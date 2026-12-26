@@ -189,7 +189,7 @@ describe("toConsentPolicy, toChecksConfig and toMergeConfig", () => {
   const caps = (labels: boolean): ForgeCapabilities => ({ ...FULL_CAPABILITIES, labels });
 
   it("passes a configured consent mode on and settles auto against the forge", () => {
-    assert.deepEqual(toConsentPolicy(widgets, caps(true)), { mode: "label", label: "bot" });
+    assert.deepEqual(toConsentPolicy(widgets, caps(true)), { mode: "label", label: "hail" });
     assert.deepEqual(toConsentPolicy(gears, caps(true)), { mode: "reviewer" });
     const raw = minimal();
     const defaults = raw["defaults"] as Record<string, unknown>;
@@ -338,7 +338,7 @@ describe("host mappers", () => {
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
     const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
-    assert.equal(retention.shadowCommit, 7);
+    assert.deepEqual([retention.shadowCommit, retention.shadowPatch], [7, 14]);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [

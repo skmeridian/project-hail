@@ -103,7 +103,7 @@ export async function openUnpushed<C extends UnpushedCheckout>(
   ctx.log.event("shadow.commit-gone", { head: pull.headSha });
   const notice = stopNotice(
     profile === "read-only" ? "review-unusable" : "fix-failed",
-    { threadKey, head: pull.headSha },
+    { threadKey, head: pull.headSha, retryTag: scene.scope.settings.tags.retry },
     {
       reason: "shadow-commit-gone",
       what: "The loop of this shadow run could not go on.",

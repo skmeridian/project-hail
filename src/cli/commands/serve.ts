@@ -2,16 +2,11 @@ import { loadConfig } from "../../config/load.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { runServe } from "../compose/serve.js";
+import { metricsPortOf, portOf } from "./ports.js";
 import { reportFailure, runtimeOf } from "./worker.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8080;
-
-/** A port number, or null. 0 lets the operating system choose; the log says which it was. */
-function portOf(text: string): number | null {
-  const port = /^\d{1,5}$/u.test(text) ? Number(text) : Infinity;
-  return port <= 65_535 ? port : null;
-}
 
 /**
  * `hail serve`: receives webhooks at `/webhook/<forge id>` and queues jobs.
@@ -40,6 +35,12 @@ export const serveCommand: Command = {
       help: `The port to listen on. Default ${String(DEFAULT_PORT)}`,
     },
     {
+      name: "metrics-port",
+      kind: "value",
+      placeholder: "<number>",
+      help: "The port of the metrics endpoint, for a second process on one host. Omitted: the configured one",
+    },
+    {
       name: "config",
       kind: "value",
       placeholder: "<file>",
@@ -59,15 +60,18 @@ export const serveCommand: Command = {
       context.stderr("hail: --port needs a number from 0 to 65535\n");
       return EXIT_FAILURE;
     }
+    const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
+    if (metricsPort === null) return EXIT_FAILURE;
     try {
-      const { config } = await loadConfig({
+      const { config, origin } = await loadConfig({
         env: context.env,
         files: context.files,
         ...(typeof configPath === "string" ? { path: configPath } : {}),
       });
       await runServe(config, runtimeOf(context), {
-        ...{ port, host: typeof host === "string" ? host : DEFAULT_HOST },
+        ...{ origin, port, host: typeof host === "string" ? host : DEFAULT_HOST },
         ...(typeof schema === "string" ? { schema } : {}),
+        ...metricsPort,
       });
       return EXIT_OK;
     } catch (error) {

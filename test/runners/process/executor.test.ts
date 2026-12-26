@@ -89,6 +89,7 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     agentGitIdentity: BOT,
     scrub: (text) => text,
     transcriptMaxBytes: 1024 ** 2,
+    freeSpace: () => Promise.resolve({ disk: 3 * 1024 ** 3, memory: 512 * 1024 ** 2 }),
     preserveWork: (run) => {
       preserved.push(run);
       return Promise.resolve(work);
@@ -319,6 +320,40 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(result.ok, false);
     assert.equal(result.processLeft, true);
     assert.equal(result.preservedWork, undefined);
+    assert.deepEqual(preserved, []);
+  });
+
+  it("reports a process that could not be ended also when the host then fails", async () => {
+    for (const killFailed of [true, false]) {
+      const { fs, preserved, run } = setup();
+      fs.readResult = () => Promise.reject(new Error("disk is gone"));
+      let left = 0;
+      const onProcessLeft = () => void (left += 1);
+      const result = await run(
+        (child) => child.end({ exitCode: null, ...(killFailed ? { killFailed } : {}) }),
+        request({ onProcessLeft }),
+      );
+      assert.equal(result.ok, false);
+      assert.match(result.failure.detail ?? "", /disk is gone/u);
+      assert.equal(left, killFailed ? 1 : 0);
+      assert.equal(result.processLeft, killFailed ? true : undefined);
+      assert.equal(preserved.length, killFailed ? 0 : 1, "work is taken only from a still tree");
+    }
+  });
+
+  it("fails a run whose process answered and then could not be killed", async () => {
+    const { host, preserved, run } = setup();
+    let left = 0;
+    const result = await run(
+      (child) => {
+        child.kill = () => Promise.reject(new Error("no answer from the system"));
+        child.printOut("FINAL done");
+        child.end();
+      },
+      request({ onProcessLeft: () => void (left += 1) }),
+    );
+    assert.equal(host.spawned.length, 1);
+    assert.deepEqual([result.ok, result.processLeft, left], [false, true, 1]);
     assert.deepEqual(preserved, []);
   });
 
@@ -660,6 +695,41 @@ describe("agent executor (CLI runners)", () => {
     assert.match(text, /say +before\n\n\S+ # lines missing here [^\n]*: 2\n\S+ say +after\n/u);
     assert.match(text, /# end ok=true .*\n$/u);
     assert.doesNotMatch(text, /during/u);
+  });
+
+  it("names the job, the free space and, for a silent run, its processes in the log", async () => {
+    const { fs, run } = setup();
+    const processes = [
+      { name: "node", cpuMs: 1_200, depth: 0 },
+      { name: "npm test", cpuMs: null, depth: 1 },
+    ];
+    await run(
+      (child) => {
+        child.printOut("SAY hello");
+        child.end({ exitCode: null, idleKilled: true, killReason: "idle", processes });
+      },
+      { ...request(), jobId: "41" },
+    );
+    const text = fs.files.get(TRANSCRIPT) ?? "";
+    assert.match(
+      text,
+      /^\S+ # hail transcript run=\S+ job=41 .*disk_free=3\.0GiB mem_free=512\.0MiB\n/u,
+    );
+    assert.match(text, / process {5}node cpu=1\.2s\n\S+ process {7}npm test cpu=unknown\n/u);
+    assert.match(
+      text,
+      /# end ok=false .*ended=silent .*disk_free=3\.0GiB mem_free=512\.0MiB.*\n$/u,
+    );
+  });
+
+  it("runs and logs as usual where the free space cannot be read", async () => {
+    const { fs, run } = setup({ freeSpace: () => Promise.reject(new Error("no statfs")) });
+    const result = await run((child) => {
+      child.printOut("FINAL done");
+      child.end();
+    });
+    assert.equal(result.ok, true);
+    assert.doesNotMatch(fs.files.get(TRANSCRIPT) ?? "", /_free=/u);
   });
 
   it("logs refused variable names, never values", async () => {

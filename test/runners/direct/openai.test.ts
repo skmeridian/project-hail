@@ -177,21 +177,36 @@ describe("OpenAI-compatible client: request", () => {
   });
 
   it("refuses a credential in a header or in the URL at construction", () => {
-    assert.throws(() =>
-      createOpenAiCompatibleClient({ baseUrl: BASE, headers: { Authorization: "x" } }),
-    );
-    assert.throws(() =>
-      createOpenAiCompatibleClient({
-        baseUrl: BASE,
-        headers: { "x-extra": `Zq${"7b".repeat(20)}` },
-      }),
+    assert.throws(
+      () =>
+        createOpenAiCompatibleClient({
+          baseUrl: BASE,
+          headers: { accept: `Zq${"7b".repeat(20)}` },
+        }),
+      /must not carry a credential/u,
     );
     assert.throws(() => createOpenAiCompatibleClient({ baseUrl: "http://user:pw@localhost/v1" }));
     assert.throws(() => createOpenAiCompatibleClient({ baseUrl: "file:///etc" }));
     assert.throws(() => createOpenAiCompatibleClient({ baseUrl: "not a url" }));
-    assert.doesNotThrow(() =>
-      createOpenAiCompatibleClient({ baseUrl: BASE, headers: { "x-title": "hail" } }),
-    );
+  });
+
+  it("lets only the named protocol headers be set, in any letter case", () => {
+    const set = (name: string) => () =>
+      createOpenAiCompatibleClient({ baseUrl: BASE, headers: { [name]: "x" } });
+    const refused = [
+      ...["Authorization", "PROXY-AUTHORIZATION", "x-api-key", "X-Goog-Api-Key", "x-auth-token"],
+      ...["Cookie", "host", "Host", "X-Forwarded-For", "x-title", "anthropic-version-2", ""],
+    ];
+    for (const name of refused) {
+      assert.throws(
+        set(name),
+        /may not be set\. Allowed are accept, anthropic-beta, anthropic-version, content-type;/u,
+        name,
+      );
+    }
+    for (const name of ["Accept", "Content-Type", "anthropic-version", "ANTHROPIC-BETA"]) {
+      assert.doesNotThrow(set(name), name);
+    }
   });
 });
 

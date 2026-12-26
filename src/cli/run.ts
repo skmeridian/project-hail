@@ -15,6 +15,8 @@ import {
 import type { CliContext, Command } from "./commands.js";
 import { breakerClearCommand, breakerListCommand } from "./commands/breaker.js";
 import { decisionsCommand } from "./commands/decisions.js";
+import { decisionsShowCommand } from "./commands/decisionsShow.js";
+import { statusCommand } from "./commands/status.js";
 import { configCheckCommand } from "./commands/configCheck.js";
 import { gcCommand } from "./commands/gc.js";
 import {
@@ -26,6 +28,7 @@ import { logCommand } from "./commands/log.js";
 import { migrateCommand } from "./commands/migrate.js";
 import { patchExportCommand, patchListCommand } from "./commands/patch.js";
 import { pollCommand } from "./commands/poll.js";
+import { repoConfirmCommand, repoListCommand } from "./commands/repo.js";
 import { runsCommand } from "./commands/runs.js";
 import { serveCommand } from "./commands/serve.js";
 import { tickCommand } from "./commands/tick.js";
@@ -44,11 +47,15 @@ export const COMMANDS: readonly Command[] = [
   breakerListCommand,
   breakerClearCommand,
   decisionsCommand,
+  decisionsShowCommand,
   runsCommand,
   logCommand,
+  statusCommand,
   killSwitchStatusCommand,
   killSwitchOnCommand,
   killSwitchOffCommand,
+  repoListCommand,
+  repoConfirmCommand,
   tickCommand,
   patchListCommand,
   patchExportCommand,

@@ -92,8 +92,10 @@ const unsupervised = (n: number): string => {
  *
  * A run holds its place while a worker supervises it, and in any case while
  * the ledger has a process of it that is not known to have ended: an agent
- * outlives a worker that is killed and goes on using the sign-in. The row's
- * expiry bounds that, so a host that never comes back frees the place too.
+ * outlives a worker that is killed and goes on using the sign-in. The time the
+ * row was given bounds that, so a host that never comes back frees the place
+ * too. It is counted from the start of the run on the database's clock: the
+ * row's own times are the worker's, whose clock may be wrong.
  */
 async function hasRoom(
   tx: Queryable,
@@ -109,8 +111,8 @@ async function hasRoom(
      WHERE account = $1 AND id <> $2 AND ($3::text IS NULL OR host = $3)
        AND ((finished_at IS NULL AND NOT ${unsupervised(4)})
          OR r.id IN (SELECT p.owner_id FROM resource p
-                     WHERE p.kind = 'process' AND p.owner_kind = 'run'
-                       AND p.state <> 'released' AND p.expires_at > now()))`,
+                     WHERE p.kind = 'process' AND p.owner_kind = 'run' AND p.state <> 'released'
+                       AND r.started_at + (p.expires_at - p.created_at) > now()))`,
     [account, ownId, everyHost ? null : host, Math.ceil(leaseMs / 1000)],
   );
   return (rows[0]?.taken ?? maxRuns) < maxRuns;

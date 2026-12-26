@@ -20,6 +20,7 @@ import type {
   Runner,
 } from "../../runners/types.js";
 import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
 export interface TurnInput {
@@ -97,7 +98,8 @@ export interface TurnRun {
   readonly cwd: string;
   readonly scratchDir: string;
   readonly headSha: string;
-  readonly signal: AbortSignal;
+  /** Ends the agent when the pull request may no longer be worked on, or with the job. */
+  readonly watch: RunWatch;
   readonly onActivity: () => void;
   /** The ledger's row of the checkout `cwd` is in. */
   readonly workspaceId: string;
@@ -258,6 +260,8 @@ async function decide(
  *   result, or released when nothing ran. A settle that reports the usage
  *   was not recorded is a fault and fails the job: spend is never silently
  *   lost.
+ * - The result of a run that was stopped is thrown away, after its usage was
+ *   settled, by throwing what stopped it.
  * - The agent gets a mandatory result nonce and no code-host credential.
  * - Whoever gives the checkout back learns of a process that stayed in it,
  *   also when the turn then ends with an error.
@@ -269,37 +273,47 @@ export async function runTicket(
   run: TurnRun,
 ): Promise<RunResult> {
   const { settings } = input;
-  let result: RunResult;
+  let ended: Watched<{ readonly result: RunResult; readonly signal: AbortSignal }>;
   try {
-    result = await deps.agents.run(ticket.runner, {
-      runId: ticket.runId,
-      threadKey: input.threadKey,
-      role: input.role,
-      profile: input.profile,
-      cwd: run.cwd,
-      workspaceId: run.workspaceId,
-      prompt: run.prompt,
-      auth: deps.runnerAuth(ticket.runner.id),
-      timeoutMs: settings.timeoutMs,
-      scratchDir: run.scratchDir,
-      transcriptPath: ticket.transcriptPath,
-      headSha: run.headSha,
-      resultNonce: run.nonce,
-      onActivity: run.onActivity,
-      signal: run.signal,
-      ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
-      ...(ticket.model === undefined ? {} : { model: ticket.model }),
-      ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
-    });
+    ended = await run.watch(async (signal) => ({
+      result: await deps.agents.run(ticket.runner, {
+        runId: ticket.runId,
+        jobId: input.jobId,
+        threadKey: input.threadKey,
+        role: input.role,
+        profile: input.profile,
+        cwd: run.cwd,
+        workspaceId: run.workspaceId,
+        prompt: run.prompt,
+        auth: deps.runnerAuth(ticket.runner.id),
+        timeoutMs: settings.timeoutMs,
+        scratchDir: run.scratchDir,
+        transcriptPath: ticket.transcriptPath,
+        headSha: run.headSha,
+        resultNonce: run.nonce,
+        onActivity: run.onActivity,
+        onProcessLeft: run.onProcessLeft,
+        signal,
+        ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
+        ...(ticket.model === undefined ? {} : { model: ticket.model }),
+        ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
+      }),
+      signal,
+    }));
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
+  const { value, stopped } = ended;
+  const { result, signal } = value;
   if (result.processLeft === true) run.onProcessLeft();
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
+  if (stopped !== null) throw stopped;
+  // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
+  if (!result.ok) signal.throwIfAborted();
   return result;
 }
 
@@ -327,6 +341,8 @@ export type TurnOutcome =
  *   pause. The loop is bounded by the number of configured runners.
  * - Overload and launch failures are transient: retried with backoff by the
  *   worker, never treated as exhaustion and never as a verdict.
+ * - A run that was interrupted because the worker stops throws the reason. The
+ *   worker gives the job back and its attempt does not count.
  */
 export async function runTurn(
   deps: TurnDeps,
