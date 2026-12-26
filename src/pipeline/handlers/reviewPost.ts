@@ -50,6 +50,10 @@ export type PostSettings = Pick<AgentStepSettings, "markerNamespace" | "commandT
 
 const MAX_FIELD_CHARS = 2_000;
 
+/** Stands under the heading of a review that an agent run by Hail wrote for an external reviewer. */
+export const WRITTEN_BY_OWN_AGENT =
+  "Written by an AI agent that Hail runs for this reviewer, not by an outside service.";
+
 /** The first line of a review comment; also how a posted review is found again on a forge without markers. */
 export function reviewHeading({
   headSha,
@@ -81,6 +85,7 @@ export function renderReview(posting: ReviewPosting, settings: PostSettings): st
   const verdict = posting.verdict === "pass" ? "passed" : "changes requested";
   const lines = [
     `${reviewHeading(posting)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
+    ...(posting.reviewer === undefined ? [] : ["", WRITTEN_BY_OWN_AGENT]),
     "",
     guard(posting.summary.trim()),
   ];
