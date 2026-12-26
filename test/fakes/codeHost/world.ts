@@ -378,7 +378,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     threads: [],
     queue: null,
     queueRemoval: null,
-    bodies: [{ body: pr.body, editor: pr.author }],
+    bodies: [{ body: pr.body, editor: pr.author, editedAt: at }],
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
     labelAddedBy: new Map(pr.labels.map((label) => [label, pr.author])),

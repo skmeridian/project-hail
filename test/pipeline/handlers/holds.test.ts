@@ -8,7 +8,7 @@ import {
   asksToHold,
   describeHolds,
   holdsInForce,
-  removerOf,
+  removersOf,
 } from "../../../src/pipeline/handlers/holds.js";
 import type { HoldsInForce } from "../../../src/pipeline/handlers/holds.js";
 import { renderNotice, tagHint } from "../../../src/pipeline/notices.js";
@@ -123,16 +123,74 @@ describe("a hold in the description", () => {
     assert.deepEqual(await t.ids(), []);
   });
 
-  it("names nobody when the versions do not show it", () => {
-    const free = { body: FREE, editor: MONA };
-    const held = { body: HELD, editor: ALICE };
-    const by = (revisions?: { body: string; editor: Actor | null }[]) =>
-      removerOf({ body: FREE.replaceAll("\n", "\r\n") }, revisions, "bot:hold-merge");
-    assert.equal(by([free, held]), MONA);
-    assert.equal(by([{ body: "More.", editor: ALICE }, free, held]), null, "another text");
-    for (const versions of [undefined, [], [free], [{ ...free, editor: null }, held]]) {
-      assert.equal(by(versions), null);
-    }
+  const OTHER = "Adds a widget.\n\nbot:hold-merge until Monday";
+  for (const [name, edits] of [
+    [
+      "a hold of its own",
+      [
+        [FREE, ALICE],
+        [OTHER, MONA],
+        [FREE, MONA],
+      ],
+    ],
+    [
+      "the same line again",
+      [
+        [FREE, ALICE],
+        [HELD, MONA],
+        [FREE, MONA],
+      ],
+    ],
+    [
+      "what was left of two",
+      [
+        [`${HELD}\nbot:hold-merge`, MONA],
+        [HELD, ALICE],
+        [FREE, MONA],
+      ],
+    ],
+  ] as const) {
+    it(`stays when a maintainer takes out ${name}, after somebody else took the hold out`, async () => {
+      const s = setup({}, HELD);
+      await s.look();
+      for (const [body, editor] of edits) s.edit(body, editor);
+      assert.deepEqual(await s.ids(), ["description:1"]);
+    });
+  }
+
+  it("ends when maintainers made every removal, whatever happened before it was recorded", async () => {
+    const s = setup({}, HELD);
+    await s.look();
+    s.edit(FREE, ALICE);
+    assert.deepEqual(await s.ids(), ["description:1"]);
+    await s.handle(s.comment(MONA, "bot:unhold"));
+    s.edit(HELD, ALICE);
+    await s.look();
+    for (const body of [FREE, OTHER, FREE]) s.edit(body, MONA);
+    assert.deepEqual(await s.look(), { byCommand: [], inBody: [] });
+  });
+
+  it("names everybody who took one out since then, and nobody when it does not show", () => {
+    const day = (n: number) => `2026-01-0${String(n)}T00:00:00Z`;
+    const free = { body: FREE, editor: MONA, editedAt: day(5) };
+    const held = { body: HELD, editor: ALICE, editedAt: day(4) };
+    const old = { ...free, editor: EVE, editedAt: day(3) };
+    const all = [free, held, old, { ...held, editedAt: day(2) }];
+    const by = (revisions?: Parameters<typeof removersOf>[1], since: string | null = day(4)) =>
+      removersOf(
+        { body: FREE.replaceAll("\n", "\r\n") },
+        revisions,
+        "bot:hold-merge",
+        since === null ? null : new Date(since),
+      );
+    assert.deepEqual(by(all), [MONA]);
+    assert.deepEqual(by(all, day(3)), [MONA, EVE], "in the same second as the record");
+    assert.deepEqual(by(all, null), [MONA, EVE], "not known since when");
+    const timeless = all.map(({ body, editor }) => ({ body, editor }));
+    assert.deepEqual(by(timeless), [MONA, EVE], "not known when they were made");
+    assert.deepEqual(by([{ ...free, editor: null }, held]), [null]);
+    assert.deepEqual(by([{ body: "More.", editor: ALICE }, free, held]), [], "another text");
+    for (const versions of [undefined, [], [free]]) assert.deepEqual(by(versions), []);
   });
 
   it("is recorded when the pull request is routed, before anything asks for holds", async () => {
