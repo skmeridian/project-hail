@@ -218,6 +218,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "changes-without-findings": "The review asked for changes without naming any.",
   "check-declined": "The fixer says that a failed check cannot be fixed in this pull request.",
   "check-failed": "A command of the project failed on the merge that an AI agent made.",
+  "check-fails-on-base":
+    "A command of the project fails on the base branch too, so the merge that an AI agent made waits.",
   "check-fails-without-fix": "A command of the project fails with the fix and without it.",
   "known-failures-wait":
     "Tests fail without the fix too, and this repository wants a person to look at such a fix.",
@@ -227,7 +229,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "A command of the project failed on the fix, and Hail could not find out whether it fails without the fix too.",
   "checks-head-mismatch": "The checks and the wait are for different commits.",
   "checks-need-human": "A required check waits for a person.",
-  "checks-not-run": "The project's own checks could not run on the fix.",
+  "checks-not-run": "The project's own checks could not run on the change that an AI agent made.",
   "checks-rerun-exhausted": "A check failed again after every rerun.",
   "checks-rerun-unavailable": "A check failed, and Hail cannot start it again.",
   "checks-stuck": "A required check runs far too long and looks stuck.",

@@ -119,6 +119,57 @@ export function isHostFault(checks: NoAnswer): boolean {
   ].includes(why);
 }
 
+/** The names of the commands whose tests fail without the change too. */
+const commandsOf = (old: readonly CommandTests[]): string =>
+  old.map(({ command }) => `"${command}"`).join(", ");
+
+const onBaseToo = (failing: string): { readonly reason: string; readonly why: string } => ({
+  reason: "check-fails-on-base",
+  why: `${failing} on the merge the agent made, and on the base branch too. So the merge may be right: repair the base branch first.`,
+});
+
+/**
+ * Why a merge that an agent had a part in is not pushed after its checks, in
+ * the host's words and never with what a command printed. Null when it may be:
+ * everything passed, or no command is configured. Pure.
+ *
+ * `checks` compared a failed command with the commit of the base branch that
+ * was merged. A failure that is there too stops the push all the same, because
+ * no test proves the agent's work, but a person repairs another branch then.
+ * The pull request before the merge is not looked at, so a command that passes
+ * on the base may have failed there already: nothing blames the merge alone.
+ */
+export function mergeCheckFailure(
+  checks: CheckRun,
+): { readonly reason: string; readonly why: string } | null {
+  switch (checks.kind) {
+    case "none":
+      return null;
+    case "passed":
+      return checks.old === undefined || checks.old.length === 0
+        ? null
+        : onBaseToo(`Tests of ${commandsOf(checks.old)} fail`);
+    case "held":
+      return onBaseToo(`Tests of ${commandsOf(checks.old)} fail`);
+    case "not-the-fix":
+      return onBaseToo(`The configured command "${checks.name}" fails`);
+    case "failed":
+      return {
+        reason: "check-failed",
+        why: `The configured command "${checks.name}" fails with the merge the agent made and passes on the base branch. The cause is the merge or this pull request's own change.`,
+      };
+    case "undecided": {
+      const { name, obstacle } = checks;
+      const why = `The configured command "${name}" failed on the merge the agent made. Whether it fails on the base branch too could not be found out: "${obstacle.name}" ${OBSTACLE[obstacle.why]}. ${actionFor(obstacle)}`;
+      return { reason: "check-failed", why };
+    }
+    case "unknown": {
+      const why = `The configured command "${checks.name}" ${OBSTACLE[checks.why]}. This says nothing about the merge itself. ${actionFor(checks)}`;
+      return { reason: "checks-not-run", why };
+    }
+  }
+}
+
 /** The one stop for a fix the checks could not judge. The work is kept, and nothing blames the fixer. */
 export function noAnswerStop(checks: NoAnswer, at: NoticeContext): OutcomeWithFollowUps {
   switch (checks.kind) {
