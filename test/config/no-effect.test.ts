@@ -205,7 +205,7 @@ describe("hail config check, for a setting without effect", () => {
     assert.deepEqual(repo({ mode: "off", rules: { "commit-signoff": "advisory" } }), []);
   });
 
-  it("says once that required rules and approvals for risky changes refuse every merge", () => {
+  it("says once that required rules it does not check refuse every merge, and nothing about a risky change that needs an approval", () => {
     const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
     const settings = {
       rules: { "conventional-title": "required", "commit-signoff": { mode: "required" } },
@@ -213,7 +213,7 @@ describe("hail config check, for a setting without effect", () => {
     };
     const [line = "", ...others] = repo(settings);
     assert.deepEqual(others, []);
-    assert.match(line, /commit-signoff is set, but .*refuses every merge.*ci-files$/u);
+    assert.match(line, /commit-signoff is set, but .*refuses every merge$/u);
     const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
     assert.equal(two.length, 1);
     assert.match(two[0] ?? "", /Set in 2 repositories$/u);

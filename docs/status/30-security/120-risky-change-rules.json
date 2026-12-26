@@ -1,13 +1,13 @@
 {
   "item": "Risky-change rules",
   "level": "unit",
-  "wired": "no",
+  "wired": "yes",
   "date": "2026-12-26",
   "evidence": [
-    "test/security/gate.test.ts",
-    "test/security/fromConfig.test.ts",
-    "test/workspace/ciFiles.test.ts",
-    "test/cli/compose/scans.test.ts"
+    "test/cli/compose/riskyHits.test.ts",
+    "test/pipeline/handlers/riskyChanges.test.ts",
+    "test/cli/compose/scans.test.ts",
+    "test/security/fromConfig.test.ts"
   ],
-  "limits": "The scan job finds the changed scripts that the CI definitions of the base branch call, on temporary git repositories only, and stores the result. The merge gate does not use it: an entry with `require-approval` still refuses every merge."
+  "limits": "The merge gate checks the rules with `require-approval`; a rule with `finding` raises nothing. The scan of the scripts that CI calls ran on real git repositories made by the tests, and its result is stored in Postgres in another test. Approvals and changed files were invented. It was not tried on a pull request of a real code host."
 }
