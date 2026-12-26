@@ -10,12 +10,14 @@ import type { RuleId, RuleParams } from "./params.js";
 /** The facts a rule can ask for. A rule is evaluated only when every one it declares was read. */
 export type RuleNeed = "pr" | "labels" | "approval" | "approverRoles" | "files" | "commits";
 
-/** One commit of the pull request. `message` is untrusted text. */
+/** One commit of the pull request. `message` and `emails` are untrusted text. */
 export interface RuleCommit {
   readonly sha: string;
   readonly message: string;
   /** Number of parent commits; two or more is a merge. */
   readonly parents: number;
+  /** The addresses the commit states for its author and its committer. Personal data: only ever compared. */
+  readonly emails: readonly string[];
   /** Hail pushed it itself, by Hail's own record of the push; never told from the commit's author. */
   readonly own?: boolean;
 }
@@ -39,7 +41,7 @@ export interface RuleContext {
 
 /** One way a pull request does not meet a rule. */
 export interface RuleFinding {
-  /** One plain sentence built from fixed wording, counts and configured values only: never text from the pull request. */
+  /** One plain sentence built from fixed wording, counts, commit ids and configured values only: never text from the pull request. */
   readonly message: string;
   /** Changed paths that are the evidence. Untrusted: quote and bound them before posting. */
   readonly paths?: readonly string[];
