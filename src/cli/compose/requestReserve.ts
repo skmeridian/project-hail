@@ -13,6 +13,7 @@ import type { ForgeRegistry, RateBudget, RepoRef } from "../../forge/types.js";
 const STARTS_WORK: ReadonlySet<JobKind> = new Set<JobKind>([
   "run.internal-review",
   "run.external-review",
+  "run.external-agent",
   "run.fixer",
 ]);
 

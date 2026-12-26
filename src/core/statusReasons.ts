@@ -355,6 +355,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
 
 /** What only whoever runs Hail can move. */
 const OPERATOR: Readonly<Record<string, string>> = {
+  "agent-reads-outside":
+    "The AI agent may be able to read files outside its checkout, so it was not started.",
   "agent-paused": "The AI agent for this step is paused.",
   auth: "The sign-in of an AI agent does not work any more.",
   budget: "A budget ran out.",

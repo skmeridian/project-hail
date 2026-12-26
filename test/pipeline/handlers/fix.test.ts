@@ -1505,6 +1505,19 @@ test("a repository where the fixer may not run yet stops with one notice of its 
   assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });
 
+test("an agent that may read outside its checkout is not started, and the pull request is told once", async () => {
+  const w = await ready();
+  w.agent.readingRefusal = "public";
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "agent-reads-outside");
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "agent-reads-outside"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
+});
+
 for (const advice of ["Set the example setting.", undefined]) {
   const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
   test(`a run that failed is told with ${shown}`, async () => {

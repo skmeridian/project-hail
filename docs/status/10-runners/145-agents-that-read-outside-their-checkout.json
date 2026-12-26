@@ -1,5 +1,5 @@
 {
-  "item": "Start check for agents that read outside their checkout (`reads_outside`)",
+  "item": "Check of agents that read outside their checkout (`reads_outside`), at the start and before each job",
   "level": "unit",
   "wired": "yes",
   "date": "2026-12-26",
@@ -7,7 +7,9 @@
     "docs/runners.md",
     "test/cli/compose/agentReading.test.ts",
     "test/cli/compose/machineCheck.test.ts",
+    "test/pipeline/handlers/shared.test.ts",
+    "test/pipeline/handlers/fix.test.ts",
     "test/forge/github/reads.test.ts"
   ],
-  "limits": "It looks only at `live` repositories, which no worker serves yet. What each adapter states was seen by hand on Linux with an invented file: `claude-code` 2.1.358 in its `read-only` profile refused (no other platform or version was tried, and there it counts as unknown), `codex` and the `workspace-write` profile of `claude-code` did not. The others are `unknown`. The visibility is read at the start only, and only on GitHub. The list of programs whose sign-in is looked for is not complete."
+  "limits": "It looks only at `live` repositories, which no worker serves yet. What each adapter states was seen by hand on Linux with an invented file: `claude-code` 2.1.358 in its `read-only` profile refused (no other platform or version was tried, and there it counts as unknown), `codex` and the `workspace-write` profile of `claude-code` did not. The others are `unknown`. The visibility is read only on GitHub. The list of programs whose sign-in is looked for is not complete."
 }

@@ -1,0 +1,2 @@
+Added: A local agent can review a commit on behalf of an external reviewer (job kind `run.external-agent`). It works read-only, never reviews a change it wrote, and prefers to differ from the agent that did the internal review; Hail posts the result. A crash, an unusable answer, a usage limit or a spent budget counts as "no review happened", never as a pass. The configuration has no key for such a reviewer yet.
+Changed: The notice for an external review that did not complete says why each reviewer gave no answer.
