@@ -104,6 +104,36 @@ function bypassText(left: readonly RulesLeftToHost[]): string {
   ].join(" ");
 }
 
+/** The reason code of {@link unknownPush}. */
+export const PUSH_UNKNOWN = "push-permission-unknown";
+
+/** That nobody can know whether the branch lets Hail push: one text for the gate and `config check`. */
+export const PUSH_UNKNOWN_TEXT =
+  "The code host says that Hail may not push to this branch, and it does not show that Hail's credential may write contents at all. " +
+  "A credential that may only read can push nowhere, so this does not tell whether a rule restricts who may push here.";
+
+function unknownPush(): StrictBlocker {
+  return block(
+    ID,
+    PUSH_UNKNOWN,
+    `${PUSH_UNKNOWN_TEXT} Hail does not merge. Give its account the permission to write contents, or let a person merge this pull request.`,
+    "refuse",
+  );
+}
+
+/**
+ * What the gate left open because the repository is in shadow mode, as an open
+ * condition of the decision. Null: nothing. Pure.
+ *
+ * Invariant: whoever turns a pass of the gate into "would merge" or into a
+ * merge asks here first.
+ */
+export function openPush(rules: HostRules): StrictBlocker | null {
+  return rules.state === "read" && rules.pushUnknown === "leave-open"
+    ? block(ID, PUSH_UNKNOWN, PUSH_UNKNOWN_TEXT, "park")
+    : null;
+}
+
 /** The merge Hail plans, held against what the rules allow. Null: allowed, or Hail writes no merge. */
 function planBlocker(
   sources: readonly RulesLeftToHost[],
@@ -165,13 +195,14 @@ function rebaseBlocker(
 /**
  * The refusal that holds for every pull request into a branch, whatever is in
  * it: a rule Hail cannot prove and may be able to bypass, rules it was not
- * shown, or a planned merge the rules do not allow. Null: none of these. Pure.
+ * shown, a right to push that nobody can know, or a planned merge the rules do
+ * not allow. Null: none of these. Pure.
  *
  * Invariant: the gate and `hail config check --online` both ask here, so the
  * check cannot promise a merge that the gate refuses for good.
  */
 export function standingRefusal(
-  host: Pick<ReadRules, "sources" | "hidden"> & {
+  host: Pick<ReadRules, "sources" | "hidden" | "pushUnknown"> & {
     /** Whether this code host tells which commits are signed. */
     readonly seesSignatures: boolean;
   },
@@ -192,7 +223,8 @@ export function standingRefusal(
   if (unprovable.length > 0) {
     return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
   }
-  return hidden === null ? planBlocker(sources, plan) : unreadRules(ID, hidden);
+  if (hidden !== null) return unreadRules(ID, hidden);
+  return planBlocker(sources, plan) ?? (host.pushUnknown === "refuse" ? unknownPush() : null);
 }
 
 /** Whether the rules ask for signed commits, whoever is held by them. The one place that decides it. */
@@ -357,7 +389,7 @@ export const hostRules: Predicate = {
     }
     const { sources } = host;
     const refusal = standingRefusal(
-      { sources, hidden: host.hidden, seesSignatures: host.unsigned !== null },
+      { ...host, seesSignatures: host.unsigned !== null },
       context.config.plannedMerge,
     );
     if (refusal !== null) return refusal;

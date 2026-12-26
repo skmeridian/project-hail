@@ -20,6 +20,7 @@
 | `wire.ts`                                       | Narrowing of untrusted response values                                         |
 | `paginate.ts`                                   | Complete-or-`truncated` list reading                                           |
 | `mappers.ts`                                    | Response objects to forge-neutral types                                        |
+| `requiredChecks.ts`                             | The status checks a branch requires, from the branch response                  |
 | `readPulls.ts`, `readReviews.ts`, `readMisc.ts` | Read services; `reads.ts` groups them                                          |
 | `writePulls.ts`, `writeMisc.ts`                 | Write services, each check-then-act                                            |
 | `provenance.ts`                                 | Who applied a label (issue timeline), for `label` consent                      |

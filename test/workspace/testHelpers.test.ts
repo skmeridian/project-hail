@@ -196,6 +196,33 @@ describe("findTestHelpers", () => {
     ]);
   });
 
+  it("tells helpers with working code from files that may hold what a test expects", async () => {
+    const helper = "export const start = () => listen(0);\n";
+    const files: Record<string, string> = {
+      "src/testing/server.ts": helper,
+      "src/testing/table.ts": "export const table = { a: 1 };\n",
+      "src/testing/total.ts": "export const total = () => ({ sum: 5 });\n",
+      "src/testing/both.ts": "const hidden = () => work();\nexport const both = [hidden];\n",
+      "src/testing/broken.ts": "export const a = () => work(`never closed);\n",
+      "src/testing/expected/users.ts": helper,
+      "src/testing/users.json": "{}\n",
+      "src/testing/users.snapshot.ts": helper,
+    };
+    const changed = Object.keys(files);
+    files["test/a.test.ts"] = changed.map((file) => `import "../${file}";\n`).join("");
+    const branch = "data";
+    await origin.branch(branch, "main");
+    const sha = await origin.commit(branch, files, "data");
+    const at = { cwd: origin.url };
+    const found = await findTestHelpers(root.git, at, sha, changed, isTest);
+    assert.deepEqual(found.map(({ path }) => path).sort(), [...changed].sort());
+    const open = (list: typeof found) => list.filter(({ data }) => !data).map(({ path }) => path);
+    assert.deepEqual(open(found), ["src/testing/server.ts"]);
+    // Not looked at is not known to be code.
+    const none = { ...HELPER_SCAN_LIMITS, maxFiles: 0 };
+    assert.deepEqual(open(await findTestHelpers(root.git, at, sha, changed, isTest, none)), []);
+  });
+
   it("asks about an import it cannot resolve only when a changed file may be its target", async () => {
     const unclear = [`unclear ${STUB} < test/a.test.ts`];
     const manifest = { "package.json": '{ "devDependencies": { "stub-kit": "1.0.0" } }' };

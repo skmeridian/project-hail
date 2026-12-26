@@ -6,4 +6,5 @@
  */
 export * from "./inputs.js";
 export * from "./predicates.js";
+export * from "./threadAnswers.js";
 export * from "./evaluate.js";

@@ -6,7 +6,7 @@
   "evidence": [
     "docs/forges/gitea.md",
     "test/forge/gitea/trustFields.test.ts",
-    "test/pipeline/handlers/shadowDecision.test.ts"
+    "test/forge/gitea/requiredChecks.test.ts"
   ],
-  "limits": "The producer identity is the status creator; for the built-in CI that is expected to be the account that triggered the run. Hail does not read the target branch's rules about a merge here (required checks, approvals, merge method, queue): only the code host enforces them, and shadow mode answers `would-merge-if` with `host-rules: unchecked-on-this-forge`, never `would-merge`."
+  "limits": "The producer identity is the status creator; for the built-in CI that is expected to be the account that triggered the run. The checks and approvals a branch requires are read from the branch response; how the forge matches a pattern was not verified against a running instance. The rest of a protection is not shown, so the gate refuses to merge into a protected branch."
 }

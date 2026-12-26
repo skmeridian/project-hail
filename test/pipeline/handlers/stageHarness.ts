@@ -32,6 +32,12 @@ export interface ComposedRules {
   notice(notice: Notice): Notice;
 }
 
+/** A branch without rules where nobody knows whether Hail may push, as read in shadow mode. */
+export const PUSH_LEFT_OPEN: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+  pushUnknown: "leave-open",
+};
+
 /** The handler harness with the stage handlers registered on the stage bundle. */
 export interface StageHarness extends Harness {
   readonly stage: GateDeps;
