@@ -123,10 +123,12 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
     return [];
   }
   if (merge === "evicted") {
-    for (const kind of [MERGE_EFFECT, QUEUE_FAILURE_EFFECT, DEQUEUE_EFFECT]) {
+    for (const kind of [MERGE_EFFECT, DEQUEUE_EFFECT]) {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
+  // Also recorded without a merge record: the queue threw the head out just before a stop.
+  await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];

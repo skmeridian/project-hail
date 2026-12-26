@@ -5,7 +5,12 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import type { SqlParam } from "../../src/core/db.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import type { Queryable } from "../../src/core/resourcesPg.js";
-import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
+import {
+  ANSWERED_KINDS,
+  DEFAULT_RETENTION_DAYS,
+  retentionRules,
+  runRetention,
+} from "../../src/core/retention.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgThreadStore } from "../../src/core/threads.js";
 import { openTestDb } from "./support/testDb.js";
@@ -74,8 +79,8 @@ async function known(pr: number, closedDaysAgo: number | null): Promise<string> 
   return key;
 }
 
-const forget = async (dryRun = false): Promise<number | undefined> => {
-  const results = await runRetention(db, rules, { dryRun });
+const forget = async (dryRun = false, by = rules): Promise<number | undefined> => {
+  const results = await runRetention(db, by, { dryRun });
   assert.deepEqual(
     results.filter(({ status }) => status !== "done"),
     [],
@@ -136,6 +141,27 @@ describe("forgetting closed pull requests", () => {
     assert.deepEqual(rows, [{ thread_key: gone, state: "attempted" }]);
     assert.equal(await forget(), 0);
   });
+
+  for (const [rule, closedDaysAgo] of [
+    ["effect", 100],
+    ["thread", 400],
+  ] as const) {
+    it(`keeps which words of people were acted on, by the rule for ${rule}`, async () => {
+      const by = retentionRules({ ...DEFAULT_RETENTION_DAYS, effect: 90 });
+      const key = await known(1, closedDaysAgo);
+      for (const kind of [...ANSWERED_KINDS, "approval", "review-cleared"]) {
+        await testDb.db.query(
+          `INSERT INTO effect (thread_key, kind, key, state, created_at)
+           VALUES ($1, $2, 'old', 'confirmed', now() - interval '1 year')`,
+          [key, kind],
+        );
+      }
+      assert.equal(await forget(false, by), rule === "thread" ? 1 : 0);
+      const { rows } = await testDb.db.query("SELECT kind FROM effect WHERE key = 'old'");
+      assert.deepEqual(rows.map((row) => String(row["kind"])).sort(), [...ANSWERED_KINDS].sort());
+      assert.equal(await forget(false, by), 0, "what stays is not looked at again");
+    });
+  }
 
   it("empties one that was closed long ago, once, and touches nothing of others", async () => {
     const gone = await known(1, 181);
