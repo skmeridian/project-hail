@@ -356,6 +356,12 @@ export interface HandlerDeps {
    * effect; a rejection, a throw or a changed epoch is "not allowed".
    */
   mayAct(repo: RepoRef): Promise<OwnershipGrant>;
+  /**
+   * Whether the repository's mode, read now, still allows what the running
+   * job was told when it began. False after a person switched the repository
+   * off, took it out of the configuration file or down to shadow mode.
+   */
+  modeHolds(repo: RepoRef): Promise<boolean>;
   /** The resolved settings of a repository, or null when it is not configured (nothing is done). */
   settingsFor(repo: RepoRef): RepoSettings | null;
   /** Which review stages the repository runs. */

@@ -24,6 +24,8 @@ export interface StopEffects {
   readonly notice: string;
   /** The mark that a person has the next move at a head. */
   readonly terminal: string;
+  /** The mark that people were mentioned for a stop. */
+  readonly mention: string;
 }
 
 /** What a job waits for when a pause holds it up: the `wait_reason` that `RunnersPausedError` gives. */
@@ -109,6 +111,11 @@ async function revive(tx: Queryable, job: EndedJob, stops: StopEffects): Promise
        AND detail->>'kind' = $4 AND detail->>'reason' = $5`,
     [threadKey, stops.terminal, head, JOB_FAILED_NOTICE, job.reason ?? "failed"],
   );
+  // An operator took the pull request up again, so its next stop mentions people again.
+  await tx.query(`DELETE FROM effect WHERE thread_key = $1 AND kind = $2`, [
+    threadKey,
+    stops.mention,
+  ]);
   if (told.rowCount > 0) {
     const resumed = `resumed:pause-cleared:${head}`;
     // Told before at this head? Then the stop came back since, and "failed" would be the last word.

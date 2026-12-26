@@ -161,7 +161,7 @@ Every write reads the current state first and writes only the difference, so a r
 | Request a reviewer         | `PUT .../pullRequests/{id}/reviewers/{reviewerId}`       | `vote: 0`, `id`                                                                                                |
 | Add a label                | `POST .../pullRequests/{id}/labels`                      | `name`                                                                                                         |
 | Remove a label             | `DELETE .../pullRequests/{id}/labels/{name}`             |                                                                                                                |
-| Delete a branch            | `POST git/repositories/{repo}/refs`                      | `[{ name, oldObjectId: <head just read>, newObjectId: 000…0 }]`                                                |
+| Delete a branch            | `POST git/repositories/{repo}/refs`                      | `[{ name, oldObjectId: <the expected commit>, newObjectId: 000…0 }]`                                           |
 | Publish a status           | `POST .../pullRequests/{id}/statuses`                    | `state`, `description`, `context { name, genre }`, `iterationId`                                               |
 
 ### Completing a pull request
@@ -188,7 +188,7 @@ Merge methods map to `mergeStrategy`: `squash` to `squash`, `merge` to `noFastFo
 - **Approving** casts the bot's vote and, when a body is given, posts it as a comment afterwards (a vote carries no text). With an expected head the adapter re-reads the head first and refuses with `head_moved`; the service does not bind the vote. An existing positive vote by the bot makes the call a no-op.
 - **Requesting reviewers** takes identity ids; the adapter cannot turn a sign-in name into an id. A reviewer already on the pull request is skipped, because adding one again would reset their vote.
 - **Labels** are created by the service on first use, so `ensure` has nothing to do and answers `exists`.
-- **Branch deletion** updates the ref from the commit just read to the zero id, so a branch that moved in between is not deleted. A branch that is already gone is not an error.
+- **Branch deletion** updates the ref from the expected commit to the zero id, so a branch that moved is not deleted. A branch that is already gone is not an error.
 - **Publishing a status** (`extras.publishStatus`) ties the status to the newest iteration, and only if that iteration's source commit is the expected head. A later push leaves the status behind as stale instead of letting it vouch for a commit it never saw. A branch policy of type "status" could then require it. Nothing calls this yet: `checks.publish` works on GitHub only.
 - **Draft flag and retargeting.** The reference lists the updatable properties and says others may be silently ignored; `isDraft` is not on the list. The adapter checks the answer and reports `unsupported` when the flag or the target did not change.
 - **Enum values in requests.** The adapter sends enum names (`closed`, `text`, `fixed`) as the reference defines them. The reference's own request samples send numbers. Unverified that names are accepted in requests.

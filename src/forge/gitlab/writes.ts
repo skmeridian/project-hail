@@ -3,6 +3,7 @@ import type { Comments, Labels, PrRef, PullRequests, RepoMeta } from "../types.j
 import type { ReviewThreads, Reviews, Target } from "../types.js";
 import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
+import { stillAt } from "../branchTip.js";
 import { titleForDraft } from "./draft.js";
 import { commentOf, pullRequestOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
@@ -284,10 +285,14 @@ export function gitlabThreadWrites(api: GitLabApi): ThreadWrites {
   };
 }
 
-/** Deletes a branch. A branch that is already gone is success, so a repeated cleanup job is harmless. */
-export function gitlabBranchDelete(api: GitLabApi): Pick<RepoMeta, "deleteBranch"> {
+/** Deletes a branch that is still at the expected commit. A branch that is already gone is success, so a repeated cleanup job is harmless. */
+export function gitlabBranchDelete(
+  api: GitLabApi,
+  reads: Pick<RepoMeta, "branchHead">,
+): Pick<RepoMeta, "deleteBranch"> {
   return {
-    deleteBranch: async (repo, branch) => {
+    deleteBranch: async (repo, branch, expectedHead) => {
+      if (!(await stillAt(() => reads.branchHead(repo, branch), expectedHead))) return;
       const path = api.project(repo, `/repository/branches/${encodeURIComponent(branch)}`);
       try {
         await api.json({ method: "DELETE", path, repo });

@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** a notice mentions people once per pull request and reason, not again at every new commit that stops for the same reason. After a person takes the pull request up again, for example with `retry`, the next stop mentions them again.

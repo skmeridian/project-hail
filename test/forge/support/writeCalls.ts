@@ -49,7 +49,7 @@ export const CALLS: Record<WriteOp, (host: CodeHost, world: World) => Promise<un
   "threads.reply": (host, w) => host.threads.reply(w.pr, w.threadId, "Done"),
   "threads.setResolved": (host, w) =>
     host.threads.setResolved?.(w.pr, w.threadId, true) ?? absent(),
-  "repo.deleteBranch": (host, w) => host.repo.deleteBranch(w.repo, "feature/old"),
+  "repo.deleteBranch": (host, w) => host.repo.deleteBranch(w.repo, "feature/old", "b".repeat(40)),
   "identity.pushCredentials": (host, w) => host.identity.pushCredentials(w.repo),
   "labels.add": (host, w) => need(host.labels).add({ kind: "pr", ...w.pr }, ["hail"]),
   "labels.remove": (host, w) => need(host.labels).remove({ kind: "pr", ...w.pr }, ["hail"]),
