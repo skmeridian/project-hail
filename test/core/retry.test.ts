@@ -162,7 +162,7 @@ describe("decideAfterError", () => {
   it("lets a job wait for a budget to open again, however old it is and however often it waited", () => {
     const month = 31 * 24 * 3600 * 1000;
     const opens = new Date(now.getTime() + 60_000);
-    const input = { attempt: 6, createdAt: new Date(now.getTime() - month), now, notNowCount: 500 };
+    const input = { attempt: 6, ageFrom: new Date(now.getTime() - month), now, notNowCount: 500 };
     const budget = new RunnersPausedError("used up", opens, { untilReset: true });
     const decision = decideAfterError(budget, input);
     assert.equal(decision.action, "requeue");
