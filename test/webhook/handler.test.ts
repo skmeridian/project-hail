@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { deliveryOf, jobOf } from "../../src/forge/types.js";
 import { createWebhookHandler, forgeIdOf } from "../../src/webhook/handler.js";
-import type { HandleWebhook, WebhookDeps } from "../../src/webhook/types.js";
+import type { DeliveryResult, HandleWebhook, WebhookDeps } from "../../src/webhook/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { MemoryProcessedEventStore } from "../fakes/processedEventStore.js";
@@ -23,6 +23,7 @@ interface Rig {
   readonly log: MemoryLogger;
   readonly sources: Map<string, FakeWebhookSource>;
   readonly source: (forgeId: string) => FakeWebhookSource;
+  onDelivery: WebhookDeps["onDelivery"];
 }
 
 function rig(
@@ -34,6 +35,7 @@ function rig(
   const store = new FakeIngestStore();
   const log = new MemoryLogger();
   const handle = createWebhookHandler({
+    onDelivery: (...delivery) => made.onDelivery?.(...delivery),
     serves,
     sourceFor: (forgeId) => sources.get(forgeId),
     store,
@@ -47,7 +49,8 @@ function rig(
     assert.ok(found, `no source for ${forgeId}`);
     return found;
   };
-  return { handle, store, log, sources, source };
+  const made: Rig = { handle, store, log, sources, source, onDelivery: undefined };
+  return made;
 }
 
 const BODY = '{"delivery":"d-1","pr":7}';
@@ -69,6 +72,46 @@ describe("createWebhookHandler", () => {
     assert.equal(again.status, 200);
     assert.deepEqual(bodyOf(again), { status: "duplicate" });
     assert.equal(store.recorded.size, 1);
+  });
+
+  it("reports what became of each delivery to a configured forge, and nothing about other requests", async () => {
+    const seen: [string, DeliveryResult][] = [];
+    const r = rig(["github"], 40, (repo) => repo.slug === "octo-org/widgets" && served);
+    let served = true;
+    const send = (body: string, more = {}, forge = "github") =>
+      r.handle(signedRequest(forge, body, more));
+    r.onDelivery = (...delivery) => void seen.push(delivery);
+    await send(BODY);
+    await send(BODY);
+    await send('{"ignore":true}');
+    served = false;
+    await send('{"delivery":"d-3","pr":7}');
+    served = true;
+    await send(BODY, { headers: {} });
+    await send("not json");
+    await send(BODY, { method: "GET" });
+    await send(" ".repeat(41));
+    r.store.failWith = new Error("down");
+    await send('{"delivery":"d-4","pr":7}');
+    assert.deepEqual(
+      seen.map(([, result]) => result),
+      [
+        ...["accepted", "duplicate", "ignored", "ignored", "unverified", "malformed"],
+        ...["refused", "refused", "unavailable"],
+      ],
+    );
+    assert.deepEqual(new Set(seen.map(([forge]) => forge)), new Set(["github"]));
+
+    seen.length = 0;
+    await send(BODY, {}, "somebody-chose-this");
+    await send(BODY, { method: "GET" }, "somebody-chose-this");
+    await send(BODY, { path: "/other" });
+    assert.deepEqual(seen, []);
+
+    r.onDelivery = () => {
+      throw new Error("invented");
+    };
+    assert.equal((await send(BODY, { headers: {} })).status, 401);
   });
 
   it("never lets unverified bytes reach parse or the store", async () => {

@@ -2,8 +2,8 @@ import type { Db } from "./db.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions } from "./ownershipFence.js";
 
-/** Which scan a stored result is of. */
-export type ScanKind = "secrets" | "vulnerabilities";
+/** Which scan a stored result is of. `scripts`: whether the change touches a script that CI calls. */
+export type ScanKind = "secrets" | "vulnerabilities" | "scripts";
 
 /**
  * Everything a scan result depends on. A result counts only where all of it

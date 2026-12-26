@@ -51,6 +51,13 @@ describe("prompt templates", () => {
     }
   });
 
+  it("fixer: leaves tests alone that the findings do not touch, and reports them", () => {
+    assert.match(
+      load("fixer"),
+      /Do not change tests unrelated to the findings; name those that fail in `summary`\./u,
+    );
+  });
+
   it("each template's example block satisfies the role's schema", () => {
     const sha = "c".repeat(40);
     const fill = (json: string): string =>
