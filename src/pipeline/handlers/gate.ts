@@ -227,7 +227,7 @@ async function evaluate(
 ): Promise<StageOutcome> {
   const { deps, ctx, threadKey } = at;
   await recordFailedScan(deps, target, threadKey, ctx.job.payload);
-  const facts = await readGateFacts(deps, target, threadKey);
+  const facts = await readGateFacts(deps, ctx, target);
   // Built for this decision from the facts just read: the optional rules judge this head.
   const setup = deps.gateFor(target.repo, facts.rules);
   const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;

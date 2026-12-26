@@ -174,14 +174,23 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       signal: request.signal,
     });
   };
-  const directories = (lease: WorkspaceLease) => ({
+  /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
+  const directories = (
+    request: CheckoutRequest,
+    lease: WorkspaceLease,
+    workspace: Workspace = lease.workspace,
+  ) => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
+    contains: (sha: string) =>
+      options
+        .hostGitFor(request.pull.ref.repo)
+        .contains(workspace, workspace.headSha, sha, request.signal),
     workspaceId: lease.workspace.resourceId,
     release: (options?: ReleaseOptions) => lease.release(options),
   });
 
-  /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
+  /** As in {@link directories}. */
   const fixCheckout = (
     request: CheckoutRequest,
     lease: WorkspaceLease,
@@ -206,7 +215,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     /** The tip of the base branch, read once per checkout and only when something needs it. */
     const baseTip = (): Promise<string> => (base ??= readBaseTip());
     return {
-      ...directories(lease),
+      ...directories(request, lease, workspace),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
@@ -365,14 +374,15 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     }
   };
   const unpushedCheckouts: UnpushedCheckoutPort = {
-    acquire: (request) => openStored(request, directories),
+    acquire: (request) =>
+      openStored(request, (lease, placed) => directories(request, lease, placed)),
     acquireFix: (request) =>
       openStored(request, (lease, placed) => fixCheckout(request, lease, placed)),
   };
 
   return {
     unpushedCheckouts,
-    checkouts: { acquire: async (request) => directories(await acquire(request)) },
+    checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     fixCheckouts: {
       acquire: async (request) => {
         const lease = await acquire(request);

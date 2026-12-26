@@ -269,7 +269,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -341,6 +341,9 @@ export const threadsResolved: Predicate = {
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (
       thread: string,
@@ -352,8 +355,17 @@ export const threadsResolved: Predicate = {
         bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
       if (trustedIds.includes(id) && !listedBot) return true;
       const settled = settledThreads?.includes(thread) === true;
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
       return (
-        id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], settled, reply.published)
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          settled,
+          reply.published,
+        )
       );
     };
     const open = threads.filter((thread) => !thread.resolved);

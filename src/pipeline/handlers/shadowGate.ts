@@ -132,6 +132,7 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
+  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
   const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
@@ -176,6 +177,13 @@ async function factsAt(
     },
     inputs: {
       ...inputs,
+      replyAuthors: {
+        ...replyAuthors,
+        // Measured on another commit; this one is built on it, so it has the fix in its history.
+        ...(verifiedFixes === undefined
+          ? {}
+          : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+      },
       checks: {
         ...(checksHold ? inputs.checks : { verdict: "unreadable" }),
         ...{ head: commit, hostRules: rulesAt(inputs.checks.hostRules) },
@@ -265,7 +273,7 @@ export async function decideUnpushed(
   if (commit === null || commit === "") return shadowStop(scene, pull, COMMIT_GONE);
   const at = { ...target, commit };
   return orUndecided(at, async () => {
-    const read = await readGateFacts(deps, scope, threadKey);
+    const read = await readGateFacts(deps, ctx, scope);
     requireFacts(read);
     const fresh = read.snapshot.pr;
     if (fresh.ok && !stillUnpushed(scene, fresh.value, pull.headSha)) {

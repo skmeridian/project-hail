@@ -43,9 +43,9 @@ const MAX_READS = 3;
  * and nobody would look at the entry any more.
  */
 async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
-  const { deps, scope, threadKey, head } = run;
+  const { deps, ctx, scope, threadKey, head } = run;
   try {
-    return await readGateFacts(deps, scope, threadKey);
+    return await readGateFacts(deps, ctx, scope);
   } catch (error) {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
@@ -226,7 +226,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, scope, threadKey, earlier));
+  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
   if (plan.kind !== "plan") return plan;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
