@@ -12,6 +12,7 @@ import {
 } from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
 import type { UnboundCheck } from "../../pipeline/gate/index.js";
+import { comparedBase } from "../../pipeline/handlers/baseFacts.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { QueueChecks } from "../../pipeline/handlers/gateFacts.js";
 import type { Readable } from "../../pipeline/types.js";
@@ -153,7 +154,8 @@ export async function failingChecksAt(
   pull: PullRequest,
 ): Promise<readonly FailingCheck[]> {
   const { headSha } = pull;
-  const runs = currentChecks(await host.checks.atCommit(pull.ref.repo, headSha), headSha);
+  const compared = comparedBase(pull.baseBranch, repo.merge.base_branches);
+  const runs = currentChecks(await host.checks.atCommit(pull.ref.repo, headSha, compared), headSha);
   const stated = repo.checks.use_branch_protection
     ? await host.checks.requiredFor?.(pull.ref.repo, pull.baseBranch)
     : undefined;
@@ -196,7 +198,8 @@ export async function queueChecksAt(
   commit: string,
   baseBranch: string,
 ): Promise<QueueChecks> {
-  const runs = currentChecks(await host.checks.atCommit(ref, commit), commit);
+  const compared = comparedBase(baseBranch, repo.merge.base_branches);
+  const runs = currentChecks(await host.checks.atCommit(ref, commit, compared), commit);
   if (runs.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const running = runs.some(({ status }) => status !== "completed");
   const stated = repo.checks.use_branch_protection

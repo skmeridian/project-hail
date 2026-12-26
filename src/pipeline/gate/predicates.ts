@@ -433,7 +433,7 @@ const MAX_WORKFLOWS = 3;
 const WORKFLOW_DIFFERS = {
   outdated: {
     reason: "checks-workflow-outdated",
-    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+    help: "The pull request does not change that file; its base branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
   },
   changed: {
     reason: "checks-workflow-changed",
@@ -441,7 +441,7 @@ const WORKFLOW_DIFFERS = {
   },
   differs: {
     reason: "checks-workflow-differs",
-    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+    help: "Compare the file with the one on that branch. Bring that version into this branch, or let a person merge this pull request.",
   },
 } as const;
 
@@ -452,7 +452,7 @@ const WORKFLOW_DIFFERS = {
  */
 function otherWorkflowBlocker(
   id: string,
-  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+  { paths, branch, ownBase, why }: NonNullable<ChecksInput["otherWorkflow"]>,
 ): StrictBlocker {
   const more =
     paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
@@ -462,7 +462,7 @@ function otherWorkflowBlocker(
   return block(
     id,
     reason,
-    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the ${ownBase ? "base" : "default"} branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }

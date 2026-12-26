@@ -3,6 +3,21 @@ import type { CodeHost, PullRequest } from "../../forge/types.js";
 import type { BaseInput } from "../gate/inputs.js";
 
 /**
+ * The branch whose workflow files say which checks of a pull request into
+ * `baseBranch` count: its own base when the operator listed it as one to merge
+ * into (`merge.base_branches`), and otherwise the default branch (`{}`). Pure.
+ *
+ * Invariant: a branch that is not listed is never compared with. Whoever may
+ * push could change a workflow on it, and with it what a check proves.
+ */
+export function comparedBase(
+  baseBranch: string,
+  listed: readonly string[],
+): { readonly baseBranch?: string } {
+  return listed.includes(baseBranch) ? { baseBranch } : {};
+}
+
+/**
  * Reads what the gate needs to know about the base of `pull`: the default
  * branch, and for any other branch the open pull request that has it as its
  * head.
