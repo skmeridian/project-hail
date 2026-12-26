@@ -20,7 +20,6 @@ import { tagHint } from "../notices.js";
 
 import { ACCOUNT_PREFIX } from "../gate/changeRequests.js";
 import { REVIEW_CLEARED_EFFECT, findChangeRequests } from "./changeRequests.js";
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import {
   accountOf,
   baseTipOf,
@@ -29,6 +28,7 @@ import {
   otherLiveJobs,
   readPr,
   scopeOf,
+  TERMINAL_NOTICE_EFFECT,
 } from "./common.js";
 import type { Scope } from "./common.js";
 import { isLoopStep } from "./carried.js";
@@ -39,20 +39,16 @@ import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./comma
 import type { CommandName } from "./commandRead.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
-import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
-import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
-import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
-import { endByOff, noteOptedIn } from "./offCommand.js";
+import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
-import { COMMENT_WAIT_EFFECT } from "./newComments.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
-import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
+import { voidStops } from "./startOver.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
 
@@ -129,16 +125,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
-  await deps.effects.clearHead(threadKey, FOREIGN_ENTRY, head);
-  await deps.effects.clearHead(threadKey, FOREIGN_GONE_CLOCK, head);
-  await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
-  await deps.effects.clearHead(threadKey, COMMENT_WAIT_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
-  await retryExternal(deps, threadKey, head);
+  await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
@@ -434,11 +421,18 @@ async function runComment(
     }
   }
   const comment = await host.comments.get(scope.repo, commentId, target);
-  if (comment === null)
-    return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
+  if (comment === null) {
+    // An `off` that is on record is ended and answered all the same.
+    const ended = await resumeOff({ deps, ctx, scope, threadKey }, commentId, withdrawn);
+    return ended ?? ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
+  }
   // People write the tag of the description in a comment too. Both hold, in every form.
   const stopped = await stopToLift(deps, scope, threadKey, comment);
   const named = commandsIn(comment.body, settings, stopped);
+  if (!named.includes("off")) {
+    const ended = await resumeOff({ deps, ctx, scope, threadKey }, commentId, withdrawn);
+    left.jobs.push(...(ended?.followUps ?? []));
+  }
   // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
   const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
     ...outcome,
@@ -460,7 +454,7 @@ async function runComment(
 
   // Before the record of the comment: one that ran already may have been edited into `off`.
   if (named.includes("off")) {
-    const ended = await endByOff({ deps, ctx, scope, threadKey, comment }, withdrawn);
+    const ended = await endByOff({ deps, ctx, scope, threadKey, off: saidIn(comment) }, withdrawn);
     if (ended !== null) {
       left.consented = null;
       return ended;

@@ -62,8 +62,8 @@ A command can be written while the merge is under way, and its event can be late
 
 Hail merges only into the default branch, and into the branches listed in `merge.base_branches` (exact names, none by default). A pull request on any other branch is reviewed and fixed like every other one, and never merged. This holds in every merge mode, so in `manual` mode Hail does not call such a pull request ready either.
 
-- **Its base is the branch of another open pull request** (`base-stacked`): Hail says so once at that commit, names the branch and the pull request, and waits. The wait lasts as long as that pull request is open. Until then Hail asks nobody for an approval that the code host requires. A changed base wakes it at once; without an event Hail looks every hour. When such a look falls between the merge of the lower pull request and the change of the base, Hail stops with the notice of the next point, and the changed base alone does not lift that.
-- **Nobody has an open pull request for the base** (`base-not-allowed`), for example because that one was closed or merged: Hail stops with one notice. It never waits for something that is gone. Point the pull request at a branch Hail merges into, or list the branch. After that comment `bot:retry` or push a new commit: this stop does not end by itself.
+- **Its base is the branch of another open pull request** (`base-stacked`): Hail says so once at that commit, names the branch and the pull request, and waits. The wait lasts as long as that pull request is open. Until then Hail asks nobody for an approval that the code host requires. A changed base wakes it at once; without an event Hail looks every hour. When such a look falls between the merge of the lower pull request and the change of the base, Hail stops with the notice of the next point, and the changed base lifts that too.
+- **Nobody has an open pull request for the base** (`base-not-allowed`), for example because that one was closed or merged: Hail stops with one notice. It never waits for something that is gone. Point the pull request at a branch Hail merges into, and Hail goes on by itself. When the operator lists the branch instead, comment `bot:retry` or push a new commit after that.
 - **The base is read again right before the merge.** When it cannot be read, or it changed in between, nothing is merged. The code host's merge request names the expected head but not the expected base, so a change in the instant between that read and the request is not caught.
 - **A fork's branch of the same name** is not the base branch.
 - **Shadow mode** decides the same. `hail decisions` names the base and the pull request that has to be merged first.
@@ -184,11 +184,25 @@ Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md
 
 While the request of an account that may use `bot:fix` stands, every run of the fixer gets it: the text of the review, and each open comment that the same account made in it. All of it is quoted as data, and the fixer has to answer each point. A comment is answered in its thread, the review's text in the summary of the round.
 
-- The request alone does not start the fixer. `bot:fix` does, and the notice says so.
+- The request alone does not start the fixer, unless the repository [switched that on](#start-the-fixer-by-itself). `bot:fix` does, and the notice says so.
 - A point that a round settled goes along as context only. It is work again when the reviewer replies in that thread or changes the text, or when somebody comments `bot:fix`.
 - The fixer's answer does not lift the request. Only the ways above do.
 - A review by anybody else does not reach the fixer, whoever starts it, and an account whose role cannot be read counts as a stranger here. The findings of a configured [external reviewer](reviewers.md) reach it on their own way.
 - In shadow mode only the first round gets the request, because the later ones work on a commit that is not on the code host.
+
+### Start the fixer by itself
+
+With `fix.on_change_request: true` a request for changes starts the fixer without a command. This is off by default.
+
+- **Who:** only a person who may use `bot:fix`, by account id. A stranger, a bot, an external reviewer and an account whose role cannot be read start nothing, whatever the setting says.
+- **How often:** once per review. Submitting or editing the same review again starts nothing, on this commit or a later one. A new review may start the fixer again. When a round for something else was already given the review, it starts none of its own.
+- **When the run cannot finish:** a job that comes back because no checkout could be made, every runner was used up or the worker stopped goes on with the same review, inside the usual limits for retries. After an answer, usable or not, Hail does not try again by itself, and neither does it when a new commit arrived while the job waited. `bot:fix` starts another round at any time.
+- **Read again:** directly before the run and once more before the push. When the review was dismissed, approved, edited or hidden by then, when its author lost the role, or when that cannot be told, nothing is run or pushed. The work of a stopped run is kept. An edit by the author counts too: comment `bot:fix` after correcting a review.
+- **Never** while a hold is in force, on a pull request by an author who is not trusted, or when the head is in a fork.
+- **Limits:** the round counts like any other, against the same limits and budgets.
+- **Other code hosts:** it works on GitHub only, because no other adapter can tell whether a review was edited.
+
+The request itself goes on blocking the merge until one of the ways above lifts it.
 
 ## Strategy and mode
 

@@ -130,10 +130,7 @@ describe("the base branch of a pull request", () => {
     );
     const text = JSON.stringify(waiting);
     assert.doesNotMatch(text, /requires an approval/u);
-    assert.match(
-      text,
-      /unless it has posted another notice .* needs a retry\. It asks for approvals only after that/u,
-    );
+    assert.match(text, /goes on by itself\. It asks for approvals only after that/u);
 
     s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
     const after = told(await s.gate());
@@ -155,7 +152,7 @@ describe("the base branch of a pull request", () => {
         ["base-not-allowed"],
       );
       const text = JSON.stringify(told(after)[0]);
-      assert.match(text, /does not go on by itself after that: it needs a retry or a new commit/u);
+      assert.doesNotMatch(text, /does not go on by itself/u);
       assert.match(text, /bot:retry/u);
       assert.deepEqual(await s.h.waits.list(s.key), []);
     }

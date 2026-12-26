@@ -190,8 +190,11 @@ export interface OptInTime {
  * before a maintainer opted the pull request in can never start work.
  */
 export interface OptInStore {
-  /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
-  get(threadKey: string): Promise<OptInTime | null>;
+  /**
+   * The opt-in in force, or null when the pull request is not opted in. Throws when unreadable.
+   * `since` is when it was opted in for the first time, whatever was taken back since.
+   */
+  get(threadKey: string): Promise<(OptInTime & { readonly since: IsoTime }) | null>;
   /**
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull
@@ -270,6 +273,8 @@ export interface RepoSettings {
    * fixer, as quoted data. It gives them no role and no command.
    */
   readonly externalReviewerIds: readonly string[];
+  /** Whether a trusted person's request for changes starts the fixer (`fix.on_change_request`). */
+  readonly fixOnChangeRequest: boolean;
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;

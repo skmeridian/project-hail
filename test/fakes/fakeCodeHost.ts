@@ -245,6 +245,14 @@ export class FakeCodeHost implements CodeHost {
     return copy(next);
   }
 
+  /** Deletes a comment as an account would on the forge. */
+  deleteComment(target: Target, commentId: string): void {
+    const list = this.world.commentsOf(target);
+    const index = list.findIndex((entry) => entry.id === commentId);
+    if (index < 0) throw new Error(`no comment ${commentId} to delete`);
+    list.splice(index, 1);
+  }
+
   /** Adds a submitted review. Without a `commit` it is bound to the current head. */
   addReview(
     pr: PrRef,

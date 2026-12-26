@@ -1,4 +1,3 @@
-import { UNREAD_RULES } from "../../config/checks/noEffect.js";
 import type { RepoConfig } from "../../config/types.js";
 import type { BotAccounts } from "../../forge/types.js";
 import type { GateRuleFacts, GateSetup } from "../../pipeline/handlers/gateFacts.js";
@@ -25,23 +24,21 @@ const WORDING = [ruleNoticePolicy(), RISKY_WORDING];
  * that count. Where both are set the higher count holds, so neither place can
  * lower the other.
  */
-export function composedRules({ rules, approval }: RepoConfig): RulesConfig {
-  const read: RulesConfig = Object.fromEntries(
-    Object.entries(rules).filter(([id]) => !UNREAD_RULES.includes(id)),
-  );
+export function composedRules({ approval, ...repo }: RepoConfig): RulesConfig {
+  const rules: RulesConfig = repo.rules;
   const count = approval.human_approvals;
-  if (count === 0) return read;
-  const own = read["human-approvals"];
+  if (count === 0) return rules;
+  const own = rules["human-approvals"];
   const asked = typeof own === "object" && own.mode === "required" ? Number(own["count"]) : 0;
-  return { ...read, "human-approvals": { mode: "required", count: Math.max(count, asked) } };
+  return { ...rules, "human-approvals": { mode: "required", count: Math.max(count, asked) } };
 }
 
 const watchesRisk = ({ security }: RepoConfig): boolean =>
   security.risky_changes.some(({ action }) => action === "require-approval");
 
 /** Whether a rule that is on for the repository, or a risky change, reads `need`. Pure. */
-export function rulesRead(repo: RepoConfig, need: "files" | "approval"): boolean {
-  if (watchesRisk(repo)) return true;
+export function rulesRead(repo: RepoConfig, need: "files" | "commits" | "approval"): boolean {
+  if (need !== "commits" && watchesRisk(repo)) return true;
   const on = composedRules(repo);
   return RULES.some(({ id, needs }) => {
     const rule = on[id];

@@ -38,6 +38,7 @@ async function runUntilStopped(
   maxDeferrals: number,
   head: string | null,
   handler: Handler = () => Promise.reject(new RunnersPausedError("invented pause")),
+  shutdown?: AbortSignal,
 ): Promise<{ results: JobRunResult[]; log: MemoryLogger }> {
   const fence = unfenced("a test without an owner");
   const store = new PgJobStore(testDb.db, {
@@ -63,6 +64,7 @@ async function runUntilStopped(
           log,
           retryBudget: new PgRetryBudgetStore(testDb.db, { fence }),
           headReader: { headOf: () => Promise.resolve(head) },
+          ...(shutdown === undefined ? {} : { shutdown }),
           retryPolicy: { ...DEFAULT_RETRY_POLICY, maxNotNowRequeues: maxDeferrals },
         },
         claimed,
@@ -89,6 +91,18 @@ describe("a job that is deferred again and again", () => {
       { kind: KIND, state: "failed", reason: "requeue-limit", about: null },
       { kind: "run.notice", state: "queued", reason: null, about: "requeue-limit" },
     ]);
+  });
+
+  it("ends a job that people interrupt again and again, without charging an attempt", async () => {
+    const aborted = () => Promise.reject(new Error("aborted"));
+    const { results } = await runUntilStopped(3, "a1b2c3d", aborted, AbortSignal.abort());
+    assert.deepEqual(results, ["requeued", "requeued", "requeued", "failed"]);
+    assert.deepEqual(await rows(), [
+      { kind: KIND, state: "failed", reason: "requeue-limit", about: null },
+      { kind: "run.notice", state: "queued", reason: null, about: "requeue-limit" },
+    ]);
+    const spent = await testDb.db.query("SELECT step FROM retry_budget WHERE used > 0");
+    assert.deepEqual(spent.rows, []);
   });
 
   it("does not start again with a new job for the same step at the same commit", async () => {

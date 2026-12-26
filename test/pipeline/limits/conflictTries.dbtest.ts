@@ -234,7 +234,7 @@ describe("conflict resolutions per file", () => {
     assert.equal((await live.conflicts.list(KEY)).length, 0);
   });
 
-  it("are deleted only when the pull request has been closed long enough", async () => {
+  it("lose their files only when the pull request has been closed long enough, and still count", async () => {
     const { db } = testDb;
     const threads = new PgThreadStore(db, { fence: unfenced("this test has no ownership lease") });
     const rules = retentionRules(DEFAULT_RETENTION_DAYS).filter((r) => r.table === "conflict_try");
@@ -245,7 +245,9 @@ describe("conflict resolutions per file", () => {
     const left = async (days: number): Promise<number> => {
       const [result] = await runRetention(queryable, rules, { now: () => inDays(days) });
       assert.equal(result?.status, "done");
-      return (await worker().conflicts.list(KEY)).length;
+      const tries = await worker().conflicts.list(KEY);
+      assert.equal(tries.length, 1, "it counts for the pull request whatever happens");
+      return tries.filter(({ headSha }) => headSha !== "").length;
     };
     await db.query("TRUNCATE thread CASCADE");
     const w = await optedIn();
@@ -264,5 +266,8 @@ describe("conflict resolutions per file", () => {
     await db.query("UPDATE conflict_try SET started_at = now() - interval '900 days'");
     assert.equal(await left(169), 1, "closed too recently, however old the attempt");
     assert.equal(await left(171), 0, "the first time it was seen closed counts");
+    const [bare] = await worker().conflicts.list(KEY);
+    assert.deepEqual([bare?.baseSha, bare?.files], ["", [{ path: "" }]]);
+    assert.equal(await w.attempt(2, "a.ts"), "started", "the next one is the second");
   });
 });
