@@ -403,8 +403,8 @@ export async function runJanitor(
   let kept = false;
   /**
    * True for a process whose worker still runs, and from then on for every
-   * row without a live owner: a process belongs to a run and its checkout to
-   * a job, so which files it writes to is not told by the rows. Processes
+   * row without a live owner: a process depends on the row of its checkout,
+   * but the rows do not tell of every file it writes to. Processes
    * come first in a plan. In doubt a process stays: a list that cannot be
    * read could not confirm its end either.
    */
@@ -421,6 +421,8 @@ export async function runJanitor(
   const byId = new Map(resources.map((row) => [row.id, row]));
   // Processes and containers this run tried to stop and could not confirm stopped.
   const unstopped: ResourceRecord[] = [];
+  // Rows this run meant to remove and did not. What they depend on stays as well.
+  const stayed = new Set<string>();
   for (const action of plan.actions) {
     if (dryRun) {
       const bytes = action.type === "forget" ? 0 : (action.bytes ?? 0);
@@ -434,6 +436,11 @@ export async function runJanitor(
     } else if (row !== undefined && unstopped.some((runner) => mayWriteTo(runner, row))) {
       // Never delete under a writer that may still be alive; retried next run.
       outcome = { status: "skipped", bytes: 0, detail: "its process could not be stopped" };
+    } else if (
+      row !== undefined &&
+      resources.some((r) => r.dependsOn === row.id && stayed.has(r.id))
+    ) {
+      outcome = { status: "skipped", bytes: 0, detail: "a resource that needs it is still there" };
     } else if (row !== undefined && action.reason === "owner-gone" && (await inHand(row))) {
       outcome = { status: "skipped", bytes: 0, detail: "a worker that started a process runs" };
     } else {
@@ -449,7 +456,10 @@ export async function runJanitor(
         }),
       );
     }
-    if (row !== undefined && isRunningKind(row) && outcome.status !== "done") unstopped.push(row);
+    if (row !== undefined && outcome.status !== "done") {
+      stayed.add(row.id);
+      if (isRunningKind(row)) unstopped.push(row);
+    }
     items.push({ action, ...outcome });
     deps.log?.event(outcome.status === "failed" ? "gc.failed" : `gc.${action.type}`, {
       target: action.type === "remove-path" ? action.path : action.locator,

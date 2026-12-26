@@ -17,12 +17,12 @@ Both must hold. There is no global switch that opts every pull request in.
 
 A consent policy has one of four modes. One policy applies per repository.
 
-| Mode       | A human opts in by                                   | Needs from the code host                  | Opts out by                           |
-| ---------- | ---------------------------------------------------- | ----------------------------------------- | ------------------------------------- |
-| `label`    | Adding the consent label (default `bot`)             | Labels, and a record of who added a label | Removing the label                    |
-| `reviewer` | Requesting the bot account as a reviewer or assignee | Reviewer or assignee requests for the bot | Removing the bot from the request     |
-| `command`  | A trusted author commenting `bot:on`                 | Comments (every code host has them)       | A trusted author commenting `bot:off` |
-| `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below   |
+| Mode       | A human opts in by                                   | Needs from the code host                  | Opts out by                          |
+| ---------- | ---------------------------------------------------- | ----------------------------------------- | ------------------------------------ |
+| `label`    | Adding the consent label (default `bot`)             | Labels, and a record of who added a label | Removing the label                   |
+| `reviewer` | Requesting the bot account as a reviewer or assignee | Reviewer or assignee requests for the bot | Removing the bot from the request    |
+| `command`  | Somebody who may opt in commenting `bot:on`          | Comments (every code host has them)       | The same people commenting `bot:off` |
+| `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below  |
 
 The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
 
@@ -38,7 +38,7 @@ Every identity question consent asks is answered on the code host's **stable acc
 
 Under `label`, the label is not consent just by being there. On most code hosts anyone with triage rights, an automation or another bot can add a label, so Hail asks the code host who applied the consent label and decides on that account:
 
-- the account must be allowed to opt a pull request in **now** (the installation's role check, by the code host's stable account id; where no role check is configured, the account's id must be on the trusted-author allowlist; a login is never consulted either way);
+- the account must be allowed to opt a pull request in **now** (the installation's role check, by the code host's stable account id; where no role check is configured, the account's id must be on the trusted-author allowlist; a login is never consulted either way). With `authz.forge_permission.enabled`, an account with `maintain` or `admin` on the repository may do so too, read live ([authorization.md](authorization.md));
 - the bot's own account never opts a pull request in, so a label the bot added itself is not consent;
 - if the code host names nobody, the label is not consent;
 - if the answer cannot be read (an error, a rate limit, an event list that could not be read whole), there is no consent.
@@ -73,11 +73,26 @@ Some code hosts drop an account from the requested list once it submits a review
 
 A trusted author posts a comment with the `on` tag. A later comment with the `off` tag from a trusted author withdraws it.
 
+- With `authz.forge_permission.enabled`, an account with `maintain` or `admin` on the repository counts as a trusted author for these two tags, for as long as it has that access ([authorization.md](authorization.md)). As the last editor of somebody else's comment it counts only when it wrote one of these tags on the pull request itself.
 - A tag counts only when it opens a line of prose. A tag mid-sentence, in a `>` quote or inside a fenced code block is not a command.
 - Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
 - The bot's own comments are never commands.
-- A comment that contains both tags means `off`.
-- Comments are read as they are now. Editing the tag out of a comment withdraws that command.
+- A comment that contains both tags means `off`, and so do an `on` and an `off` of the same second.
+- Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command.
+- **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
+- **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).
+- Hiding a comment sends no event. Hail notices it when the next comment on the pull request arrives.
+
+Whether a changed `on` can count depends on what the code host tells Hail:
+
+| Code host       | A changed `on` comment                                         |
+| --------------- | -------------------------------------------------------------- |
+| GitHub          | Counts when a trusted account changed it last                  |
+| GitLab          | Never counts: the API that Hail reads does not name the editor |
+| Gitea, Forgejo  | Never counts: the API does not name the editor                 |
+| Bitbucket Cloud | Never counts: the API does not name the editor                 |
+| Azure DevOps    | Never counts: the API does not name the editor                 |
+
 - The person who opted in must still be trusted when consent is checked. The stored state keeps their account id (and their login, for readers only); removing that account from the allowlist withdraws the consent it gave, and a stored state without an account id grants nothing.
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
