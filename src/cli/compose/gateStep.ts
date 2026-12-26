@@ -23,6 +23,7 @@ import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import { gateForMerge } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
+import { listedBots, trustedPeopleIds } from "./access.js";
 import { RULES } from "../../policy/rules/index.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
 import { toCheckLogSettings } from "./agentSettings.js";
@@ -170,8 +171,8 @@ function hostRequirements(forges: ForgeRegistry, log: Logger) {
 
 /**
  * Trust of a pull request body by its last editor, with the holds written in
- * it. Pure. Nothing is on record about earlier versions of the body, so a
- * hold marker that somebody deleted is not remembered.
+ * it. Pure. A hold whose line is gone is not in here: the handlers add what the
+ * hold store has on record (`holds.ts`).
  */
 export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequest): BodyTrust {
   return trustOfBody(config, repo, pull);
@@ -247,7 +248,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
-    trustedIds: (repo) => listed(repo).authz.roles.maintainer.users.map(({ id }) => id),
+    trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
+    bots: (repo) => {
+      const forge = config.forges[repo.forgeId];
+      return forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
+    },
     queueChecks: (repo, commit, baseBranch) =>
       failingQueueChecks(forges.get(repo.forgeId), listed(repo), repo, commit, baseBranch),
     checkLog: (repo) => toCheckLogSettings(listed(repo), input.registry),

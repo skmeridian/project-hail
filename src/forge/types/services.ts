@@ -20,6 +20,7 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewText,
   ReviewThread,
   Sha,
   Target,
@@ -114,11 +115,23 @@ export interface Labels {
     repo: RepoRef,
     label: { name: string; color: string; description?: string },
   ): Promise<"exists" | "created">;
+  /**
+   * A label the repository offers, as it spells the name, or null when it has
+   * none. A host may find it whatever the letter case. Optional: absent on an
+   * adapter that cannot ask.
+   */
+  find?(repo: RepoRef, name: string): Promise<string | null>;
 }
 
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
+  /**
+   * The text of every review with who changed it, or `truncated`. Optional:
+   * where it is absent nobody can tell whether a review's text is still its
+   * author's.
+   */
+  texts?(pr: PrRef): Promise<ReviewText[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an
@@ -349,6 +362,12 @@ export interface PushCredentials extends GitCredentials {
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
   whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account with this stable id, or null when the forge shows none.
+   * `repo` selects the credential. Optional: absent on an adapter that cannot
+   * ask. For telling a person about a mistyped id, never for a decision.
+   */
+  account?(id: string, repo: RepoRef): Promise<Actor | null>;
   /** True for the bot's own account in any spelling the forge uses. */
   isSelf(login: string): boolean;
   /** True for accounts the forge knows to be automation. */

@@ -270,6 +270,11 @@ export async function verifyGitHubReads(
       async () => count(await host.reviews.list(pr), "reviews"),
     ],
     [
+      "reviews.texts",
+      "GraphQL query pullRequest { reviews { body lastEditedAt editor } }",
+      async () => count((await host.reviews.texts?.(pr)) ?? [], "review texts"),
+    ],
+    [
       "reviews.approvals",
       "GraphQL query pullRequest { reviewDecision latestOpinionatedReviews }",
       async () => {

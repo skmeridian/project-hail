@@ -102,6 +102,14 @@ export function fakeLabels(world: World): Labels {
       });
       return Promise.resolve("created" as const);
     },
+    // As on GitHub: found whatever the letter case, and answered as it is spelled.
+    find: (repo, name) => {
+      world.enter("labels.find", repo, name);
+      const names = [...world.repo(repo).labelDefs.keys()];
+      return Promise.resolve(
+        names.find((label) => label.toLowerCase() === name.toLowerCase()) ?? null,
+      );
+    },
   });
 }
 
@@ -192,6 +200,10 @@ export function fakeIdentity(world: World): Identity {
       whoami: (as) => {
         world.enter("identity.whoami", as);
         return Promise.resolve(copy(world.actor(as)));
+      },
+      account: (id, repo) => {
+        world.enter("identity.account", id, repo);
+        return Promise.resolve(copy(world.accounts.get(id) ?? null));
       },
       isSelf: (login) => bare(login) === bare(world.config.bot.login),
       isBotAccount: (actor) => actor.isBot === true || actor.login.toLowerCase().endsWith("[bot]"),

@@ -178,6 +178,7 @@ export function createStageHarness(
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
     trustedIds: () => ["u-alice", "u-mona"],
+    bots: () => ({ ids: ["u-bot"], logins: [] }),
     fixVerified: (_scope, _threadKey, sha) =>
       Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),

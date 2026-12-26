@@ -4,6 +4,8 @@ import type { CommandRateLimits } from "../../authz/rateLimit.js";
 import type { OutsidePrPolicy, RoleSources, TeamGrant } from "../../authz/types.js";
 import { accountOf } from "../../config/types.js";
 import type { AccountEntry, ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
+import { isListedBot } from "../../forge/types.js";
+import type { Actor, BotAccounts } from "../../forge/types.js";
 import type { TrustPolicy } from "../../pipeline/trust.js";
 import { parseDuration } from "../../util/duration.js";
 
@@ -51,6 +53,30 @@ export function botAccounts(forge: ForgeConfig): AccountEntry[] {
   return [own, ...forge.foreign_bots.map(accountOf)];
 }
 
+/** {@link botAccounts} as two plain lists. A login is there only where the operator wrote one. */
+export function listedBots(forge: ForgeConfig): BotAccounts {
+  const accounts = botAccounts(forge);
+  return { ids: ids(accounts), logins: accounts.flatMap(({ login }) => login ?? []) };
+}
+
+/**
+ * Who is a trusted person of a repository: the maintainers the operator
+ * lists, by account id, without any account that is also a listed bot. The
+ * same people whose pull requests may be opted in, who may opt one in, and
+ * whose reply answers a review thread.
+ */
+export function trustedPeople(config: HailConfig, repo: RepoConfig): (actor: Actor) => boolean {
+  const trusted = new Set(trustedPeopleIds(config, repo));
+  const bots = listedBots(forgeOf(config, repo));
+  return (actor) => trusted.has(actor.id ?? "") && !isListedBot(actor, bots);
+}
+
+/** The account ids behind {@link trustedPeople}. */
+export function trustedPeopleIds(config: HailConfig, repo: RepoConfig): string[] {
+  const bots = listedBots(forgeOf(config, repo));
+  return ids(repo.authz.roles.maintainer.users).filter((id) => !bots.ids.includes(id));
+}
+
 /**
  * Maps a repository's `authz` (with the `trust` shorthand already folded in)
  * onto the authorization module's options. Pure.
@@ -83,6 +109,7 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
         none: "none",
       }
     : null;
+  const bots = listedBots(forgeOf(config, repo));
   const sources: RoleSources = {
     users: {
       contributor: ids(authz.roles.contributor.users),
@@ -90,7 +117,8 @@ export function toAuthzOptions(config: HailConfig, repo: RepoConfig): AuthzOptio
       operator: ids(authz.roles.operator.users),
     },
     blocked: ids(authz.blocked),
-    botIds: ids(botAccounts(forgeOf(config, repo))),
+    botIds: bots.ids,
+    botLogins: bots.logins,
     forgePermission,
     teams,
   };

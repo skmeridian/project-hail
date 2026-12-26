@@ -1,4 +1,4 @@
-import type { Actor, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
 import type { Readable, Unread } from "../types.js";
 
 /**
@@ -103,11 +103,16 @@ export interface GateInputs {
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
   /**
-   * True when a trusted instruction (a command, a new `Spec:` line) is newer
-   * than the review verdict, or fix work is still queued for this thread.
+   * True when a trusted instruction is newer than the review verdict: fix
+   * work is still queued for this thread.
    * Merging then would skip work a human asked for.
    */
   readonly pendingInstruction: Readable<boolean>;
+  /**
+   * True while a comment, or an event about the pull request, that nobody
+   * handled yet could change the decision. Merging then would overtake it.
+   */
+  readonly newComments: Readable<boolean>;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
@@ -130,8 +135,17 @@ export interface GateInputs {
      * names one of these. Absent: none is verified, so no such reply counts.
      */
     readonly verifiedFixes?: readonly string[];
+    /**
+     * The threads for which the host recorded that the bot's reply declines or
+     * defers the finding in the canonical form. Such a reply answers only
+     * these, whatever its text says now: an account with write access can
+     * change it. Absent: none.
+     */
+    readonly settledThreads?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
+    /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */
+    readonly bots?: BotAccounts;
   };
   /**
    * When the current head was first seen. A park waits for an event about

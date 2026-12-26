@@ -214,6 +214,14 @@ Hail's trust decisions fail closed on these fields, so this section states where
 
 **No permission lookup.** Azure DevOps has no "permission level of account X on repository Y" read. Access is a set of permission bits in access control lists per security namespace, keyed by identity descriptors, with inheritance through groups; answering for another account means translating its id to a descriptor through the identity service (a different host) and evaluating the lists. That is not implemented and nothing stands in for it: the adapter exports no lookup, so the forge-permission and team sources are unreadable on this forge and grant nothing. Roles come from the explicit account id lists only.
 
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Azure DevOps:
+
+- **Who changed a comment:** cannot be told. A changed comment is withheld, even when its author changed it.
+- **Whether the text was changed:** `lastContentUpdatedDate` is about the text alone, so a change of the thread's status does not matter.
+- **Hidden comments:** the API has no such state.
+
 ### Service-hook events: author id and edit version
 
 Checked against the service hook events page on **2026-12-24**.

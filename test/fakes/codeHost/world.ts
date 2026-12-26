@@ -24,6 +24,7 @@ import type {
   RateBudget,
   RepoRef,
   RequiredChecks,
+  EditState,
   Review,
   ReviewThread,
   Sha,
@@ -34,15 +35,15 @@ import type {
 export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
-  | `labels.${"list" | "add" | "remove" | "ensure"}`
-  | `reviews.${"list" | "approve" | "approvals" | "requestReview"}`
+  | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
+  | `reviews.${"list" | "texts" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.ownSource"
   | "checks.publishOwn"
   | "checks.requiredFor"
   | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
-  | `identity.${"whoami" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
+  | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
@@ -104,6 +105,8 @@ export interface PrRecord {
   /** A scripted policy refusal: merge throws `not_mergeable` with this reason. */
   mergeBlock: string | null;
   reviews: Review[];
+  /** Who changed a review's text, by review id. Without an entry nobody did. */
+  reviewEdits: Map<string, EditState>;
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   /** The commit the queue built for the entry; null while there is none. */
@@ -173,6 +176,8 @@ export interface WorldConfig {
 export class World {
   readonly repos = new Map<string, RepoRecord>();
   readonly calls: FakeCall[] = [];
+  /** The accounts the forge shows, by id. */
+  readonly accounts = new Map<string, Actor>();
   budgets: RateBudget[] = [];
   private injections: Injection[] = [];
   private counter = 0;
@@ -373,6 +378,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeability: { conflicts: "none", behindBase: false, hostVerdict: "clean" },
     mergeBlock: null,
     reviews: [],
+    reviewEdits: new Map(),
     threads: [],
     queue: null,
     queueCommit: null,

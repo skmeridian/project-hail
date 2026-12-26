@@ -8,6 +8,7 @@ import type { HandlerDeps } from "./deps.js";
 import { SHADOW_FLAG, liveKeyOf, standingRow } from "./effect.js";
 import { executeJob } from "./gate.js";
 import { holdsInForce } from "./holds.js";
+import { readNewComments } from "./newComments.js";
 import { dequeueKey, leaveQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
@@ -61,7 +62,7 @@ export async function lookAtQueueNow(
 
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
- * the description. `over` when the pull request is no longer open at the
+ * the description, or an `off` that nobody handled yet. `over` when the pull request is no longer open at the
  * tracked head, and the error when any of it cannot be read.
  */
 async function holdNow(run: MergeJob): Promise<"held" | "free" | "over" | { error: unknown }> {
@@ -69,8 +70,12 @@ async function holdNow(run: MergeJob): Promise<"held" | "free" | "over" | { erro
   try {
     const pull = await scope.host.prs.get(scope.pr);
     if (pull.state !== "open" || pull.headSha !== head) return "over";
-    const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull);
-    return byCommand.length + inBody.length > 0 ? "held" : "free";
+    const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+    const read = Promise.resolve(comments);
+    const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull, read);
+    if (byCommand.length + inBody.length > 0) return "held";
+    // The queue can merge before the job of an `off` ran. The gate queues that job.
+    return (await readNewComments(deps, scope, threadKey, head, comments)).off ? "held" : "free";
   } catch (error) {
     return { error };
   }

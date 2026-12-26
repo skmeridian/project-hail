@@ -184,7 +184,8 @@ describe("core contracts", () => {
     const resources: ResourceTracker = {
       register: never,
       release: () => Promise.resolve(),
-      extend: () => Promise.resolve(),
+      extend: () => Promise.resolve(true),
+      isNeeded: () => Promise.resolve(false),
     };
     const breakers: BreakerStore = {
       listOpen: () => Promise.resolve([]),
