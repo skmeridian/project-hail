@@ -47,6 +47,7 @@ import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./pos
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
+import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { takeStillNeeded } from "./stillNeeded.js";
@@ -412,6 +413,7 @@ async function runComment(
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
         log: ctx.log,
+        onRefused: (id, reason) => noteRefusedOn(deps, ctx.log, threadKey, id, reason),
       },
       scope.pr,
     );
@@ -539,6 +541,9 @@ async function runComment(
       threadKey,
     });
     if (!decision.allowed) {
+      if (name === "on") {
+        await noteRefusedOn(deps, ctx.log, threadKey, commentId, decision.reason);
+      }
       const noticeKey = denialNoticeKey(actor);
       let alreadyNoticed: Readable<boolean>;
       try {
