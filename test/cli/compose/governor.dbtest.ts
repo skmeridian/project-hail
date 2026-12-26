@@ -39,7 +39,7 @@ import { makeOrigin, makeTempRoot, systemClock } from "../../workspace/support/h
 
 const FILE = "src/widget.ts";
 const TABLES =
-  "conflict_try, effect, limit_grant, opt_in, resource, step_budget, verdict, work_log";
+  "conflict_try, effect, limit_grant, loop_start, opt_in, resource, step_budget, thread, verdict, work_log";
 const A = { source: "internal", path: FILE, line: 1, titleHash: "hash-a" };
 const HOUR = 3_600_000;
 
@@ -273,6 +273,34 @@ describe("composeLoopGovernor", () => {
        VALUES ($1, 'run.fixer', now() - interval '14 hours', now() - interval '1 hour')`,
       [THREAD],
     );
+    assert.equal(await s.may("review"), "park limit-max-elapsed");
+  });
+
+  it("still counts them when the pull request is opened again after its details were deleted", async () => {
+    const s = await setup();
+    const { db } = testDb;
+    await db.query("UPDATE loop_start SET started_at = now() - interval '301 days'");
+    await db.query(
+      `INSERT INTO work_log (thread_key, kind, started_at, ended_at)
+       SELECT $1, 'run.fixer', now() - interval '300 days' + n * interval '1 day',
+              now() - interval '300 days' + n * interval '1 day' + interval '1 hour'
+       FROM generate_series(1, 13) AS n`,
+      [THREAD],
+    );
+    await s.stores.optIns.close(THREAD);
+    await db.query(
+      `INSERT INTO thread (thread_key, repo, pr, closed_at)
+       VALUES ($1, 'octo-org/widgets', 7, now() - interval '200 days')`,
+      [THREAD],
+    );
+    const driver = {
+      query: (text: string, values?: unknown[]) => db.query(text, values as SqlParam[]),
+    };
+    await runRetention(driver, retentionRules(DEFAULT_RETENTION_DAYS));
+    const left = await db.query("SELECT kind FROM work_log");
+    assert.deepEqual(left.rows, [{ kind: "sum" }]);
+    await db.query("UPDATE thread SET closed_at = NULL");
+    await s.stores.optIns.open(THREAD, new Date().toISOString());
     assert.equal(await s.may("review"), "park limit-max-elapsed");
   });
 
