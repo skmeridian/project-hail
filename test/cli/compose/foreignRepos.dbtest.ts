@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import { foreignReposReader } from "../../../src/cli/compose/foreignRepos.js";
+import { foreignRepos, foreignReposReader } from "../../../src/cli/compose/foreignRepos.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
@@ -88,6 +88,16 @@ describe("the repositories an instance leaves in the queue", () => {
       "octo-org/elsewhere",
       "octo-org/off",
       "octo-org/unlisted@forge-b",
+    ]);
+  });
+
+  it("leaves one whose name is held, because it has no lease key then", () => {
+    const leases = ["1", "2"].map((id) => ({ repoId: `${HOST}#id:${id}`, instanceId: "one" }));
+    const leaseKeyOf = ({ slug }: { readonly slug: string }): string | null =>
+      slug === "octo-org/widgets" ? `${HOST}#id:1` : null;
+    assert.deepEqual(foreignRepos({ config, instanceId: "one", leaseKeyOf }, leases, []), [
+      "octo-org/elsewhere",
+      "octo-org/tools",
     ]);
   });
 
