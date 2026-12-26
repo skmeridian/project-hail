@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
-import { CONDITIONS, STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
+import { READER_SQL, withLists } from "../../scripts/reader-codes.js";
+import { CONDITIONS, explainReason } from "../../src/core/statusReasons.js";
 import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
 import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
 import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
@@ -57,8 +57,8 @@ describe("explainReason", () => {
   it("has the same list in the file of the reader account", () => {
     const sql = readFileSync(READER_SQL, "utf8");
     assert.ok(
-      sql === withCodes(sql, STATUS_CODES),
-      "deploy/postgres/reader.sql lacks a change of src/core/statusReasons.ts. Run: pnpm reader:write (it writes the list; do not edit it by hand), then commit the file.",
+      sql === withLists(sql),
+      "deploy/postgres/reader.sql lacks a change of src/core/statusReasons.ts or src/runners/process/toolNames.ts. Run: pnpm reader:write (it writes the lists; do not edit them by hand), then commit the file.",
     );
   });
 

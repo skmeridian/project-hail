@@ -16,6 +16,7 @@ import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { MemoryLimitGrantLog } from "../../fakes/limitGrantLog.js";
 import { answer, notices, THREAD, world } from "./support.js";
 import type { World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const { size: SIZE } = DEFAULT_LOOP_LIMITS;
 const FLOOR = SIZE.fix.maxGrowth.floorLines;
@@ -73,7 +74,7 @@ async function setup(
   const fix = async (lines: number, whole = lines) => {
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-      detail: verdictDetail("Problems found.", [F1], false),
+      detail: { ...verdictDetail("Problems found.", [F1], false), ...ON_MAIN },
     });
     w.fixCheckouts.changedLines = lines;
     w.fixCheckouts.pullLines = whole;
@@ -183,7 +184,7 @@ test("the commits of shadow mode are judged by the same rule", async () => {
       verdict: "changes",
       cycle: 1,
     },
-    detail: { ...verdictDetail("Problems found.", [F1], false), shadow: true },
+    detail: { ...verdictDetail("Problems found.", [F1], false), shadow: true, ...ON_MAIN },
   });
   w.fixCheckouts.pushOutcome = { kind: "pushed", head: "c2".repeat(20), files: 1 };
   w.fixCheckouts.changedLines = 21;

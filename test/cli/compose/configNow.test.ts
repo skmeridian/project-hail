@@ -113,6 +113,7 @@ describe("a configuration file that changes while hail worker runs", () => {
     );
     const owner = {
       ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 3 },
+      share: { process: "process-1", since: "then" },
       ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
     };
     const input = {

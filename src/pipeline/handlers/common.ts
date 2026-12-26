@@ -50,6 +50,18 @@ export function ownershipLost(): RunnersPausedError {
   return new RunnersPausedError("the repository's ownership changed during the job", new Date(0));
 }
 
+/**
+ * The error for a job that has more to do than fits before its worker has to
+ * end: it is queued again like {@link ownershipLost}, for a worker with time.
+ * The one that gave it back must not claim its kind any more.
+ */
+export function outOfTime(): RunnersPausedError {
+  return new RunnersPausedError(
+    "another fix round does not fit into this worker's time limit",
+    new Date(0),
+  );
+}
+
 /** An `ignored` outcome with a stable reason code, logged as `<event>` with that reason. */
 export function ignore(
   ctx: HandlerContext,
