@@ -64,6 +64,27 @@ export async function readReviewedBase(
   return { ...base, tip: null };
 }
 
+/**
+ * Whether the diff of `base` may be another branch's than the one it names,
+ * asked with the pull request as it is after the review (`now`). It may have
+ * been pointed elsewhere and back while the diff was read. The diff is read
+ * again only when the branch is the same and somebody touched the pull request.
+ *
+ * Invariant: a diff that cannot be read is never "the same". The review is
+ * kept for its diff then, so nothing is lost when that turns out to be equal.
+ */
+export async function baseLeft(
+  scope: Pick<Scope, "host" | "pr">,
+  was: Pick<PullRequest, "baseBranch" | "updatedAt">,
+  now: Pick<PullRequest, "baseBranch" | "updatedAt">,
+  base: ReviewedBase,
+): Promise<boolean> {
+  if (now.baseBranch !== was.baseBranch) return true;
+  if (now.updatedAt === was.updatedAt) return false;
+  const diff = await scope.host.prs.diff(scope.pr).then(diffHash, () => null);
+  return diff === null || diff !== base.diff;
+}
+
 /** The part of a verdict's `detail` that records `base`. */
 export function baseDetail(base: ReviewedBase): JsonObject {
   return { [BASE_DETAIL]: { ...base } };

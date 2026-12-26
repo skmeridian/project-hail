@@ -126,6 +126,45 @@ describe("a review counts for its base as well as for its commit", () => {
     assert.equal(w.agents.calls.length, 2);
   });
 
+  it("a base that went to another branch and back during the run is noticed by the diff", async () => {
+    const w = world();
+    w.host.setFiles(w.pr, FILES, { diff: OWN });
+    const history = w.verdicts.history.bind(w.verdicts);
+    w.verdicts.history = (threadKey) => {
+      // After the pull request was read, and before its diff is.
+      w.verdicts.history = history;
+      w.clock.advance(1_000);
+      retarget(w, "release", WITH_PARENT);
+      return history(threadKey);
+    };
+    w.agents.script((runner, request) => {
+      retarget(w, "main", OWN);
+      return review("pass")(runner, request);
+    }, review("changes"));
+    assert.equal((await run(w)).reason, "base-changed");
+    assert.deepEqual(w.posted(), []);
+    const tip = await w.host.repo.branchHead(w.pr.repo, "main");
+    assert.deepEqual(bases(w), [{ branch: null, diff: diffHash(WITH_PARENT), tip }]);
+    assert.equal((await run(w)).reason, "review-changes");
+  });
+
+  it("an edit during the run costs one read of the diff, and no second review when that fails", async () => {
+    for (const unread of [false, true]) {
+      const w = world();
+      w.host.setFiles(w.pr, FILES, { diff: OWN });
+      w.agents.script((runner, request) => {
+        w.clock.advance(1_000);
+        w.host.editPr(w.pr, { title: "Another title" });
+        if (unread) w.host.fail("prs.diff", "transient", { times: 1 });
+        return review("pass")(runner, request);
+      });
+      assert.equal((await run(w)).reason, unread ? "base-changed" : "review-pass");
+      if (unread) await run(w);
+      assert.equal(w.agents.calls.length, 1);
+      assert.equal(w.posted().length, 1);
+    }
+  });
+
   it("a run without a usable result spends no retry when the base changed meanwhile", async () => {
     const w = world();
     const useless: ScriptedStep = () => {

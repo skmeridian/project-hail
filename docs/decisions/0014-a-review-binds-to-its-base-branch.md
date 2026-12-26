@@ -15,7 +15,7 @@ A review counts for the head commit it names **and** for the base it was made on
 - It counts while the pull request points at that branch. On another branch it counts only when the diff read there now has the same hash.
 - A record without a base does not count.
 - When Hail sees another base at a known head, it treats that head as new, unless the diff is the same: earlier notices no longer stand for it, the external reviewers are asked again, and the loop starts with a review. An answer of an external reviewer that is not newer than that moment does not count, because nobody tells Hail which base the reviewer looked at.
-- A base that changes while a review runs does not stop the review. Its result is kept for the diff it began with, without a branch name, and the pull request is reviewed again for the new base.
+- A base that changes while a review runs does not stop the review. Its result is kept for the diff it began with, without a branch name, and the pull request is reviewed again for the new base. The same holds when it was pointed at another branch and back again meanwhile: when somebody touched the pull request during the review, Hail reads the diff once more at the end, and one that differs from the reviewed diff, or cannot be read, counts as a change.
 - Requests for changes follow the same rule. They are not carried to a base they were not made on; the new review decides. Open review threads and a person's request for changes stay in force as before.
 
 ## Approvals by people
