@@ -160,11 +160,7 @@ async function mergeHead(
 
   const left = await foreignEntryLeft(run, fresh);
   if (left !== null) return left;
-  const { changeRequests } = fresh.snapshot;
-  if (changeRequests.ok) {
-    // One that came after the gate passed: people are told before the merge, or nothing is merged.
-    await tellUncounted(deps, ctx, scope, threadKey, changeRequests.value.uncounted);
-  }
+  await tellPassedOver(run, fresh);
   const plan = await decide(run, fresh);
   if (plan.kind !== "plan") return plan;
   if (plan.mode === "dry-run") {
@@ -209,6 +205,17 @@ const onlyIf = (condition: string, reason: string) => ({
   outcome: "would-merge-if" as const,
   onlyIf: [{ condition, reason }],
 });
+
+/**
+ * Tells people about the requests for changes that the merge passes over.
+ * Asked after every read of the facts, because one may arrive at any time:
+ * people are told before the merge, or nothing is merged.
+ */
+async function tellPassedOver(run: MergeRun, { snapshot }: GateFacts): Promise<void> {
+  const { changeRequests } = snapshot;
+  if (!changeRequests.ok) return;
+  await tellUncounted(run.deps, run.ctx, run.scope, run.threadKey, changeRequests.value.uncounted);
+}
 
 /** Plans the merge on `gateFacts`, or returns the outcome that ends the job because it may not be made. */
 async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | StageOutcome> {
@@ -269,8 +276,10 @@ async function leftOpen(
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const plan = await decide(run, await readGateFacts(deps, ctx, scope, earlier));
+  const facts = await readGateFacts(deps, ctx, scope, earlier);
+  const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
+  await tellPassedOver(run, facts);
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.

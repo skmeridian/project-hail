@@ -52,9 +52,9 @@ A command can be written while the merge is under way, and its event can be late
 
 - **A command that counts and that Hail has not handled yet makes the merge wait** (`new-comments`, "Hail is reading new comments"). Hail queues the job for it if its event did not arrive, under the same key, so a late event does nothing twice. It looks again after 10 seconds. A command counts by [the same rules](authorization.md#when-a-comment-counts-as-a-command) as always, so nobody without the role can hold a merge up this way.
 - **A hold** found this way is recorded, as described above, and refuses the merge.
-- **When the role of the author cannot be read,** an `off` and a hold count. The other commands do not: they allow more or ask for work, and the merge that is due does not need them.
+- **When the role of the author cannot be read,** an `off` and a hold count, and Hail reads the role again at the next look (`command-role-unread`). After an hour a notice says that a role could not be read, and what to do. The other commands do not, an `on` neither: they allow more or ask for work, and the merge that is due does not need them.
 - **An `off` also takes the pull request out of the merge queue** if Hail put it there.
-- **An event of a comment or of a changed description that is still queued** makes the merge wait too, unless Hail has just read that comment. After 10 minutes at one commit such events no longer count, so that a stream of comments cannot hold a merge for ever. A command that counts does, and after an hour (`waitExpiryMs`) a notice says so.
+- **An event of a comment or of a changed description that is still queued** makes the merge wait too, unless Hail has just read that comment. After 10 minutes at one commit such events no longer count, so that a stream of comments cannot hold a merge for ever. A command that counts does, and after an hour (`waitExpiryMs`) a notice says so. A command that is new starts that time again.
 - **When the comments cannot be read,** nothing is merged.
 
 ### The rules of the code host
@@ -152,7 +152,9 @@ The notice names each such reviewer by account id (the first five) and says whet
 | An account whose role or access cannot be read, or not asked on this code host | Yes. The notice says so, so an outage does not stop the merge in silence. |
 | Anybody else                                                                   | No. One comment for each such account tells people, before Hail merges.   |
 
-On a public repository anybody can submit a review, so a stranger's request alone does not stop your merges. The comment gives the id of the account and of the review, mentions the people in [`mentions`](configuration.md#mentions), and says how to stop the merge. It never repeats the review, and the text of the review never reaches the fixer. **Hail does not wait for an answer to that comment.** If a person has to look first, use the setting below or a [merge mode](#strategy-and-mode) in which a person merges.
+**A fault that may pass is no answer.** After a rate limit or an error of the code host Hail reads the role again and merges nothing until it knows; nobody gets a notice about a request then. In the merge queue the entry stays during that time, [but not for long](#the-merge-queue).
+
+On a public repository anybody can submit a review, so a stranger's request alone does not stop your merges. The comment gives the id of the account and of the review, mentions the people in [`mentions`](configuration.md#mentions), and says how to stop the merge. It never repeats the review, and the text of the review never reaches the fixer. Only the request does not block: Hail starts no merge while a comment thread is open, whoever opened it. **Hail does not wait for an answer to that comment.** If a person has to look first, use the setting below or a [merge mode](#strategy-and-mode) in which a person merges.
 
 To let every person's request block, set this for the repository:
 

@@ -188,7 +188,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
-      holdMarker: "bot:hold-merge",
+      holdMarkers: ["bot:hold-merge"],
       holdEndsWithLine: true,
       requestsFrom: "writers",
       markerNamespace: "hail",
@@ -269,6 +269,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         const policy = harness.settings?.consent ?? { mode: "label", label: "" };
         return createConsentReader({
           ...consentContext,
+          ...(harness.settings?.optInByRole === undefined
+            ? {}
+            : { optInByRole: harness.settings.optInByRole }),
           policy,
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,

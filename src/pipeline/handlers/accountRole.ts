@@ -1,7 +1,8 @@
 /** What an account may do on the pull request, read at most once per job. */
 import { authorize } from "../../authz/matrix.js";
 import { readRole } from "../../authz/roleReader.js";
-import { sameAccount } from "../../forge/types.js";
+import { classifyError } from "../../core/types.js";
+import { maybeSameAccount } from "../../forge/types.js";
 import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
 import { readable, unreadable } from "../types.js";
 import type { ReviewerRole } from "../gate/changeRequests.js";
@@ -28,6 +29,18 @@ export interface AccountRole {
    * whatever `authz.forge_permission` makes of that. Absent: nobody asked.
    */
   readonly writes?: ReviewerRole["writes"];
+  /**
+   * What kept a source from being read, when it may pass by itself: a rate
+   * limit or a fault of the code host. Absent when nothing failed, and when
+   * reading again would not help.
+   */
+  readonly failure?: Error;
+}
+
+/** Whether a failed read may succeed later without anybody doing something. */
+function mayPass(error: unknown): error is Error {
+  const { retryClass } = classifyError(error);
+  return error instanceof Error && (retryClass === "transient" || retryClass === "rate-limited");
 }
 
 /** Roles kept for one entry in the merge queue, so that its regular looks do not read them again. */
@@ -41,18 +54,21 @@ export interface KeptRoles {
 /** Effect kind of a kept role: key = `<head>:<enqueuedAt>:<reviewId>:<accountId>`. */
 export const KEPT_ROLE_EFFECT = "queue-reviewer-role";
 
+type Access = Pick<AccountRole, "failure"> & Pick<ReviewerRole, "writes">;
+
 /**
  * Whether an account can write to the repository, as the code host says now.
  * Asked at most once per account and job (`scope.permissions`). A failure, an
  * account without an id and a code host that cannot say are all `unread`.
  */
-async function writesHere(scope: Scope, actor: Actor): Promise<ReviewerRole["writes"]> {
-  if ((actor.id ?? "") === "" || scope.permissions === undefined) return "unread";
+async function writesHere(scope: Scope, actor: Actor): Promise<Access> {
+  if ((actor.id ?? "") === "" || scope.permissions === undefined) return { writes: "unread" };
   try {
     const level = await scope.permissions.permissionOf(scope.repo, accountOf(actor));
-    return level === "admin" || level === "maintain" || level === "write" ? "yes" : "no";
-  } catch {
-    return "unread";
+    const writes = level === "admin" || level === "maintain" || level === "write";
+    return { writes: writes ? "yes" : "no" };
+  } catch (error) {
+    return { writes: "unread", ...(mayPass(error) ? { failure: error } : {}) };
   }
 }
 
@@ -61,19 +77,21 @@ async function accessOf(
   scope: Scope,
   actor: Actor,
   { listed, unread }: AccountRole,
-): Promise<ReviewerRole["writes"]> {
-  if (listed) return "yes";
-  return unread ? "unread" : writesHere(scope, actor);
+): Promise<Access> {
+  if (listed) return { writes: "yes" };
+  return unread ? { writes: "unread" } : writesHere(scope, actor);
 }
 
 /** Reads the role by account id, now. An account without an id may do nothing, and its role is unread. */
 async function readNow(scope: Scope, actor: Actor): Promise<AccountRole> {
   const { sources, matrix } = scope.settings.authz;
-  const { resolution } = await readRole(scope.permissions, sources, {
-    actor: accountOf(actor),
-    repo: scope.repo,
+  const subject = { actor: accountOf(actor), repo: scope.repo };
+  let failure: Error | undefined;
+  const { resolution } = await readRole(scope.permissions, sources, subject, (error) => {
+    if (mayPass(error)) failure ??= error;
   });
   return {
+    ...(failure === undefined ? {} : { failure }),
     listed: resolution.role !== "none",
     unread: (actor.id ?? "") === "" || resolution.unreadable.length > 0,
     trusted: authorize("command.fix", resolution.role, matrix).allowed,
@@ -94,7 +112,9 @@ async function readNow(scope: Scope, actor: Actor): Promise<AccountRole> {
  *   merge is decided with roles read afresh. So are a new review and a new
  *   entry.
  * - Asked with a `reviewId`, the answer says whether the account can write.
- * - A role or an access that could not be read is never kept: the next job reads it again.
+ * - Only a role whose requests count is kept. One that could not be read, and
+ *   that of an account without a role and without write access, are read again
+ *   by the next job: the account may have been given access since.
  */
 export async function accountRole(
   deps: HandlerDeps,
@@ -120,7 +140,7 @@ export async function accountRole(
       mayLift: was["mayLift"] === true,
       mayApprove: was["mayApprove"] === true,
       listed: was["listed"] === true,
-      writes: was["writes"] === "no" ? "no" : "yes",
+      writes: "yes",
     };
     scope.roles.set(forReview, role);
     return role;
@@ -129,11 +149,11 @@ export async function accountRole(
   const role: AccountRole =
     reviewId === "" || read.writes !== undefined
       ? read
-      : { ...read, writes: await accessOf(scope, actor, read) };
+      : { ...read, ...(await accessOf(scope, actor, read)) };
   scope.roles.set(id, role);
-  if (row !== null && !role.unread && role.writes !== "unread") {
-    const { trusted, mayLift, mayApprove, listed, writes = "yes" } = role;
-    await recordFact(deps, scope, row, { trusted, mayLift, mayApprove, listed, writes });
+  if (row !== null && !role.unread && role.writes === "yes") {
+    const { trusted, mayLift, mayApprove, listed } = role;
+    await recordFact(deps, scope, row, { trusted, mayLift, mayApprove, listed });
   }
   return role;
 }
@@ -158,7 +178,7 @@ export async function approverRoles(
   for (const { approver, state, commit } of approval.value.approvers) {
     const accountId = approver.id ?? "";
     if (state !== "approved" || commit !== pull.headSha || accountId === "") continue;
-    if (roles.has(accountId) || sameAccount(approver, pull.author)) continue;
+    if (roles.has(accountId) || maybeSameAccount(approver, pull.author)) continue;
     const { mayApprove, unread } = await accountRole(deps, scope, { actor: approver });
     roles.set(accountId, { accountId, mayApprove: mayApprove ? "yes" : unread ? "unread" : "no" });
   }
