@@ -1,7 +1,7 @@
 /** Prepares the test repository for the steps, with the few calls the adapter has no use for. */
 import { encodeRefPath, repoPath } from "../../src/forge/github/api.js";
 import type { GitHubApi } from "../../src/forge/github/api.js";
-import { reqString } from "../../src/forge/github/json.js";
+import { optInt, reqString } from "../../src/forge/github/json.js";
 import type { WritePacer } from "../../src/forge/github/pacing.js";
 import type { RepoRef } from "../../src/forge/types.js";
 import type { Bench } from "./steps.js";
@@ -21,10 +21,14 @@ export function createBench(
   const base = repoPath(repo);
   const write = (method: "POST" | "PUT", path: string, body: unknown): Promise<unknown> =>
     pacer.run(undefined, () => api.json({ method, path: `${base}${path}`, repo, body }));
-  const commit = async (branch: string, path: string): Promise<string> => {
+  const commit = async (
+    branch: string,
+    path: string,
+    line = "An invented line.",
+  ): Promise<string> => {
     const made = await write("PUT", `/contents/${encodeRefPath(path)}`, {
       message: "test: an invented change",
-      content: Buffer.from("An invented line.\n").toString("base64"),
+      content: Buffer.from(`${line}\n`).toString("base64"),
       branch,
     });
     return reqString(made, "commit.sha", WHAT);
@@ -42,6 +46,16 @@ export function createBench(
       return sha;
     },
     addCommit: (branch) => commit(branch, fileOf(`${branch}/more`)),
+    makeConflict: async (_pr, branches) => {
+      const path = fileOf(`${branches.base}/shared`);
+      await commit(branches.base, path, "An invented line of the base.");
+      return commit(branches.head, path, "An invented line of the change.");
+    },
+    authorOf: async (sha) => {
+      const found = await api.json({ method: "GET", path: `${base}/commits/${sha}`, repo });
+      const id = optInt(found, "author.id", WHAT);
+      return id === undefined ? null : String(id);
+    },
     openThread: async (pr, head) => {
       await write("POST", `/pulls/${String(pr.number)}/comments`, {
         body: "An invented remark of the live check.",
