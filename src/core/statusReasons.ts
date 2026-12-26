@@ -148,10 +148,10 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "changes-requested": "A person asked for changes in a review.",
   "checks-failed": "A required check failed.",
   "checks-other-workflow":
-    "A required check ran with another version of its workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the default branch has now.",
   "checks-red": "A required check failed.",
   "checks-workflow-differs":
-    "A required check ran with another version of its workflow file than the default branch has now.",
+    "The branch holds another version of a required check's workflow file than the default branch has now.",
   "checks-workflow-outdated":
     "The default branch changed the workflow file of a required check. The branch needs an update.",
   closed: "The pull request is closed.",

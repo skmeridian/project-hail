@@ -131,14 +131,14 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-timeout`           | Required checks did not finish before the deadline.                               |
 | `checks-stuck`             | A required check has been queued or running for too long.                         |
 | `checks-missing`           | Required checks never reported for this commit.                                   |
-| `checks-other-workflow`    | A required check ran with another version of its workflow file.                   |
+| `checks-other-workflow`    | The branch holds another version of a required check's workflow file.             |
 | `no-checks-configured`     | Nothing is required and merging without checks is not allowed.                    |
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
 ## A result with another version of the workflow file
 
-A pull request runs its own copy of a workflow. A result counts only when that file is the same as on the default branch now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is.
+A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
 
 | Reason                     | What is known                                                                                                     | What helps                                                                                               |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |

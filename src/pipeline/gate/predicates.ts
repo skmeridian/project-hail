@@ -531,8 +531,8 @@ const WORKFLOW_DIFFERS = {
 } as const;
 
 /**
- * A required check reported and does not count, because another version of its
- * workflow file ran. Nothing that is waited for changes that, so a person is
+ * A required check reported and does not count, because the branch holds another
+ * version of its workflow file. Nothing that is waited for changes that, so a person is
  * told now. Pure.
  */
 function otherWorkflowBlocker(
@@ -547,7 +547,7 @@ function otherWorkflowBlocker(
   return block(
     id,
     reason,
-    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${help}`,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }
@@ -556,7 +556,7 @@ function otherWorkflowBlocker(
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
  * no producer can never be satisfied, so it refuses at once, and so does one
- * that ran another version of its workflow file. A verdict for
+ * whose workflow file the branch holds in another version. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {

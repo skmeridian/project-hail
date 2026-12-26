@@ -87,8 +87,8 @@ export interface ChecksInput {
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
   /**
-   * With `checks-other-workflow`: the workflow files that ran in another
-   * version than the default branch has now, and why. `outdated`: only that
+   * With `checks-other-workflow`: the workflow files the branch holds in
+   * another version than the default branch has now, and why. `outdated`: only that
    * branch changed them, and the pull request goes into it. `changed`: the
    * pull request changes one of them. `differs`: neither is known.
    */

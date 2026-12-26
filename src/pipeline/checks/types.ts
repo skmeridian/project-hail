@@ -44,7 +44,7 @@ export interface RawCheck {
    * not satisfy it.
    */
   readonly sourceId?: string;
-  /** The forge withholds `sourceId`, because another version of the workflow file ran. Explains, never satisfies. */
+  /** The forge withholds `sourceId`, because the commit holds another version of the workflow file. Explains, never satisfies. */
   readonly otherWorkflow?: OtherWorkflow;
   /** The pipeline or workflow run it belongs to; needed to ask for a re-run. */
   readonly pipelineId?: string;
@@ -119,7 +119,7 @@ export type CheckState =
  * Why a check is in its state when there is more to say than the state:
  * a `failure` the forge qualified, a `stale` result that named no commit, or
  * a `missing` requirement that no producer is allowed to satisfy or whose
- * producer ran another version of its workflow file.
+ * producer's workflow file has another version at this commit.
  */
 export type FailureDetail =
   "action-required" | "unknown-conclusion" | "no-commit" | "unbound" | "other-workflow";
