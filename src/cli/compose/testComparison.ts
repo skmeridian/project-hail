@@ -94,6 +94,10 @@ const failures = (run: Tests): Tally[] => [...run.values()].filter(({ failed }) 
 const isMixed = (one: Tally | undefined): boolean =>
   one !== undefined && one.passed > 0 && one.failed > 0;
 
+/** The tests a run's report names as failed. Empty as well when there is no report. */
+export const failedTests = (run: CommandRun): string[] =>
+  failures(tally(run) ?? new Map()).map(({ label }) => label);
+
 /** The tests of a command that failed twice on the commit with the fix. */
 export interface FailedTwice {
   /** The tests that failed both times, or failed once and did not run the other time: how often each. */

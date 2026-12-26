@@ -13,7 +13,7 @@ import type { CheckCommand, CheckCopyDeps, CheckedCommit } from "./checkCopy.js"
 import { bytes } from "./host.js";
 import type { HostCommand } from "./hostCommands.js";
 import { ComposeError } from "./runtime.js";
-import { areProved, failedTwice, judgeTests, named } from "./testComparison.js";
+import { areProved, failedTests, failedTwice, judgeTests, named } from "./testComparison.js";
 import type { CommandRun, FailedTwice } from "./testComparison.js";
 
 /** What is run before a fix is pushed to one repository. */
@@ -142,6 +142,8 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
     });
 
     const unstable: string[] = [];
+    /** The tests that failed in the first run of an unstable command, where its report names them. */
+    const unstableTests: CommandTests[] = [];
     /** What is known to fail without the fix too, by the place of the command. */
     const old = new Map<number, CommandTests>();
     /** What fails only now and then with the fix and did not fail without it. */
@@ -215,6 +217,8 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
               if (again.end !== null) return answer(again.end);
             } else {
               unstable.push(name);
+              const tests = named(failedTests(doubt.run));
+              if (tests.count > 0) unstableTests.push({ command: name, ...tests });
               options.log.event("fix.check.unstable", { command: name });
             }
           }
@@ -294,6 +298,7 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
       return {
         ...end,
         ...(unstable.length === 0 ? {} : { unstable }),
+        ...(unstableTests.length === 0 ? {} : { unstableTests }),
         ...(known.length === 0 ? {} : { old: known }),
         ...(unreliable.size === 0 ? {} : { unreliable: [...unreliable.values()] }),
       };
