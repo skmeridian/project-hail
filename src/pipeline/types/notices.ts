@@ -2,7 +2,8 @@
  * Why the loop is telling a human something. Each kind is a stop that needs a
  * person, except the informational `budget-warning`, `limit-warning`,
  * `merged` and `resumed` (a stop that was announced no longer holds), and
- * `runner-paused`, after which the pull request waits and goes on by itself.
+ * `runner-paused` and `approval-needed`, after which the pull request waits
+ * and goes on by itself.
  */
 export type NoticeKind =
   | "gate-blocked"
@@ -18,6 +19,7 @@ export type NoticeKind =
   | "limit-parked"
   | "runner-unavailable"
   | "runner-paused"
+  | "approval-needed"
   | "config-invalid"
   | "job-failed"
   | "wait-expired"
