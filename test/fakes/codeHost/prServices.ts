@@ -1,4 +1,4 @@
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, maybeSameAccount } from "../../../src/forge/types.js";
 import type { ApprovalRecord, ApprovalSummary, BranchSync } from "../../../src/forge/types.js";
 import type {
   MergeQueue,
@@ -274,6 +274,9 @@ export function fakeReviews(world: World, withTexts = true): Reviews {
       world.enter("reviews.approve", ref, body, options);
       const record = world.pr(ref);
       requireHead(record, options.expectedHead);
+      if (maybeSameAccount(record.pr.author, world.config.bot)) {
+        throw new HostError("validation", "the account cannot approve its own pull request", 422);
+      }
       record.reviews.push({
         id: world.nextId("review"),
         author: world.config.bot,

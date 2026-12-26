@@ -116,6 +116,44 @@ describe("FakeCodeHost forge behaviour", () => {
     assert.equal(await host.repo.branchHead(pr.ref.repo, pr.headBranch), null);
   });
 
+  it("refuses an account that approves a pull request it opened", async () => {
+    const host = new FakeCodeHost();
+    const repo = host.addRepo();
+    const head = "a".repeat(40);
+    host.setBranch(repo, "feature/own", head);
+    const own = await host.prs.create(repo, {
+      head: "feature/own",
+      base: "main",
+      title: "Own",
+      body: "Text",
+    });
+    await assert.rejects(host.reviews.approve(own.ref, "ok", { expectedHead: head }), (err) =>
+      isHostError(err, "validation"),
+    );
+    assert.equal((await host.reviews.approvals(own.ref)).approvers.length, 0);
+    const other = host.addPr();
+    await host.reviews.approve(other.ref, "ok", { expectedHead: other.headSha });
+    const summary = await host.reviews.approvals(other.ref);
+    assert.equal(summary.state, "approved");
+    assert.equal(summary.approvers[0]?.approver.login, "hail-bot[bot]");
+  });
+
+  it("treats a branch that is already gone as deleted", async () => {
+    const host = new FakeCodeHost();
+    const repo = host.addRepo();
+    const head = "a".repeat(40);
+    host.setBranch(repo, "feature/widget", head);
+    await host.repo.deleteBranch(repo, "feature/widget", head);
+    assert.equal(await host.repo.branchHead(repo, "feature/widget"), null);
+    await host.repo.deleteBranch(repo, "feature/widget", head);
+    const moved = "b".repeat(40);
+    host.setBranch(repo, "feature/moved", moved);
+    await assert.rejects(host.repo.deleteBranch(repo, "feature/moved", head), (err) =>
+      isHostError(err, "head_moved"),
+    );
+    assert.equal(await host.repo.branchHead(repo, "feature/moved"), moved);
+  });
+
   it("refuses to merge a draft or a policy block as not_mergeable, and a conflict as conflict", async () => {
     const host = new FakeCodeHost();
     const draft = host.addPr({ draft: true });

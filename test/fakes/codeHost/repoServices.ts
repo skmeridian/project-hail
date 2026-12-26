@@ -170,12 +170,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
       deleteBranch: (repo, branch, expectedHead) => {
         world.enter("repo.deleteBranch", repo, branch, expectedHead);
         const tip = world.repo(repo).branches.get(branch);
-        if (tip !== undefined && tip !== expectedHead) {
-          throw new HostError("head_moved", "the branch moved", 409);
-        }
-        if (!world.repo(repo).branches.delete(branch)) {
-          throw new HostError("not_found", `no branch ${branch}`, 404);
-        }
+        // Already gone, as the GitHub adapter: a second delete is success.
+        if (tip === undefined) return Promise.resolve();
+        if (tip !== expectedHead) throw new HostError("head_moved", "the branch moved", 409);
+        world.repo(repo).branches.delete(branch);
         return Promise.resolve();
       },
       cloneUrl: (repo) => cloneUrl ?? `${base}/${repo.slug}.git`,
