@@ -11,6 +11,7 @@ import type {
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
 import type {
+  Checkout,
   CheckoutPort,
   CheckoutRequest,
   UnpushedCheckout,
@@ -20,6 +21,7 @@ import type {
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
+import { readBaseChanges } from "../../workspace/baseChanges.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
@@ -179,14 +181,24 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       signal: request.signal,
     });
   };
+  /** The tip of the base branch, read from the remote now. */
+  const baseTipOf = async (request: CheckoutRequest, workspace: Workspace): Promise<string> => {
+    const { repo } = request.pull.ref;
+    const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
+    const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+    const hostGit = options.hostGitFor(repo);
+    return hostGit.baseTip(workspace, request.pull.baseBranch, auth, request.signal);
+  };
   /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
   const directories = (
     request: CheckoutRequest,
     lease: WorkspaceLease,
     workspace: Workspace = lease.workspace,
-  ) => ({
+  ): Checkout => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
+    baseChanges: async (limits) =>
+      readBaseChanges(git, workspace, await baseTipOf(request, workspace), limits, request.signal),
     contains: (sha: string) =>
       options
         .hostGitFor(request.pull.ref.repo)
@@ -212,13 +224,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     /** The commit a dry run accepted: the only one that may be kept. */
     let accepted: string | null = null;
     let base: Promise<string> | undefined;
-    const readBaseTip = async (): Promise<string> => {
-      const credentials = await host.identity.gitCredentials(repo);
-      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
-      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
-    };
     /** The tip of the base branch, read once per checkout and only when something needs it. */
-    const baseTip = (): Promise<string> => (base ??= readBaseTip());
+    const baseTip = (): Promise<string> => (base ??= baseTipOf(request, workspace));
     return {
       ...directories(request, lease, workspace),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
@@ -369,20 +376,13 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     request: UnpushedCheckoutRequest,
     use: (lease: WorkspaceLease, placed: Workspace) => T,
   ): Promise<(T & Pick<UnpushedCheckout, "files" | "diff">) | null> => {
-    const { pull, threadKey, commitSha, signal } = request;
+    const { threadKey, commitSha, signal } = request;
     const stored = await options.shadowCommits.read(threadKey, commitSha);
     if (stored?.remoteSha !== request.headSha) return null;
     const lease = await acquire(request);
     try {
-      const { repo } = pull.ref;
       await unbundleCommit(git, lease.workspace, stored, signal);
-      const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
-      const auth = {
-        url: lease.workspace.remoteUrl,
-        ...(credentials === null ? {} : { credentials }),
-      };
-      const hostGit = options.hostGitFor(repo);
-      const base = await hostGit.baseTip(lease.workspace, pull.baseBranch, auth, signal);
+      const base = await baseTipOf(request, lease.workspace);
       const placed = await placeCommit(git, lease.workspace, commitSha, signal);
       const change = await changeAgainst(git, placed, base, signal);
       return { ...use(lease, placed), ...change };
