@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 
-import { composeForges } from "../../../src/cli/compose/forges.js";
+import { composeForges, requestBudgets } from "../../../src/cli/compose/forges.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import type { ForgeConfig, HailConfig } from "../../../src/config/types.js";
+import { SharedPauses } from "../../../src/forge/sharedPauses.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
+import { RateLimited } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { FakeConfigFiles } from "../../fakes/configFiles.js";
@@ -85,6 +88,115 @@ describe("composed forges: conditional reads", () => {
       [undefined, '"v1"', undefined],
     );
     assert.equal(new Set(seen.map(({ credential }) => credential)).size, 2);
+  });
+});
+
+describe("composed forges: one request budget for each account", () => {
+  const answering = (
+    status: number,
+    headers: Readonly<Record<string, string>>,
+    body: object,
+  ): Awaited<ReturnType<FetchFn>> => ({
+    status,
+    headers: {
+      forEach: (callback) => {
+        for (const [name, value] of Object.entries(headers)) callback(value, name);
+        callback("application/json", "content-type");
+      },
+    },
+    text: () => Promise.resolve(JSON.stringify(body)),
+  });
+
+  const composed = (config: HailConfig, clock: FakeClock, fetch: FetchFn) =>
+    composeForges(config, {
+      secrets: composeSecrets(config, {
+        ...{ env, files: new FakeConfigFiles({}) },
+        now: () => clock.now(),
+      }),
+      ...{ fetch, clock, log: new MemoryLogger() },
+    });
+
+  it("keeps pacing.write_spacing between two writes", async () => {
+    const clock = new FakeClock();
+    const sentAt: number[] = [];
+    const start = clock.now().getTime();
+    const config = parseConfig(
+      minimal({
+        secrets: { one: "env:ONE", one_read: "env:ONE_READ", hook: "env:HOOK" },
+        forges: { main: { ...forge("one"), pacing: { write_spacing: "7s" } } },
+        repos: { "octo-org/widgets": { mode: "live" } },
+      }),
+    );
+    const forges = await composed(config, clock, () => {
+      sentAt.push(clock.now().getTime() - start);
+      return Promise.resolve(answering(200, {}, []));
+    });
+    const target = { repo: { forgeId: "main", slug: "octo-org/widgets" }, number: 7 };
+    const { labels } = forges.get("main");
+    assert.ok(labels !== undefined);
+    const add = () => labels.add({ kind: "pr", ...target }, ["hail:ready"]);
+    const both = Promise.all([add(), add()]);
+    for (let second = 0; second < 8; second += 1) {
+      await new Promise(setImmediate);
+      clock.advance(1000);
+    }
+    await both;
+    assert.deepEqual(sentAt, [0, 7000]);
+  });
+
+  it("a refusal that one job saw keeps the next job from sending, on every forge of the account", async () => {
+    const clock = new FakeClock();
+    const reset = clock.now().getTime() + 600_000;
+    let sent = 0;
+    const spent = {
+      "x-ratelimit-limit": "5000",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(reset / 1000),
+      "x-ratelimit-resource": "core",
+    };
+    const fetch: FetchFn = () => {
+      sent += 1;
+      return Promise.resolve(
+        sent === 1
+          ? answering(403, spent, { message: "API rate limit exceeded" })
+          : answering(200, {}, { id: 5001, default_branch: "main" }),
+      );
+    };
+    const forges = await composed(CONFIG, clock, fetch);
+    const ask = (forgeId: string, slug: string) =>
+      forges.get(forgeId).repo.defaultBranch({ forgeId, slug });
+    const later = (err: unknown) => err instanceof RateLimited && err.resetAt.getTime() === reset;
+
+    await assert.rejects(ask("main", "octo-org/widgets"), later);
+    await assert.rejects(ask("main", "octo-org/widgets"), later);
+    // Another token of the same account, on the other forge id.
+    await assert.rejects(ask("second", "octo-org/gadgets"), later);
+    assert.equal(sent, 1);
+    clock.advance(600_000);
+    assert.equal(await ask("second", "octo-org/gadgets"), "main");
+  });
+
+  it("tells apart the installations of an app, the operator, and nothing else", () => {
+    const clock = new FakeClock();
+    const pauses = new SharedPauses({ clock, log: new MemoryLogger() });
+    const budgets = (url: string, of: ForgeConfig) => requestBudgets(pauses, url, of);
+    const app = { auth: { type: "app", app_id: 1, private_key: "${env:KEY}" }, bot_id: "4000" };
+    const token = CONFIG.forges["main"];
+    assert.ok(token !== undefined);
+    const of = budgets("https://api.github.com", { ...token, ...app } as typeof token);
+    const repo = (slug: string) => ({ method: "GET", repo: { forgeId: "main", slug } }) as const;
+    const org = of(repo("octo-org/widgets"));
+    assert.equal(of(repo("Octo-Org/gadgets")), org);
+    assert.notEqual(of(repo("octo-lab/widgets")), org);
+    assert.notEqual(of({ ...repo("octo-org/widgets"), identity: "operator" }), org);
+
+    const bot = budgets("https://api.github.com/", token);
+    assert.equal(bot(repo("octo-org/widgets")), bot(repo("octo-lab/widgets")));
+    assert.equal(budgets("https://api.github.com", token)(repo("a/b")), bot(repo("a/b")));
+    assert.notEqual(
+      budgets("https://git.example.test/api/v3", token)(repo("a/b")),
+      bot(repo("a/b")),
+    );
   });
 });
 

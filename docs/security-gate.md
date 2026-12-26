@@ -176,6 +176,18 @@ Everything else is a real scan: a result that blocks, changed scanner rules, a b
 
 **The wait has one clock per head.** It covers both scans and starts when the gate first misses a result. A base that moves does not restart it, and failed tries are counted over all scan jobs of the head. It ends when both scans have a result. When it runs out, or a scan has failed for good, the gate refuses with one notice for that head. The notice names the missing scan and the retry command, which starts both the scans and the clock again. Until then a base that moves starts no new scan. A scan that was already on its way may still finish, and its result then counts.
 
+### A fix that shadow mode stored
+
+In shadow mode a fix is [stored and not pushed](coexistence.md#the-loop-after-a-fix-in-shadow-mode). The audit commands need only files, so Hail checks such a commit as well, before it decides about it:
+
+- **The fix changed nothing but documents and pictures** (`.md`, `.markdown`, `.rst`, `.adoc` and common picture formats): the result of the pushed commit holds for it, whether it found something or not. Any other file counts, because an audit command gets nearly every file and may read a lockfile Hail has never heard of. It keeps its age and is not used beyond `max_age`. The list of changed files must be whole; when it was cut or is missing, the stored commit is scanned.
+- **Otherwise, and when the pushed commit has no result:** one `run.scan` job checks the stored commit, with the same commands, limits and settings, in a checkout of its own. The stored commit is checked whole before it is used.
+- **The result is a record of shadow mode, bound to that commit.** The merge gate of a live repository never reads it, also not when somebody pushes the same commit later.
+- **A check that does not complete** is tried three times, as above. Then the condition stays open in the decision (`vulnerability-check-failed`). It never counts as passed, and there is no notice for it.
+- **A base branch that moves** does not start this check again, unlike the one of a pushed commit. Only `max_age` and other settings do.
+
+The secret scan of a stored fix runs before it is stored.
+
 What an audit command gets:
 
 - **An allowlisted environment without credentials,** with its own home, temporary and cache directories. A private registry that needs a token cannot be asked; such a check is `unreadable`.

@@ -1,5 +1,5 @@
 import { TransientError } from "../../core/types.js";
-import type { BudgetStatus } from "../../core/types.js";
+import type { BudgetStatus, HandlerContext } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type {
   BotAccounts,
@@ -13,12 +13,14 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/predicates.js";
-import type { ChecksInput, GateInputs } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
+import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
@@ -27,10 +29,14 @@ import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import { pendingOf, readNewComments } from "./newComments.js";
+import type { NewComments } from "./newComments.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
+import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { isFixVerified } from "./verifiedFix.js";
 
 /**
  * The gate of one repository, built by composition: ONE predicate list (the
@@ -102,6 +108,8 @@ export interface GateFactSources {
     pr: PullRequest,
     job: { readonly threadKey: string; readonly jobId: string; readonly signal: AbortSignal },
   ): Promise<ScanReading>;
+  /** The vulnerability check of a stored fix of shadow mode. Absent: nobody can run it, and the gate says so. */
+  readonly unpushedVulns?: UnpushedVulnSource;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
@@ -111,18 +119,12 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /** The branches Hail merges into besides the default branch, by exact name. */
+  baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
   /** Hail and the other bots the installation lists. None of them counts as a person. */
   bots(repo: RepoRef): BotAccounts;
-  /**
-   * Whether the host verified the fix claim that named commit `sha` (lower
-   * case): the fix handler's effect record. A failed read throws, and the job
-   * is retried. Absent: none is verified, so no "Fixed in" reply counts.
-   */
-  fixVerified?(scope: Scope, threadKey: string, sha: string): Promise<boolean>;
-  /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
-  pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
   ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
@@ -197,33 +199,44 @@ function failed(read: Readable<unknown>): Unread {
 }
 
 /**
- * Which commits named by the bot's own "Fixed in <sha>" replies the host
- * verified. Undefined when no source is wired or the threads are unreadable.
+ * Which fixes named by the bot's own "Fixed in <sha>" replies the host
+ * verified, each with its thread. Undefined when the threads are unreadable.
+ *
+ * `reviewed` says whether the gate requires a review at the head. Without one
+ * a fix measured on another head cannot count, so its history is not read.
  *
  * Invariant: a look-up that failed is a retry, never "not verified": that
  * would refute a true fix reply and stop the pull request.
  */
 async function readVerifiedFixes(
   deps: GateDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
   scope: Scope,
-  threadKey: string,
+  pull: PullRequest,
   threads: Readable<readonly ReviewThread[]>,
-  botId: string | null,
-): Promise<readonly string[] | undefined> {
-  const { facts } = deps;
-  if (facts.fixVerified === undefined || !threads.ok || botId === null) return undefined;
-  const named = new Set<string>();
-  for (const reply of threads.value.flatMap((thread) => thread.replies)) {
-    const sha = reply.author?.id === botId ? namedFix(reply.body) : null;
-    if (sha !== null) named.add(sha);
-  }
-  const verified: string[] = [];
-  for (const sha of named) {
-    try {
-      if (await facts.fixVerified(scope, threadKey, sha)) verified.push(sha);
-    } catch (error) {
-      if (error instanceof RateLimited) throw error;
-      throw new TransientError("a verified fix could not be looked up", { cause: error });
+  known: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): Promise<GateInputs["replyAuthors"]["verifiedFixes"]> {
+  if (!threads.ok || known.botId === null) return undefined;
+  const verified: VerifiedFixInput[] = [];
+  for (const thread of threads.value) {
+    const named = thread.replies.flatMap((reply) =>
+      reply.author?.id === known.botId ? [namedFix(reply.body)] : [],
+    );
+    for (const sha of new Set(named)) {
+      if (sha === null) continue;
+      const fix = { thread: thread.id, sha };
+      // Whether one commit contains another never changes: found once for this head is enough.
+      const before = known.verifiedFixes?.find(
+        (one) => one.thread === fix.thread && one.sha === sha,
+      );
+      try {
+        const at = before?.at ?? (await isFixVerified(deps, ctx, scope, pull, fix, reviewed));
+        if (at !== null) verified.push({ ...fix, at });
+      } catch (error) {
+        if (error instanceof RateLimited || ctx.signal.aborted) throw error;
+        throw new TransientError("a verified fix could not be looked up", { cause: error });
+      }
     }
   }
   return verified;
@@ -256,6 +269,8 @@ export interface GateFacts {
   readonly rules: GateRuleFacts;
   /** What is behind `inputs.secrets` and `inputs.vulnerabilities`, and the scan to ask for. */
   readonly scans: ScanFacts;
+  /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
+  readonly newComments: NewComments | null;
 }
 
 /**
@@ -276,10 +291,11 @@ export interface GateFacts {
  */
 export async function readGateFacts(
   deps: GateDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
   scope: Scope,
-  threadKey: string,
   earlier?: GateFacts,
 ): Promise<GateFacts> {
+  const { threadKey } = ctx.job;
   const { host, pr: ref, repo } = scope;
   const takenAt = deps.clock.now();
   const [pr, decision] = await Promise.all([
@@ -311,6 +327,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        changeRequests: none,
         approverRoles: none,
         mergeability: none,
         checks: none,
@@ -328,12 +345,12 @@ export async function readGateFacts(
         secrets: scans.secrets,
         vulnerabilities: scans.vulnerabilities,
         budget: budgetInput,
-        pendingInstruction: none,
+        ...{ base: none, pendingInstruction: none, newComments: none },
         waitingSince: null,
         replyAuthors,
       },
       rules: { head: "", files: none, commits: none, waivers: none },
-      scans,
+      ...{ scans, newComments: null },
     };
   }
 
@@ -342,12 +359,16 @@ export async function readGateFacts(
   const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
-  const since = await headSince(deps, scope, threadKey, head);
+  const [since, base] = await Promise.all([
+    headSince(deps, scope, threadKey, head),
+    attempt(() => readBase(host, pull, facts.baseBranches(repo))),
+  ]);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
+  const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
+      attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(() => host.threads.list(ref)),
@@ -368,6 +389,8 @@ export async function readGateFacts(
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
+  const clearTag = scope.settings.tags.clearReview;
+  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -405,18 +428,32 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
+  const [checksInput, news, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
     deps.facts.checks(pull, checks),
+    // Without consent nothing is merged, and no command waits to be heard.
+    attempt(async () =>
+      decision.granted
+        ? readNewComments(deps, scope, threadKey, head, await listed)
+        : Promise.resolve(null),
+    ),
     attempt(async () => {
       const fixing = await deps.jobs.list({
         threadKey,
         states: ["queued", "claimed"],
         kinds: ["run.fixer"],
       });
-      if (fixing.length > 0) return true;
-      return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
+      return fixing.length > 0;
     }),
-    readVerifiedFixes(deps, scope, threadKey, threads, botId),
+    readVerifiedFixes(
+      ...([deps, ctx, scope, pull, threads] as const),
+      {
+        ...replyAuthors,
+        ...(kept?.inputs.replyAuthors.verifiedFixes === undefined
+          ? {}
+          : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
+      },
+      stages.internal === "required" || stages.external === "required",
+    ),
     readSettledThreads(deps, scope, threadKey, threads, botId),
   ]);
 
@@ -430,6 +467,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      changeRequests,
       approverRoles: roles,
       mergeability,
       checks,
@@ -444,7 +482,8 @@ export async function readGateFacts(
       secrets: scans.secrets,
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
-      pendingInstruction,
+      ...{ base, pendingInstruction },
+      newComments: news.ok ? readable(pendingOf(news.value)) : news,
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
@@ -455,5 +494,6 @@ export async function readGateFacts(
     },
     rules,
     scans,
+    newComments: news.ok ? news.value : null,
   };
 }

@@ -131,8 +131,10 @@ describe("ending the processes of a dead worker", () => {
       ...{ ended: 0, failed: 0 },
     });
     assert.equal((await store.get(id))?.state, "active");
+    assert.deepEqual(events, []);
     clock += 50 * MINUTE;
     assert.deepEqual(await pass(), { ended: 1, failed: 0 });
+    assert.equal(events[0]?.["reason"], "expired", "nobody takes it for a crash");
   });
 
   it("ends the agent of a run that was taken back when its worker's id belongs to another process", async () => {

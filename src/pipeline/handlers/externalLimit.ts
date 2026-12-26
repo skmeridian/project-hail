@@ -2,10 +2,10 @@ import type { Handler } from "../../core/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { roundBrakeNotice } from "../notices.js";
 
-import { ignore, isOutcome } from "./common.js";
+import { ignore, isOutcome, stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { stepJob } from "./stages.js";
-import { consentStop, openStage, stopJob } from "./stageKit.js";
+import { consentStop, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Log event of a measuring job that ended without acting. */
@@ -34,17 +34,18 @@ export async function externalLimit(
     const followUps = [stepJob("run.merge", threadKey, head)];
     return { kind: "done", reason: "external-limited", summary, followUps };
   }
-  if (loop.action === "park" && loop.until > deps.clock.now()) {
-    await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
-      // A park at a limit waits for a person: asking the governor again would only park it again.
-      onExpiry: "notice",
-    });
-    const summary = `parked by the loop governor (${loop.reason})`;
-    return { kind: "done", reason: "external-parked", summary, followUps: [] };
-  }
   const context = { threadKey, head, retryTag: target.settings.tags.retry };
   const kind = limitNoticeKind(loop.action);
   const notice = roundBrakeNotice(context, loop.reason, loop.detail, kind);
+  if (loop.action === "park" && loop.until > deps.clock.now()) {
+    await deps.waits.wait(threadKey, head, loop.reason, ["command", "push"], loop.until, {
+      // A park at a limit waits for a person, who is told now: asking the governor again would
+      // only park it again, and the end of the wait adds nothing to the notice that stands.
+      onExpiry: "notice",
+    });
+    const summary = `parked by the loop governor (${loop.reason})`;
+    return { kind: "done", reason: "external-parked", summary, followUps: [stopJob(notice)] };
+  }
   const summary = "the loop limit was reached";
   return { kind: "done", reason: notice.reason, summary, followUps: [stopJob(notice)] };
 }

@@ -16,6 +16,8 @@ export interface FailedCheck {
   readonly name: string;
   /** The end of what it printed. Untrusted. */
   readonly output: string;
+  /** The operator's names of commands that failed and then passed on the same commit: not the fixer's to repair. */
+  readonly unstable?: readonly string[];
 }
 
 /** What a fix prompt is built from. */
@@ -91,7 +93,14 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
       : [
           {
             kind: "failed-host-check" as const,
-            text: `Command: ${failedCheck.name}\n${failedCheck.output}`,
+            text: [
+              `Command: ${failedCheck.name}`,
+              "It failed twice with your commits and passes without them.",
+              ...(failedCheck.unstable ?? []).map(
+                (name) => `Not yours, fails now and then on the same commit: ${name}`,
+              ),
+              failedCheck.output,
+            ].join("\n"),
             maxChars: checkOutputRoom(settings.maxDataChars),
           },
         ]),

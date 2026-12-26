@@ -4,7 +4,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 
 **Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. It is experience, not a benchmark. The figures are rounded rules of thumb from one team's work, or our own choice of a starting point. Start from them, then watch your own pull requests.
 
-**Hail itself is pre-alpha.** You cannot run this loop with Hail yet; [status.md](status.md) says what works. The settings named here load and are checked today. Three marks are used:
+**Hail itself is pre-alpha.** Today you can only [try it in shadow mode](try-shadow-mode.md), where it writes nothing; [status.md](status.md) says what works. No advice here comes from running Hail itself. The settings named here load and are checked today. Three marks are used:
 
 - **Setting**: a key you can write in `hail.config.yaml` now, described in [configuration.md](configuration.md).
 - **Your side**: something you set up outside Hail, such as CI or the code host.
@@ -13,7 +13,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 ## The short version
 
 1. Start with one repository in shadow mode, then let a person do the merging.
-2. Keep each pull request under about 500 changed lines, about one thing.
+2. Keep each pull request under about 450 changed lines, about one thing.
 3. Bound every loop. When a loop does not converge, a person looks; do not raise the limit first.
 4. Keep about half a dozen pull requests per repository being worked on at once.
 5. Require at least one review stage wherever Hail merges.
@@ -42,7 +42,7 @@ Signs that a loop is going wrong:
 
 ## Size, rounds and time
 
-**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Measure the size again after fixes, because fixes add lines. Never delete or shorten tests to get under a size limit.
+**Keep pull requests small.** In our experience, loops get noticeably longer once a change passes about 500 lines. A reviewer misses more in a large change, each fix touches more, and the branch stays open long enough to conflict. Plan a split at about 450 lines, because fixes add lines and Hail stops at 600 by default. Measure the size again after fixes. Never delete or shorten tests to get under a size limit.
 
 **Limit rounds, and treat the limit as a signal.** Most changes that will converge do so early. If a pull request is still in trouble after about three fix rounds, look at the design before paying for more.
 
@@ -50,16 +50,16 @@ Signs that a loop is going wrong:
 
 The bounds are settings under `limits`; [limits.md](limits.md) has every default and ceiling. The defaults are a safe place to start. These are the ones to think about:
 
-| Setting                                                           | Advice                                                                                                                   |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `limits.pr.max_changed_lines`                                     | Set it lower than the default, a little above the size you aim for. The examples use 800, and 500 for a busy repository. |
-| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                        |
-| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                        |
-| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                        |
-| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up.   |
-| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                   |
-| `agents.<id>.idle_timeout`, `timeout`                             | Keep the defaults (20 minutes, 2 hours). Raise the idle limit when a quiet command of yours takes longer. Keep both.     |
-| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                        |
+| Setting                                                           | Advice                                                                                                                 |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `limits.pr.max_changed_lines`                                     | Keep the default of 600, or lower it for a busy repository. Aim for less than 450, so that fixes have room.            |
+| `limits.fix.max_changed_lines_per_round`                          | Keep the default. A fix of several hundred lines is a new change.                                                      |
+| `limits.fix.max_rounds_per_pr`, `limits.review.max_rounds_per_pr` | Keep the defaults to start. Lower them for small, simple changes.                                                      |
+| `limits.no_progress`                                              | Keep it strict, with the action `park`. A loop that is not converging is a question for a person.                      |
+| `limits.max_elapsed`                                              | Keep the default to start. It counts only the time in which jobs run, so nights, weekends and queues do not use it up. |
+| `review.blocking_severities`                                      | Leave `MINOR` out, as the default does. Minor findings can keep a loop going for ever.                                 |
+| `agents.<id>.idle_timeout`, `timeout`                             | Keep the defaults (20 minutes, 2 hours). Raise the idle limit when a quiet command of yours takes longer. Keep both.   |
+| `checks.wait_timeout`                                             | Set it a little above your slowest normal CI run.                                                                      |
 
 Choose `park` when someone will look soon: the pull request waits for a command. Choose `stop` when nobody will. For one pull request that deserves more, a maintainer can raise a limit once with the `extend` command. That is better than raising it for everyone.
 

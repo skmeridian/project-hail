@@ -4,9 +4,16 @@ import { describe, it } from "node:test";
 import { HostError } from "../../../src/forge/types.js";
 import type { Actor, Comment } from "../../../src/forge/types.js";
 import type { Scope } from "../../../src/pipeline/handlers/common.js";
-import { asksToHold, describeHolds, holdsInForce } from "../../../src/pipeline/handlers/holds.js";
+import { holdWords } from "../../../src/util/holdTag.js";
+import {
+  asksToHold,
+  describeHolds,
+  holdsInForce,
+  removersOf,
+} from "../../../src/pipeline/handlers/holds.js";
 import type { HoldsInForce } from "../../../src/pipeline/handlers/holds.js";
 import { renderNotice, tagHint } from "../../../src/pipeline/notices.js";
+import { bodyHolds } from "../../../src/pipeline/trust.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
 import type { HarnessOptions } from "./harness.js";
 
@@ -25,7 +32,15 @@ function setup(options: HarnessOptions = {}, body = FREE) {
   const look = async (): Promise<HoldsInForce> => {
     const host = h.deps.forges.get(ref.repo.forgeId);
     const roles = new Map<string, never>();
-    const scope: Scope = { host, repo: ref.repo, pr: ref, settings, epoch: 1, roles };
+    const scope: Scope = {
+      host,
+      repo: ref.repo,
+      pr: ref,
+      settings,
+      epoch: 1,
+      permissions: undefined,
+      roles,
+    };
     return holdsInForce(h.deps, scope, h.threadKey(ref), await h.host.prs.get(ref));
   };
   return {
@@ -77,6 +92,7 @@ describe("a hold in the description", () => {
     ["its untrusted author", ALICE, {}],
     ["a stranger with a trusted login", { login: MONA.login, id: "u-other" }, {}],
     ["Hail itself", BOT, {}],
+    ["a maintainer, under `body_trust: none`,", MONA, { settings: { holdEndsWithLine: false } }],
     ["nobody the code host names", MONA, { host: { capabilities: { editHistory: false } } }],
   ] as const) {
     it(`stays when ${who} takes its line out, until the command lifts it`, async () => {
@@ -85,7 +101,7 @@ describe("a hold in the description", () => {
       s.edit(FREE, editor);
       assert.deepEqual(await s.ids(), ["description:1"]);
       assert.match(await s.said(), /line is gone.*Lift it with `bot:unhold`/u);
-      // A trusted person who edits something else says nothing about the line.
+      // A trusted person who edits something else has not taken the line out.
       s.edit("Adds a big widget.", MONA);
       assert.deepEqual(await s.ids(), ["description:1"]);
       // Without the history the fake does not say who set the label, so no command runs there.
@@ -94,6 +110,89 @@ describe("a hold in the description", () => {
       assert.deepEqual(await s.ids(), []);
     });
   }
+
+  it("goes by who took the line out, not by who edited last", async () => {
+    const s = setup({}, HELD);
+    await s.look();
+    s.edit(FREE, ALICE);
+    s.edit("Adds a big widget.", MONA);
+    assert.deepEqual(await s.ids(), ["description:1"], "nobody looked in between");
+    const t = setup({}, HELD);
+    await t.look();
+    t.edit(FREE, MONA);
+    t.edit("Adds a big widget.", ALICE);
+    assert.deepEqual(await t.ids(), []);
+  });
+
+  const OTHER = "Adds a widget.\n\nbot:hold-merge until Monday";
+  for (const [name, edits] of [
+    [
+      "a hold of its own",
+      [
+        [FREE, ALICE],
+        [OTHER, MONA],
+        [FREE, MONA],
+      ],
+    ],
+    [
+      "the same line again",
+      [
+        [FREE, ALICE],
+        [HELD, MONA],
+        [FREE, MONA],
+      ],
+    ],
+    [
+      "what was left of two",
+      [
+        [`${HELD}\nbot:hold-merge`, MONA],
+        [HELD, ALICE],
+        [FREE, MONA],
+      ],
+    ],
+  ] as const) {
+    it(`stays when a maintainer takes out ${name}, after somebody else took the hold out`, async () => {
+      const s = setup({}, HELD);
+      await s.look();
+      for (const [body, editor] of edits) s.edit(body, editor);
+      assert.deepEqual(await s.ids(), ["description:1"]);
+    });
+  }
+
+  it("ends when maintainers made every removal, whatever happened before it was recorded", async () => {
+    const s = setup({}, HELD);
+    await s.look();
+    s.edit(FREE, ALICE);
+    assert.deepEqual(await s.ids(), ["description:1"]);
+    await s.handle(s.comment(MONA, "bot:unhold"));
+    s.edit(HELD, ALICE);
+    await s.look();
+    for (const body of [FREE, OTHER, FREE]) s.edit(body, MONA);
+    assert.deepEqual(await s.look(), { byCommand: [], inBody: [] });
+  });
+
+  it("names everybody who took one out since then, and nobody when it does not show", () => {
+    const day = (n: number) => `2026-01-0${String(n)}T00:00:00Z`;
+    const free = { body: FREE, editor: MONA, editedAt: day(5) };
+    const held = { body: HELD, editor: ALICE, editedAt: day(4) };
+    const old = { ...free, editor: EVE, editedAt: day(3) };
+    const all = [free, held, old, { ...held, editedAt: day(2) }];
+    const by = (revisions?: Parameters<typeof removersOf>[1], since: string | null = day(4)) =>
+      removersOf(
+        { body: FREE.replaceAll("\n", "\r\n") },
+        revisions,
+        ["bot:hold-merge"],
+        since === null ? null : new Date(since),
+      );
+    assert.deepEqual(by(all), [MONA]);
+    assert.deepEqual(by(all, day(3)), [MONA, EVE], "in the same second as the record");
+    assert.deepEqual(by(all, null), [MONA, EVE], "not known since when");
+    const timeless = all.map(({ body, editor }) => ({ body, editor }));
+    assert.deepEqual(by(timeless), [MONA, EVE], "not known when they were made");
+    assert.deepEqual(by([{ ...free, editor: null }, held]), [null]);
+    assert.deepEqual(by([{ body: "More.", editor: ALICE }, free, held]), [], "another text");
+    for (const versions of [undefined, [], [free]]) assert.deepEqual(by(versions), []);
+  });
 
   it("is recorded when the pull request is routed, before anything asks for holds", async () => {
     const s = setup({}, HELD);
@@ -248,6 +347,61 @@ describe("a hold in a comment that no job has handled", () => {
   });
 });
 
+describe("holds after `commands.hold` was renamed", () => {
+  const { settings } = createHarness();
+  assert.ok(settings);
+  const tags = { ...settings.tags, unhold: "own:go" };
+  const renamed: HarnessOptions = {
+    settings: { holdMarkers: ["own:wait", "bot:hold-merge"], tags },
+  };
+
+  for (const word of ["own:wait", "bot:hold-merge", "bot:hold"]) {
+    it(`a look at the comments finds ${word}, and only the new word lifts it`, async () => {
+      const s = setup(renamed);
+      const { id } = s.comment(MONA, `**${word}**: until Friday`);
+      assert.deepEqual(await s.ids(), [`comment:${id}`]);
+      await s.handle(s.comment(MONA, "bot:unhold"));
+      assert.deepEqual(await s.ids(), [`comment:${id}`]);
+      await s.handle(s.comment(MONA, "own:go"));
+      assert.deepEqual(await s.ids(), []);
+    });
+  }
+
+  for (const word of ["own:wait", "bot:hold-merge"]) {
+    it(`${word} in the description ends by who took it out`, async () => {
+      const held = `Adds a widget.\n\n${word}`;
+      const trusted = setup(renamed, held);
+      assert.match(
+        await trusted.said(),
+        /with `own:wait` or `bot:hold-merge` on line 3.*`own:go` is needed as well/u,
+      );
+      trusted.edit(FREE, MONA);
+      assert.deepEqual(await trusted.ids(), []);
+      const untrusted = setup(renamed, held);
+      await untrusted.look();
+      untrusted.edit(FREE, ALICE);
+      assert.deepEqual(await untrusted.ids(), ["description:1"]);
+    });
+  }
+
+  it("changing one of the words into the other lifts nothing", async () => {
+    const s = setup(renamed, "Adds a widget.\n\nbot:hold-merge");
+    await s.look();
+    s.edit("Adds a widget.\n\nown:wait", MONA);
+    assert.equal((await s.look()).inBody.length, 1);
+    s.edit(FREE, ALICE);
+    assert.deepEqual(await s.ids(), ["description:1"]);
+  });
+
+  it("names a line once when the default word is configured in capitals", () => {
+    const holdMarkers = holdWords("Bot:Hold-Merge", true);
+    const inBody = bodyHolds("bot:hold-merge", holdMarkers);
+    assert.equal(inBody.length, 1);
+    const [text] = describeHolds({ byCommand: [], inBody }, { ...settings, holdMarkers });
+    assert.match(text ?? "", /with `Bot:Hold-Merge` on line 1\./u);
+  });
+});
+
 describe("Hail's own words about a hold", () => {
   /** Hail posts from an account that the configuration does not know as its own, and calls a maintainer. */
   const POSTS_AS: Actor = { login: "widget-helper", id: "u-helper" };
@@ -283,7 +437,7 @@ describe("Hail's own words about a hold", () => {
       },
       { markerNamespace: null, commandTags: Object.values(settings.tags) },
     );
-    assert.ok(notice.includes(settings.holdMarker));
+    assert.ok(notice.includes(settings.holdMarkers[0] ?? "?"));
     for (const text of [...texts, notice]) {
       assert.equal(asksToHold(text, settings), false, text);
       s.comment(POSTS_AS, text);

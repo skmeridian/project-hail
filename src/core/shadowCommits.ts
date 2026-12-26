@@ -69,13 +69,19 @@ export interface ShadowCommitStore {
    *
    * `change` is stored beside the commit and outlives it: the newest
    * {@link SHADOW_PATCHES_KEPT} stay until the pull request has been closed
-   * for `retention.shadow_patches`. No step of the loop reads it.
+   * for `retention.shadow_patches`. The loop reads only the names of its files, and does without them, so the commit
+   * is stored without one when `change` is null.
    *
    * The caller has scanned the commit for secrets and applied the push policy.
    *
    * @throws when the repository is not in shadow mode, or the bundle or the patch is too large.
    */
-  save(threadKey: string, commit: ShadowCommit, change: ShadowChange, at: Date): Promise<void>;
+  save(
+    threadKey: string,
+    commit: ShadowCommit,
+    change: ShadowChange | null,
+    at: Date,
+  ): Promise<void>;
   /** The commit, or null when it is gone, damaged, or the repository is live now. */
   read(threadKey: string, headSha: string): Promise<ShadowCommit | null>;
 }
@@ -96,20 +102,17 @@ export class PgShadowCommitStore implements ShadowCommitStore {
   async save(
     threadKey: string,
     commit: ShadowCommit,
-    change: ShadowChange,
+    change: ShadowChange | null,
     at: Date,
   ): Promise<void> {
     const { headSha, parentSha, remoteSha, bundle } = commit;
     if (bundle.byteLength > MAX_SHADOW_BUNDLE_BYTES) {
       throw new RangeError("the bundle of a shadow commit is too large to store");
     }
-    const { files, patch } = change;
+    const patch = change?.patch ?? null;
     if (patch !== null && patch.byteLength > MAX_SHADOW_PATCH_BYTES) {
       throw new RangeError("the patch of a shadow commit is too large to store");
     }
-    const named = files
-      .slice(0, MAX_SHADOW_FILES)
-      .map((file) => ({ ...file, path: storable(file.path) }));
     await writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
       if (!shadow) throw new Error("a live repository stores no shadow commit");
       await tx.query(`DELETE FROM shadow_commit WHERE thread_key = $1 AND remote_sha <> $2`, [
@@ -130,6 +133,10 @@ export class PgShadowCommitStore implements ShadowCommitStore {
                                  ORDER BY created_at DESC, head_sha LIMIT $3)`,
         [threadKey, headSha, SHADOW_COMMITS_KEPT],
       );
+      if (change === null) return;
+      const named = change.files
+        .slice(0, MAX_SHADOW_FILES)
+        .map((file) => ({ ...file, path: storable(file.path) }));
       await tx.query(
         `INSERT INTO shadow_patch (thread_key, head_sha, parent_sha, remote_sha,
                                    files, file_count, patch, sha256, created_at)
@@ -137,7 +144,7 @@ export class PgShadowCommitStore implements ShadowCommitStore {
          ON CONFLICT (thread_key, head_sha) DO NOTHING`,
         [
           ...[threadKey, headSha, parentSha, remoteSha],
-          ...[JSON.stringify(named), files.length],
+          ...[JSON.stringify(named), change.files.length],
           ...[patch, patch === null ? null : sha256Hex(patch), at],
         ],
       );
@@ -172,4 +179,52 @@ export class PgShadowCommitStore implements ShadowCommitStore {
       bundle: new Uint8Array(row.bundle),
     };
   }
+}
+
+/** The patch of one stored commit, for a person. */
+export type ShadowPatch =
+  | { readonly kind: "patch"; readonly remoteSha: string; readonly patch: Uint8Array }
+  /** `none`: nothing is stored. `too-large`: only its files are. `damaged`: the digest does not match. */
+  | { readonly kind: "none" | "too-large" | "damaged" };
+
+/**
+ * The names of all files that a stored commit changes against `remoteSha`, or
+ * null when they are not all on record.
+ */
+export async function readShadowFiles(
+  db: Pick<Db, "query">,
+  threadKey: string,
+  headSha: string,
+  remoteSha: string,
+): Promise<readonly string[] | null> {
+  const { rows } = await db.query<{ files: readonly ShadowFile[]; file_count: number }>(
+    `SELECT files, file_count FROM shadow_patch
+      WHERE thread_key = $1 AND head_sha = $2 AND remote_sha = $3`,
+    [threadKey, headSha, remoteSha],
+  );
+  const [row] = rows;
+  return row?.files.length === row?.file_count
+    ? (row?.files.map(({ path }) => path) ?? null)
+    : null;
+}
+
+/** Reads a stored patch, also of a repository that is live now: it only ever goes to a person. */
+export async function readShadowPatch(
+  db: Pick<Db, "query">,
+  threadKey: string,
+  headSha: string,
+): Promise<ShadowPatch> {
+  const { rows } = await db.query<{
+    readonly remote_sha: string;
+    readonly patch: Uint8Array | null;
+    readonly sha256: string | null;
+  }>("SELECT remote_sha, patch, sha256 FROM shadow_patch WHERE thread_key = $1 AND head_sha = $2", [
+    threadKey,
+    headSha,
+  ]);
+  const [row] = rows;
+  if (row === undefined) return { kind: "none" };
+  if (row.patch === null) return { kind: "too-large" };
+  if (sha256Hex(row.patch) !== row.sha256) return { kind: "damaged" };
+  return { kind: "patch", remoteSha: row.remote_sha, patch: new Uint8Array(row.patch) };
 }

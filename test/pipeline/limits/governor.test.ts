@@ -41,6 +41,9 @@ const state = (over: Partial<LoopState> = {}): LoopState => ({
   ...over,
 });
 
+/** A stop or a park. */
+type Noticed = { readonly notice: object };
+
 /** Decides about a change that was measured. */
 function decideLoop(
   from: LoopState,
@@ -184,17 +187,20 @@ describe("decideLoop", () => {
         const decision = decideLoop(state({ step, roundsForPr: max }), CONFIG);
         assert.ok(decision.kind !== "continue");
         assert.match(decision.notice.why, /New commits do not reset this count/u);
-        assert.doesNotMatch(decision.notice.actions.join(" "), /push/iu);
+        // Past the fixes a person can push one: it is reviewed. No other count leaves room for that.
+        const advice = decision.notice.actions.join(" ");
+        assert.equal(/by hand and push/u.test(advice), step === "fix", advice);
       }
+      const { max } = CONFIG.rounds.fix.perPr;
+      const pushed = state({ step: "review", headSha: "by-hand", roundsForPr: max + 1 });
+      assert.equal(decideLoop(pushed, CONFIG).kind, "continue");
     });
 
     it("a park says exactly how to resume, and that a new commit does not", () => {
       const parks: [Partial<LoopState>, RegExp][] = [
-        [{ roundsForPr: CONFIG.rounds.fix.perPr.max }, /one more fix and its review/u],
         [{ step: "review", roundsForPr: reviews }, /one more round/u],
         [{ now: after(13 * 60) }, /the configured time once more/u],
         [{ history: stuck }, /one more round/u],
-        [{ step: "update", roundsForPr: CONFIG.rounds.update.perPr.max }, /one more update/u],
         [
           { step: "external", unanswered: { atHead: 0, forPr: CONFIG.unanswered.perPr.max } },
           /one more request/u,
@@ -207,6 +213,17 @@ describe("decideLoop", () => {
         assert.match(advice, /^.*To resume, a maintainer comments bot:extend, which allows/u);
         assert.match(advice, /A new commit does not resume it\./u);
         assert.match(advice, bought);
+      }
+      // What the loop no longer does itself, a person can do by hand and push.
+      const { fix, update } = CONFIG.rounds;
+      for (const [over, bought] of [
+        [{ roundsForPr: fix.perPr.max }, /allows one more fix and its review/u],
+        [{ step: "update", roundsForPr: update.perPr.max }, /allows one more update/u],
+      ] as const) {
+        const { kind, notice } = decideLoop(state(over), CONFIG) as Extract<LoopDecision, Noticed>;
+        assert.equal(kind, "park");
+        assert.match(notice.actions.join(" "), bought);
+        assert.doesNotMatch(notice.actions.join(" "), /does not resume/u);
       }
       // A smaller change does help at a size limit, so nothing of the kind is said there.
       const size = decideLoop(state({ size: { pr: lines(1001) } }), CONFIG);
@@ -235,10 +252,20 @@ describe("decideLoop", () => {
       assert.equal(ask(LIMIT, { step: "review" }).kind, "continue");
     });
 
+    it("a pull request that starts at 550 lines has 50 lines for its fixes, by default", () => {
+      assert.equal(room(550), 50);
+      assert.equal(ask(600, { step: "review" }).kind, "continue");
+      // A fix that took more than it was told is not reviewed: a person decides.
+      const over = ask(601, { step: "review" });
+      assert.equal(over.kind, "stop");
+      assert.equal(over.limit, "pr.max_changed_lines");
+      assert.match(over.notice.actions.join(" "), /bot:extend/u);
+    });
+
     it("a fix is told the smallest of what the limits leave", () => {
       assert.equal(room(10), PER_ROUND);
       assert.equal(room(LIMIT - 20), 20);
-      const fixes = { changedLinesAtOptIn: 100, changedLinesByFixes: 195 };
+      const fixes = { changedLinesBefore: 100, changedLinesByFixes: 195 };
       const { floorLines } = CONFIG.size.fix.maxGrowth;
       assert.equal(room(10, { size: { pr: lines(10), fixes } }), floorLines - 195);
       const spent = { ...fixes, changedLinesByFixes: floorLines };
@@ -469,13 +496,12 @@ describe("decideLoop", () => {
 
     it("a size grant is used whole, and a time grant is in minutes", () => {
       const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
-      const decision = decideLoop(state({ size: { pr: lines(1400) }, grants: [size] }), CONFIG);
+      const limit = CONFIG.size.pr.maxChangedLines.max;
+      const at = (changed: number) =>
+        decideLoop(state({ size: { pr: lines(changed) }, grants: [size] }), CONFIG);
       const consume = [{ grantId: "g1", units: 500 }];
-      assert.deepEqual(decision, { ...CONTINUE, lineAllowance: 100, consume });
-      assert.equal(
-        decideLoop(state({ size: { pr: lines(1501) }, grants: [size] }), CONFIG).kind,
-        "stop",
-      );
+      assert.deepEqual(at(limit + 400), { ...CONTINUE, lineAllowance: 100, consume });
+      assert.equal(at(limit + 501).kind, "stop");
     });
 
     it("a time extension counts working time from when it was given", () => {
