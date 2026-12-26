@@ -8,8 +8,11 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runtimeOf } from "../../src/cli/commands/worker.js";
+import { composeWorker } from "../../src/cli/compose/root.js";
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { runCli } from "../../src/cli/run.js";
+import { loadConfig } from "../../src/config/load.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { connectDb } from "../../src/core/db.js";
 import { readMigrations } from "../../src/core/migrate.js";
@@ -70,6 +73,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   let pull: Record<string, unknown>;
   /** The pull request's place in the merge queue, as GraphQL returns it. */
   let queueEntry: Record<string, unknown> | null = null;
+  /** The required check at the head. A test changes it to play the CI system. */
+  let build: Record<string, unknown>;
   /** What git must send; undefined while the repository is public. */
   let gitPassword: string | undefined;
   /** How many requests the code host says are left; undefined: nearly all. */
@@ -95,7 +100,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       additions: 2,
       deletions: 0,
     });
-    const build = {
+    build = {
       id: 1,
       name: "build",
       head_sha: head,
@@ -449,7 +454,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       // What it had noted before the agent started, and nothing of the review.
       const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
-      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      const noted = ["base-seen", "head-at", "size-measure"];
+      assert.deepEqual(
+        effects.rows,
+        noted.map((kind) => ({ kind })),
+      );
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
 
@@ -674,6 +683,25 @@ describe("hail worker with an agent, in shadow mode", () => {
 
     const next = await drain(0);
     assert.equal((await agentRuns()).length, 1, next.text);
+  });
+
+  it("tells the fixer whether another round fits, and only a worker with a time limit does", async () => {
+    const { config } = await loadConfig({ env: {}, files: nodeConfigFiles, path: configFile });
+    const { context } = contextOf();
+    const fits = async (minutesLeft: number | null): Promise<boolean | undefined> => {
+      const limitMs = 24 * 60 * 60_000;
+      const startedAt = new Date(Date.now() - limitMs + (minutesLeft ?? 0) * 60_000);
+      const worker = await composeWorker(config, runtimeOf(context), {
+        ...{ mode: "drain", capabilities: new Set(["workspace", "agent"] as const) },
+        ...{ warn: context.stderr, configDir: path.dirname(configFile), schema: scratch.schema },
+        ...(minutesLeft === null ? {} : { timeLimit: { startedAt, limitMs } }),
+      });
+      await worker.close();
+      return worker.deps.agentStep.anotherFixRoundFits?.();
+    };
+    assert.equal(await fits(60), true);
+    assert.equal(await fits(5), false);
+    assert.equal(await fits(null), undefined);
   });
 
   describe("a private repository", () => {
@@ -1054,6 +1082,45 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual([await count(stopped), await count(notice)], [1, 1], "no second notice");
       assert.equal(await count(merged), 1, text);
       assertNothingWritten(text);
+    });
+  });
+
+  it("a gate parked at a check goes on at its hourly look, although no event about the check arrives", async () => {
+    await withPassingReview(async () => {
+      const green = { status: build["status"], conclusion: build["conclusion"] };
+      const good = await readFile(configFile, "utf8");
+      try {
+        // Longer than the hour of the look, so that it is the look and not the limit that wakes the gate.
+        const patient = good.replace('"required":[', '"wait_timeout":"6h","required":[');
+        assert.notEqual(patient, good);
+        await writeFile(configFile, patient);
+        Object.assign(build, { status: "in_progress", conclusion: null });
+        const first = await drainAgent();
+        const waits = async () =>
+          (
+            await scratch.db.query(
+              `SELECT reason, round(extract(epoch FROM expires_at - now()) / 60)::int AS minutes
+               FROM thread_wait WHERE reason LIKE 'checks-%'`,
+            )
+          ).rows;
+        assert.deepEqual(await waits(), [{ reason: "checks-pending", minutes: 60 }], first);
+        const parked = await jobs();
+        assert.ok(!JSON.stringify(parked).includes("gate-pass"));
+
+        // The check passes, and nobody tells Hail.
+        Object.assign(build, green);
+        const early = await hail("worker", "--mode", "drain");
+        assert.deepEqual(await jobs(), parked, "the look is not due yet");
+        await scratch.db.query("UPDATE thread_wait SET expires_at = now() - interval '1 second'");
+        const { text } = await hail("worker", "--mode", "drain");
+        const passed = { kind: "run.merge", state: "done", attempts: 1, reason: "gate-pass" };
+        assert.deepEqual(await jobs(), [...parked, passed, merged], text);
+        assert.deepEqual(await waits(), []);
+        assertNothingWritten(first + early.text + text);
+      } finally {
+        Object.assign(build, green);
+        await writeFile(configFile, good);
+      }
     });
   });
 

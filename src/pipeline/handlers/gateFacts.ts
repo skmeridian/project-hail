@@ -13,8 +13,9 @@ import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
 import { namedFix } from "../gate/threadAnswers.js";
-import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
+import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
+import type { RerunSettings } from "../merge/rerun.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
@@ -23,6 +24,8 @@ import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { baseChange } from "./baseSeen.js";
+import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -82,6 +85,19 @@ export interface GateRuleFacts {
   readonly files: Readable<readonly ChangedFile[]>;
   readonly commits: Readable<readonly unknown[]>;
   readonly waivers: Readable<readonly unknown[]>;
+  /**
+   * Whether the change touches a script that CI calls ({@link ScanReading}).
+   * Absent: nobody looked, which is never "no".
+   */
+  readonly scripts?: ScanInput;
+}
+
+/** The checks at a commit a merge queue built. */
+export interface QueueChecks {
+  /** Those that failed or ran out of time. A cancelled one has not failed. */
+  readonly failed: readonly FailingCheck[];
+  /** Whether any check there has not finished. */
+  readonly running: boolean;
 }
 
 /**
@@ -119,6 +135,11 @@ export interface GateFactSources {
    * approval. False saves reading the roles of approvers. Absent: true.
    */
   asksForApproval?(repo: RepoRef): boolean;
+  /**
+   * Whether a rule that is on for the repository judges the changed files or
+   * the commits. False saves reading them. Absent: true.
+   */
+  rulesRead?(repo: RepoRef, need: "files" | "commits"): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -126,7 +147,7 @@ export interface GateFactSources {
   /** Hail and the other bots the installation lists. None of them counts as a person. */
   bots(repo: RepoRef): BotAccounts;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
-  ruleCommits?(pr: PullRequest): Promise<readonly unknown[]>;
+  ruleCommits?(pr: PullRequest, threadKey: string): Promise<readonly unknown[]>;
   /** The rule waivers in force for the thread at `head`. Absent: unreadable, so nothing counts as waived. */
   ruleWaivers?(threadKey: string, head: string): Promise<readonly unknown[]>;
   /** True when the title's last editor is trusted; only then may it appear in a commit message. Absent: not trusted. */
@@ -136,7 +157,9 @@ export interface GateFactSources {
    * head of a pull request. Throws when they cannot be read, or none reported
    * there. Absent: nobody can say, and the notice of an eviction says so.
    */
-  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<readonly FailingCheck[]>;
+  queueChecks?(repo: RepoRef, commit: string, baseBranch: string): Promise<QueueChecks>;
+  /** The bounds for running such checks again. Absent: they are never run again. */
+  queueRerun?(repo: RepoRef): Pick<RerunSettings, "maxRounds" | "waitMs">;
   /** How the output of such a check is read. Absent: only the names are known. */
   checkLog?(repo: RepoRef): CheckLogSettings;
   /** The operator's global stop for merges. */
@@ -351,12 +374,19 @@ export async function readGateFacts(
   const [approval, standing, mergeability, checks, talk, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
-      attempt(() => readChangeRequests(deps, scope, threadKey)),
+      attempt(async () => {
+        const requests = await readChangeRequests(deps, scope, threadKey);
+        const starting = await requestsThatStart(deps, scope, threadKey, pull);
+        return { requests, startsFixer: starting.length > 0 };
+      }),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(async () => {
         const list = await host.threads.list(ref);
-        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
       }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
@@ -371,13 +401,20 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
+        const shadow = writeModeOf(host, repo) === "shadow";
+        return reviewAtHead(deps.verdicts, scope, pull, threadKey, shadow);
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const threads = talk.ok ? readable(talk.value.list) : talk;
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok
+    ? readable({
+        ...standing.value.requests,
+        startsFixer: standing.value.startsFixer,
+        ...{ clearTag, fixTag },
+      })
+    : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
@@ -388,6 +425,7 @@ export async function readGateFacts(
       threadKey,
       activity: activity.value,
       headSince: since,
+      baseChange: await baseChange(deps, scope, threadKey, pull),
     });
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
@@ -400,9 +438,16 @@ export async function readGateFacts(
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
   const readRules = async (): Promise<GateRuleFacts> => {
+    const reads = (need: "files" | "commits"): boolean => sources.rulesRead?.(repo, need) ?? true;
+    const notAsked = unreadable("unreadable", "not-asked");
     const [files, commits, waivers] = await Promise.all([
-      attempt(() => host.prs.files(ref)),
-      wired(sources.ruleCommits && (() => sources.ruleCommits?.(pull) ?? Promise.resolve([]))),
+      reads("files") ? attempt(() => host.prs.files(ref)) : notAsked,
+      !reads("commits")
+        ? notAsked
+        : wired(
+            sources.ruleCommits &&
+              (() => sources.ruleCommits?.(pull, threadKey) ?? Promise.resolve([])),
+          ),
       wired(
         sources.ruleWaivers &&
           (() => sources.ruleWaivers?.(threadKey, head) ?? Promise.resolve([])),
@@ -410,10 +455,11 @@ export async function readGateFacts(
     ]);
     return { head, files, commits, waivers };
   };
-  const rules = kept?.rules ?? (await readRules());
   const readStored = () =>
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
+  const { scripts } = scans;
+  const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
   const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
     deps.facts.checks(pull, checks),

@@ -85,3 +85,15 @@ it("no text of the pipeline names a command word that a configuration can change
     );
   assert.deepEqual(found, []);
 });
+
+it("no text of the pipeline asks for a retry without the word for it", () => {
+  const root = fileURLToPath(new URL("../../../src/pipeline/", import.meta.url));
+  const found = readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
+    (file) =>
+      file.endsWith(".ts") &&
+      readFileSync(path.join(root, file), "utf8")
+        .split("\n")
+        .some((line) => !/^\s*(?:\/?\*|\/\/)/u.test(line) && /\bask for a retry\b/iu.test(line)),
+  );
+  assert.deepEqual(found, []);
+});

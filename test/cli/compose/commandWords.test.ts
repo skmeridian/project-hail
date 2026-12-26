@@ -60,7 +60,14 @@ it("listens for every configured command word", () => {
   assert.deepEqual(tags, { ...WORDS, hold: "bot:hold", on: "own:on", off: "own:off" });
   assert.deepEqual(holdMarkers, ["own:hold-merge", "bot:hold-merge"]);
   const { on, off } = settingsOf().tags;
-  assert.deepEqual([on, off], ["bot:on", "bot:off"], "consent by label names no words");
+  assert.deepEqual([on, off], ["bot:on", "bot:off"]);
+  for (const consent of [
+    { mode: "label", label: "hail" },
+    { mode: "branch", pattern: "hail/*" },
+  ]) {
+    const own = settingsOf({ consent: { ...consent, on: "own:on", off: "own:off" } }).tags;
+    assert.deepEqual([own.on, own.off], ["own:on", "own:off"], consent.mode);
+  }
 });
 
 it("starts and stops the loop by the configured words of consent, and by no others", async () => {

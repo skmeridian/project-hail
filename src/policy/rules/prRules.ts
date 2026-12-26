@@ -171,6 +171,7 @@ export const humanApprovals = defineRule({
   needs: ["pr", "approval", "approverRoles"],
   fixable: false,
   waivableBy: "operator",
+  waitsForApproval: true,
   notice: {
     what: "The current commit lacks human approvals.",
     why: "This repository requires people who may approve merges to approve the exact commit that is merged.",
@@ -194,7 +195,10 @@ export const humanApprovals = defineRule({
 
 const SIGN_OFF = /^Signed-off-by: \S[^<>\r\n]* <[^<>\s]+>[ \t]*$/mu;
 
-/** Every commit carries a `Signed-off-by:` trailer. */
+/**
+ * Every commit of a person carries a `Signed-off-by:` trailer. A sign-off is
+ * a person's statement, so Hail makes none for the commits it pushed itself.
+ */
 export const commitSignoff = defineRule({
   id: "commit-signoff",
   title: "Every commit is signed off",
@@ -208,12 +212,14 @@ export const commitSignoff = defineRule({
     what: "A commit has no `Signed-off-by:` line.",
     why: "This repository requires contributors to sign off every commit.",
     actions: [
-      "Add commits with `git commit --signoff`; Hail never rewrites history, so a maintainer decides about the earlier commits.",
+      "Sign off new commits with `git commit --signoff`.",
+      "For commits that are already here, their author can rewrite the branch (`git rebase --signoff`) and push it again. Hail never rewrites history.",
     ],
   },
   check({ commits }, params) {
     const unsigned = commits.filter(
       (commit) =>
+        commit.own !== true &&
         !(params.ignore_merges && commit.parents > 1) &&
         !SIGN_OFF.test(commit.message.slice(0, 16_384).replace(/\r\n?/gu, "\n")),
     );

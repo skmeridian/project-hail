@@ -8,6 +8,7 @@ import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 // Runs the real handlers one after another, for every mix of stages, until
 // nothing is queued. The rule under test: a pull request always ends at the
@@ -101,7 +102,7 @@ async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest
     await h.agent.verdicts.record({
       ...{ threadKey: key, headSha: pr.headSha, source: "internal", cycle: 1 },
       verdict: changes ? "changes" : "pass",
-      detail: { summary: "Read it.", findings: changes ? [finding] : [] },
+      detail: { summary: "Read it.", findings: changes ? [finding] : [], ...ON_MAIN },
     });
   }
   if (mix.external !== "off") {

@@ -31,7 +31,9 @@ const label = (name: string): string => `test/a.test.ts > suite > ${name}`;
 describe("the tests of a command that failed twice with the fix", () => {
   const twice = (first: string, again: string) => {
     const found = failedTwice(run(first), run(again));
-    return found && [[...found.failing.values()].map((one) => one.label), found.unstable];
+    return (
+      found && [[...found.failing.values()].map((one) => one.label), [...found.unstable.values()]]
+    );
   };
 
   it("are those that failed both times; one that passed once is unstable", () => {
@@ -66,8 +68,17 @@ describe("a command that fails without the fix too", () => {
     assert.deepEqual(judge("a b!", "a b!"), { kind: "old", old: [label("b")] });
     // The fix adds a test and repairs another.
     assert.deepEqual(judge("a b! c new", "a b! c!"), { kind: "old", old: [label("b")] });
-    // One that is only unstable is not held against the fix.
-    assert.deepEqual(judge("a b!", "a b!", "a! b!"), { kind: "old", old: [label("b")] });
+  });
+
+  it("names a test that fails only now and then with the fix and did not fail without it", () => {
+    const old = { kind: "old", old: [label("b")] };
+    // It holds nothing back, whichever run it failed in.
+    const named = { ...old, unreliable: [label("a")] };
+    assert.deepEqual(judge("a b!", "a b!", "a! b!"), named);
+    assert.deepEqual(judge("a! b!", "a b!", "a b!"), named);
+    assert.deepEqual(judge("a! b!", "b!", "a b!"), named, "the fix brought it");
+    // It fails without the fix too, so the fix is not suspected.
+    assert.deepEqual(judge("a b!", "a! b!", "a! b!"), old);
   });
 
   it("is the fix's fault for one new failure, however many old ones hide it", () => {
@@ -231,6 +242,14 @@ describe("the test that proves a fix", () => {
     assert.equal(proved([short, one("passed", "other/test/a.test.ts")]), false);
     const claim = [{ test: FILE, testName: "counts" }];
     assert.equal(areProved(claim, [[ended([short])], [ended([short])]]), false);
+  });
+
+  it("is not in a file with a longer path that ends the same", () => {
+    const claim = [{ test: "src/a.test.ts", testName: "counts" }];
+    for (const place of ["pkg2/src/a.test.ts", "pkg2\\src\\a.test.ts", "/w/src/a.test.ts"]) {
+      assert.equal(areProved(claim, [[ended([one("passed", place)])]]), false, place);
+    }
+    assert.equal(areProved(claim, [[ended([one("passed", "a.test.ts")])]]), true);
   });
 
   it("needs the only test of that name where the report gives only a class", () => {

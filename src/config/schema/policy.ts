@@ -45,8 +45,11 @@ export const trust = z
   })
   .prefault({});
 
-/** The words that give and withdraw consent in a comment, where `consent` names no others. */
-export const DEFAULT_CONSENT_WORDS = { on: "bot:on", off: "bot:off" } as const;
+/**
+ * The words that start and stop Hail in a comment, in every mode: `off` always
+ * stops it, `on` gives consent with `command` and lifts an `off` elsewhere.
+ */
+const words = { on: tag.default("bot:on"), off: tag.default("bot:off") };
 
 /**
  * How a human opts a pull request in. `auto` picks `label` where the forge
@@ -55,15 +58,11 @@ export const DEFAULT_CONSENT_WORDS = { on: "bot:on", off: "bot:off" } as const;
  */
 export const consent = z
   .discriminatedUnion("mode", [
-    z.strictObject({ mode: z.literal("auto"), label: text.default("bot") }),
-    z.strictObject({ mode: z.literal("label"), label: text.default("bot") }),
-    z.strictObject({ mode: z.literal("reviewer") }),
-    z.strictObject({
-      mode: z.literal("command"),
-      on: tag.default(DEFAULT_CONSENT_WORDS.on),
-      off: tag.default(DEFAULT_CONSENT_WORDS.off),
-    }),
-    z.strictObject({ mode: z.literal("branch"), pattern: glob }),
+    z.strictObject({ mode: z.literal("auto"), label: text.default("bot"), ...words }),
+    z.strictObject({ mode: z.literal("label"), label: text.default("bot"), ...words }),
+    z.strictObject({ mode: z.literal("reviewer"), ...words }),
+    z.strictObject({ mode: z.literal("command"), ...words }),
+    z.strictObject({ mode: z.literal("branch"), pattern: glob, ...words }),
   ])
   .prefault({ mode: "auto" });
 
@@ -176,6 +175,19 @@ export const review = z
     distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
+    /**
+     * When the base branch changed files of the pull request since the two parted, the reviewer
+     * also gets the base's diffs of them and is asked whether the change is still needed.
+     */
+    base_changes: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** Files shown; the others are only named. */
+        max_files: count.default(20),
+        /** Lines of those diffs in all, the hunks nearest to the pull request's own first. */
+        max_lines: count.default(200),
+      })
+      .prefault({}),
   })
   .prefault({});
 
@@ -185,6 +197,8 @@ export const fix = z
     enabled: z.boolean().default(true),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
+    /** Start the fixer when a person who may use the fix command requests changes, once per review. */
+    on_change_request: z.boolean().default(false),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
     /**
@@ -197,7 +211,7 @@ export const fix = z
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
     harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
     /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
-    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
+    allow: z.array(z.enum(["harness-changes", "test-changes", "test-helpers"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
@@ -264,7 +278,7 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
-    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,64})",
   )
   .refine(
     (source) => !compiles(source) || isLineAnchored(source),

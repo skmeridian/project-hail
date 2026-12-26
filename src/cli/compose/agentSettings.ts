@@ -1,5 +1,8 @@
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import type { BudgetLimit } from "../../core/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
+import { estimateInUnit } from "../../pipeline/budget.js";
+import { estimateOf } from "../../pipeline/budgetLedger.js";
 import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
@@ -62,6 +65,36 @@ export function toRoleSettings(
   };
 }
 
+/** One configured role of one repository, as the budgets see it. */
+export interface BudgetedRole {
+  /** The slug of its repository. */
+  readonly repo: string;
+  readonly settings: Pick<RoleSettings, "assignment" | "estimate">;
+}
+
+/**
+ * What the smallest run that counts against `limit` adds to it, in its unit.
+ * Null when no configured role counts against it. A run without a price
+ * counts as `unpricedCostUsd`, as it does when it is reserved.
+ */
+export function smallestRunOf(
+  roles: readonly BudgetedRole[],
+  { scope, scopeId, unit }: BudgetLimit,
+  unpricedCostUsd: number | null,
+): number | null {
+  const counted = roles.filter(({ repo, settings: { assignment } }) => {
+    if (scopeId === undefined) return true;
+    if (scope === "repo") return repo.toLowerCase() === scopeId.toLowerCase();
+    if (scope === "runner")
+      return [...assignment.runners, ...assignment.failover].includes(scopeId);
+    return true;
+  });
+  const sizes = counted.map(({ settings }) =>
+    estimateInUnit(estimateOf(settings.estimate, {}, unpricedCostUsd), unit),
+  );
+  return sizes.length === 0 ? null : Math.min(...sizes);
+}
+
 /** How much of a failing check's log the fixer gets, and which known credentials are taken out of it. */
 export function toCheckLogSettings(
   repo: RepoConfig,
@@ -98,6 +131,12 @@ export function toAgentRepoSettings(
             bytes(repo.review.max_diff_size),
             repo.instructions,
           ),
+    baseChanges: repo.review.base_changes.enabled
+      ? {
+          maxFiles: repo.review.base_changes.max_files,
+          maxLines: repo.review.base_changes.max_lines,
+        }
+      : null,
     advisoryFindings: "fix",
     fixSeverities: repo.review.blocking_severities,
     distinctFromFixer: repo.review.distinct_from_fixer,

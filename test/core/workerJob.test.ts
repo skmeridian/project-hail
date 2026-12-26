@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createHandlerRegistry } from "../../src/core/handlers.js";
 import { splitOutcome } from "../../src/core/followUps.js";
-import { replanJobWith, runJob } from "../../src/core/jobRunner.js";
-import type { JobRunnerDeps } from "../../src/core/jobRunner.js";
+import { LogLostError, replanJobWith, runJob } from "../../src/core/jobRunner.js";
+import type { JobEnd, JobRunnerDeps } from "../../src/core/jobRunner.js";
 import { OwnershipLostError } from "../../src/core/ownershipFence.js";
 import {
   LeaseLostError,
@@ -74,6 +74,14 @@ async function notices(r: Rig) {
   return r.store.list({ states: ["queued"], kinds: ["run.notice"] });
 }
 
+/** Claims a job of another thread, whatever still waits in the queue. */
+async function otherJob(r: Rig): Promise<ClaimedJob> {
+  const { jobId } = await r.store.enqueue(newJob("comment", 2));
+  const claimed = await r.store.claim({ workerId: WORKER });
+  assert.equal(claimed?.job.id, jobId);
+  return claimed;
+}
+
 async function row(r: Rig, id: string) {
   const job = await r.store.get(id);
   assert.ok(job !== null);
@@ -90,6 +98,30 @@ describe("runJob outcome mapping", () => {
     assert.deepEqual(job.outcome, { kind: "done", summary: "reviewed" });
     assert.deepEqual(r.log.names(), ["job.start", "job.done"]);
     assert.deepEqual(r.hookCalls, []);
+  });
+
+  it("tells the metrics hook about every run once, whatever came of it, and survives its throw", async () => {
+    let next: () => ReturnType<Handler> = () => Promise.resolve({ kind: "done", summary: "x" });
+    const r = rig(() => {
+      r.clock.advance(1500);
+      return next();
+    });
+    const ends: JobEnd[] = [];
+    const deps = r.deps({ onJobEnd: (end) => void ends.push(end) });
+    await runJob(deps, await r.claim());
+    next = () => Promise.reject(new TransientError("again"));
+    await runJob(deps, await r.claim());
+    assert.deepEqual(ends, [
+      { kind: "comment", result: "done", durationMs: 1500 },
+      { kind: "comment", result: "retry", durationMs: 1500 },
+    ]);
+
+    next = () => Promise.resolve({ kind: "done", summary: "x" });
+    const throws = () => {
+      throw new Error("invented");
+    };
+    assert.equal(await runJob(r.deps({ onJobEnd: throws }), await otherJob(r)), "done");
+    assert.ok(r.log.names().includes("job.end-hook.failed"));
   });
 
   it("records an ignored outcome without calling the failure hook", async () => {
@@ -553,6 +585,82 @@ describe("runJob retry budget per (thread, head, step)", () => {
     return result;
   }
 
+  /** One job with an agent, run again and again on workers that stop during it, each for `reason`. */
+  async function interrupted(reason: Error | undefined, extra: Partial<JobRunnerDeps> = {}) {
+    const r = rig(() => Promise.reject(new Error("aborted")), "run.internal-review");
+    const budget = new MemoryRetryBudget();
+    let claimed: ClaimedJob | null = await r.claim();
+    const again = async (head: string | null = "aaa111"): Promise<string> => {
+      assert.ok(claimed !== null, "the job can be claimed");
+      const shutdown = AbortSignal.abort(reason);
+      const deps = { shutdown, retryBudget: budget, headReader: at(head), ...extra };
+      const end = await runJob(r.deps(deps), claimed);
+      r.clock.advance(3_600_000);
+      claimed = await r.store.claim({ workerId: WORKER, includeKinds: ["run.internal-review"] });
+      return end;
+    };
+    return { r, budget, again };
+  }
+
+  it("gives a job back three times when its worker lost its log, then counts the attempts", async () => {
+    const { r, budget, again } = await interrupted(new LogLostError());
+    const ends = [];
+    for (let i = 0; i < 3; i += 1) ends.push(await again());
+    assert.deepEqual(ends, ["requeued", "requeued", "requeued"]);
+    assert.equal(await budget.read(scope("aaa111", "run.internal-review"), "attempt"), 0);
+    assert.equal(await again("bbb222"), "requeued", "a new commit starts afresh");
+    assert.equal(await again(), "retry");
+    assert.equal(await again(), "failed");
+    assert.equal((await notices(r)).length, 1);
+  });
+
+  it("counts a lost log also when the head is unknown or unreadable, and at once without a count", async () => {
+    const unreadable = { headOf: () => Promise.reject(new Error("the database is away")) };
+    for (const extra of [{ headReader: at(null) }, { headReader: unreadable }]) {
+      const { again } = await interrupted(new LogLostError(), extra);
+      const ends = [];
+      for (let i = 0; i < 5; i += 1) ends.push(await again());
+      assert.deepEqual(ends, ["requeued", "requeued", "requeued", "retry", "failed"]);
+    }
+    const away = () => Promise.reject(new Error("the database is away"));
+    const { again } = await interrupted(new LogLostError(), {
+      retryBudget: { read: away, spend: away },
+    });
+    assert.deepEqual([await again(), await again()], ["retry", "failed"]);
+  });
+
+  it("counts a step that stops at its signal under a lost log, and names the reason in words", async () => {
+    const shutdown = new AbortController();
+    const seen: unknown[] = [];
+    const r = rig((ctx) => {
+      shutdown.abort(new LogLostError());
+      seen.push(shutdown.signal.reason);
+      ctx.signal.throwIfAborted();
+      return Promise.resolve({ kind: "done", summary: "went on" });
+    }, "run.internal-review");
+    const budget = new MemoryRetryBudget();
+    const claimed = await r.claim();
+    const deps = { shutdown: shutdown.signal, retryBudget: budget, headReader: at("aaa111") };
+    assert.equal(await runJob(r.deps(deps), claimed), "requeued");
+    assert.equal(await budget.read(scope("aaa111", "run.internal-review#log-lost"), "attempt"), 1);
+    assert.equal(await budget.read(scope("aaa111", "run.internal-review"), "attempt"), 0);
+    assert.ok(seen[0] instanceof Error);
+    assert.equal(seen[0].message, "the worker cannot write its log");
+    const texts = JSON.stringify([await row(r, claimed.job.id), r.log.events]);
+    assert.match(texts, /worker is shutting down/);
+    assert.doesNotMatch(texts, /undefined/);
+  });
+
+  it("never charges an interruption by a person or a service manager", async () => {
+    const { budget, again } = await interrupted(undefined);
+    for (let i = 0; i < 20; i += 1) {
+      assert.equal(await again(), "requeued");
+    }
+    for (const step of ["run.internal-review", "run.internal-review#log-lost"]) {
+      assert.equal(await budget.read(scope("aaa111", step), "attempt"), 0);
+    }
+  });
+
   it("does not give a new job row at the same head a fresh budget, and resets on a new head", async () => {
     const r = rig(failing);
     const budget = new MemoryRetryBudget();
@@ -636,6 +744,21 @@ describe("runJob retry budget per (thread, head, step)", () => {
     const again = await r.store.claim({ workerId: WORKER, includeKinds: ["run.fixer"] });
     assert.ok(again !== null);
     assert.equal(await runJob(r.deps(), again), "failed");
+  });
+
+  it("does not count waiting for a budget to open again", async () => {
+    let untilReset = true;
+    const r = rig(() => {
+      const opens = new Date(r.clock.now().getTime() + 60_000);
+      return Promise.reject(new RunnersPausedError("used up", opens, { untilReset }));
+    });
+    const budget = new MemoryRetryBudget();
+    await spendOn(r, budget, "aaa111");
+    assert.equal(await budget.read(scope("aaa111"), "not-now"), 0);
+    await r.store.supersedeQueued("octo-org/widgets#1", "test");
+    untilReset = false;
+    await spendOn(r, budget, "bbb222");
+    assert.equal(await budget.read(scope("bbb222"), "not-now"), 1, "another pause is counted");
   });
 
   it("bounds refunded re-queues by count", async () => {

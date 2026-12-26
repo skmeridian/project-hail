@@ -91,7 +91,7 @@ reviewers:
       - { id: "5150", login: review-service }
     approve_pattern: "^No issues found"
     # The service's own words around the commit it reviewed. Never a bare commit id.
-    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})"
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,64})"
     changes_pattern: "^Found [0-9]+ issues?"
     summon_comment: "Please review {head}."
     summon_identity: operator
@@ -133,6 +133,7 @@ workspace:
 
 jobs:
   concurrency: 3
+  max_heavy_jobs: 6
 
 # Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
 policy:
@@ -297,6 +298,8 @@ defaults:
     # Merged into besides the default branch. A pull request on any other branch is only reviewed.
     base_branches: [release/1.x]
     delete_branch: true
+    # Kept although they were merged. The default branch is always kept.
+    protected_branches: [develop, "release/*"]
     timezone: Europe/Amsterdam
     windows:
       - { days: [mon, tue, wed, thu], from: "09:00", to: "16:30" }
@@ -310,6 +313,9 @@ defaults:
   sync:
     policy: merge-base
     require_up_to_date: true
+
+  queue:
+    max_working: 3
 
 repos:
   octo-org/widgets: { mode: shadow }

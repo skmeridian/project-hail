@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import { tagHint } from "../notices.js";
 import type { Notice, StopKind } from "../types.js";
 import type {
   MergeCapabilities,
@@ -116,6 +117,18 @@ export function parkUntil(
 export const NOT_MERGED = "The pull request was not merged.";
 
 /**
+ * What helps when a fact could not be read. The advice to try again is a
+ * sentence of its own, here and in every text of the merge: `withoutRetry`
+ * takes out exactly that one where a limit rules the retry out.
+ */
+export function unreadActions(retryTag: string): readonly string[] {
+  return [
+    "Check the code host's status and the bot's permissions.",
+    `Comment ${tagHint(retryTag)} once the problem is fixed; Hail reads everything again.`,
+  ];
+}
+
+/**
  * A fact that could not be read. A rate limit or a transient failure means
  * "not now": retry without a notice (the worker bounds the retries and a
  * job that exhausts them fails with its own notice). Only a lasting failure
@@ -135,10 +148,7 @@ export function unread(
     say: {
       what: NOT_MERGED,
       why: `Hail could not read ${subject}, and does not merge on a fact it could not read.`,
-      actions: [
-        "Check the code host's status and the bot's permissions.",
-        "Ask for a retry once the problem is fixed; Hail reads everything again.",
-      ],
+      actions: unreadActions(ctx.config.retryTag),
     },
   });
 }

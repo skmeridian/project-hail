@@ -2,6 +2,7 @@ import type {
   Actor,
   ApprovalSummary,
   ChangedFile,
+  CheckAnnotation,
   CheckRun,
   Comment,
   ForgeIdentity,
@@ -16,6 +17,7 @@ import type {
   PrState,
 } from "./domain.js";
 import type {
+  PullCommit,
   PullRequest,
   RateBudget,
   RepoRef,
@@ -75,6 +77,12 @@ export interface PullRequests {
    * absent where the forge does not say.
    */
   unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
+  /**
+   * Every commit of the pull request, oldest first, up to exactly this head.
+   * An incomplete list throws. Optional: absent where the adapter does not
+   * read them. Messages are untrusted text.
+   */
+  commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
@@ -280,6 +288,12 @@ export interface Checks {
    * Throws `rate_limited` and `transient`; anything lasting is in `unread`.
    */
   requiredFor?(repo: RepoRef, branch: string): Promise<RequiredChecks>;
+  /**
+   * The first remarks of one result (`id` is `CheckRun.annotationsId`), as
+   * many as the adapter reads at once. Optional: absent where the host has
+   * none. An empty list says nothing about why the check failed.
+   */
+  annotations?(repo: RepoRef, id: string, signal?: AbortSignal): Promise<CheckAnnotation[]>;
 }
 
 /** Issues. Needed only by the planned issue-to-pull-request builder. */

@@ -32,6 +32,24 @@ export interface RetentionRule {
    *   keys count as well.
    */
   readonly pullRequest?: "must-be-closed" | "not-open";
+  /**
+   * For a table whose rows add up to something a limit still needs when the
+   * pull request is opened again: SQL that takes the rows named in `doomed`
+   * down to that, instead of deleting them. It returns one row for each, and
+   * `where` leaves out what it made.
+   */
+  readonly instead?: string;
+  /**
+   * A setting that lifts the table's append-only trigger. The deleting
+   * statement sets it and takes it back itself, so nothing else can delete
+   * with it, not even what follows in a transaction of the caller.
+   */
+  readonly lift?: string;
+  /**
+   * SQL condition for rows that stay however old they are. Those past the
+   * limit are counted in {@link RetentionResult.kept}, so that they are seen.
+   */
+  readonly keep?: string;
   /** Rows older than this many days are deleted. `null` keeps everything. */
   readonly keepDays: number | null;
 }
@@ -52,6 +70,12 @@ export interface RetentionDays {
   readonly shadowCommit: number | null;
   /** What those commits change, for a person (`shadow_patch`), from the time the pull request closed. */
   readonly shadowPatch: number | null;
+  /** Usage of finished agent runs (`usage_ledger`). Budgets with a longer window would count too little. */
+  readonly usage: number | null;
+  /** Patches of interrupted agent runs (`preserved_work`), taken over or not. */
+  readonly preservedWork: number | null;
+  /** What Hail knows about a pull request, counted from its closing. */
+  readonly closedPullRequest: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -66,7 +90,119 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   scanResult: 30,
   shadowCommit: 7,
   shadowPatch: 14,
+  usage: 400,
+  preservedWork: 30,
+  closedPullRequest: 180,
 };
+
+/** The `kind` of a row of `work_log` that stands for many. */
+const WORK_SUM = "sum";
+
+/**
+ * One stretch as long as all the rows together, from where the first began.
+ * The jobs of a pull request run one at a time, so it ends no later than the
+ * last did. The limit asks for the time since a first opt-in (`loop_start`)
+ * and up to an extension (`limit_grant`), so rows on two sides of one of
+ * those times are kept apart.
+ */
+const SUM_OF_WORK = `, gone AS (
+  DELETE FROM work_log WHERE ctid IN (SELECT ctid FROM doomed) RETURNING *
+), parted AS (
+  SELECT g.*, (SELECT count(*) FROM (
+                 SELECT started_at AS at FROM loop_start WHERE thread_key = g.thread_key
+                 UNION ALL SELECT granted_at FROM limit_grant WHERE thread_key = g.thread_key
+               ) AS mark WHERE mark.at <= g.started_at) AS part
+  FROM gone g
+), kept AS (
+  INSERT INTO work_log (thread_key, kind, started_at, ended_at)
+  SELECT thread_key, '${WORK_SUM}', min(started_at), min(started_at) + sum(ended_at - started_at)
+  FROM parted GROUP BY thread_key, part
+) SELECT 1 FROM gone`;
+
+/** That there was an attempt, and which extension it used; not at which commits and files. */
+const BARE_ATTEMPT = `UPDATE conflict_try
+  SET head = '', base = '', files = '[{"path": ""}]',
+      made_head = CASE WHEN made_head IS NOT NULL THEN '' END
+  WHERE ctid IN (SELECT ctid FROM doomed)`;
+
+/** Nobody knows whether the act happened. Without the row Hail could do it a second time. */
+const UNSETTLED = "effect.state = 'attempted'";
+
+/** The push of a complete round that was bought with an extension: the reviews after it are not charged. */
+const BOUGHT_PUSH = `effect.kind = 'fix-push' AND EXISTS (
+  SELECT 1 FROM limit_grant g
+  WHERE g.thread_key = effect.thread_key AND g.used_limit = 'fix.max_rounds_per_pr'
+    AND g.head = effect.detail->>'startHead')`;
+
+/**
+ * The rows that go when a pull request is forgotten: the table and which of
+ * its rows. What stays is what the limits count over the life of the pull
+ * request (`step_budget`, `loop_start`, spent extensions without the person,
+ * the sums in `work_log` and `conflict_try`), every hold in force, and every
+ * act whose outcome is not known.
+ */
+const FORGOTTEN: readonly (readonly [table: string, rows: string])[] = [
+  ["thread_wait", "true"],
+  ["hold", "hold.lifted_at IS NOT NULL"],
+  ["effect", `NOT (${UNSETTLED}) AND NOT (${BOUGHT_PUSH})`],
+  ["retry_budget", "true"],
+  ["opt_in", "true"],
+  ["limit_grant", "limit_grant.used_limit IS NULL"],
+  ["command_consent", "true"],
+  ["verdict", "true"],
+  ["shadow_commit", "true"],
+  ["shadow_patch", "true"],
+  ["shadow_decision", "true"],
+];
+const NAMED_GRANT = "limit_grant.used_limit IS NOT NULL AND limit_grant.granted_by_id <> ''";
+const OWN_BREAKER = "breaker.scope = 'thread' AND breaker.scope_id";
+
+/**
+ * A closed pull request that nothing touches: no job waits, runs or ended
+ * within a day (its event may be about to open it again), no agent runs, and
+ * no directory is still to be removed. And one that still has something to
+ * forget, so that nobody empties it at every pass.
+ */
+const TO_FORGET = `
+  NOT EXISTS (SELECT 1 FROM job j WHERE j.thread_key = thread.thread_key
+              AND (j.state IN ('queued', 'claimed') OR j.finished_at > now() - interval '1 day'))
+  AND NOT EXISTS (SELECT 1 FROM agent_run a WHERE a.thread_key = thread.thread_key
+                  AND a.finished_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.owner_kind = 'thread'
+                  AND r.owner_id = thread.thread_key AND r.state <> 'released')
+  AND (cycle <> 0 OR phase <> 'idle' OR head_sha IS NOT NULL OR cycle_op IS NOT NULL
+       OR EXISTS (SELECT 1 FROM breaker WHERE ${OWN_BREAKER} = thread.thread_key)
+       ${[...FORGOTTEN, ["limit_grant", NAMED_GRANT] as const]
+         .map(
+           ([table, rows]) =>
+             `OR EXISTS (SELECT 1 FROM ${table} WHERE ${table}.thread_key = thread.thread_key AND ${rows})`,
+         )
+         .join("\n       ")})`;
+
+/**
+ * Empties the thread and takes its rows away in one statement, so nobody ever
+ * sees one without the other. The thread itself stays: a rename finds the
+ * holds and the counts of a pull request through it.
+ */
+const FORGET = `, closed AS (
+  SELECT thread_key FROM thread WHERE ctid IN (SELECT ctid FROM doomed)
+)${FORGOTTEN.map(
+  ([table, rows]) => `, gone_${table} AS (
+  DELETE FROM ${table} WHERE thread_key IN (SELECT thread_key FROM closed) AND ${rows}
+)`,
+).join("")}, gone_breaker AS (
+  DELETE FROM breaker WHERE ${OWN_BREAKER} IN (SELECT thread_key FROM closed)
+), nameless AS (
+  UPDATE limit_grant SET granted_by_id = '', granted_by_login = ''
+  WHERE thread_key IN (SELECT thread_key FROM closed) AND ${NAMED_GRANT}
+) UPDATE thread SET cycle = 0, phase = 'idle', head_sha = NULL, cycle_op = NULL
+  WHERE ctid IN (SELECT ctid FROM doomed)`;
+
+/** The shorter of two limits; `null` keeps everything. */
+function sooner(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return a ?? b;
+  return Math.min(a, b);
+}
 
 /**
  * The per-table rules. Agent runs come before jobs so that a run row never
@@ -104,14 +240,18 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "effect",
       timeColumn: "created_at",
+      where: `NOT (${BOUGHT_PUSH})`,
+      keep: UNSETTLED,
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },
     {
       table: "work_log",
       timeColumn: "ended_at",
+      where: `kind <> '${WORK_SUM}'`,
+      instead: SUM_OF_WORK,
       pullRequest: "must-be-closed",
-      keepDays: days.effect,
+      keepDays: sooner(days.effect, days.closedPullRequest),
     },
     // An equal decision does not move `decided_at`, so the newest one of a pull request stays until
     // that has been closed that long ($1). One at an earlier head goes by its age.
@@ -141,10 +281,56 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "conflict_try",
       timeColumn: "started_at",
+      where: "head <> ''",
+      instead: BARE_ATTEMPT,
       pullRequest: "must-be-closed",
-      keepDays: days.effect,
+      keepDays: sooner(days.effect, days.closedPullRequest),
     },
+    {
+      table: "usage_ledger",
+      timeColumn: "started_at",
+      // A reservation nobody settled holds no budget once it has expired.
+      where: "state <> 'reserved' OR expires_at < $1",
+      pullRequest: "not-open",
+      keepDays: days.usage,
+    },
+    { table: "preserved_work", timeColumn: "created_at", keepDays: days.preservedWork },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "breaker_audit", timeColumn: "at", keepDays: days.audit },
+    { table: "audit", timeColumn: "at", lift: "hail.audit_prune", keepDays: days.audit },
+    // The limits on commands count the last hour, so they never lose what they count.
+    {
+      table: "authz_command_spend",
+      timeColumn: "at",
+      keepDays: days.audit === null ? null : Math.max(1, days.audit),
+    },
+    {
+      table: "worker_generation",
+      timeColumn: "finished_at",
+      where: "finished_at IS NOT NULL",
+      keepDays: days.job,
+    },
+    {
+      table: "worker_reload_request",
+      timeColumn: "completed_at",
+      where: "completed_at IS NOT NULL",
+      keepDays: days.job,
+    },
+    // The state of commands is also kept for a pull request nobody ever opted in.
+    {
+      table: "command_consent",
+      timeColumn: "updated_at",
+      pullRequest: "not-open",
+      keepDays: days.closedPullRequest,
+    },
+    // After the rules above. A dry run also counts one whose last rows those rules would take.
+    {
+      table: "thread",
+      timeColumn: "closed_at",
+      where: TO_FORGET,
+      instead: FORGET,
+      keepDays: days.closedPullRequest,
+    },
     // One row for each kind of work; an old one belongs to an instance that is gone.
     { table: "scheduled_task", timeColumn: "started_at", keepDays: days.resource },
     { table: "forge_pause", timeColumn: "blocked_until", keepDays: days.resource },
@@ -184,11 +370,14 @@ export interface RetentionResult {
    *   not exist, so nothing would ever be deleted; see `error` and `code`.
    */
   readonly status: "done" | "more" | "off" | "skipped" | "failed";
+  /** Rows past the limit that stay because of {@link RetentionRule.keep}. Absent when there is none. */
+  readonly kept?: number;
   readonly error?: string;
   /** For `skipped` and `failed`: the SQLSTATE, or the error's class. Safe to log; `error` may not be. */
   readonly code?: string;
 }
 
+const SETTING = /^hail\.[a-z_]{1,50}$/u;
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const UNDEFINED_TABLE = "42P01";
 const DAY_MS = 24 * 60 * 60_000;
@@ -211,6 +400,12 @@ function pullRequestEnded(table: string, rule: NonNullable<RetentionRule["pullRe
                      AND (t.closed_at IS NULL OR t.closed_at >= $1))`;
 }
 
+/** The `n` of the one row a counting statement returns. */
+function countIn(rows: readonly unknown[]): number {
+  const first = rows[0];
+  return typeof first === "object" && first !== null ? Number((first as { n?: unknown }).n) : 0;
+}
+
 async function prune(
   db: Queryable,
   rule: RetentionRule & { keepDays: number },
@@ -218,38 +413,45 @@ async function prune(
 ): Promise<RetentionResult> {
   const { table, timeColumn } = rule;
   const cutoff = new Date((options.now ?? (() => new Date()))().getTime() - rule.keepDays * DAY_MS);
-  const condition = [
+  const past = [
     `${timeColumn} < $1`,
     ...(rule.where === undefined ? [] : [`(${rule.where})`]),
     ...(rule.pullRequest === undefined ? [] : [pullRequestEnded(table, rule.pullRequest)]),
   ].join(" AND ");
-  if (options.dryRun === true) {
-    const result = await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${condition}`, [
-      cutoff,
-    ]);
-    const first = result.rows[0];
-    const n = typeof first === "object" && first !== null ? (first as { n?: unknown }).n : 0;
-    return { table, rows: Number(n), status: "done" };
-  }
+  const condition = rule.keep === undefined ? past : `${past} AND NOT (${rule.keep})`;
+  const count = async (which: string): Promise<number> =>
+    countIn((await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${which}`, [cutoff])).rows);
+  const ended = async (rows: number, status: "done" | "more"): Promise<RetentionResult> => {
+    const kept = rule.keep === undefined ? 0 : await count(`${past} AND (${rule.keep})`);
+    return { table, rows, status, ...(kept === 0 ? {} : { kept }) };
+  };
+  if (options.dryRun === true) return ended(await count(condition), "done");
   const batchSize = options.batchSize ?? 1000;
+  const doomed = `doomed AS (
+         SELECT ctid FROM ${table} WHERE ${condition}
+         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
+       )`;
+  const remove = rule.instead ?? `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`;
+  const statement =
+    rule.lift === undefined
+      ? `WITH ${doomed} ${remove}`
+      : // The count is only known when every row is deleted, so the setting is taken back after that.
+        `WITH ${doomed}, gone AS (
+           DELETE FROM ${table} USING (SELECT set_config('${rule.lift}', 'on', true) AS flag) AS lifted
+           WHERE lifted.flag = 'on' AND ctid IN (SELECT ctid FROM doomed) RETURNING 1
+         ), counted AS MATERIALIZED (SELECT count(*) AS n FROM gone)
+         SELECT n, set_config('${rule.lift}', 'off', true) FROM counted`;
   let rows = 0;
   for (let batch = 0; batch < (options.maxBatches ?? 20); batch += 1) {
     if (options.signal?.aborted === true) return { table, rows, status: "more" };
     // Oldest first, skipping rows another session holds, so two janitors
     // pruning at once split the work instead of waiting on each other.
-    const result = await db.query(
-      `WITH doomed AS (
-         SELECT ctid FROM ${table} WHERE ${condition}
-         ORDER BY ${timeColumn} LIMIT $2 FOR UPDATE SKIP LOCKED
-       )
-       DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM doomed)`,
-      [cutoff, batchSize],
-    );
-    const deleted = result.rowCount ?? 0;
+    const result = await db.query(statement, [cutoff, batchSize]);
+    const deleted = rule.lift === undefined ? (result.rowCount ?? 0) : countIn(result.rows);
     rows += deleted;
-    if (deleted < batchSize) return { table, rows, status: "done" };
+    if (deleted < batchSize) return ended(rows, "done");
   }
-  return { table, rows, status: "more" };
+  return ended(rows, "more");
 }
 
 /**
@@ -266,7 +468,11 @@ export async function runRetention(
   options: RetentionOptions = {},
 ): Promise<RetentionResult[]> {
   for (const rule of rules) {
-    if (!IDENTIFIER.test(rule.table) || !IDENTIFIER.test(rule.timeColumn)) {
+    if (
+      !IDENTIFIER.test(rule.table) ||
+      !IDENTIFIER.test(rule.timeColumn) ||
+      (rule.lift !== undefined && !SETTING.test(rule.lift))
+    ) {
       throw new TypeError(`retention rule for ${rule.table} has an invalid identifier`);
     }
     if (rule.keepDays !== null && !(Number.isFinite(rule.keepDays) && rule.keepDays > 0)) {
@@ -298,6 +504,7 @@ export async function runRetention(
       rows: result.rows,
       status: result.status,
       dryRun: options.dryRun === true,
+      ...(result.kept === undefined ? {} : { kept: result.kept }),
       ...(result.code === undefined ? {} : { code: result.code }),
     });
   }

@@ -13,20 +13,20 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import { checkNotes } from "./fixCheckStop.js";
+import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
-import { recordSettledReply } from "./threadRecord.js";
+import { THREAD_RESOLVE_EFFECT, recordSettledReply } from "./threadRecord.js";
 import { newestShown, saysMoreThanShown } from "./threadVoices.js";
 import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
-export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 /** The host's judgement of one disposition. */
@@ -343,7 +343,7 @@ export async function answerThreads(
     const heard =
       read !== null &&
       (shadow || posted !== null) &&
-      !(await saysMoreThanShown(deps.kit, scope, read, seen.shown, id));
+      !(await saysMoreThanShown(deps.kit, scope, threadKey, read, seen.shown, id));
     if (heard && claim?.sha !== undefined && claim.test !== undefined) {
       const { sha: commit, test } = claim;
       const at = { threadKey, thread: thread.id, head: newHead };
@@ -378,7 +378,7 @@ export async function answerThreads(
     if (
       last === null ||
       last === "unread" ||
-      (await saysMoreThanShown(deps.kit, scope, last, seen.shown))
+      (await saysMoreThanShown(deps.kit, scope, threadKey, last, seen.shown))
     ) {
       ctx.log.event("fix.thread.left-open", {
         reason: last === "unread" ? "not-read-again" : "comment-not-shown",
@@ -436,7 +436,7 @@ export function renderFixSummary(
   unanswered: readonly string[],
   settings: AgentStepSettings,
   pushed = true,
-  unstable: readonly string[] = [],
+  checks: CheckNotes = {},
 ): string {
   const id = cleanId;
   const lines = [
@@ -453,13 +453,7 @@ export function renderFixSummary(
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }
-  if (unstable.length > 0) {
-    const names = unstable.map((name) => JSON.stringify(name)).join(", ");
-    lines.push(
-      "",
-      `Failed first and passed when run again on the same commit, so not reliable: ${names}`,
-    );
-  }
+  lines.push(...checkNotes(checks, settings));
   return lines.join("\n");
 }
 

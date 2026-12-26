@@ -2,7 +2,11 @@
   "item": "Bitbucket Cloud: checks at a commit",
   "level": "docs",
   "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["docs/forges/bitbucket.md", "test/forge/bitbucket/trustFields.test.ts"],
-  "limits": "A build status names no producer, so a required check can be bound by name only. Pipelines cannot be re-run."
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/forges/bitbucket.md",
+    "test/forge/bitbucket/trustFields.test.ts",
+    "test/pipeline/handlers/shadowDecision.test.ts"
+  ],
+  "limits": "A build status names no producer, so a required check can be bound by name only. Pipelines cannot be re-run. Hail does not read the target branch's rules about a merge here (required checks, approvals, merge method, queue): only the code host enforces them, and shadow mode answers `would-merge-if` with `host-rules: unchecked-on-this-forge`, never `would-merge`."
 }

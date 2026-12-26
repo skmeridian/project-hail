@@ -104,6 +104,7 @@ export function input(
   const { live, ...rest } = overrides;
   return {
     now: NOW,
+    hostClock: NOW,
     host: HOST,
     resources: [],
     openRuns: new Map(),

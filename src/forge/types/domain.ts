@@ -209,6 +209,14 @@ export interface PrSize {
   readonly deletions: number | null;
 }
 
+/** One commit of a pull request, as the forge lists it. `message` is untrusted text. */
+export interface PullCommit {
+  readonly sha: Sha;
+  readonly message: string;
+  /** The parent commits, first parent first; two or more is a merge. */
+  readonly parents: readonly Sha[];
+}
+
 /** One file changed by a pull request. */
 export interface ChangedFile {
   readonly path: string;
@@ -336,6 +344,7 @@ export interface ReviewDismissal {
 export interface ThreadReply extends EditState {
   /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
   readonly id?: string;
+  /** Null when the forge says there is no author any more: a deleted account, a removed app. A read that failed throws. */
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
@@ -396,6 +405,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -416,8 +427,18 @@ export interface CheckRun {
   readonly required?: boolean;
 }
 
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
+}
+
 /**
- * A result that ran with another version of its workflow file than the default
+ * A result from a commit with another version of its workflow file than the default
  * branch has now, or with one that branch does not have.
  *
  * Invariant: this explains why the result does not count. It is never a reason

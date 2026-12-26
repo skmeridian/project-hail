@@ -2,7 +2,7 @@
 
 Project Hail measures every agent run and enforces limits on what it spends. This page describes every budget setting, the single policy that decides what happens when something runs out, and what an operator sees. The reasoning behind spending few tokens in the first place is in [token-economy.md](token-economy.md).
 
-> **Status (pre-alpha).** The decision logic on this page is implemented and unit-tested as pure functions (`src/core/usage.ts`, `src/core/breakers.ts`, `src/pipeline/budget.ts`, `src/pipeline/exhaustion.ts`, `src/pipeline/exhaustionNotice.ts`), and the usage ledger, breakers and preserved work have Postgres stores with integration tests (`src/core/usageStore.ts`, `src/core/breakerStore.ts`, `src/core/artifacts.ts`; migrations `110` to `112`). It is **not yet wired** into job handlers, the configuration file or the command line: `hail usage`, `hail budget status` and `hail runner resume` do not exist yet. The YAML below shows the intended configuration shape; each entry maps one-to-one onto a typed rule in the code.
+> **Status (pre-alpha).** Every agent run of a worker reserves and settles its budget, and both kinds of exhaustion below go through the one policy. Tested with a scripted agent over Postgres; no real run was ever charged. `hail breaker list` and `hail breaker clear` exist; `hail usage` and `hail budget status` do not. Not built: probes (a pause that waits for one ends at the time of the probe, and the next ordinary run is the probe), the `downgrade` step and a warning at the soft limit. What the page says about them is the design.
 
 ## Two things can run out
 
@@ -86,12 +86,12 @@ Accounting is conservative and visible.
 
 When a rule hits its hard limit or a runner reports exhaustion, one pure function, `decideExhaustion(event, state, config)`, returns one action. It walks an ordered list of steps and takes the first one that applies.
 
-| Step        | What it does                                                                                                                                                                            | When it does not apply (the next step is tried)                                                                                |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `failover`  | Routes the role to another runner: its own `runners` list, or the role's failover list. Logged as `assignment.failover`. When a runner ran out, that runner is also paused (see below). | No listed runner is unpaused, meets the role's minimum enforcement and model floor, and has budget left.                       |
-| `downgrade` | Same runner, cheaper `model` and/or `effort`. Logged as `assignment.downgrade`.                                                                                                         | The role may not be downgraded (review roles); already downgraded; nothing to change; or the runner is signed out or outdated. |
-| `pause`     | Opens a breaker for the scope. Affected jobs go back to the queue **without spending an attempt** and **without a notice per job**.                                                     | The budget is per run (a single run cannot be paused), or `until: reset` on a budget that never resets (`per_pr`).             |
-| `stop`      | Blocks the scope with exactly one notice.                                                                                                                                               | Always applies.                                                                                                                |
+| Step        | What it does                                                                                                                                                                            | When it does not apply (the next step is tried)                                                                                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `failover`  | Routes the role to another runner: its own `runners` list, or the role's failover list. Logged as `assignment.failover`. When a runner ran out, that runner is also paused (see below). | No listed runner is unpaused, meets the role's minimum enforcement and model floor, and has budget left.                                                                                         |
+| `downgrade` | Same runner, cheaper `model` and/or `effort`. Logged as `assignment.downgrade`.                                                                                                         | The role may not be downgraded (review roles); already downgraded; nothing to change; or the runner is signed out or outdated.                                                                   |
+| `pause`     | Opens a breaker for the scope. Affected jobs go back to the queue **without spending an attempt** and **without a notice per job**.                                                     | The budget is per run (a single run cannot be paused), the run does not fit but a smaller one still does (or nothing was spent yet), or `until: reset` on a budget that never resets (`per_pr`). |
+| `stop`      | Blocks the scope with exactly one notice.                                                                                                                                               | Always applies.                                                                                                                                                                                  |
 
 If no step applies, the answer is `stop`. Hail never loops and never continues silently.
 
@@ -123,6 +123,14 @@ Two guards run before any step:
 | `runner` budget               | `failover`, then `pause` until `reset`, then `stop` |
 | `repo` budget                 | `pause` until `reset`, then `stop`                  |
 | `global` budget               | `pause` until `reset`, then `pause` until `manual`  |
+
+**What a used-up global budget looks like.** The first run that finds the budget reached, or too little left for the smallest configured run, opens one pause of everything until the budget resets. The jobs of all pull requests wait for that time in the queue, none of them gets a notice, and all go on by themselves afterwards, also when the budget resets once a month only. `hail breaker list` shows the pause with the reason `budget` and its end; `hail decisions` shows it too and says which pull requests wait for it. The log has one `breaker.opened`, and `hail_budget_exhaustions_total{scope="global",action="pause"}` goes up by one. If you raise the budget in the meantime, end the pause with `hail breaker clear global`.
+
+A run that is too large for what is left, while a smaller one still fits, is different: only its pull request stops, with one notice that says how much is used, how much the run is expected to add and what a person can do. Nothing is paused. The smallest run is the smallest estimate among the configured roles that count against the budget: all of them for a global budget, those of the repository or of the agent for theirs. An agent budget still fails over first, and a failover pauses the agent it leaves.
+
+A budget that is smaller than a single run is similar: with nothing spent, waiting would not help. That pull request stops with one notice that says so, and nothing is paused, because another run may fit.
+
+Runs that are still going count with their estimate. So a pause may open although the runs then turn out cheaper than estimated; it still lasts until the reset, or until you clear it.
 
 A global pause stops agent work only. Webhook ingest and short jobs (routing, gates, merges, notices) keep running.
 
@@ -189,7 +197,7 @@ The patch is stored in the database, not on disk, because the next run may be on
 - a patch is handed to exactly one later run;
 - old patches are removed by retention in bounded batches.
 
-**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind. If the pull request was already told that the step had failed, one more notice says that work resumed; if that notice was still waiting, it is dropped.
+**Ending a pause by hand.** `hail breaker list` shows every open breaker with its scope, reason and end. `hail breaker clear <scope>` closes one, for example `hail breaker clear runner:hosted`; the audit table records who did it (`--by <name>`, by default the operating system's user name). Waiting jobs are due at once. A job may wait for a limited time only (24 hours by default; as long as it takes when a budget with a known reset is used up) and then ends as failed; those that ended that way since the pause opened are queued again, unless their pull request has had a later job of the same kind. If the pull request was already told that the step had failed, one more notice says that work resumed; if that notice was still waiting, it is dropped.
 
 Each breaker open, replacement and close is written to an audit table with the actor.
 

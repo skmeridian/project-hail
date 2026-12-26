@@ -13,6 +13,7 @@ import {
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
 import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
+import type { QueueChecks } from "../../pipeline/handlers/gateFacts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
 
@@ -165,34 +166,39 @@ export async function failingChecksAt(
   return verdict.failing.map(toFailing);
 }
 
-function toFailing(check: Pick<CheckRun, "name" | "url" | "pipelineId">): FailingCheck {
-  const { name, url, pipelineId } = check;
+function toFailing(
+  check: Pick<CheckRun, "name" | "url" | "pipelineId" | "annotationsId">,
+): FailingCheck {
+  const { name, url, pipelineId, annotationsId } = check;
   return {
     name,
     ...(url === undefined ? {} : { url }),
     ...(pipelineId === undefined ? {} : { pipelineId }),
+    ...(annotationsId === undefined ? {} : { annotationsId }),
   };
 }
 
 /**
- * The checks that failed on a commit a merge queue built, read now.
+ * The checks on a commit a merge queue built, read now.
  *
- * Invariants: the required ones where one of them is known to have failed and
- * the rules of `baseBranch` could be read in full, otherwise every check that
- * failed or ran out of time. So a required check that failed is never left
- * out because a rule could not be seen. A cancelled check has not failed; a
- * queue that is rebuilt cancels them too. A commit without any result throws,
- * because a queue may test several entries on the commit of the last one.
+ * Invariants: `failed` names the required ones where one of them is known to
+ * have failed and the rules of `baseBranch` could be read in full, otherwise
+ * every check that failed or ran out of time. So a required check that failed
+ * is never left out because a rule could not be seen. A cancelled check has
+ * not failed; a queue that is rebuilt cancels them too. A commit without any
+ * result throws, because a queue may test several entries on the commit of
+ * the last one.
  */
-export async function failingQueueChecks(
+export async function queueChecksAt(
   host: Pick<CodeHost, "checks">,
   repo: RepoConfig,
   ref: RepoRef,
   commit: string,
   baseBranch: string,
-): Promise<readonly FailingCheck[]> {
+): Promise<QueueChecks> {
   const runs = currentChecks(await host.checks.atCommit(ref, commit), commit);
   if (runs.length === 0) throw new Error("no check reported at the commit of the merge queue");
+  const running = runs.some(({ status }) => status !== "completed");
   const stated = repo.checks.use_branch_protection
     ? await host.checks.requiredFor?.(ref, baseBranch).catch(() => null)
     : undefined;
@@ -201,8 +207,11 @@ export async function failingQueueChecks(
   const required = requiredChecksOf(repo, commit, { ok: true, value: runs }, rules).failing.filter(
     ({ state }) => state !== "cancelled",
   );
-  if (known && required.length > 0) return required.map(toFailing);
-  return runs
+  if (known && required.length > 0) {
+    return { failed: required.map(toFailing), running };
+  }
+  const failed = runs
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);
+  return { failed, running };
 }

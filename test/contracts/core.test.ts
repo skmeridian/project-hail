@@ -5,6 +5,7 @@ import {
   JOB_KINDS,
   JOB_NEEDS,
   LONG_KINDS,
+  claimLane,
   canRun,
   classifyError,
   isJobKind,
@@ -55,6 +56,8 @@ describe("core contracts", () => {
       "run.internal-review",
       "run.resolve-conflict",
     ]);
+    const heavy = JOB_KINDS.filter((kind) => claimLane(kind) === "heavy" && !LONG_KINDS.has(kind));
+    assert.deepEqual(heavy, ["run.measure", "run.scan"]);
     assert.ok(isJobKind("run.merge"));
     assert.ok(!isJobKind("run.unknown"));
     for (const kind of JOB_KINDS) assert.ok(Array.isArray(JOB_NEEDS[kind]), kind);
@@ -131,6 +134,7 @@ describe("core contracts", () => {
       supersedeQueued: () => Promise.resolve(0),
       reap: () => Promise.resolve({ requeued: [], superseded: [] }),
       reapDeadHolders: () => Promise.resolve({ requeued: [], superseded: [] }),
+      dueJobs: () => Promise.resolve([]),
       stats: () =>
         Promise.resolve({
           byState: { queued: 0, claimed: 1, done: 0, failed: 0 },

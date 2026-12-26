@@ -11,6 +11,7 @@ import type { Finding } from "../../../src/pipeline/types.js";
 import { bundled } from "../../runners/adapters/support.js";
 import { answer, fakeRunner, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const F1: Finding = {
   id: "F1",
@@ -89,7 +90,7 @@ test("a review and a fix that wait at one head share the notice, whoever else is
   assert.match(w.posted()[0] ?? "", /clear runner:alpha.* or .*clear runner:beta/u);
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-    detail: verdictDetail("Problems found.", [F1], false),
+    detail: { ...verdictDetail("Problems found.", [F1], false), ...ON_MAIN },
   });
   await waits(w, (one) => createFixHandler(one.deps)(one.context("run.fixer")));
   assert.equal(w.posted().length, 1);

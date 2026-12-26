@@ -6,6 +6,8 @@ import { renderPrompt } from "../prompts.js";
 import type { DataBlock, RenderedPrompt } from "../prompts.js";
 import { identifySpecLines } from "../protocol/claims.js";
 import type { Finding } from "../types.js";
+import { testNames } from "./fixCheckStop.js";
+import type { TestNames } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
 import { repoInstructionParts } from "./repoInstructions.js";
@@ -19,6 +21,8 @@ export interface FailedCheck {
   readonly output: string;
   /** The operator's names of commands that failed and then passed on the same commit: not the fixer's to repair. */
   readonly unstable?: readonly string[];
+  /** Tests of it that fail without the fixer's commits too, or only now and then. Untrusted names. */
+  readonly notItsFault?: TestNames;
 }
 
 /** What a fix prompt is built from. */
@@ -40,6 +44,8 @@ export interface FixPromptInput {
   readonly lineAllowance: number | null;
   /** Set when the fixer is asked to correct its own commits, which are in the checkout. */
   readonly failedCheck?: FailedCheck;
+  /** The operator's name of the setup command that failed in the checkout. Never what it printed. */
+  readonly failedSetup?: string;
 }
 
 const MAX_THREADS = 30;
@@ -47,6 +53,12 @@ const MAX_THREADS = 30;
 /** The most of a prompt's data that the output of failing checks may take, in characters. */
 export function checkOutputRoom(maxDataChars: number): number {
   return Math.floor(maxDataChars / 4);
+}
+
+/** An operator's name in the letters a run parameter may have. A name is free text in the configuration. */
+function plainName(name: string): string {
+  const plain = name.replace(/[^A-Za-z0-9._:/#@+=,-]+/gu, " ").trim();
+  return plain.slice(0, 100).trim() || "setup";
 }
 
 function findingText(finding: Finding): string {
@@ -96,10 +108,15 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
             kind: "failed-host-check" as const,
             text: [
               `Command: ${failedCheck.name}`,
-              "It failed twice with your commits and passes without them.",
+              "It failed twice with your commits, and not in the same way without them.",
               ...(failedCheck.unstable ?? []).map(
                 (name) => `Not yours, fails now and then on the same commit: ${name}`,
               ),
+              ...(failedCheck.notItsFault === undefined
+                ? []
+                : [
+                    `Not yours either, these tests fail without your commits too or only now and then: ${testNames(failedCheck.notItsFault)}`,
+                  ]),
               failedCheck.output,
             ].join("\n"),
             maxChars: checkOutputRoom(settings.maxDataChars),
@@ -130,6 +147,9 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
       head: input.headSha,
       startHead: input.headSha,
       ...rules.run,
+      ...(input.failedSetup === undefined
+        ? {}
+        : { failedSetupCommand: plainName(input.failedSetup) }),
       ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
     },
     nonce: input.nonce,

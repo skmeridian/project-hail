@@ -37,6 +37,14 @@ export interface WebhookResponse {
  */
 export type HandleWebhook = (request: WebhookRequest) => Promise<WebhookResponse>;
 
+/**
+ * What became of a delivery to a configured forge. `unverified`: its
+ * signature did not match. `refused`: a wrong method or a body that is too
+ * large. `unavailable`: it could not be stored, so the sender should retry.
+ */
+export type DeliveryResult =
+  "accepted" | "duplicate" | "ignored" | "unverified" | "malformed" | "refused" | "unavailable";
+
 /** What the handler is built from. */
 export interface WebhookDeps {
   /** The webhook source for a forge id (the last path segment), or undefined when unknown. */
@@ -53,6 +61,11 @@ export interface WebhookDeps {
    * ingest, so a comment that also arrives by a poll is enqueued once.
    */
   readonly processedEvents: ProcessedEventStore;
+  /**
+   * Called once per request that names a configured forge, for metrics only. A
+   * request for any other path is not reported: whoever sends it chose the name.
+   */
+  readonly onDelivery?: (forgeId: string, result: DeliveryResult) => void;
   readonly log: Logger;
   readonly clock: Clock;
   /** Bodies larger than this are rejected with 413 before verification. */

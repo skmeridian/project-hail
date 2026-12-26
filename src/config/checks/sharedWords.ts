@@ -3,15 +3,19 @@ import { commands, consent } from "../schema/policy.js";
 import type { HailConfig, RepoConfig } from "../types.js";
 
 const USUAL_WORDS: Readonly<Record<string, string | boolean>> = commands.parse({});
+/** The label and the words of consent. The mode is not a word. */
+const USUAL_CONSENT: Readonly<Record<string, unknown>> = consent.parse({ mode: "auto" });
 
 /** The settings of a repository that still have Hail's own default word, as `commands.fix`. */
 function usualWords(repo: RepoConfig): string[] {
   const words = Object.entries(repo.commands)
     .filter(([name, word]) => typeof word === "string" && word === USUAL_WORDS[name])
     .map(([name]) => `commands.${name}`);
-  const usual: Readonly<Record<string, unknown>> = consent.parse({ mode: repo.consent.mode });
+  // Elsewhere a shared `off` only stops both bots, which is the safe choice.
+  const { mode } = repo.consent;
   const consents = Object.entries(repo.consent)
-    .filter(([name, word]) => name !== "mode" && word === usual[name])
+    .filter(([name, word]) => word === USUAL_CONSENT[name] && name !== "mode")
+    .filter(([name]) => mode === "command" || name === "label")
     .map(([name]) => `consent.${name}`);
   return [...consents, ...words];
 }

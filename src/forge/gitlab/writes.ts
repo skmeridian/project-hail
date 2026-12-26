@@ -1,6 +1,7 @@
 import { HostError, isHostError } from "../types.js";
 import type { Comments, Labels, PrRef, PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, Reviews, Target } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { GitLabApi } from "./api.js";
 import { titleForDraft } from "./draft.js";
 import { commentOf, pullRequestOf } from "./map.js";
@@ -92,7 +93,7 @@ export function gitlabPullRequestWrites(api: GitLabApi): PullRequestWrites {
       if (options.method === "rebase") {
         throw new HostError("unsupported", "a rebase merge rewrites the source branch on GitLab");
       }
-      if (!/^[0-9a-f]{40,64}$/u.test(options.expectedHead)) {
+      if (!isFullCommitId(options.expectedHead)) {
         throw new HostError("validation", "the expected head is not a commit id");
       }
       const answer = await remap(

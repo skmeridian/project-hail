@@ -56,8 +56,6 @@ export interface AuditStore {
   append(entry: AuditEntry): Promise<void>;
   /** Rows newest first. */
   list(filter?: AuditFilter): Promise<AuditRow[]>;
-  /** Retention: deletes at most `limit` rows older than `olderThan`. @returns how many were removed. */
-  prune(olderThan: Date, limit: number): Promise<number>;
 }
 
 /** Where an authorization decision happened. */

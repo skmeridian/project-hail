@@ -176,8 +176,6 @@ describe("checkConfig", () => {
     assert.deepEqual(
       full.warnings.map((warning) => warning.path),
       [
-        `${widgets}.rules.conventional-title`,
-        `${widgets}.rules.description-not-empty`,
         `${widgets}.security.risky_changes.lockfile-only`,
         `${widgets}.authz.roles.maintainer.teams`,
       ],

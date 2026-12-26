@@ -11,7 +11,7 @@ describe("config schema", () => {
     assert.equal(config.workspace.mode, "ephemeral");
     assert.equal(config.jobs.max_attempts, 6);
     const repo = widgets(minimal());
-    assert.deepEqual(repo.consent, { mode: "auto", label: "bot" });
+    assert.deepEqual(repo.consent, { mode: "auto", label: "bot", on: "bot:on", off: "bot:off" });
     assert.equal(repo.commands.fix, "bot:fix");
     assert.equal(repo.merge.strategy, "squash");
     assert.equal(repo.merge.mode, "direct");
