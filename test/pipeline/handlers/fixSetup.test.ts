@@ -5,6 +5,7 @@ import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { PreparedCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { answer, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
@@ -24,11 +25,14 @@ async function fix(setups: PreparedCheckout[], arrange: (w: World) => void = () 
   const w = world({});
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-    detail: verdictDetail(
-      "Problems found.",
-      [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
-      false,
-    ),
+    detail: {
+      ...verdictDetail(
+        "Problems found.",
+        [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
+        false,
+      ),
+      ...ON_MAIN,
+    },
   });
   w.fixCheckouts.setups.push(...setups);
   w.agents.script(fixed, fixed);
