@@ -19,6 +19,8 @@ export type { Readable };
 export interface RawCheck {
   readonly name: string;
   readonly status: "queued" | "in_progress" | "completed";
+  /** The forge says that it does not start before somebody allows it. */
+  readonly awaitsPerson?: true;
   readonly conclusion?:
     | "success"
     | "failure"
@@ -130,6 +132,8 @@ export type FailureDetail =
 export interface NormalisedCheck {
   readonly name: string;
   readonly state: CheckState;
+  /** As in {@link RawCheck}, on a `pending` one. */
+  readonly awaitsPerson?: true;
   /** Set when the state alone does not say why; see {@link FailureDetail}. */
   readonly detail?: FailureDetail;
   readonly source?: string;

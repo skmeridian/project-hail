@@ -13,6 +13,7 @@ import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
+import { leaveLine } from "./mergeTurn.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
@@ -386,7 +387,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const on = `waiting on ${verdict.on.join(", ")}`;
         // Derived from what is asked and unanswered, not from having asked now: a job lost to a crash is queued again.
         const runs = reading.toRun.map((run) => externalAgentJob(threadKey, head, run));
-        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, runs);
+        // Past its time it holds nobody back in the merge line. The gate lets it join again at its answer.
+        const next = reading.late ? await leaveLine(deps, threadKey) : [];
+        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, [...runs, ...next]);
       }
     }
   };

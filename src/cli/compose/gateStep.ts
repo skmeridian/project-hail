@@ -148,7 +148,7 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient, absent } = requiredChecksOf(
+  const { head, verdict, reason, transient, absent, waiting } = requiredChecksOf(
     repo,
     pull.headSha,
     runs,
@@ -162,6 +162,7 @@ export function checksInputOf(
     ...{ head, verdict, reason },
     ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
+    ...(waiting.some((check) => check.awaitsPerson) ? { awaitsPerson: true } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
     ...(reason === "checks-other-workflow"
       ? { otherWorkflow: otherWorkflowOf(absent, pull.baseBranch) }

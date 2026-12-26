@@ -8,7 +8,9 @@ import { holds, lineMove, occupiedPaths, overlaps } from "../ordering/turn.js";
 import type { MergeOrder } from "../ordering/turn.js";
 import type { Blocker, Readable } from "../types.js";
 
+import { UPDATE_ENDED_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
+import { isDone } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import type { GateAdvisory, GateDeps, GateSetup } from "./gateFacts.js";
 import { stepJob } from "./stages.js";
@@ -107,6 +109,9 @@ export async function skippedNote(
  *   When its time is over it is skipped, and the next one holds the rest.
  * - It is an order, not a safety rule: when the line cannot be read, the
  *   step goes ahead, with a log event.
+ * - An update or a conflict that ended in a notice at this commit takes the
+ *   pull request out, although the gate still names the step: a new commit, or
+ *   a person who asks for a retry, lets it join again.
  * - Alone in the line it asks the code host nothing.
  * - Live mode and `direct` merges only: a merge queue has an order of its
  *   own, and in the other modes Hail merges nothing.
@@ -120,13 +125,18 @@ export async function inTurn(
   const { mergeLine: line } = deps;
   const { order } = setup;
   const applies = setup.merge.mode === "direct" && writeModeOf(scope.host, scope.repo) === "live";
-  const move = lineMove(decision);
   const wake: NewJob[] = [];
   if (line === undefined || order === undefined || order.order === "off" || !applies) {
     return { decision, wake };
   }
-  if (move === "keep") return { decision, wake };
   try {
+    let move = lineMove(decision);
+    if (move === "turn" && decision.kind === "route") {
+      const { headSha: head } = pull;
+      const ended = { threadKey, kind: UPDATE_ENDED_EFFECT, key: head, head };
+      if (await isDone(deps, scope, ended)) move = "leave";
+    }
+    if (move === "keep") return { decision, wake };
     if (move === "leave") {
       wake.push(...(await leaveLine({ mergeStep: deps }, threadKey)));
       return { decision, wake };

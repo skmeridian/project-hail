@@ -37,6 +37,12 @@ export interface Blocker {
    * nothing about the pull request, so there is nothing to tell a person.
    */
   readonly retryAt?: Date;
+  /**
+   * For a stop that a machine ends as a rule: this time none is expected to,
+   * because a check waits for a person or a reviewer is late. The pull request
+   * then keeps no place in the merge line (`lineMove`). Nothing else changes.
+   */
+  readonly holdsNobody?: true;
   /** The base branch this is about, its name cleaned, and the open pull request it waits for. */
   readonly base?: { readonly branch: string; readonly stackedOn: number | null };
   /**

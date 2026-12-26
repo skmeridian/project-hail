@@ -402,6 +402,8 @@ export interface CheckRun {
   readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
+  /** The host says that this unfinished check does not start before somebody allows it. Absent: it does not say so. */
+  readonly awaitsPerson?: true;
   readonly conclusion?: CheckConclusion;
   /** The system that produced it, so configuration can ignore ambient checks. */
   readonly source?: string;

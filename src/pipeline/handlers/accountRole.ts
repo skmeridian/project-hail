@@ -179,8 +179,11 @@ export async function approverRoles(
     const accountId = approver.id ?? "";
     if (state !== "approved" || commit !== pull.headSha || accountId === "") continue;
     if (roles.has(accountId) || maybeSameAccount(approver, pull.author)) continue;
-    const { mayApprove, unread } = await accountRole(deps, scope, { actor: approver });
-    roles.set(accountId, { accountId, mayApprove: mayApprove ? "yes" : unread ? "unread" : "no" });
+    const { mayApprove, unread, failure } = await accountRole(deps, scope, { actor: approver });
+    roles.set(accountId, {
+      ...{ accountId, mayApprove: mayApprove ? "yes" : unread ? "unread" : "no" },
+      ...(failure === undefined ? {} : { mayPass: true }),
+    });
   }
   return readable([...roles.values()]);
 }

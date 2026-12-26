@@ -2,7 +2,7 @@ import type { EffectLedger, EffectProbe, HandlerContext } from "../../core/types
 import { currentChecks } from "../../forge/types.js";
 import type { CodeHost, Comment, PrRef, PullRequest, Target } from "../../forge/types.js";
 import { isShadowId, writeModeOf } from "../../forge/writeGuard.js";
-import { evaluateChain, noVerdictReason } from "../../reviewers/chain.js";
+import { evaluateChain, isLate, noVerdictReason } from "../../reviewers/chain.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import { canSummonAgain, decideSummon } from "../../reviewers/summonBudget.js";
 import { createSummonContext } from "../../reviewers/summonContext.js";
@@ -266,6 +266,8 @@ export interface ChainRun {
 /** The chain's answer for the head, and what was done to get it. */
 export interface ChainReading {
   readonly verdict: ChainVerdict;
+  /** No verdict can be expected in the usual time any more (`isLate`). */
+  readonly late: boolean;
   readonly members: readonly MemberState[];
   /** Reviewer ids asked in this run. */
   readonly summoned: readonly string[];
@@ -314,6 +316,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const activity = answersSince(run.activity, baseChange);
   const head = activity.head;
   const now = deps.clock.now();
+  /** The members as `isLate` sees them: one that has to be asked again was not in time. */
+  const timed: MemberState[] = [];
   const members: MemberState[] = [];
   const summoned: string[] = [];
   const due: string[] = [];
@@ -385,6 +389,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const { verdict: said, silent, reason } = state;
     const again = canSummonAgain(policy, receipts, head);
     members.push({ id, verdict: said, silent, canSummonAgain: again });
+    const askedTwice = receipts.some((one) => one.head === head && one.attempt > 1);
+    timed.push({ id, verdict: said, silent: silent || askedTwice, canSummonAgain: again });
     if (reason !== null) uncounted.push(`${id}: ${reason}`);
     if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
     else if (heldBack && receipts.length > 0) unasked.push(id);
@@ -406,6 +412,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   return {
     ...{ verdict, members, summoned, due, unanswered, toRun, unasked, unrequested, uncounted },
     nextSilenceAt,
+    late: isLate(setup.chain, timed, head),
   };
 }
 
