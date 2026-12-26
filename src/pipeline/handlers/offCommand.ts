@@ -73,9 +73,7 @@ function answerText({ scope, comment }: OffAct, unsure: boolean): string {
       : settings.consent.mode === "reviewer"
         ? ", or take the review request to Hail away and make it again"
         : "";
-  const why = unsure
-    ? " Hail could not read whether this account may do that, so it counts."
-    : "";
+  const why = unsure ? " Hail could not read whether this account may do that, so it counts." : "";
   return `Hail is off on this pull request, stopped by ${by}.${why} It does no review, no fix and no merge here, and a new commit does not change that. To start it again at the current commit, a person who may opt pull requests in comments ${tagHint(settings.tags.on)}${again}.`;
 }
 
@@ -95,7 +93,9 @@ async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
     if (tries >= ANSWER_TRIES) return [];
     const { kind, dedupeKey, payload } = ctx.job;
     const availableAt = new Date(ctx.clock.now().getTime() + ANSWER_RETRY_MS);
-    return [{ kind, threadKey, dedupeKey, payload: { ...payload, answerTries: tries }, availableAt }];
+    return [
+      { kind, threadKey, dedupeKey, payload: { ...payload, answerTries: tries }, availableAt },
+    ];
   }
 }
 
