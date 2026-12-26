@@ -329,7 +329,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const uncounted: string[] = [];
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   let nextSilenceAt: Date | null = null;
-  let pausedUntil: Date | null = null;
+  const pauses: number[] = [];
   const retries = await retriesGranted(deps.effects, threadKey, head);
 
   for (const id of setup.chain.reviewers) {
@@ -417,9 +417,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const request = receipts.at(-1);
     if (runHere && request !== undefined && state.verdict.kind === "none" && !state.silent) {
       toRun.push({ reviewerId: id, attempt: request.attempt });
-      if (request.attempt === asking?.attempt && pauseEnd !== null) {
-        pausedUntil = pausedUntil === null || pauseEnd > pausedUntil ? pauseEnd : pausedUntil;
-      }
+      if (request.attempt === asking?.attempt && pauseEnd !== null) pauses.push(pauseEnd.getTime());
     }
 
     const asked = newest();
@@ -433,7 +431,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const verdict = evaluateChain(setup.chain, members, head);
   return {
     ...{ verdict, members, summoned, due, unanswered, toRun, unasked, unrequested, uncounted },
-    ...{ nextSilenceAt, pausedUntil },
+    nextSilenceAt,
+    pausedUntil: pauses.length === 0 ? null : new Date(Math.max(...pauses)),
   };
 }
 
