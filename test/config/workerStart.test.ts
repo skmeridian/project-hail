@@ -52,7 +52,8 @@ describe("what hail config check says about the start of a worker", () => {
     const instructions = { file: "AGENTS.md" };
     assert.deepEqual(check({}, { instructions }).startProblems, []);
     const { main } = minimal()["forges"] as { main: object };
-    const forges = { main: { ...main, kind: "gitea" } };
+    const auth = { type: "token", token: "${env:HAIL_FORGE_TOKEN}" };
+    const forges = { main: { ...main, kind: "gitea", base_url: "https://git.example.com", auth } };
     const setting = 'repos["octo-org/widgets"].instructions.file';
     assert.ok(paths(check({ forges }, { instructions }).startProblems).includes(setting));
     assert.ok(!paths(check({ forges }).startProblems).includes(setting));
