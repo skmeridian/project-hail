@@ -80,7 +80,7 @@ interface Passed {
  * Whether anything holds the pull request, read now: a hold by command or in
  * the description, an `off` that nobody handled yet, or a review by a person
  * that requests changes and still stands, or a review thread that the gate
- * would not pass (`threadsHoldNow`). A base branch that is not the one
+ * would not pass and in which somebody whose word counts takes part (`threadsHoldNow`). A base branch that is not the one
  * the entry was made for, or that Hail does not merge into, holds it as well:
  * nobody has shown that the code host always drops the entry then. `over` when the pull request is no
  * longer open at the tracked head, and the error when any of it cannot be read.
@@ -177,8 +177,8 @@ function heldByOther(run: MergeJob, hold: Held): StageOutcome {
  * - Every hold counts, by command or in the description (`holdsInForce`), and
  *   so does a standing request for changes that blocks (`readChangeRequests`).
  *   About one that does not block, people are told, and the entry stays.
- * - Review threads are judged as the gate judges them, so a comment that
- *   objects to Hail's answer takes the entry out as well.
+ * - A review thread the gate would not pass takes the entry out as well, when
+ *   somebody whose word counts takes part in it (`threadsHoldNow`).
  * - An entry whose pull request points at another branch than it was queued
  *   for, or at one Hail does not merge into, comes out in the same way.
  * - Holds that cannot be read count as a hold: they are read again within

@@ -99,6 +99,34 @@ export async function readObjections(
 }
 
 /**
+ * Whether somebody whose word counts opened the thread or wrote in it: a
+ * configured external reviewer, a person (`weigh`), or an account the code
+ * host cannot name any more. Hail itself does not count.
+ *
+ * Invariant: when somebody counts only because of a failure that may pass, and
+ * nobody else does, that failure is thrown, so the caller reads again.
+ */
+export async function takesPart(
+  deps: HandlerDeps,
+  scope: Scope,
+  { author, replies }: ReviewThread,
+  kept?: KeptRoles,
+): Promise<boolean> {
+  const selfIds = deps.self(scope.repo.forgeId).accountIds;
+  let failed: Error | undefined;
+  const authors = replies.filter(({ published }) => published).map((reply) => reply.author);
+  for (const one of [author, ...authors]) {
+    if (one === null || idListed(one.id ?? "", scope.settings.externalReviewerIds)) return true;
+    if (idListed(one.id ?? "", selfIds)) continue;
+    const { counts, failure } = await weigh(deps, scope, one, kept);
+    if (counts && failure === undefined) return true;
+    failed ??= failure;
+  }
+  if (failed !== undefined) throw failed;
+  return false;
+}
+
+/**
  * Whether a thread holds a text the fixer was not shown in this form, by
  * somebody whose word counts: a configured external reviewer or a person
  * (`weigh`). New, changed and withheld texts alike.

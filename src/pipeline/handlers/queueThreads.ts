@@ -8,15 +8,19 @@ import type { KeptRoles } from "./accountRole.js";
 import { readActivity } from "./externalChain.js";
 import type { MergeJob } from "./mergeRun.js";
 import { isSettledReply, openRemarksOf } from "./threadRecord.js";
-import { readObjections } from "./threadVoices.js";
+import { readObjections, takesPart } from "./threadVoices.js";
 import { isFixRecorded } from "./verifiedFix.js";
 
 /**
- * Whether any review thread holds the merge now, by the rule of the gate
- * (`blockingThreads`): one that is open, one with an objection after Hail's
- * answer, or one whose answer a reviewer's remark ended.
+ * Whether any review thread takes the entry out now: one the gate would not
+ * pass (`blockingThreads`), because it is open, has an objection after Hail's
+ * answer, or had its answer ended by a reviewer's remark.
  *
  * Invariants:
+ * - Only a thread in which somebody whose word counts takes part
+ *   (`takesPart`). Otherwise any stranger could take a pull request out of the
+ *   queue. A thread left out for that reason is logged. The gate still blocks
+ *   on it, so the entry was made before it was opened.
  * - Every read that fails throws, so the caller reads again and never takes
  *   the threads for settled.
  * - An answer of Hail's counts here by its record alone. The gate passed this
@@ -24,14 +28,13 @@ import { isFixRecorded } from "./verifiedFix.js";
  *   contains the answered commit, and that cannot change for one head.
  */
 export async function threadsHoldNow(
-  { deps, scope, threadKey }: MergeJob,
+  { deps, ctx, scope, threadKey, head }: MergeJob,
   pull: PullRequest,
   comments: Comment[],
   kept: KeptRoles,
 ): Promise<boolean> {
   const { host, repo } = scope;
   const threads = await host.threads.list(scope.pr);
-  if (threads.some(({ resolved }) => !resolved)) return true;
   const talked = threads.filter(({ replies }) => replies.length > 0);
   const at = "contained" as const;
   const settledReplies: SettledReplyInput[] = [];
@@ -65,5 +68,11 @@ export async function threadsHoldNow(
         );
   const by = { botId, trustedIds, bots: deps.facts.bots(repo), settledReplies, verifiedFixes };
   const { open, silent } = blockingThreads(threads, { ...by, objections, openRemarks }, true);
-  return open.length + silent.length > 0;
+  let passed = 0;
+  for (const thread of [...open, ...silent]) {
+    if (await takesPart(deps, scope, thread, kept)) return true;
+    passed += 1;
+  }
+  if (passed > 0) ctx.log.event("merge.queue.threads-passed-over", { head, threads: passed });
+  return false;
 }

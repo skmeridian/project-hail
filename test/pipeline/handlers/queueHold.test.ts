@@ -176,10 +176,35 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.equal(await s.queue(), null);
     });
 
-    it("takes the entry out when a thread is open", async () => {
+    it("takes the entry out when it is open and a trusted person opened it or wrote in it", async () => {
+      for (const replies of [null, [{ author: MONA, body: "True.", published: true }]]) {
+        const s = scene();
+        await s.merge();
+        const thread = replies === null ? { author: MONA } : { author: BOB, replies };
+        s.h.host.addThread(s.pr.ref, thread);
+        assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
+        assert.equal(await s.queue(), null);
+      }
+    });
+
+    it("of strangers alone leaves the entry and is logged, while the gate still blocks on it", async () => {
       const s = scene();
       await s.merge();
-      s.h.host.addThread(s.pr.ref, { author: MONA });
+      s.h.host.addThread(s.pr.ref, { author: BOB });
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      assert.ok(s.h.log.names().includes("merge.queue.threads-passed-over"));
+      assert.equal((await s.merge(false)).job.outcome?.reason, "threads-unresolved");
+    });
+
+    it("by an account whose access cannot be read takes the entry out, after reading again when that may help", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.addThread(s.pr.ref, { author: BOB });
+      s.h.permissions.failTransiently();
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
       assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
       assert.equal(await s.queue(), null);
     });
