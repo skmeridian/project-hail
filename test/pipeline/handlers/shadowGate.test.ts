@@ -21,7 +21,7 @@ import { BOT } from "./harness.js";
 import { answer } from "./support.js";
 import type { ScriptedStep } from "./support.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
 
 const DIFF = "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+round 1\n";
 const COMMIT = "c1".repeat(20);
@@ -431,7 +431,7 @@ describe("the gate at a commit that was not pushed", () => {
     });
 
     it("leave the right to push open where nobody can know it", async () => {
-      const row = await approved({ ...NO_HOST_RULES, pushUnknown: "leave-open" }, null);
+      const row = await approved(PUSH_LEFT_OPEN, null);
       assert.equal(row?.outcome, "would-merge-if");
       const found = row.onlyIf.filter(({ condition }) => condition === "host-rules");
       assert.deepEqual(found, [{ condition: "host-rules", reason: "push-permission-unknown" }]);

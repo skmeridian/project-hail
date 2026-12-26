@@ -6,7 +6,6 @@ import { describe, it } from "node:test";
 import type { StoredShadowDecision } from "../../../src/core/shadowDecisions.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { NO_HOST_RULES } from "../../../src/pipeline/gate/inputs.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
@@ -15,7 +14,7 @@ import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
 import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
 
 interface Scene {
   readonly h: StageHarness;
@@ -318,7 +317,7 @@ describe("the record of a shadow decision", () => {
 
   it("a right to push that nobody can know is an if, never a yes, and nothing is on record as merged", async () => {
     const push = { condition: "host-rules", reason: "push-permission-unknown" };
-    const left = { ...NO_HOST_RULES, pushUnknown: "leave-open" } as const;
+    const left = PUSH_LEFT_OPEN;
     for (const mode of ["direct", "manual"] as const) {
       const s = scene((h) => {
         h.world.hostRules = left;
@@ -349,7 +348,7 @@ describe("the record of a shadow decision", () => {
   it("facts read in shadow mode never merge once the repository is live", async () => {
     const s = scene((h) => {
       h.mode = "live";
-      h.world.hostRules = { ...NO_HOST_RULES, pushUnknown: "leave-open" };
+      h.world.hostRules = PUSH_LEFT_OPEN;
     });
     await s.run();
     assert.deepEqual(
