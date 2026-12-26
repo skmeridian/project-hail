@@ -45,8 +45,8 @@ const SHADOW_SCAN_EFFECT = "shadow-scan";
  * A job about a commit of shadow mode. Its key names the commit, so it never
  * merges with an ordinary job or with one about another commit.
  */
-function unpushedJob(
-  kind: "run.internal-review" | "run.fixer" | "run.merge",
+export function unpushedJob(
+  kind: "run.internal-review" | "run.fixer" | "run.scan" | "run.merge",
   threadKey: string,
   remoteSha: string,
   commit: string,

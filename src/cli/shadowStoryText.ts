@@ -27,6 +27,18 @@ const COMMENT: Readonly<Record<string, string>> = {
   [FIX_ANSWER_EFFECT]: "An answer to a command",
 };
 
+/** Which commit was searched for known security problems. The two can differ, so it is said. Pure. */
+function scannedLine({ vulnerabilities, commitSha }: StoredShadowDecision): string[] {
+  if (vulnerabilities === undefined) return [];
+  const { commit, outcome } = vulnerabilities;
+  const found = outcome === "clean" ? "found nothing that counts" : "found something that counts";
+  const which =
+    commit === commitSha
+      ? `the fix ${short(commit)}`
+      : `the pushed commit ${short(commit)}. The fix changes no file that it reads, so the result holds for the fix too`;
+  return [`The search for known security problems ${found}. It looked at ${which}.`];
+}
+
 /** The decision in sentences, the codes behind them. Pure. */
 function decisionLines(decision: StoredShadowDecision): string[] {
   const { outcome, because, onlyIf, commitSha, headSha, resolvedByFix } = decision;
@@ -42,6 +54,7 @@ function decisionLines(decision: StoredShadowDecision): string[] {
     ...(resolvedByFix === 0
       ? []
       : [`${some(resolvedByFix, "open review thread")} left out, because the fix answered it.`]),
+    ...scannedLine(decision),
     `This is ${what}. Decided ${time(decision.decidedAt)}.`,
   ];
 }

@@ -8,6 +8,7 @@ import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgScanResultStore } from "../../core/scanResultsPg.js";
 import type { ScanResultStore } from "../../core/scanResultsPg.js";
+import type { ShadowCommit, ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, TwoPhaseResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
@@ -36,12 +37,15 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import { sameScanInput } from "../../workspace/scanBase.js";
 import { writeScanTree } from "../../workspace/scanTrees.js";
 import type { CommitIdentity, PushPolicy, Workspace } from "../../workspace/types.js";
+import { unbundleCommit } from "../../workspace/commitBundle.js";
 import { findAuditProgram } from "./auditProgram.js";
 import { createAuditRunner } from "./auditRunner.js";
 import type { AuditProcessDeps } from "./auditRunner.js";
 import { scanHead } from "./headScans.js";
 import type { HeadScanRequest, HeadScans, ScanCheckout } from "./headScans.js";
 import { ComposeError } from "./runtime.js";
+import { createUnpushedVulns } from "./unpushedVulns.js";
+import type { UnpushedVulnSource } from "../../pipeline/handlers/shadowVulns.js";
 
 /** The job a scan runs for: it owns the checkout and the processes, and its signal stops them. */
 export interface ScanJob {
@@ -56,6 +60,8 @@ export interface ScanSource {
   scans(pull: PullRequest): Promise<HeadScans>;
   /** Scans what has no stored result, and stores it. Rejects on a worker without a workspace. */
   runScans(pull: PullRequest, job: ScanJob): Promise<HeadScans>;
+  /** The vulnerability check of a stored fix of shadow mode. */
+  readonly unpushedVulns: UnpushedVulnSource;
 }
 
 /** What {@link composeScans} takes from the composition root. */
@@ -77,6 +83,8 @@ export interface ComposeScansInput {
   readonly platform: NodeJS.Platform;
   /** The bot, for the git settings of a child process. No commit is made. */
   readonly identity: CommitIdentity;
+  /** Where the commits of shadow mode are kept. */
+  readonly shadowCommits: Pick<ShadowCommitStore, "read">;
   /** Where checkouts live. Without both roots nothing can be scanned. */
   readonly roots?: { readonly workRoot: string; readonly hostRoot: string };
   /** Tests only: other boundaries than the operating system's. */
@@ -87,7 +95,7 @@ export interface ComposeScansInput {
   };
 }
 
-const matchesAny = (patterns: readonly string[], file: string): boolean =>
+export const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesPath(pattern, file));
 
 /** For a read, which nothing has to stop. */
@@ -132,17 +140,19 @@ function settingsBySlug(
   return found;
 }
 
-type Checkouts = (
+/** With `stored`, the checkout is of that commit, which was built on the pull request's head. */
+export type ScanCheckouts = (
   pull: PullRequest,
   job: ScanJob,
   settings: SecuritySettings,
+  stored?: ShadowCommit,
 ) => NonNullable<HeadScanRequest["checkout"]>;
 
 async function composeScanCheckouts(
   input: ComposeScansInput,
   roots: NonNullable<ComposeScansInput["roots"]>,
   commands: readonly string[],
-): Promise<Checkouts> {
+): Promise<ScanCheckouts> {
   const { clock, log, tracker, forges, env, identity, hostname } = input;
   const git = new GitRunner({ exec: input.boundaries?.exec ?? new NodeExec(), hostEnv: env });
   const layout = await resolveWorkRoot(roots.workRoot, roots.hostRoot);
@@ -208,7 +218,7 @@ async function composeScanCheckouts(
     };
   };
 
-  return (pull, job, settings) => async (use) => {
+  return (pull, job, settings, stored) => async (use) => {
     const { repo } = pull.ref;
     const { signal, threadKey } = job;
     const host = forges.get(repo.forgeId);
@@ -222,7 +232,9 @@ async function composeScanCheckouts(
       headSha: pull.headSha,
       headRef: pull.headIsFork ? host.repo.prHeadRefspec(pull.ref) : null,
     };
-    return workspaces.withWorkspace(request, async (workspace, leave) => {
+    return workspaces.withWorkspace(request, async (placed, leave) => {
+      if (stored !== undefined) await unbundleCommit(git, placed, stored, signal);
+      const workspace = { ...placed, headSha: stored?.headSha ?? placed.headSha };
       const auth = { url: remoteUrl, ...(credentials === null ? {} : { credentials }) };
       const base = await hostGit.fetchBranch(workspace, pull.baseBranch, auth, signal);
       const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
@@ -278,10 +290,13 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
   );
   const checkouts =
     input.roots === undefined ? null : await composeScanCheckouts(input, input.roots, commands);
+  const settingsOf = (repo: RepoRef): SecuritySettings | undefined => {
+    const found = configFor(config, repo.slug);
+    return found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
+  };
   const answer = (pull: PullRequest, job: ScanJob | null): Promise<HeadScans> => {
     const { repo, number } = pull.ref;
-    const found = configFor(config, repo.slug);
-    const settings = found?.forge === repo.forgeId ? bySlug.get(found.slug) : undefined;
+    const settings = settingsOf(repo);
     if (settings === undefined) {
       const none = { head: pull.headSha, outcome: "unreadable" } as const;
       return Promise.resolve({ secrets: none, vulnerabilities: none });
@@ -297,6 +312,9 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
     );
   };
   return {
+    unpushedVulns: createUnpushedVulns({
+      ...{ db: input.db, shadowCommits: input.shadowCommits, log, checkouts, settingsOf },
+    }),
     scans: (pull) => answer(pull, null),
     runScans: (pull, job) =>
       checkouts === null

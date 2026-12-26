@@ -50,7 +50,7 @@ export interface GateStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   /** Both scans of a pull request's head (`composeScans`). */
-  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
+  readonly scans: Pick<GateFactSources, "scans" | "runScans" | "unpushedVulns">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */

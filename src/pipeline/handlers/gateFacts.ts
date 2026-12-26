@@ -29,6 +29,7 @@ import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
+import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
 
@@ -102,6 +103,8 @@ export interface GateFactSources {
     pr: PullRequest,
     job: { readonly threadKey: string; readonly jobId: string; readonly signal: AbortSignal },
   ): Promise<ScanReading>;
+  /** The vulnerability check of a stored fix of shadow mode. Absent: nobody can run it, and the gate says so. */
+  readonly unpushedVulns?: UnpushedVulnSource;
   /** The budgets covering the thread and whether one of them stops it. */
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
