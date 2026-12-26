@@ -311,7 +311,7 @@ The review, 2031-03-04 06:41 UTC
 
 To tell Hail something, comment on the pull request, after the label is there and at the beginning of a line:
 
-- `bot:hold-merge` stops the merge of this pull request.
+- `bot:hold-merge` stops the merge of this pull request, and further fixes. It counts whenever you wrote it, also before the label was there. `bot:unhold` lifts it.
 - `bot:retry` asks for another try, for example after a limit or a used-up budget.
 - Removing the label takes the pull request away from Hail.
 
