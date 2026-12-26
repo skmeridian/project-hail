@@ -1,0 +1,1 @@
+Added: `bot:off` in a comment also ends an agent that is at work on the pull request, and its result does not count. When an event about consent could not be checked for 5 minutes, because the code host does not answer, the agent is ended too and its job goes back to the queue.

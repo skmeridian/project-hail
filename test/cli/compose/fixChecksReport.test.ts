@@ -53,6 +53,18 @@ describe("a failed check with a report of its tests", () => {
     });
   });
 
+  it("names the tests that failed when a command passes the second time", async () => {
+    const at = JSON.stringify(path.join(root().dir, "slow"));
+    const unit = suite(
+      "unit",
+      `t.counts = true; t.slow = fs.existsSync(${at}); fs.writeFileSync(${at}, "")`,
+    );
+    assert.deepEqual(await check({ commands: [unit] }), {
+      ...{ kind: "passed", unstable: ["unit"] },
+      unstableTests: [{ command: "unit", names: ["test/a.test.ts > slow"], count: 1 }],
+    });
+  });
+
   it("blames the fix for a new failure behind an old one, and says which is not its own", async () => {
     const run = await checkProved({
       commands: [suite("unit", "t.red = false; t.counts = !fixed; console.log('two failed')")],
