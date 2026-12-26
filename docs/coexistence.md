@@ -172,7 +172,7 @@ Put the lines beside what the other bot, or a person, did with the same pull req
 1. **The commit.** A decision holds for the head it names. If the other bot merged a later one, there is nothing to compare.
 2. **The time.** Hail reads the pull request when it decides. A hold that a person lifted afterwards explains the difference.
 3. **`because` and `notice`** in `--json`: is each reason true? A true reason means that the other bot let something through; a false one is a fault of Hail or of its configuration.
-4. **`onlyIf`.** `would-merge-if` is neither a yes nor a no. After a fix that shadow mode stored it always names the checks and the external review, because nobody could run them for that commit.
+4. **`onlyIf`.** `would-merge-if` is neither a yes nor a no. After a fix that shadow mode stored it names the checks and the external review, when the repository requires them, because nobody could run them for that commit.
 
 Shadow mode asks no reviewer: a request to one is a write, so it is held back. Hail uses an answer that somebody else asked for; without one, a required external review stays open.
 
@@ -185,8 +185,9 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 - Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.
-  - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask, and the vulnerability check as `not-run-for-an-unpushed-commit-yet`. So such a decision is never `would-merge`. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
+  - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask. So such a decision is `would-merge` only where the repository requires neither checks nor an external review, and everything else has been looked at. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
   - **At the stored commit:** the internal review, and the secret scan of its whole change. The scan reads the change as one, not each commit of it. A credential found in the pushed commits counts as well.
+  - **The vulnerability check** runs on Hail's own host, so it has a result for a stored commit too ([how](security-gate.md#a-fix-that-shadow-mode-stored)). `vulnerabilities` in the decision names the commit that was really checked and the result. When the check did not complete, `onlyIf` has it as `vulnerability-check-failed`.
   - **Read from the pull request at that time:** consent, holds, people's reviews, threads, budgets, an instruction that waits, the kill switch. Conflicts and a base that moved are those of the pushed head.
   - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread does.
   - A merge window or a merge queue is not looked at for a stored commit.

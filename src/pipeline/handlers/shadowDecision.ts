@@ -135,6 +135,7 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     because: judged.because ?? [],
     onlyIf: withReviewers(at, judged.onlyIf ?? []),
     ...{ review: judged.review ?? null, external: judged.external ?? null },
+    ...(judged.vulnerabilities === undefined ? {} : { vulnerabilities: judged.vulnerabilities }),
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
@@ -172,6 +173,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The step stays queued and starts by itself, so nothing was decided or stopped.
+  "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
 };
