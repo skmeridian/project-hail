@@ -81,6 +81,8 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
+  readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
 }
 
 /**
@@ -136,6 +138,7 @@ async function githubTokens(
       write: tokens.forUse("write"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
+      mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
   }
   if (auth.type === "token") {
@@ -232,6 +235,7 @@ async function githubHost(
     tokens: tokens.read,
     ...(tokens.fetch === undefined ? {} : { fetchTokens: tokens.fetch }),
     pushTokens: tokens.push,
+    ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [
       secret === undefined
@@ -260,7 +264,8 @@ async function githubHost(
  *   around a repository that is off.
  * - The mode is decided per write from configuration ({@link writeModeFor}).
  * - API reads travel with a read-only credential; only the write transport
- *   holds one that can change anything.
+ *   holds one that can change anything. One read goes out with that one: the
+ *   question whether it may push to a protected branch, which is about itself.
  * - A forge whose kind has no composed adapter is an error when a served
  *   repository needs it, never a silent skip.
  *
