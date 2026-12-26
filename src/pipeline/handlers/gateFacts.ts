@@ -356,10 +356,12 @@ export async function readGateFacts(
   const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
-  const since = await headSince(deps, scope, threadKey, head);
+  const [since, base] = await Promise.all([
+    headSince(deps, scope, threadKey, head),
+    attempt(() => readBase(host, pull, facts.baseBranches(repo))),
+  ]);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
-  const baseRead = attempt(() => readBase(host, pull, facts.baseBranches(repo)));
   const [approval, standing, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
@@ -477,7 +479,7 @@ export async function readGateFacts(
       secrets: scans.secrets,
       vulnerabilities: scans.vulnerabilities,
       budget: budgetInput,
-      ...{ base: await baseRead, pendingInstruction },
+      ...{ base, pendingInstruction },
       newComments: news.ok ? readable(news.value?.waits === true) : news,
       waitingSince: null,
       replyAuthors: {
