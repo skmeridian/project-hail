@@ -41,7 +41,9 @@ const REPAIR = "Repair the command (checks.setup, checks.commands) or the host i
  * command did not start or was stopped, the setup failed, or the time was
  * over. A link that leads out is content of a commit, and a command that
  * failed gave its answer, whether without the fix too or only now and then:
- * none of that is the host's fault.
+ * none of that is the host's fault. A fix that makes a test hang ends at the
+ * time limit and counts as one all the same, because the host cannot tell; so
+ * whoever gives such rounds back has to cap them per commit.
  */
 export function isHostFault(checks: NoAnswer): boolean {
   if (checks.kind === "not-the-fix") return false;
