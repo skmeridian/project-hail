@@ -79,7 +79,7 @@ function looks(
     decide: async (repo) => {
       if (!listed()) return { allowed: false, reason: "not-listed" };
       const held = await createRepoOwnershipStore(scratch.db, "process-1").owner(leaseKeyOf(repo));
-      return held?.instanceId === "instance-a"
+      return held?.instanceId === "instance-a" && held.share !== null
         ? { allowed: true, mode: "live", epoch: held.epoch, share: held.share }
         : { allowed: false, reason: "owned-by-another-instance" };
     },
