@@ -8,7 +8,7 @@ import type { ServiceKey, WriteMethod } from "../../src/forge/writeOps.js";
 import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
 
 /** The name of a write of the code host contract, such as `prs.merge`. */
-export type WriteOp = { [S in ServiceKey]: `${S}.${WriteMethod<S>}` }[ServiceKey];
+export type WriteOp = { [S in ServiceKey]: `${S}.${WriteMethod<S> & string}` }[ServiceKey];
 
 /**
  * What a step needs that the adapter has no call for. These calls prepare;
@@ -119,7 +119,7 @@ const ensureStep = (what: string): Step => ({
     const labels = need(host.labels);
     const label = { name: labelOf(run), color: "#ededed", description: "Made by the live check" };
     const answer = await labels.ensure(repo, label);
-    return `${answer}, ${yes((await labels.find(repo, label.name)) === label.name, "found")}`;
+    return `${answer}, ${yes((await labels.find?.(repo, label.name)) === label.name, "found")}`;
   },
 });
 
