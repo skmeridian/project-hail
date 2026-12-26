@@ -41,6 +41,7 @@ import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
+import { assertAgentReading } from "./agentReading.js";
 import { toTrustPolicy } from "./access.js";
 import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -59,6 +60,7 @@ import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
+import { versionProbe } from "./versionProbe.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -230,8 +232,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     configDir: input.configDir,
     platform: input.platform,
     processHost: host,
+    probe: versionProbe(host, layout.hostRoot, env, input.platform),
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
+  await assertAgentReading(
+    { config, registry: runners.registry, platform: input.platform, forges },
+    ({ path, message }) => {
+      log.event("agents.reading.accepted", { path, message });
+    },
+  );
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
