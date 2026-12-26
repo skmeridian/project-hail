@@ -14,6 +14,7 @@ import type {
   RepoRef,
   RequiredChecks,
 } from "../../forge/types.js";
+import type { ChecksVerdict } from "../../pipeline/checks/index.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { signaturesAsked } from "../../pipeline/gate/hostRules.js";
@@ -122,6 +123,32 @@ function allConditionsComposed(missing: readonly string[]): AnyPredicate {
   };
 }
 
+/**
+ * The workflow files behind the results that do not count, and what is true of
+ * all of them. Pure.
+ *
+ * That only the default branch moved on is said just for a pull request into
+ * that branch: for any other one it helps nobody to bring in the base.
+ */
+function otherWorkflowOf(
+  absent: ChecksVerdict["absent"],
+  baseBranch: string,
+): NonNullable<ChecksInput["otherWorkflow"]> {
+  const found = absent.flatMap(({ otherWorkflow }) => otherWorkflow ?? []);
+  const paths = [...new Set(found.map(({ path }) => path))].sort();
+  const branch = found[0]?.branch;
+  const behind = branch === baseBranch && found.every(({ changedBy }) => changedBy === "branch");
+  return {
+    paths,
+    ...(branch === undefined ? {} : { branch }),
+    why: found.some(({ changedBy }) => changedBy === "head")
+      ? "changed"
+      : behind
+        ? "outdated"
+        : "differs",
+  };
+}
+
 /** The checks module's verdict for the head of `pull`, from the results read just now. Pure. */
 export function checksInputOf(
   repo: RepoConfig,
@@ -144,6 +171,9 @@ export function checksInputOf(
     ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(reason === "checks-other-workflow"
+      ? { otherWorkflow: otherWorkflowOf(absent, pull.baseBranch) }
+      : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }

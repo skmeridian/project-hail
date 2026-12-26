@@ -24,6 +24,8 @@ import type {
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
 import type { ChangeMeasure } from "../../../src/pipeline/limits/sizeTypes.js";
 import type {
+  BaseChangeLimits,
+  BaseChanges,
   AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
@@ -260,6 +262,10 @@ export class FakeCheckouts {
   failWith: Error | null = null;
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
+  /** What the base did to the files of the change, and the limits each review asked with. */
+  baseChanges: BaseChanges | null = null;
+  readonly baseLimits: BaseChangeLimits[] = [];
+  baseFailure: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -268,6 +274,11 @@ export class FakeCheckouts {
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
       contains: (sha) => Promise.resolve(this.history.includes(sha)),
+      baseChanges: (limits) => {
+        this.baseLimits.push(limits);
+        if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
+        return Promise.resolve(this.baseChanges);
+      },
       workspaceId: `res-${String(this.acquired.length)}`,
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -289,6 +300,7 @@ export class FakeUnpushedCheckouts {
   readonly acquired: UnpushedCheckoutRequest[] = [];
   readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
   released = 0;
+  baseChanges: BaseChanges | null = null;
   private readonly fixes: FakeFixCheckouts;
 
   constructor(fixes: FakeFixCheckouts) {
@@ -311,6 +323,7 @@ export class FakeUnpushedCheckouts {
         ? null
         : {
             contains: () => Promise.resolve(false),
+            baseChanges: () => Promise.resolve(this.baseChanges),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -375,6 +388,7 @@ export class FakeFixCheckouts {
       cwd: "checkout",
       scratchDir: "scratch",
       contains: () => Promise.resolve(false),
+      baseChanges: () => Promise.resolve(null),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;

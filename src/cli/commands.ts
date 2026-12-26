@@ -39,6 +39,8 @@ export interface CliContext {
   /** Asks a remote with git whether it can be read. It changes nothing and writes no file. */
   readonly probeClone: CloneProbe;
   readonly clock: Clock;
+  /** When this process started, which is earlier than the first read of the clock. */
+  readonly startedAt: Date;
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;
   readonly pid: number;
