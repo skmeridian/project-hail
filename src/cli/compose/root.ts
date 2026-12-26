@@ -76,7 +76,7 @@ import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
-import { compareSharedSettings } from "./sharedSettings.js";
+import { compareSharedSettings, sharedSettingsOf } from "./sharedSettings.js";
 import { claimWindow } from "./timeLimit.js";
 import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
@@ -429,8 +429,6 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
-        const shared = { db, store: runtimeConfig, log };
-        await compareSharedSettings(shared, config, { instanceId, workerId });
         await leases.take();
         await leftBehind(config);
         // What a person has to do is said by now.
@@ -481,7 +479,10 @@ export async function composeWorker(
         log.event("worker.starting", { mode: options.mode });
         await runtime.logOutput?.settled();
         const outOfTime = window === undefined ? undefined : closing(window);
+        const settings = sharedSettingsOf(config);
+        let compared = false;
         const self = {
+          settings: { general: { ...settings.general }, repos: { ...settings.repos } },
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
           ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
         };
@@ -529,7 +530,12 @@ export async function composeWorker(
             takeExpiredWaits: async () =>
               (await takeExpired()) + (await announceUnstarted(workerId)),
             presence: {
-              announce: () => presence.announce(self),
+              announce: async () => {
+                await presence.announce(self);
+                if (compared) return;
+                compared = true;
+                await compareSharedSettings({ presence, log }, settings, self);
+              },
               leave: () => presence.leave(self),
             },
             onJobError: (...failure) => {
