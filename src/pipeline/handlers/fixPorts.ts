@@ -117,9 +117,9 @@ export interface FixCheckout extends Checkout {
   /**
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the
-   * push are read again afterwards.
+   * push are read again afterwards. `signal` ends the commands, and only them.
    */
-  runChecks(commit: string): Promise<CheckRun>;
+  runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
   /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
