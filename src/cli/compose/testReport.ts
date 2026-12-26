@@ -21,6 +21,14 @@ const ENTITIES: Readonly<Record<string, string>> = {
   ...{ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" },
 };
 
+/** Groups inside each other, at most. A report with more is not read. */
+const MAX_DEPTH = 100;
+
+/** The `>` or `›` some runners print between group and test. Starts only where the spacing does. */
+export const GROUP_SEPARATOR = /(?<!\s)\s+[>›]\s+/u;
+
+const oneSpaced = (name: string): string => name.replace(/\s+/gu, " ").trim();
+
 function decode(text: string): string {
   return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/giu, (whole, hex, dec, name) => {
     if (typeof name === "string") return ownValue(ENTITIES, name) ?? whole;
@@ -73,7 +81,10 @@ function parseJunit(text: string): ReportedTest[] | null {
       if (tag === "failure" || tag === "error") test.outcome = "failed";
       else if (tag === "skipped" && test.outcome === "passed") test.outcome = "skipped";
     }
-    if (empty !== "/") open.push({ tag, name: attribute(attributes, "name") });
+    if (empty !== "/") {
+      if (open.length === MAX_DEPTH) return null;
+      open.push({ tag, name: oneSpaced(attribute(attributes, "name")) });
+    }
   }
   // Something left open is a report cut short.
   return sawSuite && open.length === 0 ? tests : null;
@@ -91,7 +102,13 @@ function parseJestJson(text: string): ReportedTest[] | null {
     return null;
   }
   if (!isRecord(root) || !Array.isArray(root["testResults"])) return null;
-  return list(root["testResults"]).flatMap((file) => {
+  const tooDeep = (entry: unknown): boolean =>
+    isRecord(entry) && list(entry["ancestorTitles"]).length > MAX_DEPTH;
+  const files = list(root["testResults"]);
+  if (files.some((file) => isRecord(file) && list(file["assertionResults"]).some(tooDeep))) {
+    return null;
+  }
+  return files.flatMap((file) => {
     if (!isRecord(file)) return [];
     const entries = list(file["assertionResults"]);
     // A file that could not be loaded has no tests, only a status of its own.
@@ -103,7 +120,7 @@ function parseJestJson(text: string): ReportedTest[] | null {
       const { status } = entry;
       const groups = list(entry["ancestorTitles"]).filter((name) => typeof name === "string");
       const outcome = status === "passed" || status === "failed" ? status : "skipped";
-      return [{ path: [...groups, entry["title"]], outcome }];
+      return [{ path: [...groups.map(oneSpaced), entry["title"]], outcome }];
     });
   });
 }
@@ -113,12 +130,22 @@ export function parseReport(format: ReportFormat, text: string): ReportedTest[] 
   return format === "junit" ? parseJunit(text) : parseJestJson(text);
 }
 
-/** Spacing and the `>` or `›` some runners print between group and test do not distinguish names. */
-const fold = (name: string): string =>
-  name
-    .replace(/\s+[>›]\s+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+const SEPARATORS = new RegExp(GROUP_SEPARATOR, "gu");
+/** Spacing and what is printed between group and test do not distinguish names. */
+const fold = (name: string): string => oneSpaced(name.replace(SEPARATORS, " "));
+
+/** Whether the last names of `path`, any number of them, make up the folded name `wanted`. */
+function endsWithName(path: readonly string[], wanted: string): boolean {
+  let name = "";
+  for (let from = path.length - 1; from >= 0; from -= 1) {
+    const part = path[from] ?? "";
+    name = from === path.length - 1 ? oneSpaced(part) : `${part} ${name}`;
+    // Folding takes away less than half of a name.
+    if (name.length > 2 * wanted.length + MAX_DEPTH) return false;
+    if (fold(name) === wanted) return true;
+  }
+  return false;
+}
 
 /** True when a reported test is only the file itself: some runners report a file as a passed test when nothing in it ran. */
 function isFileEntry(name: string, file: string): boolean {
@@ -147,8 +174,6 @@ export function testsNamed(
   const wanted = fold(name);
   if (wanted === "") return [];
   return tests.filter(
-    ({ path }) =>
-      !isFileEntry(path.at(-1) ?? "", file) &&
-      path.some((_, from) => fold(path.slice(from).join(" ")) === wanted),
+    ({ path }) => !isFileEntry(path.at(-1) ?? "", file) && endsWithName(path, wanted),
   );
 }

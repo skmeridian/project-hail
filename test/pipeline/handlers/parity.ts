@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { SHADOW_EFFECT_TEXT } from "../../../src/forge/writeGuard.js";
 import { SHADOW_FLAG } from "../../../src/pipeline/handlers/effect.js";
 import { createHarness } from "./harness.js";
 import type { Harness, HarnessOptions } from "./harness.js";
@@ -9,8 +10,10 @@ const FORGE_ID = /(^id$|Id$|^url$|Url$)/u;
 
 function withoutForgeIds(detail: unknown): unknown {
   if (typeof detail !== "object" || detail === null) return detail;
+  // The text that was not sent is kept for a person. A live row must not have it.
+  const forPeople = SHADOW_FLAG in detail ? [SHADOW_FLAG, SHADOW_EFFECT_TEXT] : [];
   const kept = Object.entries(detail).filter(
-    ([name]) => name !== SHADOW_FLAG && !FORGE_ID.test(name),
+    ([name]) => !forPeople.includes(name) && !FORGE_ID.test(name),
   );
   return kept.length === 0 ? null : Object.fromEntries(kept);
 }
@@ -61,7 +64,7 @@ export async function storeState(harness: Harness): Promise<unknown> {
  * transitions as live and withholds only the outward write.
  *
  * Runs `scenario` once live and once in shadow and asserts that the stores
- * end equal, apart from the shadow flag and forge ids, that shadow wrote
+ * end equal, apart from the shadow flag, the text held back and forge ids, that shadow wrote
  * nothing to the forge, and that every effect row shadow recorded is flagged.
  */
 export async function assertShadowParity(

@@ -7,15 +7,13 @@ import type { HailConfig } from "../../config/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { parseDuration } from "../../util/duration.js";
-import { withCleanTree } from "../../workspace/cleanTree.js";
-import type { CleanTree, TreeOverlay } from "../../workspace/cleanTree.js";
-import type { GitRunner } from "../../workspace/git.js";
+import { LinkLeadsOutError, withCleanTree } from "../../workspace/cleanTree.js";
+import type { CleanTree, CleanTreeDeps, TreeOverlay } from "../../workspace/cleanTree.js";
 import { pathMatcher } from "../../workspace/glob.js";
-import type { WorkRootLayout } from "../../workspace/paths.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { fileFailed, parseReport, testsNamed } from "./testReport.js";
+import { fileFailed, GROUP_SEPARATOR, parseReport, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
 type Observed = FixClaimObservation["run"];
@@ -68,14 +66,13 @@ export function claimSettingsFor(config: HailConfig, repo: RepoRef): ClaimSettin
 }
 
 /** What {@link createClaimTestRunner} needs. */
-export interface ClaimTestOptions extends HostCommandDeps {
-  readonly git: GitRunner;
-  readonly layout: Pick<WorkRootLayout, "root" | "jobs">;
+export interface ClaimTestOptions extends HostCommandDeps, CleanTreeDeps {
+  readonly tracker: HostCommandDeps["tracker"];
   settingsFor(repo: RepoRef): ClaimSettings;
 }
 
 /** The test's own name, without the groups a runner prints before it. */
-const ownName = (name: string): string => name.split(/\s+[>›]\s+/u).at(-1) ?? name;
+const ownName = (name: string): string => name.split(GROUP_SEPARATOR).at(-1) ?? name;
 
 /**
  * Fills the placeholders of a configured command. Pure.
@@ -150,7 +147,8 @@ async function readReport(file: string): Promise<string | null> {
  * - The command is the operator's. The claim fills placeholders only.
  * - It runs in a clean tree (see `withCleanTree`), with the agents'
  *   environment allowlist and no agent key, under a time limit, and its
- *   whole process tree is gone before this resolves.
+ *   whole process tree is gone before this resolves. A command that could not
+ *   be ended keeps its directory.
  *
  * The code under test is the pull request's and runs with the account of the
  * worker, so a pass is evidence and not proof.
@@ -164,9 +162,11 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     cwd: string,
     env: Readonly<Record<string, string>>,
     { jobId, signal, onActivity }: ClaimedTest,
+    onLeft: () => void,
   ): Promise<boolean | null> => {
     // Output is progress: without it a long run looks like a job that hangs. It is not a result.
-    const at = { cwd, env, jobId, signal, event: "claim.command", onLine: () => onActivity?.() };
+    const onLine = (): void => onActivity?.();
+    const at = { ...{ cwd, env, jobId, signal, event: "claim.command" }, onLeft, onLine };
     const end = await runHostCommand(options, command, at);
     return end === "passed" ? true : end === "failed" ? false : null;
   };
@@ -180,7 +180,7 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     const broken = (detail: string): RunOutcome => ({ kind: "infra-error", detail });
     const env = await commandEnv(options, tree);
     for (const step of setup) {
-      if ((await runOne(step, tree.repoDir, env, claim)) !== true) {
+      if ((await runOne(step, tree.repoDir, env, claim, tree.leave)) !== true) {
         return broken(`the setup command "${step.name}" failed`);
       }
     }
@@ -189,7 +189,8 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
     const file = root === "" ? claim.test : claim.test.slice(root.length + 1);
     const run = fillCommand(command.run, { file, name: claim.testName, report }, platform);
     if (run === null) return broken("the test's name cannot be passed to a command");
-    if ((await runOne({ ...command, run }, path.join(tree.repoDir, root), env, claim)) === null) {
+    const cwd = path.join(tree.repoDir, root);
+    if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
       return broken("the test did not finish");
     }
     const text = await readReport(report);
@@ -225,6 +226,10 @@ export function createClaimTestRunner(options: ClaimTestOptions): RunClaimedTest
         if (commit === claim.sha) harnessChanged = tree.overlaid.length > 0;
         const exists = await isFile(path.join(tree.repoDir, ...claim.test.split("/")));
         return exists ? runIn(tree, claim, setup, command) : null;
+      }).catch((error: unknown): RunOutcome => {
+        if (!(error instanceof LinkLeadsOutError)) throw error;
+        log.event("claim.refused", { reason: "link-leads-out", link: error.link });
+        return { kind: "infra-error", detail: error.message };
       });
     /** Whether the test, as the fixer left it, fails on the code the fix started from. */
     const failsWithoutFix = async (): Promise<boolean | null> => {

@@ -3,10 +3,9 @@ import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import type { AgentReviewRecord, ReviewerChain, ReviewerRegistry } from "../../reviewers/types.js";
-import { buildNotice } from "../notices.js";
-import type { Notice } from "../types.js";
+import { buildNotice, retryAction } from "../notices.js";
 
-import { ignore, isOutcome, noticeJob, readPr, scopeOf } from "./common.js";
+import { ignore, isOutcome, readPr, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
@@ -79,21 +78,6 @@ export async function headSince(
   return (await read()) ?? now;
 }
 
-/**
- * The job that posts the one notice of a stop, from a built notice.
- *
- * Invariant: the job carries host-written text only (a `Notice` never holds
- * untrusted text): why it stopped, then what a person can do.
- */
-export function stopJob(notice: Notice): NewJob {
-  return noticeJob(notice.threadKey, {
-    kind: notice.kind,
-    reason: notice.reason,
-    head: notice.head,
-    detail: [notice.why, ...notice.actions].join(" "),
-  });
-}
-
 function setUpStop(
   ctx: HandlerContext,
   event: string,
@@ -127,9 +111,10 @@ export function gateMissing(
   event: string,
   threadKey: string,
   head: string,
+  retryTag: string,
 ): StageOutcome {
   const why = "No usable merge gate is configured for this repository.";
-  const actions = ["Ask the operator to configure the merge gate."];
+  const actions = ["Ask the operator to configure the merge gate.", retryAction({ retryTag })];
   return setUpStop(ctx, event, { threadKey, head, reason: "gate-not-configured", why, actions });
 }
 

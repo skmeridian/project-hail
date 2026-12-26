@@ -43,6 +43,11 @@ export interface ChangeFactsRequest {
   /** The tip of the base branch, already in the workspace's git directory. */
   readonly baseSha: string;
   readonly lockfiles: readonly LockfileNames[];
+  /**
+   * Compare with this commit instead of the merge base, to read what one part
+   * of the change did. Attributes and manifests still come from `baseSha`.
+   */
+  readonly since?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -116,7 +121,8 @@ const DIFF = ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no
  * - The scratch directory is inside the workspace, which the ledger already
  *   lists, and is removed on success and on failure.
  *
- * Call it on a workspace no agent has run in.
+ * After an agent ran, call it only for a commit the host has taken over
+ * (`HostGit.head`).
  */
 export async function readChangeFacts(
   git: GitRunner,
@@ -124,8 +130,9 @@ export async function readChangeFacts(
   request: ChangeFactsRequest,
 ): Promise<ChangeFacts> {
   const { headSha, hostDir, gitDir } = workspace;
-  const { baseSha, signal } = request;
+  const { baseSha, since, signal } = request;
   assertFullSha(baseSha, "the base commit");
+  if (since !== undefined) assertFullSha(since, "the commit to compare with");
   const scratch = path.join(hostDir, "tmp", `measure-${randomBytes(6).toString("hex")}`);
   const workTree = path.join(scratch, "empty");
   const options: GitRunOptions = {
@@ -139,7 +146,7 @@ export async function readChangeFacts(
   try {
     await mkdir(workTree, { recursive: true });
     await git.run(["read-tree", baseSha], options);
-    const mergeBase = await git.text(["merge-base", baseSha, headSha], options);
+    const mergeBase = since ?? (await git.text(["merge-base", baseSha, headSha], options));
     const range = await git.run([...DIFF, "--find-renames", mergeBase, headSha, "--"], options);
     const changed = parseNumstat(range.stdout);
     const paths = changed.map((entry) => entry.path);

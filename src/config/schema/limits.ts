@@ -85,6 +85,10 @@ export const limits = z
             floor_lines: boundedCount("fix.max_growth.floor_lines").default(
               LIMIT_BOUNDS["fix.max_growth.floor_lines"].default,
             ),
+            /** The most lines all fixes together may change, whatever the two above allow. */
+            max_lines: boundedCount("fix.max_growth.max_lines").default(
+              LIMIT_BOUNDS["fix.max_growth.max_lines"].default,
+            ),
             action: z.enum(SIZE_ACTIONS).default("stop"),
           })
           .prefault({}),

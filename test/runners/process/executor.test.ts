@@ -87,6 +87,8 @@ function setup(overrides: Partial<ExecutorDeps> = {}) {
     hostScratchRoot: HOST_ROOT,
     gitVersion: "git version 2.45.1\n",
     agentGitIdentity: BOT,
+    scrub: (text) => text,
+    transcriptMaxBytes: 1024 ** 2,
     preserveWork: (run) => {
       preserved.push(run);
       return Promise.resolve(work);
@@ -132,6 +134,9 @@ describe("agent executor (CLI runners)", () => {
     assert.deepEqual(result.usage, { inputTokens: 1200, outputTokens: 80, estimated: false });
     assert.equal(result.transcriptPath, TRANSCRIPT);
     assert.ok(activity >= 5);
+    const before = activity;
+    host.spawned[0]?.spec.onWork?.();
+    assert.equal(activity, before + 1, "a working child is a sign of life");
 
     const spec = host.spawned[0]?.spec;
     assert.equal(spec?.command, "widget-agent");
@@ -176,6 +181,22 @@ describe("agent executor (CLI runners)", () => {
       /# end ok=true failure=none exit=0 ended=exited duration_ms=4000 in=1200 out=80/u,
     );
     assert.deepEqual(log.names(), ["agent.start", "agent.done"]);
+  });
+
+  it("tells the process host since when a tool call is open", async () => {
+    const { host, clock, run } = setup();
+    const open: (number | null | undefined)[] = [];
+    const ask = () => open.push(host.spawned[0]?.spec.openCallSince?.());
+    const started = clock.now().getTime();
+    await run((child) => {
+      ask();
+      child.printOut("TOOL read src/a.ts");
+      ask();
+      child.printOut("FINAL done");
+      ask();
+      child.end();
+    });
+    assert.deepEqual(open, [null, started, null]);
   });
 
   it("takes the result from the result file, and never a stale one", async () => {
@@ -278,6 +299,61 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(preserved[0]?.reason, "loop");
     assert.deepEqual(host.livePids(), []);
     assert.ok(log.names().includes("agent.work-preserved"));
+  });
+
+  it("registers the process as depending on the workspace it runs in", async () => {
+    const { ledger, run } = setup();
+    await run((child) => child.end(), request({ workspaceId: "res-77" }));
+    const rows = [...ledger.rows.values()].filter(({ kind }) => kind === "process");
+    assert.deepEqual(
+      rows.map(({ dependsOn }) => dependsOn),
+      ["res-77"],
+    );
+  });
+
+  it("keeps no work of a process that could not be ended", async () => {
+    const { preserved, run } = setup();
+    const result = await run((child) =>
+      child.end({ exitCode: null, timedOut: true, killFailed: true }),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.processLeft, true);
+    assert.equal(result.preservedWork, undefined);
+    assert.deepEqual(preserved, []);
+  });
+
+  it("reports a process that could not be ended also when the host then fails", async () => {
+    for (const killFailed of [true, false]) {
+      const { fs, preserved, run } = setup();
+      fs.readResult = () => Promise.reject(new Error("disk is gone"));
+      let left = 0;
+      const onProcessLeft = () => void (left += 1);
+      const result = await run(
+        (child) => child.end({ exitCode: null, ...(killFailed ? { killFailed } : {}) }),
+        request({ onProcessLeft }),
+      );
+      assert.equal(result.ok, false);
+      assert.match(result.failure.detail ?? "", /disk is gone/u);
+      assert.equal(left, killFailed ? 1 : 0);
+      assert.equal(result.processLeft, killFailed ? true : undefined);
+      assert.equal(preserved.length, killFailed ? 0 : 1, "work is taken only from a still tree");
+    }
+  });
+
+  it("fails a run whose process answered and then could not be killed", async () => {
+    const { host, preserved, run } = setup();
+    let left = 0;
+    const result = await run(
+      (child) => {
+        child.kill = () => Promise.reject(new Error("no answer from the system"));
+        child.printOut("FINAL done");
+        child.end();
+      },
+      request({ onProcessLeft: () => void (left += 1) }),
+    );
+    assert.equal(host.spawned.length, 1);
+    assert.deepEqual([result.ok, result.processLeft, left], [false, true, 1]);
+    assert.deepEqual(preserved, []);
   });
 
   it("keeps the run's result when the preserve hook fails", async () => {
@@ -598,6 +674,26 @@ describe("agent executor (CLI runners)", () => {
     assert.equal(result.finalMessage, "still here");
     assert.equal(log.names().filter((name) => name === "agent.parser-error").length, 1);
     assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
+  });
+
+  it("finishes a run normally whose log hits a full disk half way, and goes on with the log after it", async () => {
+    const { fs, log, run } = setup();
+    const result = await run((child) => {
+      child.printOut("SAY before");
+      fs.failAppends = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      child.printOut("SAY during", "TOOL read src/a.ts");
+      fs.failAppends = undefined;
+      child.printOut("SAY after", "FINAL done");
+      child.end({ exitCode: 0 });
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.finalMessage, "done");
+    assert.deepEqual(result.failure, { class: "none" });
+    assert.equal(log.names().filter((name) => name === "agent.transcript-failed").length, 1);
+    const text = fs.files.get(TRANSCRIPT) ?? "";
+    assert.match(text, /say +before\n\n\S+ # lines missing here [^\n]*: 2\n\S+ say +after\n/u);
+    assert.match(text, /# end ok=true .*\n$/u);
+    assert.doesNotMatch(text, /during/u);
   });
 
   it("logs refused variable names, never values", async () => {

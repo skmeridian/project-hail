@@ -8,7 +8,7 @@ import type {
   ForgeCapabilities,
 } from "../types.js";
 import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
-import type { PullRequests, RepoMeta } from "../types.js";
+import type { PermissionLookup, PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
@@ -25,6 +25,7 @@ import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
+import { createPermissionLookup } from "./permissions.js";
 import { createPullRequestWrites } from "./pullWrites.js";
 import type { GitHubPullRequestWrites } from "./pullWrites.js";
 import { createPullRequestReads } from "./pulls.js";
@@ -110,6 +111,7 @@ export interface GitHubCodeHost extends CodeHost {
   /** Present only with a `ciRerunTransport`. */
   readonly ciReruns?: CiReruns;
   readonly editHistory: Required<EditHistory>;
+  readonly permissionLookup: PermissionLookup;
 }
 
 /** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
@@ -214,5 +216,6 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ? {}
       : { ciReruns: createCiReruns(apiOver(options.ciRerunTransport), pacer) }),
     editHistory: createEditHistory(api),
+    permissionLookup: createPermissionLookup(api),
   };
 }
