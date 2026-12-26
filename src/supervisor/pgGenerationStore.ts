@@ -132,16 +132,4 @@ export class PgGenerationStore implements GenerationStore {
     );
     return result.rows.map(toRecord);
   }
-
-  async pruneFinished(before: Date, limit: number): Promise<number> {
-    const result = await this.db.query(
-      `DELETE FROM worker_generation
-        WHERE id IN (SELECT id FROM worker_generation
-                      WHERE finished_at IS NOT NULL AND finished_at < $1
-                      ORDER BY finished_at
-                      LIMIT $2)`,
-      [before, limit],
-    );
-    return result.rowCount ?? 0;
-  }
 }

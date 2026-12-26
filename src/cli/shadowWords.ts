@@ -106,11 +106,11 @@ const WHY: Readonly<Record<string, string>> = {
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
   "checks-workflow-outdated":
-    "a required check ran with another version of its workflow file than the default branch has now, and only the default branch changed it: merge the base into the branch and push",
+    "the branch holds another version of a required check's workflow file than the default branch has now, and only the default branch changed it: merge the base into the branch and push",
   "checks-workflow-changed":
-    "a required check ran with another version of its workflow file than the default branch has now, because the pull request changes that file: a person has to look at it",
+    "the branch holds another version of a required check's workflow file than the default branch has now, because the pull request changes that file: a person has to look at it",
   "checks-workflow-differs":
-    "a required check ran with another version of its workflow file than the default branch has now",
+    "the branch holds another version of a required check's workflow file than the default branch has now",
   "checks-not-reported": "a required check has not reported yet",
   "external-pending": "the reviewer has not answered yet",
   "approvals-missing": "an approval is missing",
@@ -118,6 +118,7 @@ const WHY: Readonly<Record<string, string>> = {
   "mergeability-unknown": "the code host is still computing that",
   manual: "merging is left to people",
   "dry-run": "merging is a dry run",
+  "unchecked-on-this-forge": "Hail cannot read them on this code host, which checks them itself",
 };
 
 /** The code or codes of a reason, as `hail decisions` prints them. */
@@ -137,8 +138,9 @@ function baseWords({ branch, stackedOn }: NonNullable<ShadowReason["base"]>): st
 /** One open condition: what has to become true, and why it is open. Pure. */
 export function openLine(open: ShadowReason): string {
   const holds = CONDITIONS[open.condition]?.holds ?? "one more condition of this repository holds";
+  const known = open.missing === undefined ? WHY[open.reason] : visible(open.missing);
   const why = [
-    ...(WHY[open.reason] === undefined ? [] : [WHY[open.reason]]),
+    ...(known === undefined ? [] : [known.replace(/\.$/u, "")]),
     ...(open.base === undefined ? [] : [baseWords(open.base)]),
     ...(open.names === undefined || open.names.length === 0
       ? []

@@ -13,13 +13,21 @@ import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { splitOutcome } from "../../../src/core/followUps.js";
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
-import type { Handler, Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
+import type {
+  Handler,
+  Job,
+  JobKind,
+  JsonObject,
+  NewJob,
+  RepoOwnership,
+} from "../../../src/core/types.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
+import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { minimal } from "../../config/fixtures.js";
@@ -73,8 +81,9 @@ function modesFrom(first: Mode) {
     log,
   );
   const set = (mode: Mode): void => void (file.text = fileOf(mode));
-  const owner = {
+  const owner: RepoOwnership = {
     ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 1 },
+    share: { process: "process-1", since: "1" },
     ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
   };
   /** What composition decides ownership from; the lease is held throughout. */
@@ -107,7 +116,11 @@ function reviewing(first: Mode) {
   const run = (payload = {}) =>
     m.modes.pinned(createReviewHandler(deps), never)(w.context("run.internal-review", payload));
   const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;
-  const posts = () => w.effects.get(THREAD, REVIEW_POST_EFFECT, w.head());
+  // One post for each commit and reviewed diff.
+  const posts = async () => {
+    const diff = diffHash(await w.host.prs.diff(w.pr)).slice(0, 16);
+    return w.effects.get(THREAD, REVIEW_POST_EFFECT, `${w.head()}:${diff}`);
+  };
   return { ...m, w, run, would, posts };
 }
 
@@ -471,6 +484,7 @@ describe("Hail's own entry in the merge queue when the file stops the repository
     s.input.ownership.owner = () =>
       Promise.resolve({
         ...{ repoId: "repo:11", instanceId: "hail-b", epoch: 2 },
+        share: null,
         ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
       });
     assert.equal(await s.taken("run.merge"), false);

@@ -9,7 +9,7 @@ import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
-import { standOf } from "./threadAnswers.js";
+import { blockingThreads } from "./threadAnswers.js";
 
 export type { Predicate } from "./predicateKit.js";
 
@@ -154,8 +154,14 @@ export const noHumanChangesRequested: Predicate = {
   inputs: ["changeRequests"],
   check: (snapshot) => {
     const requests = need(snapshot.changeRequests);
-    return requests.standing.length === 0
-      ? "pass"
+    if (requests.standing.length === 0) return "pass";
+    return requests.startsFixer
+      ? route(
+          "human-review",
+          "changes-requested",
+          "A trusted account requests changes, and the fixer has not been given them yet.",
+          "run.fixer",
+        )
       : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
   },
   onUnreadable: "wait",
@@ -298,6 +304,9 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
+const AUTHOR_GONE =
+  "The author of this comment no longer exists. Resolve the thread if it is settled.";
+
 const OPENED_AGAIN =
   "Somebody commented after Hail's answer who is trusted, can write to the repository, or whose access Hail could not read, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
 
@@ -320,11 +329,8 @@ export const threadsResolved: Predicate = {
     // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
     const reviewed = internal === "required" || external === "required";
-    const stands = new Map(
-      threads.map((thread) => [thread, standOf(thread, context.inputs.replyAuthors, reviewed)]),
-    );
-    const objected = threads.filter((thread) => stands.get(thread) === "objected");
-    const open = threads.filter((thread) => !thread.resolved || objected.includes(thread));
+    const by = context.inputs.replyAuthors;
+    const { open, objected, orphaned, silent } = blockingThreads(threads, by, reviewed);
     if (open.length > 0) {
       const how =
         "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
@@ -336,19 +342,17 @@ export const threadsResolved: Predicate = {
           `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}.`,
           ...(open.length > objected.length ? [how] : []),
           ...again,
+          ...(orphaned.length === 0 ? [] : [`About ${placesOf(orphaned)}: ${AUTHOR_GONE}`]),
         ].join(" "),
         "refuse",
       );
     }
-    const silent = threads.filter(
-      (thread) => thread.outdated !== true && stands.get(thread) !== "answered",
-    ).length;
-    return silent === 0
+    return silent.length === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
+          `${String(silent.length)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
           "refuse",
         );
   },
@@ -442,8 +446,8 @@ const WORKFLOW_DIFFERS = {
 } as const;
 
 /**
- * A required check reported and does not count, because another version of its
- * workflow file ran. Nothing that is waited for changes that, so a person is
+ * A required check reported and does not count, because the branch holds another
+ * version of its workflow file. Nothing that is waited for changes that, so a person is
  * told now. Pure.
  */
 function otherWorkflowBlocker(
@@ -458,7 +462,7 @@ function otherWorkflowBlocker(
   return block(
     id,
     reason,
-    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${help}`,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }
@@ -467,7 +471,7 @@ function otherWorkflowBlocker(
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
  * no producer can never be satisfied, so it refuses at once, and so does one
- * that ran another version of its workflow file. A verdict for
+ * whose workflow file the branch holds in another version. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
@@ -551,14 +555,14 @@ export const checksGreen: Predicate = {
 
 /** Ends the reason of a wait for a scan that has no result yet. */
 const SCAN_PENDING = "-pending";
+/** Begins the reasons of the scan for changed scripts that CI calls. No predicate here has them. */
+const SCRIPTS = "ci-scripts";
+/** The reason of a wait for that scan's result. */
+export const SCRIPTS_PENDING = `${SCRIPTS}${SCAN_PENDING}`;
 
 /** Whether a gate stop waits for the scan job, which wakes the gate. */
-export function awaitsScan(blocker: Blocker): boolean {
-  const { predicate, reason } = blocker;
-  return (
-    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
-    reason === `${predicate}${SCAN_PENDING}`
-  );
+export function awaitsScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING]).includes(reason);
 }
 
 /** Ends the reason of a wait for a scan whose outcome could not be read. */
@@ -567,20 +571,25 @@ const SCAN_UNREADABLE = "-unreadable";
 const SCAN_FAILED = "-failed";
 
 const scanReasons = (endings: readonly string[]): readonly string[] =>
-  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+  [secretsClean.id, vulnsWithinPolicy.id, SCRIPTS].flatMap((id) =>
+    endings.map((end) => `${id}${end}`),
+  );
 
-/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+/** Whether a gate stop waits for a result of a security scan, for whatever reason there is none. */
 export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
 
-/**
- * The reasons of every stop that says a security scan did not finish: one
- * notice tells all of them. Empty when `blocker` is not such a stop.
- */
-export function unfinishedScan({ reason }: Blocker): readonly string[] {
-  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
-  return all.includes(reason) ? all : [];
+/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
+export function unfinishedScans(): readonly string[] {
+  return scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
+}
+
+/** Why a scan has no result, for the notice that ends the wait. */
+export function noResultYet(name: string, { tried }: Pick<ScanInput, "tried">): string {
+  return tried === true
+    ? `The ${name} of the current commit did not complete and is tried again.`
+    : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
 }
 
 function scanPredicate(
@@ -600,10 +609,7 @@ function scanPredicate(
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
       if (scan.outcome === "pending") {
-        const why = scan.tried
-          ? `The ${name} of the current commit did not complete and is tried again.`
-          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
-        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+        return block(id, `${id}${SCAN_PENDING}`, noResultYet(name, scan), "wait");
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = `The ${name} of the current commit failed every time it was tried.`;

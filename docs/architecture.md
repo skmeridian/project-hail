@@ -21,7 +21,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | implemented; used by the worker, no push in shadow mode              |
 | Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; the worker uses it, not yet every key |
 | Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; every command uses it                                   |
-| Security      | `src/security`      | Secret and risky-change scanning of diffs                                                             | the functions themselves     | implemented, pure; the worker scans every commit for secrets         |
+| Security      | `src/security`      | Secret and risky-change scanning of diffs                                                             | the functions themselves     | scans and approvals run in the worker; findings are not raised       |
 | Authorization | `src/authz`         | Roles, the permission matrix, command rules, audit                                                    | `src/authz/types.ts`         | implemented; the command and fix handlers ask it                     |
 | Policy        | `src/policy`        | Policy plugins                                                                                        | `src/policy/types.ts`        | rule catalogue in the gate; plugins not loaded                       |
 | Observability | `src/observability` | Metrics registry, catalogue, exporters                                                                | `src/observability/types.ts` | registry and exporters; some handlers record                         |
@@ -133,7 +133,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 
 1. **Humans opt in per pull request and can stop it at any time.** Consent is re-read immediately before every side effect. A withdrawal that races a call already in flight is detected by the read after the call and reported with a notice; it cannot be prevented.
 2. **Verdicts come only from posted, structured results.** Never from prose, silence, a timeout or an exit code.
-3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically. The exception has no effect yet: no step applies it, so today every new head needs a new review.
+3. **A review binds to a commit,** and Hail's own review also to the base branch it was made on ([ADR 0014](decisions/0014-a-review-binds-to-its-base-branch.md)). When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically. The exception has no effect yet: no step applies it, so today every new head needs a new review.
 4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
 5. **Untrusted text is data, never instructions.**
 6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.

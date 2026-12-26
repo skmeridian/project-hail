@@ -1,6 +1,6 @@
 import { assertCoverage } from "../../core/coverage.js";
 import type { Job, JobKind, NewJob } from "../../core/types.js";
-import { INFORMATIONAL_NOTICES } from "../notices.js";
+import { HOLD_REMINDER, INFORMATIONAL_NOTICES } from "../notices.js";
 
 import { otherLiveJobs, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
@@ -36,7 +36,8 @@ export function isLoopStep(job: Pick<Job, "kind" | "dedupeKey">): boolean {
 export function carries(job: Pick<Job, "kind" | "payload">): boolean {
   if (job.kind !== "run.notice") return WORK_KINDS.includes(job.kind);
   const kind = job.payload["notice"];
-  return !INFORMATIONAL_NOTICES.some((informational) => informational === kind);
+  // A reminder announces nothing: whoever relied on it would leave the thread to nobody.
+  return kind !== HOLD_REMINDER && !INFORMATIONAL_NOTICES.some((known) => known === kind);
 }
 
 /**

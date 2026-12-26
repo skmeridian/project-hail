@@ -16,8 +16,9 @@ export interface VerdictRecord {
   readonly recordedAt: Date;
   /**
    * Structured findings or evidence, already validated by the pipeline.
-   * `base` in it, when present, is the base branch and its newest commit at
-   * the time of the review.
+   * `base` in it is what the review was made on: the base branch, a hash of
+   * the diff and the branch's newest commit. An internal review without it
+   * counts for nothing (ADR 0014).
    */
   readonly detail: JsonObject;
   /**

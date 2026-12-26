@@ -1,0 +1,1 @@
+Fixed: The notices of the merge gate and of the merge name the configured command word where they advise to try again, instead of "ask for a retry". Where a limit would stop that retry at once, the advice is left out there too.

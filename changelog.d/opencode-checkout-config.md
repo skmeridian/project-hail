@@ -1,0 +1,1 @@
+Security: **Behaviour change:** the `opencode` adapter starts without the configuration, instruction files and skills of the checkout, and is refused for a pull request from a fork or from an author who is not on the allowlist, because one kind of instruction file cannot be switched off.

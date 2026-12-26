@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
@@ -21,7 +22,7 @@ import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { recordAuthors } from "./fixAuthor.js";
 import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
-import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
+import type { CheckNotes, FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
 import type { ShownText } from "./threadVoices.js";
@@ -35,6 +36,7 @@ import {
   ownershipLost,
   stopNotice,
   stopWith,
+  withAdvice,
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
@@ -73,14 +75,16 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
@@ -99,8 +103,8 @@ export interface Pushed {
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
   readonly kept?: "kept" | "too-large";
-  /** Configured commands that failed first and passed when they ran again on the same commit. */
-  readonly unstable?: readonly string[];
+  /** What failed in the host's checks and did not hold the fix back. */
+  readonly checks?: CheckNotes;
 }
 
 /** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
@@ -131,6 +135,8 @@ export interface FixScene {
    * computed them and the fixer was told. Null when no limit gave a number.
    */
   readonly lineAllowance: number | null;
+  /** Asked after each run and last before a push: the ending when what started the round is gone, or null. */
+  readonly stopBeforePush?: () => Promise<OutcomeWithFollowUps | null>;
 }
 
 /** A round whose agent has answered. */
@@ -228,6 +234,7 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
+  failure: FailureVerdict,
 ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
@@ -255,7 +262,10 @@ export async function finishInCheckout(
     const notice = stopNotice("fix-failed", at, {
       reason,
       what: "The fixer produced no usable result.",
-      why: "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+      why: withAdvice(
+        "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+        failure,
+      ),
     });
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }
@@ -282,6 +292,12 @@ export async function finishInCheckout(
     const grant = await ownership(deps.kit, scope.repo);
     if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
   };
+  /** The outcome when the request that started the round no longer stands, else null. */
+  const requestGone = async (): Promise<OutcomeWithFollowUps | null> => {
+    const gone = (await scene.stopBeforePush?.()) ?? null;
+    if (gone !== null) ctx.log.event("fix.request-gone", { head: pull.headSha });
+    return gone;
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
@@ -291,7 +307,7 @@ export async function finishInCheckout(
     if (fresh.state !== "open") return replan(null);
     // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
     if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
-    return fresh.headSha === pull.headSha ? null : replan(fresh.headSha);
+    return fresh.headSha === pull.headSha ? requestGone() : replan(fresh.headSha);
   };
   const unwanted = await noLongerWanted();
   if (unwanted !== null) return unwanted;
@@ -309,8 +325,12 @@ export async function finishInCheckout(
     return stopWith(notice, "the secret scan refused the push");
   }
 
+  const proofs = result.dispositions.filter((one) => one.kind === "fixed");
   // The commands may take minutes, so a stop ends them. Nothing below them gets that signal.
-  const watched = await watchRuns(deps.kit, ctx)((signal) => checkout.runChecks(commit, signal));
+  const watched = await watchRuns(
+    deps.kit,
+    ctx,
+  )((signal) => checkout.runChecks(commit, proofs, signal));
   if (watched.stopped !== null) throw watched.stopped;
   const checks = watched.value;
   if (checks.kind !== "none") {
@@ -328,7 +348,7 @@ export async function finishInCheckout(
     }
     return noAnswerStop(checks, at);
   }
-  const unstable = checks.kind === "passed" ? (checks.unstable ?? []) : [];
+  const notes: CheckNotes = checks.kind === "passed" ? checks : {};
 
   const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
   if (size !== null && "stopped" in size) return size.stopped;
@@ -336,6 +356,8 @@ export async function finishInCheckout(
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
+  const gone = await requestGone();
+  if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
   await stillOwned();
 
@@ -379,13 +401,20 @@ export async function finishInCheckout(
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.
-      return { newHead: push.head, result, judged: await judge(), mode: "shadow", kept, unstable };
+      return {
+        newHead: push.head,
+        result,
+        judged: await judge(),
+        mode: "shadow",
+        kept,
+        checks: notes,
+      };
     }
     case "pushed": {
       keep.work = false;
       if (!live) throw new Error("a dry-run push reported that it sent commits");
       await pushed(push.head, push.files);
-      return { newHead: push.head, result, judged: await judge(), mode: "pushed", unstable };
+      return { newHead: push.head, result, judged: await judge(), mode: "pushed", checks: notes };
     }
     case "nothing-to-push": {
       keep.work = false;

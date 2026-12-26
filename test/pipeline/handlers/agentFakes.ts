@@ -15,10 +15,12 @@ import type {
 import type { ReviewThread } from "../../../src/forge/types.js";
 import type {
   CheckRun,
+  ProvingTest,
   FixCheckout,
   FixPushOutcome,
   FailingCheck,
   FixSettings,
+  PreparedCheckout,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
 import { measureChange } from "../../../src/pipeline/limits/measure.js";
@@ -263,7 +265,7 @@ export class FakeCheckouts {
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
   /** What the base did to the files of the change, and the limits each review asked with. */
-  baseChanges: BaseChanges | null = null;
+  baseChanges: BaseChanges | "unknown" | null = null;
   readonly baseLimits: BaseChangeLimits[] = [];
   baseFailure: Error | null = null;
 
@@ -366,6 +368,8 @@ export class FakeFixCheckouts {
   onPushed: (head: string) => void = () => undefined;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** The tests the last run of the checks was told prove the fixes. */
+  proofs: readonly ProvingTest[] = [];
   /** The lines the round's commit changes. */
   changedLines = 10;
   /** The changed lines of the whole pull request with that commit. */
@@ -376,6 +380,10 @@ export class FakeFixCheckouts {
   duringPush: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
   readonly commits: string[] = [];
+  /** What the setup makes of each checkout, in order; `ready` when nothing is left here. */
+  readonly setups: PreparedCheckout[] = [];
+  /** Called while the setup runs. */
+  duringSetup: (signal: AbortSignal) => void | Promise<void> = () => undefined;
   private pushes = 0;
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
@@ -395,6 +403,11 @@ export class FakeFixCheckouts {
         this.left.push(processLeft);
         return Promise.resolve();
       },
+      prepare: async (signal) => {
+        await this.duringSetup(signal);
+        signal.throwIfAborted();
+        return this.setups.shift() ?? { kind: "ready" };
+      },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
       measure: () =>
@@ -402,8 +415,9 @@ export class FakeFixCheckouts {
           round: measureOf(this.changedLines),
           pull: measureOf(this.pullLines),
         }),
-      runChecks: async (commit, signal) => {
+      runChecks: async (commit, proofs, signal) => {
         this.commits.push(commit);
+        this.proofs = proofs;
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
         if (rest.length > 0) this.checkRuns = rest;
         if (next.kind !== "none") this.calls.push("runChecks");
@@ -539,6 +553,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const fakes: AgentFakes = {
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
+      baseChanges: { maxFiles: 20, maxLines: 200 },
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
       distinctFromFixer: options.distinctFromFixer ?? "require",
@@ -583,7 +598,8 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       runners: registry,
       runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
-        if (event.kind !== "provider") return;
+        // The real policy is tested in test/cli/compose/budgetPause.test.ts; here a budget stops.
+        if (event.kind !== "provider") return false;
         exhaustions.push(`${event.runner}:${event.reason}`);
         await breakers.open({
           scope: "runner",
@@ -593,6 +609,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           nextProbeAt: null,
           detail: {},
         });
+        return true;
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
       leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),

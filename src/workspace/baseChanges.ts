@@ -1,6 +1,6 @@
 /** What the base branch did, since the branch point, to the files a pull request changes. Host git only. */
 import { assertSealed } from "./agentRepo.js";
-import { nearestHunks, splitHunks } from "./baseHunks.js";
+import { nearestFiles, nearestHunks, splitHunks } from "./baseHunks.js";
 import type { BothSides } from "./baseHunks.js";
 import { parseNumstat, pathGroups } from "./changeFacts.js";
 import type { GitRunner, GitRunOptions } from "./git.js";
@@ -10,7 +10,7 @@ import type { Workspace } from "./types.js";
 
 /** How much of the base's side is read. Every file on both sides is named, whatever the limits are. */
 export interface BaseChangeLimits {
-  /** Files shown with the base's diff. */
+  /** Files shown with the base's diff: those in which the base worked nearest to the pull request. */
   readonly maxFiles: number;
   /** Lines of diffs in all. A very long line counts as several. */
   readonly maxLines: number;
@@ -35,6 +35,13 @@ export interface BaseChanges {
   readonly files: readonly BaseChangedFile[];
 }
 
+/**
+ * Most files whose diffs are compared to find the nearest, unless `maxFiles`
+ * is higher. Two git commands each and no model. With more files than that,
+ * those with the smallest diffs are compared and the others are only named.
+ */
+export const MAX_COMPARED_FILES = 200;
+
 /** A larger file is only named: its diff could be larger than what one git command may print. */
 const MAX_BLOB_BYTES = 1024 * 1024;
 
@@ -43,7 +50,8 @@ const HOW = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--
 /**
  * Reads what the base did to the files the workspace's head changes. Null when
  * no file was changed on both sides, which costs a few git commands and no
- * model.
+ * model. `"unknown"` when the two have no commit in common: then there is no
+ * "since", and a caller must not take it for null.
  *
  * Invariants:
  * - Both sides are compared with the same commit, their merge base. A base
@@ -57,7 +65,7 @@ export async function readBaseChanges(
   baseTip: string,
   limits: BaseChangeLimits,
   signal?: AbortSignal,
-): Promise<BaseChanges | null> {
+): Promise<BaseChanges | "unknown" | null> {
   assertFullSha(baseTip, "the base tip");
   await assertSealed(workspace.gitDir, workspace.gitDirSeal);
   const at: GitRunOptions = {
@@ -66,10 +74,11 @@ export async function readBaseChanges(
     ...(signal === undefined ? {} : { signal }),
   };
   const { headSha } = workspace;
-  // Exit code 1: the two have no commit in common, so there is no "since".
+  // Exit code 1: no commit in common, also in a history that was cut short.
   const shared = await git.run(["merge-base", baseTip, headSha], { ...at, okExitCodes: [0, 1] });
   const mergeBase = shared.stdout.trim();
-  if (mergeBase === "" || mergeBase === baseTip) return null;
+  if (mergeBase === "") return "unknown";
+  if (mergeBase === baseTip) return null;
 
   const named = await git.run(["diff", "--name-only", "-z", ...HOW, mergeBase, headSha, "--"], at);
   const own = new Set(splitOutput(named.stdout, "nul"));
@@ -104,13 +113,15 @@ export async function readBaseChanges(
     )
     .sort((a, b) => a.changed - b.changed || (a.path < b.path ? -1 : 1));
   const sides: BothSides[] = [];
-  // With no line to spend nothing can be shown, so nothing is read.
-  for (const { path } of limits.maxLines === 0 ? [] : shortest.slice(0, limits.maxFiles)) {
+  // With no line or no file to spend nothing can be shown, so nothing is read.
+  const nothing = limits.maxLines === 0 || limits.maxFiles === 0;
+  const compared = nothing ? 0 : Math.max(MAX_COMPARED_FILES, limits.maxFiles);
+  for (const { path } of shortest.slice(0, compared)) {
     const diff = async (context: string, tip: string) =>
       splitHunks((await git.run(["diff", context, ...HOW, mergeBase, tip, "--", path], at)).stdout);
     sides.push({ path, own: await diff("-U0", headSha), base: await diff("-U3", baseTip) });
   }
-  const shown = nearestHunks(sides, limits.maxLines);
+  const shown = nearestHunks(nearestFiles(sides, limits.maxFiles), limits.maxLines);
   return {
     ...{ mergeBase, baseTip },
     files: both

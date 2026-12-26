@@ -5,10 +5,13 @@ import type { AgentStepDeps } from "./ports.js";
 
 /**
  * The record of what the host judged of the fixer's answers, one row per fix
- * round: `{ claims: [{ fingerprint, claimed, judged }], unstable? }`,
+ * round: `{ claims: [{ fingerprint, claimed, judged }], unstable?, old?, unreliable? }`,
  * host-computed values only. `unstable` names the configured commands that
- * failed first and then passed on the same commit. The loop governor reads
- * the claims to see a finding return after a fix round.
+ * failed first and then passed on the same commit; `old` those in which tests
+ * failed that fail without the fix too, and how many: `{ command, count }`;
+ * `unreliable`, in the same form, tests that failed in one of two runs and did
+ * not fail without the fix. The loop governor reads the claims to see a
+ * finding return after a fix round.
  */
 export const FIX_CLAIMS_EFFECT = "fix-claims";
 

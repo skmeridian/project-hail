@@ -135,6 +135,33 @@ describe("a failure that belongs to no test", () => {
     assert.equal(other("jest-json", jest("failed", ["passed", "failed"])), false);
     assert.equal(other("jest-json", jest("passed", ["passed"], true)), false);
   });
+
+  it("is an error of the file itself beside a failed test in a Jest report", () => {
+    const jest = (message: string) =>
+      JSON.stringify({
+        success: false,
+        testResults: [
+          {
+            ...{ name: "/w/a.test.ts", status: "failed", message },
+            assertionResults: [{ title: "a", status: "failed" }],
+          },
+        ],
+      });
+    const test = "  ● s › a\n\n    expected 1\n\n";
+    const hook = "  ● Test suite failed to run\n\n    the hook failed\n";
+    const bold = "\u001b[1m● \u001b[22m";
+    for (const message of [
+      test + hook,
+      hook + test,
+      (test + hook).replaceAll("● ", bold),
+      "the hook failed", // Vitest
+    ]) {
+      assert.equal(other("jest-json", jest(message)), true, message);
+    }
+    for (const message of ["", test, test + test, test.replaceAll("● ", bold)]) {
+      assert.equal(other("jest-json", jest(message)), false, message);
+    }
+  });
 });
 
 describe("the names of a report", () => {

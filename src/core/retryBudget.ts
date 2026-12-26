@@ -73,3 +73,24 @@ export async function resolveRetryScope(
   if (typeof head !== "string" || head === "") return null;
   return { threadKey: job.threadKey, head, step };
 }
+
+/**
+ * How often a step at one head may be interrupted by a worker that lost its
+ * log before an interrupted attempt counts like any other. Without an end, a
+ * supervisor that restarts such a worker would start an agent each time.
+ */
+export const LOG_LOST_FREE = 3;
+
+/**
+ * Where those interruptions of a job's step are counted, beside its attempts.
+ * A head that is not known or cannot be read is the empty one, as for claims:
+ * a step whose head nobody can tell must not go on without an end.
+ */
+export async function logLostScope(
+  job: Pick<Job, "threadKey" | "kind">,
+  reader: HeadReader | undefined,
+): Promise<RetryScope> {
+  const step = `${job.kind}#log-lost`;
+  const known = reader === undefined ? null : await resolveRetryScope(job, reader, step);
+  return known ?? { threadKey: job.threadKey, head: "", step };
+}
