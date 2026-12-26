@@ -84,6 +84,17 @@ describe("live check: the cleanup", () => {
     assert.match(cleaned.failed.join(), /1 branch\(es\) under live-check\/, left alone/u);
   });
 
+  it("takes the branches of its own run, whoever wrote their last commit", async () => {
+    const tips = { ...TIPS, "live-check/r2/base": PERSON, "live-check/r22/base": PERSON };
+    const { api, removals } = setup(undefined, tips);
+    await cleanUp(api, REPO, { ...OWNER, run: "r2" }, UNPACED);
+    const deleted = removals().filter((line) => line.includes("/refs/"));
+    assert.deepEqual(deleted, [
+      "DELETE /git/refs/heads/live-check/r1/head",
+      "DELETE /git/refs/heads/live-check/r2/base",
+    ]);
+  });
+
   it("goes on after a failure and says what is left, without the text of the error", async () => {
     const { api, removals } = setup((url) =>
       url.includes("comments") ? new HostError("forbidden", "secret words") : { status: 204 },
