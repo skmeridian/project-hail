@@ -113,6 +113,15 @@ export function headerRatePolicy(names: RateHeaderNames = X_RATELIMIT_HEADERS): 
   };
 }
 
+/** What follows a secondary rate limit. Starting values from experience, not from a forge. */
+export const AFTER_SECONDARY_LIMIT = {
+  /** Shortest pause of all writes, whatever reset the forge stated. */
+  pauseMs: 3 * 60_000,
+  /** How long after the pause writes keep a wider gap, and how much wider it is. */
+  slowMs: 10 * 60_000,
+  slowFactor: 2,
+} as const;
+
 /** Whether a request changes something. Only a write can be held back while reads go on. */
 export type RequestEffect = "read" | "write";
 
@@ -120,11 +129,22 @@ export type RequestEffect = "read" | "write";
 const EVERYTHING = "*";
 const WRITES = "* writes";
 
+/** How a tracker exchanges its pauses with other processes. Neither promise ever rejects. */
+export interface PauseExchange {
+  /** Takes note of a pause that this process met. `key` names what is paused. */
+  met(key: string, signal: RateLimitSignal): void;
+  /** Brings the tracker up to date when what it knows is no longer fresh. */
+  refresh(): Promise<void>;
+  /** Gives what was met to the others now. */
+  share(): Promise<void>;
+}
+
 /**
  * Remembers the request budget a forge last stated, per bucket, and any
  * limit still in force. The transport consults it before sending, so a
  * process that was told "not now" does not keep knocking (forges ban clients
  * that do). It is a cache: losing it costs one refused request, nothing else.
+ * With an exchange it also knows what other processes were refused.
  *
  * One tracker belongs to one budget of the forge, which is an account or an
  * installation and not a token: every transport that spends from it shares it.
@@ -132,6 +152,20 @@ const WRITES = "* writes";
 export class RateBudgetTracker {
   private readonly budgets = new Map<string, RateBudget>();
   private readonly blocks = new Map<string, RateLimitSignal>();
+  /** When the last pause of writes ends or ended, in epoch milliseconds. */
+  writesPausedUntil = -Infinity;
+
+  constructor(private readonly exchange?: PauseExchange) {}
+
+  /** Asks what other processes were refused. Never rejects. */
+  async refresh(): Promise<void> {
+    await this.exchange?.refresh();
+  }
+
+  /** Tells other processes what {@link block} recorded. Never rejects. */
+  async share(): Promise<void> {
+    await this.exchange?.share();
+  }
 
   /** Records the budget stated by a response. */
   observe(budget: RateBudget | null): void {
@@ -143,14 +177,29 @@ export class RateBudgetTracker {
    * secondary limit is about pace and counts for every bucket. One that
    * refused a write leaves reads free, so the read that finds out what became
    * of a write is still sent; one that refused a read stops everything.
+   * Writes stay away for {@link AFTER_SECONDARY_LIMIT} at least.
    */
-  block(signal: RateLimitSignal, effect: RequestEffect): void {
-    const paced = effect === "write" ? WRITES : EVERYTHING;
-    const key = signal.scope === "secondary" ? paced : (signal.bucket ?? DEFAULT_BUCKET);
-    const current = this.blocks.get(key);
-    if (current === undefined || current.resetAt.getTime() < signal.resetAt.getTime()) {
-      this.blocks.set(key, signal);
+  block(signal: RateLimitSignal, effect: RequestEffect, now: Date): void {
+    const meet = (key: string, met: RateLimitSignal): void => {
+      if (this.learn(key, met)) this.exchange?.met(key, met);
+    };
+    if (signal.scope === "primary") {
+      meet(signal.bucket ?? DEFAULT_BUCKET, signal);
+      return;
     }
+    if (effect === "read") meet(EVERYTHING, signal);
+    const least = now.getTime() + AFTER_SECONDARY_LIMIT.pauseMs;
+    meet(WRITES, { ...signal, resetAt: new Date(Math.max(signal.resetAt.getTime(), least)) });
+  }
+
+  /** Takes over a pause of what `key` names. False when a known one lasts as long. */
+  learn(key: string, signal: RateLimitSignal): boolean {
+    const until = signal.resetAt.getTime();
+    if (key === WRITES) this.writesPausedUntil = Math.max(this.writesPausedUntil, until);
+    const current = this.blocks.get(key);
+    if (current !== undefined && current.resetAt.getTime() >= until) return false;
+    this.blocks.set(key, signal);
+    return true;
   }
 
   /**

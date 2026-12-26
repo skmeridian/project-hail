@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 import { composeForges, requestBudgets } from "../../../src/cli/compose/forges.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
-import type { HailConfig } from "../../../src/config/types.js";
+import type { ForgeConfig, HailConfig } from "../../../src/config/types.js";
+import { SharedPauses } from "../../../src/forge/sharedPauses.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
 import { RateLimited } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
@@ -176,7 +177,9 @@ describe("composed forges: one request budget for each account", () => {
   });
 
   it("tells apart the installations of an app, the operator, and nothing else", () => {
-    const budgets = requestBudgets();
+    const clock = new FakeClock();
+    const pauses = new SharedPauses({ clock, log: new MemoryLogger() });
+    const budgets = (url: string, of: ForgeConfig) => requestBudgets(pauses, url, of);
     const app = { auth: { type: "app", app_id: 1, private_key: "${env:KEY}" }, bot_id: "4000" };
     const token = CONFIG.forges["main"];
     assert.ok(token !== undefined);

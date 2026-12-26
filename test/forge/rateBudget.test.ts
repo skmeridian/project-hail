@@ -101,8 +101,8 @@ describe("RateBudgetTracker", () => {
 
   it("applies a secondary limit to every bucket and keeps the later of two resets", () => {
     const tracker = new RateBudgetTracker();
-    tracker.block({ scope: "secondary", resetAt: later(120_000) }, "read");
-    tracker.block({ scope: "secondary", resetAt: later(30_000) }, "read");
+    tracker.block({ scope: "secondary", resetAt: later(120_000) }, "read", now);
+    tracker.block({ scope: "secondary", resetAt: later(30_000) }, "read", now);
     assert.equal(tracker.blocked("core", later(60_000), "read")?.scope, "secondary");
     assert.equal(tracker.blocked("anything", later(60_000), "read")?.scope, "secondary");
     assert.equal(tracker.blocked("core", later(120_000), "read"), null);
@@ -110,17 +110,17 @@ describe("RateBudgetTracker", () => {
 
   it("lets reads go on after a write was refused for its pace", () => {
     const tracker = new RateBudgetTracker();
-    tracker.block({ scope: "secondary", resetAt: later(60_000), bucket: "core" }, "write");
+    tracker.block({ scope: "secondary", resetAt: later(60_000), bucket: "core" }, "write", now);
     assert.equal(tracker.blocked("graphql", now, "write")?.scope, "secondary");
     assert.equal(tracker.blocked("core", now, "read"), null);
     // The hour is spent for everybody, whatever ran into it.
-    tracker.block({ scope: "primary", resetAt: later(60_000), bucket: "core" }, "write");
+    tracker.block({ scope: "primary", resetAt: later(60_000), bucket: "core" }, "write", now);
     assert.equal(tracker.blocked("core", now, "read")?.scope, "primary");
   });
 
   it("limits a primary block to its own bucket and its reset time", () => {
     const tracker = new RateBudgetTracker();
-    tracker.block({ scope: "primary", resetAt: later(10_000), bucket: "core" }, "read");
+    tracker.block({ scope: "primary", resetAt: later(10_000), bucket: "core" }, "read", now);
     assert.notEqual(tracker.blocked("core", now, "read"), null);
     assert.equal(tracker.blocked("search", now, "read"), null);
     assert.equal(tracker.blocked("core", later(10_000), "read"), null);

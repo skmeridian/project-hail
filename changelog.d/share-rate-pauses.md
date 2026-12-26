@@ -1,0 +1,1 @@
+Changed: after a code host refused a request because of a rate limit, every process on the same database stays away, not only the one that was refused. After a secondary limit the writes of all pause for at least three minutes and then go out at half speed for ten. Run `hail migrate` (`migrations/230_forge_pause.sql`).
