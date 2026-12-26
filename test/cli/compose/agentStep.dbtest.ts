@@ -186,7 +186,8 @@ describe("composeAgentStep", () => {
   const realWorld = async (): Promise<World> => {
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, "work");
+    // Named after the branch: equal commits of the same second would have the same id, and one review.
+    const head = await origin.commit(branch, { "src/widget.ts": "const widget = 1;\n" }, branch);
     return world({ head: { branch, sha: head, cloneUrl: origin.url } });
   };
   const review = (w: World, ports: AgentStepPorts) =>
