@@ -26,7 +26,7 @@ function scene(order: ConflictOrder = "overlap", ignored: readonly string[] = []
   h.order = { order, maxWaitMs: HOUR, ignores: (path) => ignored.includes(path) };
   const open = (...paths: string[]): PullRequest =>
     h.addOptedInPr({
-      files: paths.map((path) => ({ path, status: "modified", additions: 1, deletions: 1 })),
+      files: paths.map((path) => ({ path, status: "modified" })),
     });
   /** One job, with nothing left of the ones before it. */
   let latest: RunReport | null = null;
@@ -211,7 +211,9 @@ describe("the merge order", () => {
         return s.run("pr.unlabeled", a);
       },
       "a hold in the description": async (s, a) => {
-        s.h.settings = { ...s.h.settings, holdMarkers: ["bot:hold-merge"] };
+        const { settings } = s.h;
+        assert.ok(settings !== null);
+        s.h.settings = { ...settings, holdMarkers: ["bot:hold-merge"] };
         s.h.host.editPr(a.ref, { body: "bot:hold-merge" });
         return s.run("pr.edited", a);
       },
@@ -307,7 +309,7 @@ describe("the merge order", () => {
     await s.look(a);
     assert.equal(await s.says(b), "merge-turn");
     s.h.host.pushHead(a.ref);
-    s.h.host.setFiles(a.ref, [{ path: "c.ts", status: "modified", additions: 1, deletions: 1 }]);
+    s.h.host.setFiles(a.ref, [{ path: "c.ts", status: "modified" }]);
     await s.run("pr.synchronize", a);
     assert.equal(await s.says(b), "goes");
   });
