@@ -60,9 +60,10 @@ export function isCanonicalReply(
  * Where a review thread stands.
  *
  * - `answered`: Hail's own answer or a trusted person's word stands.
- * - `objected`: a trusted person commented after Hail's answer. Whether the
- *   comment agrees is prose, so it takes that person's side: the thread waits
- *   until a trusted person resolves it.
+ * - `objected`: a trusted person, or another one whose word counts
+ *   (`objections`), commented after Hail's answer. Whether the comment agrees
+ *   is prose, so it takes that person's side: the thread waits until a trusted
+ *   person resolves it.
  * - `unanswered`: neither, or an external reviewer commented after Hail's answer.
  */
 export type ThreadStand = "answered" | "objected" | "unanswered";
@@ -123,6 +124,14 @@ function isHailsAnswer(
   );
 }
 
+/**
+ * What names a reply of a thread in `objections`: its id, or its place in the
+ * thread where the code host gave no id. Pure.
+ */
+export function replyName(thread: ReviewThread, reply: ThreadReply): string {
+  return reply.id ?? `${thread.id}#${String(thread.replies.indexOf(reply))}`;
+}
+
 /** What was said in a thread after Hail's last answer that counts. */
 interface AfterAnswer {
   /** False when no answer of Hail's counts; `later` is then every reply. */
@@ -141,8 +150,8 @@ function afterAnswer(
 }
 
 /**
- * The newest comment of a trusted person after Hail's answer in a thread, or
- * null. Whatever it says, and also when somebody changed or hid it: it only
+ * The newest comment after Hail's answer in a thread by a trusted person or
+ * by another one whose word counts (`objections`), or null. Whatever it says, and also when somebody changed or hid it: it only
  * stops. Pure.
  */
 export function commentAfterAnswer(
@@ -151,7 +160,9 @@ export function commentAfterAnswer(
   reviewed: boolean,
 ): ThreadReply | null {
   const { answered, later } = afterAnswer(thread, by, reviewed);
-  return answered ? (later.findLast(({ author }) => isTrusted(author, by)) ?? null) : null;
+  const objects = (reply: ThreadReply): boolean =>
+    isTrusted(reply.author, by) || (by.objections ?? []).includes(replyName(thread, reply));
+  return answered ? (later.findLast(objects) ?? null) : null;
 }
 
 /**
@@ -159,19 +170,19 @@ export function commentAfterAnswer(
  * reviewer wrote. Pure.
  *
  * Invariants:
- * - Accounts are compared by id. A comment of an account that is neither
- *   trusted nor a configured reviewer changes nothing, so a stranger can
- *   neither answer a thread nor hold it open.
+ * - Accounts are compared by id. A stranger's comment changes nothing: it can
+ *   neither answer a thread nor hold it open. One in `objections` holds it
+ *   open and answers nothing.
  * - Hail's answer ends when somebody who counts comments after it. After a
- *   trusted person's comment, only a trusted person who resolves the thread
- *   settles it. After a reviewer's, its passing verdict on this head does
+ *   person's comment, only a trusted person who resolves the thread settles it. After a reviewer's, its passing verdict on this head does
  *   (`openRemarks` leaves such a comment out).
  * - When a thread was resolved is not known, because GitHub does not say it.
  *   So a trusted person who resolved the thread first and objected afterwards
  *   counts as having settled it. Opening the thread again, or a hold, says
  *   otherwise.
  * - Where the code host does not say who resolved a thread, nobody could
- *   settle it that way: there a trusted person's comment is the decision.
+ *   settle it that way: there a trusted person's comment is the decision, and
+ *   one in `objections` waits for a trusted person's comment after it.
  */
 export function standOf(
   thread: ReviewThread,
@@ -180,11 +191,13 @@ export function standOf(
 ): ThreadStand {
   const { answered, later } = afterAnswer(thread, by, reviewed);
   const word = later.some((reply) => isTrusted(reply.author, by) && isStillTheirs(reply, by));
-  if (commentAfterAnswer(thread, by, reviewed) !== null) {
+  const objection = commentAfterAnswer(thread, by, reviewed);
+  if (objection !== null) {
     if (!thread.resolved) return "objected";
     if (thread.resolvedBy !== undefined) {
       return isTrusted(thread.resolvedBy, by) ? "answered" : "objected";
     }
+    if (!isTrusted(objection.author, by)) return "objected";
   }
   if (word) return "answered";
   const remarks = by.openRemarks ?? [];

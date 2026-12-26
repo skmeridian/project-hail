@@ -95,7 +95,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - With `fix.on_change_request` such a request starts one round by itself,
  *   once per review (`requestsThatStart`), inside the same limits. It is read
  *   again directly before the run and before the push.
- * - Threads are answered by the host and resolved only on verified claims.
+ * - Threads are answered by the host and resolved only on verified claims, and
+ *   never over a comment the fixer was not shown (`saysMoreThanShown`).
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
@@ -403,6 +404,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: instructions.specLines,
       internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
+      shown: Object.fromEntries(readable.map(({ id, shown }) => [id, shown])),
       lineAllowance: governed.lineAllowance,
       stopBeforePush: async () => (startedBy.length === 0 || (await wanted()) ? null : requestGone),
     };

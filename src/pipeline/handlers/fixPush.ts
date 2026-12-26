@@ -24,6 +24,7 @@ import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
 import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
+import type { ShownText } from "./threadVoices.js";
 import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -123,6 +124,8 @@ export interface FixScene {
   readonly internalIds: readonly string[];
   /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
+  /** What the fixer was shown of each of these threads, by thread id. */
+  readonly shown: Readonly<Record<string, readonly ShownText[]>>;
   /**
    * The lines this round may change, added plus removed, as the governor
    * computed them and the fixer was told. Null when no limit gave a number.
@@ -354,8 +357,8 @@ export async function finishInCheckout(
     if (commit !== headSha) {
       await recordAuthors(deps, scope, threadKey, commit, authors);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
-      const { internalIds, threadIds } = scene;
-      const kept = { result, internalIds, threadIds, unanswered };
+      const { internalIds, threadIds, shown } = scene;
+      const kept = { result, internalIds, threadIds, shown, unanswered };
       await keepAnswer(deps, scope, threadKey, commit, kept);
       await size?.record(null);
     }

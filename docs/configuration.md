@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.yaml`. This page is the reference for every setting.
 
-**Status: pre-alpha.** The schema, the loader and the per-repository resolution described here exist and are tested (`src/config`). Nothing consumes the configuration yet: a file that validates today describes a loop that cannot be run yet. Settings may still change before v0.1.
+**Status: pre-alpha.** The schema, the loader and the per-repository resolution described here exist and are tested (`src/config`). `hail worker` runs with it in shadow mode only and refuses `mode: live`. A setting that is marked "No effect yet" is read and ignored. [Try Hail in shadow mode](try-shadow-mode.md) has a complete file. Settings may still change before v0.1.
 
 Two examples, both checked by the test suite:
 
@@ -55,7 +55,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
 - **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, or no repository to serve. The worker asks the same function (`src/config/checks/workerStart.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
-- **Notes**: choices worth seeing that are not problems. They never fail `--strict`.
+- **Notes**: choices worth seeing that are not problems, such as a command word that is still the default while `foreign_bots` names another bot. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
 - **Effective values**: for the installation and for each repository, one `path = value` line per setting, with every default and every override applied. This is the answer to "what will Hail actually do for this repository?".
 
@@ -452,15 +452,15 @@ Everything Hail posts also passes through its secret redactor.
 
 Structured JSON lines on stdout always work and are the default. Everything else is optional and uses no vendor library.
 
-| Key                   | Default              | Meaning                                                                                                                                   |
-| --------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                                                    |
-| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                                       |
-| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [observability.md](observability.md#exporters). |
-| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                                                 |
-| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                                                     |
-| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                                              |
-| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                                                |
+| Key                   | Default              | Meaning                                                                                                             |
+| --------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `logs.level`          | `info`               | `debug`, `info`, `warn` or `error`. **No effect yet.**                                                              |
+| `logs.sinks`          | `[{ type: stdout }]` | Where log lines go; at least one. Each has a `type`: `stdout`, `file` or `otlp`. **No effect yet.**                 |
+| `metrics.exporter`    | `none`               | `none`, `prometheus`, `otlp` or `statsd`. Each exporter accepts only its own options. See [metrics.md](metrics.md). |
+| `traces.enabled`      | `false`              | Record one trace per job and export it over OTLP/HTTP. **No effect yet.**                                           |
+| `traces.endpoint`     | none                 | Required while traces are enabled. **No effect yet.**                                                               |
+| `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                                        |
+| `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                                          |
 
 A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
 
@@ -578,7 +578,7 @@ How a human opts one pull request in. Whatever the mode, consent is read fresh b
 
 ### `commands`
 
-Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ.
+Command tags are plain words in comments, so they work on every forge. A tag counts only at the start of a line. All tags of a repository must differ, and none may begin with the word for `hold`, as `x:fix` does beside `hold: x`: it would place a hold as well.
 
 | Key                  | Default                | Meaning                                                                                                                                                                                                                                            |
 | -------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -966,6 +966,7 @@ Each entry of `risky_changes`:
 | `allow_emulated_head_guard`    | `false`  | Merge on a forge that cannot bind a merge to a commit itself, where Hail re-reads the head immediately before and verifies after. Weaker than a native guard, so off unless you opt in; without it Hail refuses to merge on such a forge. **No effect yet.** |
 | `allow_unreviewed`             | `false`  | Allow merging while neither `review.internal` nor `review.external` is `required`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                                    |
 | `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit. **No effect yet.**                                                                                                                                                                                               |
+| `base_branches`                | `[]`     | The branches Hail merges into besides the default branch, by exact name. A pull request on any other branch is reviewed and never merged; see [stacked pull requests](merging.md#stacked-pull-requests).                                                     |
 | `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                                    |
 | `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready. **No effect yet.**                                                                                                                                                                              |
 | `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                                       |
@@ -990,11 +991,13 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                |
-| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                 |
-| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                   |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+| Key                  | Default      | Meaning                                                                                                                                                   |
+| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch; not built yet, see below. `require-human` and `never`: a person updates it, and one notice says so.                |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                                    |
+| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice. **No effect yet.**                                                                           |
+| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                                      |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+
+**Hail updates no branch yet.** The merge gate looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. With `merge-base` the step that would update the branch then fails with one notice, and so does the step that would resolve a conflict. Update the branch yourself; Hail then reviews the new commit. Nothing looks for a conflict before a review.

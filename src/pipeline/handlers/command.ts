@@ -31,6 +31,7 @@ import {
   scopeOf,
 } from "./common.js";
 import type { Scope } from "./common.js";
+import { isLoopStep } from "./carried.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
 import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
@@ -47,11 +48,11 @@ import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { COMMENT_WAIT_EFFECT } from "./newComments.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
+import { optInFacts, planStep, standDown } from "./route.js";
 import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
-import { lookAfterComment } from "./wake.js";
+import { lookAfterComment, startUncarried } from "./wake.js";
 
 /** The attempt that answers a command although its giver's role still cannot be read. */
 const LAST_TRY = DEFAULT_RETRY_POLICY.maxAttempts;
@@ -311,10 +312,14 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  *   jobs stored with this job's ending.
  */
 export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
-  const left: NewJob[] = [];
+  const left: Left = { jobs: [], consented: null };
   const outcome: OutcomeWithFollowUps = await runComment(deps, ctx, left);
-  if (left.length === 0) return outcome;
-  const jobs = [...(outcome.followUps ?? []), ...left];
+  const jobs = [...(outcome.followUps ?? []), ...left.jobs];
+  if (left.consented !== null) {
+    const { scope, threadKey } = left.consented;
+    jobs.push(...(await startUncarried(deps, ctx, scope, threadKey, jobs)));
+  }
+  if (jobs.length === 0) return outcome;
   return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
 };
 
@@ -334,11 +339,19 @@ async function optInOf(
   }
 }
 
-/** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
+/** What one comment leaves beside its own outcome. */
+interface Left {
+  /** What must run however the job ends, once consent is gone. */
+  readonly jobs: NewJob[];
+  /** Set where a command gives consent and it stands: then something has to carry the thread. */
+  consented: { readonly scope: Scope; readonly threadKey: string } | null;
+}
+
+/** Handles one comment and fills in what it leaves. */
 async function runComment(
   deps: HandlerDeps,
   ctx: HandlerContext,
-  left: NewJob[],
+  left: Left,
 ): Promise<OutcomeWithFollowUps> {
   const scope = await scopeOf(deps, ctx, "command.ignored");
   if (isOutcome(scope)) return scope;
@@ -379,9 +392,11 @@ async function runComment(
     // The consent module is the judge of `on` and `off` (who may give or withdraw consent).
     // When consent does not stand after the refresh, the thread is stood down: doing less
     // needs no further authorisation.
-    if (!(await readConsentOrRetry(deps, scope.pr)).granted) {
+    if ((await readConsentOrRetry(deps, scope.pr)).granted) {
+      left.consented = { scope, threadKey };
+    } else {
       const head = (await deps.threads.get(threadKey))?.headSha ?? null;
-      left.push(...(await standDown(deps, threadKey, "consent-off", head)));
+      left.jobs.push(...(await standDown(deps, threadKey, "consent-off", head)));
       withdrawn = true;
     }
   }
@@ -511,7 +526,8 @@ async function runComment(
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
-      left.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
+      left.consented = null;
+      left.jobs.push(...(await standDown(deps, threadKey, "no-consent", pr.headSha)));
       return ignore(ctx, "command.ignored", "no-consent", "the pull request is not opted in");
     }
     ran.push(name);

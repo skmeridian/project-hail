@@ -199,7 +199,7 @@ Comment text and secret values never enter the log or the audit table.
 
 ## Operators
 
-The `hail` command acts with the database credentials. **Whoever can reach the database is an operator**; protect the database URL accordingly. There is no second login for the CLI.
+The `hail` command acts with the database credentials. **Whoever can reach the database is an operator**; protect the database URL accordingly. The one exception is `hail status`, which can use an account that only reads (see [ask-hail.md](ask-hail.md)).
 
 Every CLI action that changes something writes an audit row first: who, what, when, the old value and the new value. "Who" is the `HAIL_OPERATOR` setting when it is set, otherwise the operating-system user. That name is a record of who said they acted. It is not a credential.
 

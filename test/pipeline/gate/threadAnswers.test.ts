@@ -3,7 +3,11 @@ import { describe, it } from "node:test";
 
 import type { Actor, ReviewThread, ThreadReply } from "../../../src/forge/types.js";
 import type { GateInputs } from "../../../src/pipeline/gate/index.js";
-import { commentAfterAnswer, standOf } from "../../../src/pipeline/gate/threadAnswers.js";
+import {
+  commentAfterAnswer,
+  replyName,
+  standOf,
+} from "../../../src/pipeline/gate/threadAnswers.js";
 import { openRemarksOf } from "../../../src/pipeline/handlers/threadRecord.js";
 import { readable, unreadable } from "../../../src/pipeline/types.js";
 import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
@@ -86,6 +90,35 @@ describe("a trusted person's comment after Hail's answer", () => {
     assert.equal(stand(thread([says("c1", MONA), answer], HAIL)), "answered");
     // Without an answer of Hail's, a trusted person's reply is that person's answer.
     assert.equal(stand(thread([says("c1", MONA)], HAIL), { settledReplies: [] }), "answered");
+  });
+});
+
+describe("a comment after Hail's answer by another person whose word counts", () => {
+  const counts = { objections: ["c1"] };
+  const replies = [answer, says("c1", EVE, "No, this is wrong.")];
+
+  it("waits for a trusted person to resolve the thread", () => {
+    assert.equal(stand(thread(replies, HAIL), counts), "objected");
+    assert.equal(stand(thread(replies, undefined, { resolved: false }), counts), "objected");
+    assert.equal(stand(thread(replies, EVE), counts), "objected", "it settles nothing by itself");
+    assert.equal(stand(thread(replies, MONA), counts), "answered");
+  });
+
+  it("waits for a trusted person's word where the code host does not say who resolved it", () => {
+    assert.equal(stand(thread(replies), counts), "objected");
+    assert.equal(stand(thread([...replies, says("c2", MONA)]), counts), "answered");
+  });
+
+  it("holds the thread also when the code host gave the comment no id", () => {
+    const nameless = { author: EVE, body: "No, this is wrong.", published: true };
+    const of = thread([answer, nameless], HAIL);
+    assert.equal(stand(of, { objections: [replyName(of, nameless)] }), "objected");
+    assert.equal(stand(of, { objections: ["", "c1"] }), "answered");
+  });
+
+  it("answers no thread", () => {
+    const none = { ...counts, settledReplies: [] };
+    assert.equal(stand(thread([says("c1", EVE)], HAIL), none), "unanswered");
   });
 });
 

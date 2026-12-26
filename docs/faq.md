@@ -6,7 +6,7 @@ Short answers about Project Hail. Where an answer describes behaviour, it descri
 
 ### Can I use it today?
 
-No. There is no release and nothing to install. The repository holds the foundation and modules under construction.
+Only to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release and no live mode; [status.md](status.md) says what has been tried.
 
 ### What is it, in one sentence?
 
@@ -105,7 +105,7 @@ Preventing that is a core requirement, because the earlier system did. Everythin
 
 ### What if my code host cannot reach my network with webhooks?
 
-Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has not been run against a real code host yet.
+Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has run against GitHub in shadow mode, where Hail sends nothing; the other code hosts have not been tried.
 
 ## Safety
 

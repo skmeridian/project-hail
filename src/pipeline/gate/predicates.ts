@@ -7,13 +7,16 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
-import { block, inlineName, need, unread } from "./predicateKit.js";
+import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 import { standOf } from "./threadAnswers.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** The reason of the wait for the pull request that this one is stacked on. */
+export const BASE_STACKED = "base-stacked";
 
 /** Text from the code host for a notice: every character outside a plain set becomes `?`. */
 function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
@@ -302,7 +305,7 @@ export const externalReview: Predicate = {
 };
 
 const OPENED_AGAIN =
-  "A trusted person commented after Hail's answer, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
+  "Somebody commented after Hail's answer who is trusted, can write to the repository, or whose access Hail could not read, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
 
 /**
  * Every review thread is resolved, and every current thread was answered:
@@ -426,10 +429,51 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
   ].join(" ");
 }
 
+const MAX_WORKFLOWS = 3;
+
+/** The reason for each way a workflow file can differ, and what helps. */
+const WORKFLOW_DIFFERS = {
+  outdated: {
+    reason: "checks-workflow-outdated",
+    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+  },
+  changed: {
+    reason: "checks-workflow-changed",
+    help: "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
+  },
+  differs: {
+    reason: "checks-workflow-differs",
+    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+  },
+} as const;
+
+/**
+ * A required check reported and does not count, because another version of its
+ * workflow file ran. Nothing that is waited for changes that, so a person is
+ * told now. Pure.
+ */
+function otherWorkflowBlocker(
+  id: string,
+  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+): StrictBlocker {
+  const more =
+    paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
+  const files = `${paths.slice(0, MAX_WORKFLOWS).map(inlineName).join(", ")}${more}`;
+  const where = branch === undefined ? "" : ` (${inlineName(branch)})`;
+  const { reason, help } = WORKFLOW_DIFFERS[why];
+  return block(
+    id,
+    reason,
+    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${help}`,
+    "refuse",
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
- * no producer can never be satisfied, so it refuses at once. A verdict for
+ * no producer can never be satisfied, so it refuses at once, and so does one
+ * that ran another version of its workflow file. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
@@ -488,6 +532,9 @@ export const checksGreen: Predicate = {
         }
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
+        }
+        if (checks.otherWorkflow !== undefined) {
+          return otherWorkflowBlocker(id, checks.otherWorkflow);
         }
         return block(
           id,
@@ -678,6 +725,41 @@ export const mergeable: Predicate = {
   recheckAtMerge: true,
 };
 
+/**
+ * The pull request points at a branch Hail merges into: the default branch,
+ * or one the operator listed. Anything else is reviewed like every pull
+ * request and never merged.
+ *
+ * Invariant: it waits only for a pull request that is open now. When that one
+ * is merged or closed, the next look finds none and this refuses, so nothing
+ * waits for something that is gone.
+ */
+export const baseBranch: Predicate = {
+  id: "base-branch",
+  inputs: [],
+  check: (_snapshot, { inputs }) => {
+    if (!inputs.base.ok) {
+      return unread(
+        "base-branch",
+        inputs.base,
+        "Could not read whether Hail merges into the base branch of the pull request.",
+      );
+    }
+    const { branch, mergesInto, stackedOn } = inputs.base.value;
+    if (mergesInto) return "pass";
+    const base = { branch: cleanName(branch), stackedOn };
+    if (stackedOn !== null) {
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      return { ...block("base-branch", BASE_STACKED, message, "park"), base };
+    }
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
 /** No budget that covers this thread has stopped it. The budget module's exhaustion policy decides; the gate only obeys. */
 export const budgetAvailable: Predicate = {
   id: "budget",
@@ -722,6 +804,8 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  // Before what people are asked for: nobody is asked to approve what is not merged there.
+  baseBranch,
   hostRules,
   mergeable,
 ];

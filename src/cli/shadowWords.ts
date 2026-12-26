@@ -17,6 +17,10 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
   "approval-at-head": {
     ...{ holds: "enough people approve this commit", broken: "This commit lacks an approval." },
   },
+  "base-branch": {
+    holds: "it points at a branch Hail merges into",
+    broken: "Hail does not merge into its base branch.",
+  },
   budget: {
     ...{ holds: "the budget is not used up", broken: "The budget for this work is used up." },
   },
@@ -92,13 +96,21 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
   },
 };
 
-/** Why a condition is open, where the reason says more than the condition. */
+/** Why a condition is open or not met, where the reason says more than the condition. */
 const WHY: Readonly<Record<string, string>> = {
   "not-available-for-an-unpushed-commit": "cannot be known, because the fix was not pushed",
   "not-run-for-an-unpushed-commit-yet": "nothing here looks at this for a stored fix",
   "vulnerability-check-failed": "the search was tried and did not finish",
+  "push-permission-unknown":
+    "cannot be known: nothing shows that Hail's credential may write, so it cannot tell whether a rule restricts who may push to the branch",
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
+  "checks-workflow-outdated":
+    "a required check ran with another version of its workflow file than the default branch has now, and only the default branch changed it: merge the base into the branch and push",
+  "checks-workflow-changed":
+    "a required check ran with another version of its workflow file than the default branch has now, because the pull request changes that file: a person has to look at it",
+  "checks-workflow-differs":
+    "a required check ran with another version of its workflow file than the default branch has now",
   "checks-not-reported": "a required check has not reported yet",
   "external-pending": "the reviewer has not answered yet",
   "approvals-missing": "an approval is missing",
@@ -114,11 +126,20 @@ function codes({ condition, reason }: ShadowReason): string {
   return `[${visible(plain)}]`;
 }
 
+/** Which branch the pull request points at, and what it is stacked on. Pure. */
+function baseWords({ branch, stackedOn }: NonNullable<ShadowReason["base"]>): string {
+  const now = `its base is now ${visible(branch)}`;
+  return stackedOn === null
+    ? `${now}, which is no branch of an open pull request`
+    : `${now}, the branch of pull request #${String(stackedOn)}, which has to be merged first`;
+}
+
 /** One open condition: what has to become true, and why it is open. Pure. */
 export function openLine(open: ShadowReason): string {
   const holds = CONDITIONS[open.condition]?.holds ?? "one more condition of this repository holds";
   const why = [
     ...(WHY[open.reason] === undefined ? [] : [WHY[open.reason]]),
+    ...(open.base === undefined ? [] : [baseWords(open.base)]),
     ...(open.names === undefined || open.names.length === 0
       ? []
       : [`Hail would ask ${open.names.map(visible).join(", ")}`]),
@@ -130,7 +151,10 @@ export function openLine(open: ShadowReason): string {
 export function againstLine(against: ShadowReason): string {
   const known = CONDITIONS[against.condition]?.broken;
   const sentence = known ?? "Hail stopped before it could merge.";
-  return `- ${sentence} ${codes(against)}`;
+  const base = against.base === undefined ? "" : ` (${baseWords(against.base)})`;
+  const why = WHY[against.reason];
+  const more = why === undefined ? "" : ` ${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
+  return `- ${sentence}${base}${more} ${codes(against)}`;
 }
 
 /** What a decision means, as the first words a person reads. The code of the outcome follows. */
