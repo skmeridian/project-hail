@@ -303,6 +303,7 @@ async function runComment(
         store: deps.commandConsent,
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
+        log: ctx.log,
       },
       scope.pr,
     );

@@ -136,7 +136,7 @@ async function unhandled(
   }
   if (settings.consent.mode === "command") {
     const { consent, consentContext } = settings;
-    const last = deriveCommandConsent(consent, threadKey, comments, consentContext);
+    const { record: last } = deriveCommandConsent(consent, threadKey, comments, consentContext);
     const comment = comments.find(({ id }) => id === last?.commentId);
     if (last?.state === "off" && comment !== undefined) found.push({ comment, off: true });
   }
