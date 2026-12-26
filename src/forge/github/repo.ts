@@ -1,8 +1,9 @@
+import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { HostError, isHostError } from "../types.js";
-import type { PrRef, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
+import type { PrRef, RepoFile, RepoMeta, RepoRef, Sha, WebTarget } from "../types.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { reqInt, reqSha, reqString } from "./json.js";
+import { isFullSha, reqInt, reqSha, reqString } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { ProtectedBranchRefused } from "./types.js";
 
@@ -14,7 +15,7 @@ export type GitHubRepoReads = Pick<
   RepoMeta,
   "defaultBranch" | "branchHead" | "cloneUrl" | "prHeadRefspec" | "webUrl"
 > &
-  Required<Pick<RepoMeta, "stableId">>;
+  Required<Pick<RepoMeta, "stableId" | "fileAt">>;
 
 /**
  * Builds the repository reads.
@@ -22,6 +23,8 @@ export type GitHubRepoReads = Pick<
  * - `branchHead` returns null only when GitHub says the branch does not
  *   exist; any other failure throws, so "could not read" is never mistaken
  *   for "gone".
+ * - `fileAt` returns null only when the commit is there and the file is not:
+ *   GitHub answers a commit it does not have yet with the same status.
  * - `cloneUrl` never contains a credential.
  */
 export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL): GitHubRepoReads {
@@ -29,6 +32,15 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
   const slugPath = (repo: RepoRef): string => {
     const { owner, name } = ownerAndName(repo);
     return `${web}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+  };
+
+  const commitExists = async (repo: RepoRef, commit: Sha): Promise<void> => {
+    try {
+      await api.json({ method: "GET", path: `${repoPath(repo)}/git/commits/${commit}`, repo });
+    } catch (err) {
+      if (!isHostError(err, "not_found")) throw err;
+      throw new HostError("transient", "GitHub does not have the commit to read a file at");
+    }
   };
 
   return {
@@ -56,6 +68,50 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
       } catch (err) {
         if (isHostError(err, "not_found")) return null;
         throw err;
+      }
+    },
+
+    async fileAt(
+      repo: RepoRef,
+      path: string,
+      commit: Sha,
+      maxBytes: number,
+    ): Promise<RepoFile | null> {
+      if (!isRepoFilePath(path)) {
+        throw new HostError("validation", "a file is named by its path inside the repository");
+      }
+      if (!isFullSha(commit)) {
+        throw new HostError("validation", "a file is read at a full commit id");
+      }
+      let json: unknown;
+      try {
+        json = await api.json({
+          method: "GET",
+          path: `${repoPath(repo)}/contents/${encodeRefPath(path)}`,
+          query: { ref: commit },
+          repo,
+        });
+      } catch (err) {
+        if (!isHostError(err, "not_found")) throw err;
+        await commitExists(repo, commit);
+        return null;
+      }
+      // A directory is a list; a submodule is an object of another type.
+      if (Array.isArray(json) || reqString(json, "type", "GitHub response") !== "file") {
+        return { kind: "not-text" };
+      }
+      const bytes = reqInt(json, "size", "GitHub response");
+      if (bytes > maxBytes) return { kind: "too-large", bytes };
+      if (reqString(json, "encoding", "GitHub response") !== "base64") {
+        throw new HostError("validation", "GitHub sent a file in an encoding that is not known");
+      }
+      const raw = Buffer.from(reqString(json, "content", "GitHub response"), "base64");
+      if (raw.length !== bytes) throw new HostError("transient", "GitHub sent a part of a file");
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+        return text.includes("\0") ? { kind: "not-text" } : { kind: "text", text, bytes };
+      } catch {
+        return { kind: "not-text" };
       }
     },
 

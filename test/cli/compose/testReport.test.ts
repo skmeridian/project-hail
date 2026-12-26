@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { fileFailed, parseReport, testsNamed } from "../../../src/cli/compose/testReport.js";
+import {
+  fileFailed,
+  parseReport as parseWhole,
+  testsNamed,
+} from "../../../src/cli/compose/testReport.js";
+import type { ReportFormat } from "../../../src/cli/compose/testReport.js";
 import { assertLinear } from "../../util/growth.js";
+
+const parseReport = (format: ReportFormat, text: string) => parseWhole(format, text)?.tests ?? null;
 
 const FILE = "test/a.test.mjs";
 const JUNIT = `<?xml version="1.0" encoding="utf-8"?>
@@ -81,6 +88,52 @@ describe("a JUnit report", () => {
       assert.equal(parseReport("junit", text), null);
       assert.ok(performance.now() - began < 5_000, unit);
     }
+  });
+});
+
+describe("a failure that belongs to no test", () => {
+  const other = (format: ReportFormat, text: string) => parseWhole(format, text)?.otherFailures;
+  const failed = '<testcase name="a"><failure/></testcase>';
+
+  it("is an error of a group in a JUnit report, or a count that the tests do not explain", () => {
+    for (const text of [
+      `<testsuite><error message="no"/>${failed}</testsuite>`,
+      `<testsuite failures="2">${failed}</testsuite>`,
+      `<testsuite failures="1" errors='1'>${failed}</testsuite>`,
+      `<testsuites errors="1"><testsuite failures="0">${'<testcase name="a"/>'}</testsuite></testsuites>`,
+      `<testsuites>${`<testsuite>${failed}</testsuite>`}<testsuite errors="1"/></testsuites>`,
+    ]) {
+      assert.equal(other("junit", text), true, text);
+    }
+    for (const text of [
+      JUNIT,
+      `<testsuites failures="1"><testsuite failures="1">${failed}</testsuite></testsuites>`,
+      `<testsuites failures="0"><testsuite>${failed}</testsuite></testsuites>`,
+      `<testsuite failures="x">${failed}</testsuite>`,
+    ]) {
+      assert.equal(other("junit", text), false, text);
+    }
+  });
+
+  it("is a failed file without a failed test in a Jest report", () => {
+    const jest = (status: string, tests: string[], success = false) =>
+      JSON.stringify({
+        success,
+        testResults: [
+          {
+            ...{ name: "/w/a.test.ts", status },
+            assertionResults: tests.map((state) => ({ title: "a", status: state })),
+          },
+        ],
+      });
+    assert.equal(other("jest-json", jest("failed", ["passed"])), true);
+    assert.equal(
+      other("jest-json", jest("passed", ["passed"])),
+      true,
+      "the run failed, no test did",
+    );
+    assert.equal(other("jest-json", jest("failed", ["passed", "failed"])), false);
+    assert.equal(other("jest-json", jest("passed", ["passed"], true)), false);
   });
 });
 
