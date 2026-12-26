@@ -336,6 +336,7 @@ export interface ReviewDismissal {
 export interface ThreadReply extends EditState {
   /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
   readonly id?: string;
+  /** Null when the forge says there is no author any more: a deleted account, a removed app. A read that failed throws. */
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
