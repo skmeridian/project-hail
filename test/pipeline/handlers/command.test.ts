@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { JobKind } from "../../../src/core/types.js";
-import type { Actor, PullRequest } from "../../../src/forge/types.js";
+import type { Actor, Comment, PullRequest } from "../../../src/forge/types.js";
 import { APPROVAL_EFFECT } from "../../../src/pipeline/handlers/command.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { EXTERNAL_RETRY_EFFECT } from "../../../src/pipeline/handlers/externalChain.js";
@@ -564,6 +564,110 @@ describe("command handler", () => {
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);
     assert.equal((await harness.deps.readConsent(pr.ref)).granted, false);
+  });
+
+  describe("consent by command that an edit gives back", () => {
+    const opted = async () => {
+      const harness = createHarness({
+        settings: { consent: { mode: "command", on: "bot:on", off: "bot:off" } },
+      });
+      const pr = harness.host.addPr({ author: { login: "alice", id: "u-alice" } });
+      const key = harness.threadKey(pr.ref);
+      const target = { kind: "pr" as const, ...pr.ref };
+      const handle = async (comment: Comment): Promise<RunReport> => {
+        harness.clock.advance(60_000);
+        return harness.run(
+          harness.jobFor("comment", pr.ref, { commentId: comment.id }, comment.id),
+        );
+      };
+      const say = (body: string): Comment => {
+        harness.clock.advance(60_000);
+        return harness.host.addComment(target, MONA, body);
+      };
+      const edit = (comment: Comment, body: string): Promise<RunReport> => {
+        harness.clock.advance(60_000);
+        harness.host.editComment(target, comment.id, { body, editor: MONA });
+        return handle(comment);
+      };
+      const on = say("bot:on");
+      assert.deepEqual(kinds(await handle(on)), ["run.internal-review"]);
+      const steps = async (): Promise<JobKind[]> =>
+        (await harness.store.list({ threadKey: key, states: ["queued"] })).map(({ kind }) => kind);
+      return { harness, pr, key, on, handle, say, edit, steps };
+    };
+
+    it("starts the loop again when the off is edited out of its comment", async () => {
+      const s = await opted();
+      const off = s.say("bot:off");
+      await s.handle(off);
+      assert.deepEqual([await s.steps(), await s.harness.optIns.get(s.key)], [[], null]);
+      const report = await s.edit(off, "never mind");
+      assert.equal(report.job.outcome?.reason, "not-a-command");
+      assert.deepEqual(kinds(report), ["run.internal-review"]);
+      assert.notEqual(await s.harness.optIns.get(s.key), null, "it is on record as opted in");
+    });
+
+    it("starts the loop again when a run ended at the off, and its event says only the edit", async () => {
+      const s = await opted();
+      const off = s.say("bot:off");
+      // The watch ended the run and the job of the review. Nobody handled the off itself.
+      await s.harness.store.supersedeQueued(s.key, "test");
+      assert.deepEqual(kinds(await s.edit(off, "never mind")), ["run.internal-review"]);
+    });
+
+    it("starts the loop again when the on is edited out and back in, although it ran before", async () => {
+      const s = await opted();
+      await s.edit(s.on, "one moment");
+      assert.deepEqual(await s.steps(), []);
+      const report = await s.edit(s.on, "bot:on");
+      assert.equal(report.job.outcome?.reason, "duplicate-command");
+      assert.deepEqual(kinds(report), ["run.internal-review"]);
+    });
+
+    it("starts the loop again when the off is edited into a command that plans nothing", async () => {
+      const s = await opted();
+      const off = s.say("bot:off");
+      await s.harness.store.supersedeQueued(s.key, "test");
+      const report = await s.edit(off, "bot:hold");
+      assert.equal((await s.harness.holds.active(s.key)).length, 1);
+      assert.ok(kinds(report).includes("run.internal-review"));
+    });
+
+    it("plans nothing beside a step, a wait or the notice of a stop, and asks nobody", async () => {
+      const s = await opted();
+      const { harness, key } = s;
+      const head = s.pr.headSha;
+      const plansNothing = async (what: string): Promise<void> => {
+        assert.deepEqual(kinds(await s.handle(s.say("thanks"))), [], what);
+      };
+      const quiet = async (what: string): Promise<void> => {
+        const before = harness.host.callsTo("prs.get").length;
+        await plansNothing(what);
+        assert.equal(harness.host.callsTo("prs.get").length, before, what);
+      };
+      await harness.store.supersedeQueued(key, "test");
+      await harness.store.enqueue(harness.jobFor("run.fixer", s.pr.ref, { headSha: head }));
+      assert.equal((await harness.threads.get(key))?.headSha ?? null, null);
+      await plansNothing("a queued step at a head that nobody recorded yet");
+      await harness.threads.setHead(key, head, null);
+      await quiet("a queued step");
+      assert.deepEqual(await s.steps(), ["run.fixer"]);
+      await harness.store.supersedeQueued(key, "test");
+      const until = new Date(harness.clock.now().getTime() + 3_600_000);
+      await harness.waits.wait(key, head, "test", ["push"], until, { onExpiry: "notice" });
+      await quiet("a wait");
+      await harness.waits.clear(key);
+      harness.effects.seed(key, TERMINAL_NOTICE_EFFECT, head, "confirmed", head);
+      await quiet("the notice of a stop");
+      await harness.effects.clearHead(key, TERMINAL_NOTICE_EFFECT, head);
+      assert.deepEqual(kinds(await s.handle(s.say("thanks"))), ["run.internal-review"]);
+    });
+
+    it("starts nothing while the off stands", async () => {
+      const s = await opted();
+      await s.handle(s.say("bot:off"));
+      assert.deepEqual(kinds(await s.handle(s.say("thanks"))), []);
+    });
   });
 
   it("does nothing more when consent is withdrawn while the command job runs", async () => {
