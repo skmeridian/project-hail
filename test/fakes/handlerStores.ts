@@ -103,7 +103,9 @@ export class MemoryEffectLedger implements EffectLedger {
     return true;
   }
 
-  async markLeaving(threadKey: string, kind: string, key: string): Promise<boolean> {
+  async markLeaving(
+    ...[threadKey, kind, key]: Parameters<EffectLedger["markLeaving"]>
+  ): Promise<boolean> {
     const row = await this.get(threadKey, kind, key);
     if (row?.state !== "attempted" || this.leaseLost) return false;
     const id = this.id(threadKey, kind, key);
