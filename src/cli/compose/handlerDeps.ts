@@ -141,6 +141,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       },
       holdMarkers: holdWords(settings.commands.hold, settings.commands.default_hold_words),
       holdEndsWithLine: settings.trust.body_trust !== "none",
+      requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
     };

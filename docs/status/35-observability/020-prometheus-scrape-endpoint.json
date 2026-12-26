@@ -6,8 +6,13 @@
   "evidence": [
     "docs/observability.md",
     "test/observability/prometheus.test.ts",
-    "test/observability/metricsHandler.test.ts"
+    "test/observability/metricsHandler.test.ts",
+    "test/observability/metricsServer.test.ts"
   ],
   "limits": "Text format 0.0.4 written from the specification. Never scraped by a real Prometheus.",
-  "covers": ["observability:prometheus.ts", "observability:metricsHandler.ts"]
+  "covers": [
+    "observability:prometheus.ts",
+    "observability:metricsHandler.ts",
+    "observability:metricsServer.ts"
+  ]
 }

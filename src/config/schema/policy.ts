@@ -322,6 +322,8 @@ export const approval = z
     human_approvals: count.default(0),
     /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
     carry_on_base_merge: z.boolean().default(true),
+    /** Whose "Request changes" review blocks the merge: `writers` (write access or a role in Hail) or `everyone`. */
+    change_requests: z.enum(["writers", "everyone"]).default("writers"),
   })
   .prefault({});
 
