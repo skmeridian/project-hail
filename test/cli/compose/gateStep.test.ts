@@ -234,7 +234,9 @@ describe("composeGateStep", () => {
       const { gateFor, mergeLine } = step(configured(queue === undefined ? {} : { queue }));
       assert.ok(mergeLine !== undefined);
       const order = gateFor(REPO, { head: "", files: null, commits: null } as never)?.order;
-      const ignored = ["CHANGELOG.md", "docs/CHANGELOG.md", "a.ts"].map(order?.ignores ?? String);
+      const ignored = ["CHANGELOG.md", "docs/CHANGELOG.md", "a.ts"].map((path) =>
+        order?.ignores(path),
+      );
       return [order?.order, order?.maxWaitMs, ignored];
     };
     assert.deepEqual(orderOf(), ["overlap", 3_600_000, [false, false, false]]);
