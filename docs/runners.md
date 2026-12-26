@@ -197,13 +197,13 @@ An event rule has `when` (conditions on the event), optionally `each` (a path to
 | `text`        | `text`                                                                 |
 | `thinking`    | `text`                                                                 |
 | `tool`        | `id`, `name`, `input`                                                  |
-| `tool-result` | `id`, `ok`, `exitCode`, `output`                                       |
+| `tool-result` | `id`, `name`, `ok`, `exitCode`, `output`                               |
 | `usage`       | `inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`, `turns` |
 | `final`       | `text`, `isError`                                                      |
 | `error`       | `text` (kept for failure classification)                               |
 | `ignore`      | none                                                                   |
 
-A field path is dotted keys and array indexes (`message.usage.input_tokens`). `a|b` tries alternatives in order. A leading `!` negates a boolean, and an absent field negates to true. In a `usage` field, `a + b` adds paths up, for a CLI that reports uncached and cached input separately; a part that is absent adds nothing. `inputTokens` is the **total** input, cached included, because token budgets are measured with it.
+A field path is dotted keys and array indexes (`message.usage.input_tokens`). `a|b` tries alternatives in order. A leading `!` negates a boolean, and an absent field negates to true. `a=text` is true when the field has exactly that text and false when it has another; an absent field says nothing (`ok: "item.status=completed"`). For `input` and `output`, several paths separated by commas give one object (`item.server, item.tool`). In a `usage` field, `a + b` adds paths up, for a CLI that reports uncached and cached input separately; a part that is absent adds nothing. `inputTokens` is the **total** input, cached included, because token budgets are measured with it.
 
 `final.from` lists where the final answer is read, in order; the first non-empty source wins: `event` (the last `final` event that was not an error), `file` (a file the CLI wrote, named by `final.file`), `text-all` (all text events joined), `text-last`, `stdout`. For `text` output, `final_signal` names a line that means the agent has finished.
 
@@ -361,6 +361,7 @@ Known limits:
 - **`aider` failures are read from stderr only.** Its stdout is the model's prose. If your version prints provider errors on stdout, they are classified as an ordinary `failed` run, which costs a retry and never pauses the runner.
 - **Final event.** `claude-code`, `codex` and `gemini` emit `final` from their result event, and `opencode` from the step that reports the reason `stop` (an assumed field). `aider` has no line that marks its answer while it is still running, so its `final` event comes after exit.
 - **Result file.** A read-only profile that removes every write tool (`claude-code`) cannot write a result file. For such a run the structured result is read from the final answer.
+- **MCP calls and web searches of `codex`** were checked with invented events in the format of its published source (0.180.0), not with a live MCP server or a live search.
 - **Usage events.** `opencode` reports usage per step, the other JSON adapters once per run. The host adds usage events up.
 
 **A CLI behind a small starter** (Codex 0.180.0 starts its native program from a Node script) counts as a process under the agent when Hail decides whether a silent run is working ([`idle_timeout`](configuration.md)). It does not hold up that limit: waiting for an answer, the program used less than half a second of processor time a minute, and 2 seconds count as work. Measured on Linux on 2026-12-25 against a local server that never answers.

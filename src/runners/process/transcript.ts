@@ -150,8 +150,11 @@ export class Transcript {
         line("tool", `${event.name} ${inline(event.input)}`, DETAIL_LIMIT);
         break;
       case "tool-result": {
+        const named = event.name === undefined ? "" : `${event.name} `;
         const what =
-          ended === undefined ? "" : `${ended.name} after=${seconds(at.getTime() - ended.since)} `;
+          ended === undefined
+            ? named
+            : `${ended.name} after=${seconds(at.getTime() - ended.since)} `;
         const exit = event.exitCode === undefined ? "" : `exit=${String(event.exitCode)} `;
         const output = inline(event.output);
         const bytes =
