@@ -684,7 +684,7 @@ These names decide nothing. Who may give Hail commands is set in [`authz`](#auth
 
 ### `roles`
 
-Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
+Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used while `fix.enabled`). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
 
 What a role may do is fixed and cannot be configured: `review` only reads; `fix` and `resolve` write only inside their workspace. No role can push, merge or reach the code host.
 
@@ -698,6 +698,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 | `model`               | agent's  | Overrides the agent's model for this role.                                                                                         |
 | `effort`              | agent's  | Overrides the agent's effort for this role.                                                                                        |
 | `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others. **No effect yet.** |
+
+**`resolve` does not rotate.** The first of its agents that can run takes every conflict. `rotate_every_rounds` has no effect there, and `hail config check` warns when it is set for this role.
 
 **Rotation and independence.** Two settings keep roles apart: `review.distinct_from_fixer` (nobody reviews its own change) and `fix.distinct_from_reviewer` (nobody answers findings it raised). Both can be combined with rotation, and independence wins:
 
@@ -1113,20 +1115,32 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                                   |
-| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                          |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                                    |
-| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                  |
-| `backoff`            | `10m`        | The delay between those looks.                                                                                                                            |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+| Key                  | Default      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                                                                                                                                                                                                                                                                       |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                                                                                                                                                                                                                                                            |
+| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                                                                                                                                                                                                                                                               |
+| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                                                                                                                                                                                                                                                               |
+| `backoff`            | `10m`        | The delay between those looks.                                                                                                                                                                                                                                                                                                                                                                         |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). Hail does not run the command yet, but the path counts: a conflict in such a file, or in any lockfile Hail knows, goes to a person. Hail cannot recognise a lockfile with another name: an agent gets a conflict in it as ordinary text. Name such a file here. |
 
 Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. `hail worker` updates branches in shadow mode only: it makes and checks the merge, and pushes nothing.
 
 **An update asks for the approval again.** It is a new commit, so Hail reviews it anew, and an approval by a person for the commit before no longer counts. `approval.carry_on_base_merge` will change that and has no effect yet.
 
-**Hail settles no conflict yet.** One notice asks a person to merge the base branch, settle the conflict and push. Nothing looks for a conflict before a review.
+**A conflict is worked on when an update or the merge gate meets it,** not before a review. The host merges first. The agent of the `resolve` role gets the conflicted files, never the push and no credentials. The host then makes the merge commit from the files, runs `checks.commands` on it and pushes it. The new commit is reviewed like any other. A person is asked instead, with one notice, when:
+
+- `policy` is not `merge-base`, or `resolve_conflicts` is `false`;
+- `roles.resolve` is not set and `fix.enabled` is `false`, so nobody settles conflicts (`hail config check` names who does);
+- a conflicted file is under `fix.protected_paths`, is a lockfile or is not text;
+- the agent does not settle every file, changes another one, or a check fails on the merge;
+- `limits.update` is reached: by default 2 attempts per file and 5 rounds per pull request (see [limits.md](limits.md#conflicts-in-the-same-file)).
+
+A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
+
+**Wrong content inside a conflicted file is caught only by the checks or by a later review.** Hail sees that no conflict marker is left and that no other file changed. It cannot see that an agent dropped or bent one of the two sides. Configure `checks.commands`: without them, only the review of the new commit looks at the result.
+
+**The checks run code that an agent has just written.** Hail gives `checks.commands` no App key, no token and no database address in their environment. That is not a sandbox: the commands can reach the network and read every file the worker's account can read, so also Hail's configuration and its key file. The real protection is a separate user of the operating system for the worker's commands, or a sandbox around the worker.
 
 ### `queue`
 

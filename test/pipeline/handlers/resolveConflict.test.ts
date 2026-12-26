@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { TransientError } from "../../../src/core/types.js";
+import type { JsonObject } from "../../../src/core/types.js";
 import {
   authorsOf,
   FIX_AUTHOR_EFFECT,
@@ -117,8 +118,8 @@ function conflicting(options: WorldOptions = {}) {
   w.governor.next = { action: "continue", conflictTry: TRY };
   const ports = new FakeResolve(w);
   const handler = stoppableStep((kit) => createResolveConflictHandler(kit, ports))(w.deps);
-  const run = (headSha = w.head()): Promise<OutcomeWithFollowUps> =>
-    handler(w.context("run.resolve-conflict", { headSha }));
+  const run = (headSha = w.head(), more: JsonObject = {}): Promise<OutcomeWithFollowUps> =>
+    handler(w.context("run.resolve-conflict", { headSha, ...more }));
   const pushes = (): string[] => w.sync.calls.filter((call) => call.startsWith("push"));
   const counted = (): string[] => ports.counted.map(({ was }) => was);
   const reasons = (outcome: OutcomeWithFollowUps) =>
@@ -131,6 +132,9 @@ type Scene = ReturnType<typeof conflicting>;
 function assertUntried(s: Scene, outcome: OutcomeWithFollowUps, reason: string): void {
   assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
   assert.match(s.reasons(outcome).join(), new RegExp(`"${reason}"`, "u"));
+  // Either of them takes the pull request out of the merge line.
+  const leaves = /"notice":"limit-reached"|"endedStep":"run\.(resolve-conflict|update-branch)"/u;
+  assert.match(s.reasons(outcome).join(), leaves);
   assert.equal(s.w.agents.calls.length, 0);
   assert.deepEqual(s.counted(), []);
   assert.deepEqual(s.pushes(), []);
@@ -210,6 +214,20 @@ test("a conflict the code host does not show any more is left to the gate", asyn
   assert.equal(outcome.reason, "no-conflict");
   assert.deepEqual(followUpKinds(outcome), ["run.merge"]);
   assert.deepEqual(w.sync.calls, []);
+});
+
+test("a conflict that git met is settled although the code host shows none", async () => {
+  const met = { conflictMet: true };
+  const { w, run, pushes } = conflicting();
+  w.host.setMergeability(w.pr, { conflicts: "none", behindBase: true });
+  w.agents.script(settled);
+  assert.equal((await run(undefined, met)).reason, "branch-updated");
+  assert.equal(pushes().length, 1);
+
+  const open = conflicting();
+  open.w.host.setMergeability(open.w.pr, { conflicts: "none", behindBase: true });
+  open.ports.configured = false;
+  assertUntried(open, await open.run(undefined, met), "not-configured");
 });
 
 test("what no agent may or can settle is one notice before anything is spent", async (t) => {
@@ -334,6 +352,7 @@ test("an agent that fails is one notice, and not run again for the same two comm
       assert.match(said, new RegExp(`"${reason}"`, "u"));
       assert.match(said, /Conflicted before in this pull request/u);
       assert.doesNotMatch(said, /UNTRUSTED-WORDS/u);
+      assert.match(said, /"endedStep":"run\.resolve-conflict"/u, "it holds nobody back in line");
       assert.deepEqual(counted(), ["started"]);
       assert.deepEqual(pushes(), []);
       assert.equal(w.sync.released, 1);

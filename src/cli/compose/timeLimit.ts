@@ -3,6 +3,7 @@ import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { canRun, JOB_KINDS, JOB_NEEDS } from "../../core/types.js";
 import type { JobKind, JobNeed } from "../../core/types.js";
 import { formatDuration, parseDuration } from "../../util/duration.js";
+import { conflictRole } from "./conflictRole.js";
 import { ComposeError } from "./runtime.js";
 import { servedRepos } from "./startChecks.js";
 
@@ -59,6 +60,15 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       // And the setup in the agent's own checkout, before it starts.
       const prepared = repo.fix.verify_checks ? total(setup) : 0;
       return agentTime(config, repo.roles.fix) + prepared + checks + claimed;
+    }
+    case "run.resolve-conflict": {
+      const settles = conflictRole(repo);
+      if (settles === null) return 0;
+      const { setup, commands, recheck_timeout: again } = repo.checks;
+      const checked = repo.fix.verify_checks && commands.length > 0;
+      // As for a fix, a failed command runs again, and then on the base branch.
+      const checks = checked ? total(setup) + total(commands) + 2 * parseDuration(again) : 0;
+      return agentTime(config, settles) + checks;
     }
     case "run.external-agent":
       // One job is one review by one of them.

@@ -16,6 +16,7 @@ import type { ReadingLook } from "../../pipeline/handlers/ports.js";
 import type { CapabilityProfile, RunnerRegistry } from "../../runners/types.js";
 import { readsOutsideHere } from "../../runners/readsOutside.js";
 import { parseThreadKey } from "../../util/threadKey.js";
+import { conflictRole } from "./conflictRole.js";
 import { ComposeError } from "./runtime.js";
 import { servedRepos } from "./startChecks.js";
 
@@ -49,8 +50,7 @@ export function agentSeats(
   return [
     ...seat("review", "read-only", roles.review),
     ...seat("fix", "workspace-write", roles.fix),
-    // Without an assignment of its own, `resolve` uses the one of `fix`.
-    ...seat("resolve", "workspace-write", roles.resolve ?? roles.fix),
+    ...seat("resolve", "workspace-write", conflictRole(repo) ?? undefined),
     // Every reviewer of the external review that is an agent.
     ...agentReviewersOf(config, repo).flatMap((id) => {
       const reviewer = config.reviewers[id];

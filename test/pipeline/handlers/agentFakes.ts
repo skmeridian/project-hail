@@ -50,6 +50,7 @@ import type {
   SyncStepPorts,
 } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
+import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
@@ -726,6 +727,12 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       unpushedCheckouts,
       fixCheckouts,
       sync,
+      // Conflicts are left to a person; the tests of the resolver bring their own ports.
+      conflicts: {
+        resolverFor: () => null,
+        tries: new MemoryConflictTries(),
+        acquire: () => Promise.reject(new Error("no checkout for a conflict in this world")),
+      },
       hostName: "test-host",
       transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {

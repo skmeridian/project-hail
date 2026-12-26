@@ -80,8 +80,8 @@ const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
-  // `sync` has both; the words that are read belong to `jobs` and to the size limits.
-  ...["max_attempts", "lockfiles"],
+  // `sync` has it as well; the word that is read belongs to `jobs`.
+  "max_attempts",
   // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
   "max_file_size",
 ]);
@@ -169,7 +169,7 @@ describe("hail config check, for a setting without effect", () => {
   const warned = (patch: Raw): string[] =>
     checkConfig(minimal(patch))
       .warnings.filter(({ message }) =>
-        /effect yet|not built yet|treats as|does not check|no effect on/u.test(message),
+        /effect yet|not built yet|treats as|does not check|no effect (?:on|for)/u.test(message),
       )
       .map(({ path: at, message }) => `${at} ${message}`);
   const repo = (settingsOf: Raw): string[] => warned({ repos: { "octo-org/widgets": settingsOf } });
@@ -245,6 +245,26 @@ describe("hail config check, for a setting without effect", () => {
     });
     assert.deepEqual(others, []);
     assert.match(line, /authz\.roles\.maintainer\.teams is set, but it has no effect on GitHub/u);
+  });
+
+  it("says that the command of a lockfile is not run, and what its path does", () => {
+    const lockfiles = [{ path: "widgets.lock", regenerate: ["example-tool"] }];
+    const [line = "", ...others] = repo({ sync: { lockfiles } });
+    assert.deepEqual(others, []);
+    assert.match(line, /sync\.lockfiles is set, but its commands have no effect yet: .*person/u);
+  });
+
+  it("says that the role for conflicts does not rotate, and only where that is set", () => {
+    const roles = (resolve: Raw) => ({
+      roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] }, resolve },
+    });
+    const [line = "", ...others] = repo(roles({ agents: ["helper"], rotate_every_rounds: 1 }));
+    assert.deepEqual(others, []);
+    assert.match(
+      line,
+      /roles\.resolve\.rotate_every_rounds is set, but it has no effect for this/u,
+    );
+    assert.deepEqual(repo(roles({ agents: ["helper"] })), []);
   });
 
   it("warns about a secret store and about trusting an author", () => {
