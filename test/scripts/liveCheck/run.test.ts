@@ -141,7 +141,9 @@ describe("live check: a run", () => {
     assert.equal(code, EXIT.refused);
     assert.deepEqual(sent, []);
     assert.match(text, /APP_KEY_FILE names must belong to you alone/u);
-    assert.notEqual((await run({}, { shared: null })).code, EXIT.refused);
+    const unknown = await run({}, { shared: null });
+    assert.notEqual(unknown.code, EXIT.refused);
+    assert.match(unknown.text, /Not checked on this system: .* key file/u);
   });
 
   const writes = (sent: readonly { method: string; path: string }[]) =>
@@ -198,6 +200,24 @@ describe("live check: a run", () => {
     assert.deepEqual(writes(sent), []);
     assert.match(text, /does not name the App's own account/u);
     assert.equal(writes((await run(nameless, { option: "--clean" })).sent).length, 2);
+  });
+
+  it("refuses a branch under its prefix whose last commit is not the App's", async () => {
+    const [own, person] = ["c".repeat(40), "d".repeat(40)];
+    const branches = (tip: string) => ({
+      [`${base}/branches`]: [
+        { name: "main", commit: { sha: TIP } },
+        { name: "live-check/r1/base", commit: { sha: TIP } },
+        { name: "live-check/r1/head", commit: { sha: tip } },
+      ],
+      [`${base}/commits/${own}`]: { author: { id: 9001 } },
+      [`${base}/commits/${person}`]: { author: { id: 7 } },
+    });
+    assert.notEqual((await run(branches(own))).code, EXIT.refused);
+    const { code, sent, text } = await run({ ...LEFT, ...branches(person) }, { option: "--clean" });
+    assert.equal(code, EXIT.refused);
+    assert.deepEqual(writes(sent), []);
+    assert.match(text, /1 last commit\(s\) of branches under live-check\//u);
   });
 
   it("writes nothing with --write in a repository that holds something foreign", async () => {

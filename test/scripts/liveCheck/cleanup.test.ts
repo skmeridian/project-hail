@@ -11,11 +11,17 @@ import type { StubReply } from "../../forge/github/stubTransport.js";
 
 const REPO = { forgeId: "main", slug: "octo-org/widgets-testbed" };
 const base = "/repos/octo-org/widgets-testbed";
-const OWNER = { appId: 1001, selfId: 9001 };
+const OWNER = { appId: 1001, selfId: 9001, defaultBranch: "main" };
+const [MAIN, OWN, PERSON] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
 const app = (id: number) => ({ performed_via_github_app: { id }, user: { id: 9001 } });
 const account = (id: number) => ({ user: { id } });
 
-function setup(removal: (url: string) => StubReply | Error = () => ({ status: 204 })) {
+const TIPS = { main: MAIN, "live-check-rules": PERSON, "live-check/r1/head": OWN };
+
+function setup(
+  removal: (url: string) => StubReply | Error = () => ({ status: 204 }),
+  tips: Readonly<Record<string, string>> = TIPS,
+) {
   const stub = new StubTransport();
   const lists: Readonly<Record<string, unknown>> = {
     "issues/comments": [
@@ -30,12 +36,14 @@ function setup(removal: (url: string) => StubReply | Error = () => ({ status: 20
       { number: 3, state: "open", title: "Fix", ...account(9001) },
       { number: 4, state: "open", title: "Live check: x", ...account(7) },
     ],
-    branches: ["main", "live-check-rules", "live-check/r1/head"].map((name) => ({ name })),
+    branches: Object.entries(tips).map(([name, sha]) => ({ name, commit: { sha } })),
     labels: [{ name: "bug" }, { name: "live-check/r1" }],
   };
   for (const [path, json] of Object.entries(lists)) {
     stub.on("GET", new RegExp(`^${base}/${path}\\?`, "u"), { json });
   }
+  stub.on("GET", `${base}/commits/${OWN}`, { json: { author: { id: 9001 } } });
+  stub.on("GET", `${base}/commits/${PERSON}`, { json: { author: null } });
   for (const method of ["DELETE", "PATCH"]) {
     stub.on(method, /./u, ({ url = "" }) => removal(url));
   }
@@ -62,6 +70,18 @@ describe("live check: the cleanup", () => {
     assert.deepEqual(patch?.body, { state: "closed" });
     assert.deepEqual(cleaned.failed, []);
     assert.match(describeCleanup(cleaned).join("\n"), /Stays.*: 2 pull request/u);
+  });
+
+  it("leaves a branch whose last commit is not the App's, and says so", async () => {
+    const tips = { ...TIPS, "live-check/mine": PERSON, "live-check/r1/base": MAIN };
+    const { api, removals } = setup(undefined, tips);
+    const cleaned = await cleanUp(api, REPO, OWNER, UNPACED);
+    const deleted = removals().filter((line) => line.includes("/refs/"));
+    assert.deepEqual(deleted, [
+      "DELETE /git/refs/heads/live-check/r1/head",
+      "DELETE /git/refs/heads/live-check/r1/base",
+    ]);
+    assert.match(cleaned.failed.join(), /1 branch\(es\) under live-check\/, left alone/u);
   });
 
   it("goes on after a failure and says what is left, without the text of the error", async () => {

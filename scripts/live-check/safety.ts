@@ -102,6 +102,8 @@ export interface Inventory {
   /** The text of the marker file on the default branch, or null. */
   readonly marker: string | null;
   readonly branches: readonly string[];
+  /** How many branches under {@link OWN_PREFIX} end in a commit that is not the App's. */
+  readonly foreignTips: number;
   /** Paths of all files on the default branch. */
   readonly files: readonly string[];
   /** Paths of all files on {@link RULES_BRANCH}; empty without that branch. */
@@ -180,6 +182,7 @@ export function refusals(found: Inventory, asked: Pick<Request, "slug" | "appId"
     ).length,
     "branch(es)",
   );
+  foreign(found.foreignTips, `last commit(s) of branches under ${OWN_PREFIX}`);
   foreign(
     found.files.filter((path) => path !== MARKER_PATH).length,
     "file(s) on its default branch",

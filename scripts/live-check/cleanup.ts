@@ -1,11 +1,11 @@
 /** Takes away what the tool made in the test repository, in this run or in an earlier one. */
 import { encodeRefPath, repoPath } from "../../src/forge/github/api.js";
 import type { GitHubApi, RestCall } from "../../src/forge/github/api.js";
-import { reqInt, reqString } from "../../src/forge/github/json.js";
+import { optString, reqInt, reqString } from "../../src/forge/github/json.js";
 import type { WritePacer } from "../../src/forge/github/pacing.js";
 import { isHostError } from "../../src/forge/types.js";
 import type { RepoRef } from "../../src/forge/types.js";
-import { foundItem } from "./inventory.js";
+import { foundItem, isOwnTip } from "./inventory.js";
 import { OWN_PREFIX, isByApp, isOwn } from "./safety.js";
 
 const WHAT = "the test repository";
@@ -15,6 +15,7 @@ export interface Owner {
   readonly appId: number;
   /** The account the App writes as; null when the code host does not say. */
   readonly selfId: number | null;
+  readonly defaultBranch: string;
 }
 
 /** What a cleanup did, in counts. */
@@ -35,7 +36,7 @@ interface Kind {
   readonly name: string;
   readonly list: string;
   /** Whether it is the tool's own and still there to remove. */
-  readonly mine: (item: unknown) => boolean;
+  readonly mine: (item: unknown) => boolean | Promise<boolean>;
   readonly removal: (item: unknown) => Pick<RestCall, "method" | "path" | "body">;
 }
 
@@ -45,7 +46,8 @@ interface Kind {
  * second cleanup does what is left. Safe to repeat.
  *
  * Invariant: a comment or pull request goes only when the code host says that
- * the App wrote it, a branch or label only when its name is the tool's.
+ * the App wrote it, a branch only when its name is the tool's and its last
+ * commit the App's. A label goes by its name alone: nobody says who made it.
  */
 export async function cleanUp(
   api: GitHubApi,
@@ -64,6 +66,8 @@ export async function cleanUp(
   const ownPull = (item: unknown): boolean =>
     isOwn({ ...foundItem(item), isPullRequest: true }, owner.appId, owner.selfId);
   let pulls = 0;
+  let defaultTip: string | null = null;
+  let foreignTips = 0;
   const kinds: readonly Kind[] = [
     comments("comments", "/issues/comments"),
     comments("review comments", "/pulls/comments"),
@@ -82,7 +86,14 @@ export async function cleanUp(
       }),
     },
     {
-      ...{ name: "branches", list: "/branches", mine: named("name") },
+      ...{ name: "branches", list: "/branches" },
+      mine: async (item) => {
+        if (!named("name")(item)) return false;
+        const tip = reqString(item, "commit.sha", WHAT);
+        const own = await isOwnTip(api, repo, tip, { defaultTip, selfId: owner.selfId });
+        if (!own) foreignTips += 1;
+        return own;
+      },
       removal: (item) => ({
         method: "DELETE",
         path: `/git/refs/heads/${encodeRefPath(reqString(item, "name", WHAT))}`,
@@ -101,12 +112,15 @@ export async function cleanUp(
   const failed: string[] = [];
   for (const { name, list, mine, removal } of kinds) {
     removed[name] = 0;
-    let own: readonly unknown[];
+    const own: unknown[] = [];
     try {
       const query = list === "/pulls" ? { state: "all" } : {};
-      own = (await api.paginate({ method: "GET", path: `${base}${list}`, repo, query })).filter(
-        mine,
-      );
+      const all = await api.paginate({ method: "GET", path: `${base}${list}`, repo, query });
+      if (list === "/branches") {
+        const main = all.find((item) => reqString(item, "name", WHAT) === owner.defaultBranch);
+        defaultTip = optString(main, "commit.sha", WHAT) ?? null;
+      }
+      for (const item of all) if (await mine(item)) own.push(item);
     } catch (error) {
       failed.push(`the list of ${name} could not be read (${kindOf(error)})`);
       continue;
@@ -121,6 +135,10 @@ export async function cleanUp(
         if (kindOf(error) !== "not_found") failed.push(`one of the ${name} (${kindOf(error)})`);
       }
     }
+  }
+  if (foreignTips > 0) {
+    const what = `${String(foreignTips)} branch(es) under ${OWN_PREFIX}`;
+    failed.push(`${what}, left alone: the App did not make the last commit`);
   }
   return { removed, failed, closedPulls: pulls };
 }

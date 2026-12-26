@@ -78,7 +78,7 @@ async function writeAndClean(
       good = rows.every(({ verdict }) => verdict === "as expected");
     }
   } finally {
-    const cleaned = await cleanUp(api, repo, { appId, selfId }, pacer);
+    const cleaned = await cleanUp(api, repo, { appId, selfId, defaultBranch }, pacer);
     for (const line of describeCleanup(cleaned)) io.write(line);
     good &&= cleaned.failed.length === 0;
   }
@@ -106,7 +106,11 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
   if ("refused" in request) return refuse(request.refused);
   let key: string;
   try {
-    if ((await io.sharedFile(request.keyFile)) === true) {
+    const shared = await io.sharedFile(request.keyFile);
+    if (shared === null) {
+      io.write("Not checked on this system: whether the key file belongs to you alone.");
+    }
+    if (shared === true) {
       return refuse(
         `the file that ${KEY_FILE_VARIABLE} names must belong to you alone: your own file, mode 600`,
       );
