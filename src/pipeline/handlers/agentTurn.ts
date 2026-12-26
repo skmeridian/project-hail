@@ -273,11 +273,12 @@ export async function runTicket(
   run: TurnRun,
 ): Promise<RunResult> {
   const { settings } = input;
-  let ended: Watched<RunResult>;
+  let ended: Watched<{ readonly result: RunResult; readonly signal: AbortSignal }>;
   try {
-    ended = await run.watch((signal) =>
-      deps.agents.run(ticket.runner, {
+    ended = await run.watch(async (signal) => ({
+      result: await deps.agents.run(ticket.runner, {
         runId: ticket.runId,
+        jobId: input.jobId,
         threadKey: input.threadKey,
         role: input.role,
         profile: input.profile,
@@ -291,23 +292,28 @@ export async function runTicket(
         headSha: run.headSha,
         resultNonce: run.nonce,
         onActivity: run.onActivity,
+        onProcessLeft: run.onProcessLeft,
         signal,
         ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
         ...(ticket.model === undefined ? {} : { model: ticket.model }),
         ...(ticket.effort === undefined ? {} : { effort: ticket.effort }),
       }),
-    );
+      signal,
+    }));
   } catch (error) {
     await deps.budget.release(ticket.reservationId);
     throw error;
   }
-  const { value: result, stopped } = ended;
+  const { value, stopped } = ended;
+  const { result, signal } = value;
   if (result.processLeft === true) run.onProcessLeft();
   if (!(await deps.budget.settle(ticket.reservationId, result.usage))) {
     input.log.event("budget.settle.unrecorded", { run: ticket.runId, runner: ticket.runner.id });
     throw new Error("the usage of an agent run could not be recorded");
   }
   if (stopped !== null) throw stopped;
+  // Cut short from outside: the worker stops, or lost the job. The agent gave no answer to judge.
+  if (!result.ok) signal.throwIfAborted();
   return result;
 }
 
@@ -335,6 +341,8 @@ export type TurnOutcome =
  *   pause. The loop is bounded by the number of configured runners.
  * - Overload and launch failures are transient: retried with backoff by the
  *   worker, never treated as exhaustion and never as a verdict.
+ * - A run that was interrupted because the worker stops throws the reason. The
+ *   worker gives the job back and its attempt does not count.
  */
 export async function runTurn(
   deps: TurnDeps,

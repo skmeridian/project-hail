@@ -13,10 +13,14 @@ import { unansweredOffs } from "./stops.js";
 
 /** Reason of the wait for comments that Hail has not handled yet. */
 export const NEW_COMMENTS = "new-comments";
-/** Effect kind: since when such comments are waited for. Key and head = the commit, detail `{ since }`. */
+/** Reason of the wait for a role that decides about an `off`. */
+export const ROLE_UNREAD = "command-role-unread";
+/** Effect kind: since when such comments are waited for. Key and head = the commit, detail `{ since, about }` with the ids of the commands. */
 export const COMMENT_WAIT_EFFECT = "comment-wait";
 /** How soon the gate looks again while it waits for them. */
 export const COMMENT_LOOK_MS = 10_000;
+/** How soon shadow mode asks again about a role that could not be read. The gate has its own pace for such waits. */
+export const ROLE_LOOK_MS = 5 * 60_000;
 /**
  * For how long events nobody handled yet keep a merge waiting. A stream of
  * them must not hold it for ever, and what they are about is read at every
@@ -30,13 +34,24 @@ export interface NewComments {
   readonly waits: boolean;
   /** True when an `off` is among it: whatever Hail already asked for must stop now. */
   readonly off: boolean;
+  /** True when all that is left are such `off`s, and a role that could not be read decides about each. */
+  readonly unsure: boolean;
   /** The jobs for comments whose event is not queued: it is late or got lost. */
   readonly jobs: readonly NewJob[];
   /** How long this has lasted at the commit, by the database's clock. */
   readonly waitedMs: number;
 }
 
-const NOTHING: NewComments = { waits: false, off: false, jobs: [], waitedMs: 0 };
+const NOTHING: NewComments = {
+  ...{ waits: false, off: false, unsure: false },
+  ...{ jobs: [], waitedMs: 0 },
+};
+
+/** What the gate is told about them: whether it waits, and whether only for a role. Pure. */
+export function pendingOf(news: NewComments | null): boolean | "role-unread" {
+  if (news?.waits !== true) return false;
+  return news.unsure ? "role-unread" : true;
+}
 
 /** The record of the wait at `head`. */
 export const commentWaitKey = (threadKey: string, head: string) => ({
@@ -72,6 +87,15 @@ function alreadyRead(job: Job, comments: ReadonlyMap<string, Comment>): boolean 
 }
 
 /**
+/** A comment that says something Hail has not acted on. */
+interface Unhandled {
+  readonly comment: Comment;
+  readonly off: boolean;
+  /** Its author's role, or that of whoever answered it, could not be read. */
+  readonly unsure: boolean;
+}
+
+/**
  * The comments with a command that counts and that no job handled.
  *
  * Invariants:
@@ -91,19 +115,20 @@ async function unhandled(
   threadKey: string,
   comments: readonly Comment[],
   queued: readonly Job[],
-): Promise<{ readonly comment: Comment; readonly off: boolean }[]> {
+): Promise<Unhandled[]> {
   const { settings, repo } = scope;
   const self = deps.self(repo.forgeId).accountIds;
   const byCommand = settings.consent.mode === "command";
   // A hold is recorded by `holdsInForce`. With consent by command, `on` is the consent module's.
   const others = (name: CommandName): boolean => name !== "hold" && !(byCommand && name === "on");
-  const factsOf = commandFactsReader(deps, scope);
+  const factsOf = commandFactsReader(scope);
   let optIn: { readonly at: string } | null | undefined;
-  const found: { comment: Comment; off: boolean }[] = [];
+  const offs = await unansweredOffs(deps, scope, threadKey, comments);
+  const found: Unhandled[] = [];
   for (const comment of comments) {
     const { author } = comment;
     if (author.id !== undefined && self.includes(author.id)) continue;
-    const names = commandsIn(comment.body, settings).filter(others);
+    const names = commandsIn(comment.body, settings, offs.length > 0).filter(others);
     // A text that says `off` and more means off.
     if (names.length === 0 || names.includes("off")) continue;
     const row = await deps.effects.get(
@@ -120,10 +145,9 @@ async function unhandled(
       // The job records an opt-in that is not on record yet. The role was enough.
       return decision.allowed || decision.reason === "not-opted-in";
     });
-    if (counts) found.push({ comment, off: false });
+    if (counts) found.push({ comment, off: false, unsure: false });
   }
-  const offs = await unansweredOffs(deps, scope, threadKey, comments);
-  return [...found, ...offs.map(({ comment }) => ({ comment, off: true }))];
+  return [...found, ...offs.map(({ comment, unsure }) => ({ comment, off: true, unsure }))];
 }
 
 /**
@@ -139,7 +163,8 @@ async function unhandled(
  * - A queued event waits too, unless its comment was just read. Hail's own
  *   writes do not count.
  * - Reviews and checks need no wait: the gate reads them itself.
- * - The wait begins once at a commit and ends when nothing is left.
+ * - The wait begins once at a commit and ends when nothing is left. A command
+ *   that it was not about yet starts it anew: nobody waited for that one.
  */
 export async function readNewComments(
   deps: HandlerDeps,
@@ -160,13 +185,18 @@ export async function readNewComments(
   });
   const found = await unhandled(deps, scope, threadKey, comments, queued);
   const key = commentWaitKey(threadKey, head);
-  const row = await standingRow(deps, scope, key);
+  const known = await standingRow(deps, scope, key);
   if (found.length + events.length === 0) {
-    if (row !== null) await deps.effects.clearHead(threadKey, COMMENT_WAIT_EFFECT, head);
+    if (known !== null) await deps.effects.clearHead(threadKey, COMMENT_WAIT_EFFECT, head);
     return NOTHING;
   }
+  const about = found.map(({ comment }) => comment.id);
+  const listed = known?.detail?.["about"];
+  const isNew = (id: string): boolean => !Array.isArray(listed) || !listed.includes(id);
+  const row = about.some(isNew) ? null : known;
   if (row === null) {
-    await recordFact(deps, scope, key, { since: deps.clock.now().toISOString() });
+    if (known !== null) await deps.effects.clearHead(threadKey, COMMENT_WAIT_EFFECT, head);
+    await recordFact(deps, scope, key, { since: deps.clock.now().toISOString(), about });
   }
   const waitedMs = row === null ? 0 : row.readAt.getTime() - row.updatedAt.getTime();
   const announced = new Set(queued.map((job) => job.payload["commentId"]));
@@ -178,6 +208,10 @@ export async function readNewComments(
   return {
     waits: found.length > 0 || waitedMs < EVENTS_COUNT_MS,
     off: found.some(({ off }) => off),
+    // The queued event of such an `off` itself says nothing more.
+    unsure:
+      found.every(({ unsure }) => unsure) &&
+      events.every(({ payload }) => about.some((id) => id === payload["commentId"])),
     jobs: [...lost.values()],
     waitedMs,
   };

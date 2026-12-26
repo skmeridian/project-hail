@@ -1,4 +1,4 @@
-import { isListedBot, sameAccount } from "../../forge/types.js";
+import { isListedBot, maybeSameAccount } from "../../forge/types.js";
 import type {
   ApprovalRecord,
   ApprovalSummary,
@@ -58,6 +58,9 @@ export interface HeadApprovals {
  * (`roles`). One by the author, by a bot, by one of `bots`, by an account
  * without an id, of another commit, or one the forge ties to no commit counts
  * for nothing. A role that was not read is never a yes: it is `unread`.
+ *
+ * Hail's own id is always among `bots`: the configuration refuses a code host
+ * without `bot_id`, so no worker starts without it.
  */
 export function humanApprovalsAtHead(
   pr: PullRequest,
@@ -78,7 +81,7 @@ export function humanApprovalsAtHead(
   for (const [id, { approver, state, commit }] of latest) {
     if (state !== "approved" || commit !== pr.headSha) continue;
     if (approver.isBot === true || isListedBot(approver, bots)) continue;
-    if (sameAccount(approver, pr.author)) continue;
+    if (maybeSameAccount(approver, pr.author)) continue;
     const may = roles.find(({ accountId }) => accountId === id)?.mayApprove ?? "unread";
     if (may === "yes") count += 1;
     else if (may === "unread") unread += 1;

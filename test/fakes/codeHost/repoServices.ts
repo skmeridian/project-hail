@@ -5,7 +5,7 @@ import type { CheckRun, Checks, CiPipelines, CiReruns } from "../../../src/forge
 import type { Comments, EditHistory } from "../../../src/forge/types.js";
 import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
-import { copy, settled } from "./world.js";
+import { copy, lastEditorOf, settled } from "./world.js";
 import type { World } from "./world.js";
 
 /** The producer id of the checks the fake account publishes. */
@@ -171,6 +171,15 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
       branchHead: (repo, branch) => {
         world.enter("repo.branchHead", repo, branch);
         return Promise.resolve(world.repo(repo).branches.get(branch) ?? null);
+      },
+      fileAt: (repo, path, commit, maxBytes) => {
+        world.enter("repo.fileAt", repo, path, commit);
+        const text = world.repo(repo).files.get(`${commit}:${path}`);
+        if (text === undefined) return Promise.resolve(null);
+        const bytes = Buffer.byteLength(text);
+        return Promise.resolve(
+          bytes > maxBytes ? { kind: "too-large", bytes } : { kind: "text", text, bytes },
+        );
       },
       deleteBranch: (repo, branch) => {
         world.enter("repo.deleteBranch", repo, branch);
@@ -387,7 +396,13 @@ export function fakeEditHistory(world: World): EditHistory {
         return Promise.resolve({ body: copy(author), title: copy(author) });
       }
       const record = world.pr(target);
-      return Promise.resolve({ body: copy(record.bodyEditor), title: copy(record.titleEditor) });
+      const body = record.bodies[0]?.editor ?? null;
+      return Promise.resolve({ body: copy(body), title: copy(record.titleEditor) });
+    },
+    bodyHistory: (pull, options) => {
+      world.enter("editHistory.bodyHistory", pull.ref, options);
+      const record = world.pr(pull.ref);
+      return Promise.resolve({ editor: lastEditorOf(record), revisions: copy(record.bodies) });
     },
     labelAddedAt: (target, label) => {
       world.enter("editHistory.labelAddedAt", target, label);

@@ -5,7 +5,7 @@ import { externalReviewHandler } from "../../../src/pipeline/handlers/externalRe
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import { reviewCheckHandler } from "../../../src/pipeline/handlers/reviewLook.js";
-import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scanStep.js";
 import type {
   GateAdvisory,
   GateDeps,
@@ -33,6 +33,12 @@ export interface ComposedRules {
   notice(notice: Notice): Notice;
 }
 
+/** A branch without rules where nobody knows whether Hail may push, as read in shadow mode. */
+export const PUSH_LEFT_OPEN: HostRules = {
+  ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+  pushUnknown: "leave-open",
+};
+
 /** The handler harness with the stage handlers registered on the stage bundle. */
 export interface StageHarness extends Harness {
   readonly stage: GateDeps;
@@ -51,8 +57,9 @@ export interface StageHarness extends Harness {
     secrets: ScanInput["outcome"];
     vulnerabilities: ScanInput["outcome"];
     budgetStopped: boolean;
-    verifiedFixes: string[];
     killSwitch: boolean;
+    /** The branches the operator listed besides the default one. */
+    baseBranches: readonly string[];
   };
   /** The repository's gate settings, merge policy, capabilities and predicate list. */
   gateConfig: GateConfig;
@@ -121,8 +128,8 @@ export function createStageHarness(
       secrets: "clean",
       vulnerabilities: "clean",
       budgetStopped: false,
-      verifiedFixes: [],
       killSwitch: false,
+      baseBranches: [],
     },
     gateConfig: { ...DEFAULT_GATE_CONFIG, internalReview: "off", allowUnreviewed: true },
     mergeConfig: CONFIG,
@@ -177,10 +184,9 @@ export function createStageHarness(
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
+    baseBranches: () => harness.world.baseBranches,
     trustedIds: () => ["u-alice", "u-mona"],
     bots: () => ({ ids: ["u-bot"], logins: [] }),
-    fixVerified: (_scope, _threadKey, sha) =>
-      Promise.resolve(harness.world.verifiedFixes.some((known) => known.startsWith(sha))),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

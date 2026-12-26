@@ -68,6 +68,7 @@ export const FORGE_METHOD_ACCESS = {
   reviews: {
     list: "read",
     texts: "read",
+    dismissals: "read",
     approve: "write",
     approvals: "read",
     requestReview: "write",
@@ -83,6 +84,7 @@ export const FORGE_METHOD_ACCESS = {
     stableId: "read",
     defaultBranch: "read",
     branchHead: "read",
+    fileAt: "read",
     deleteBranch: "write",
     cloneUrl: "read",
     prHeadRefspec: "read",
@@ -114,10 +116,11 @@ export const FORGE_METHOD_ACCESS = {
   },
   editHistory: {
     lastEditors: "read",
-    bodyEditor: "read",
+    bodyHistory: "read",
     labelAddedAt: "read",
     labelAppliedBy: "read",
   },
+  permissionLookup: { permissionOf: "read", isTeamMember: "read" },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;
@@ -321,4 +324,5 @@ export const WRITE_SPECS: WriteSpecs = {
     dequeue: (pr) => ({ repo: pr.repo, target: prTarget(pr), detail: {} }),
   },
   editHistory: {},
+  permissionLookup: {},
 };

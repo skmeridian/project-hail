@@ -70,7 +70,7 @@ describe("resource migration", () => {
     const store = new PgResourceStore(database.pool);
     const later = new Date(Date.now() + 3_600_000);
     const count = (host = "worker-a") =>
-      countLeftCheckouts(database.pool, { host, threadKey: "octo-org/widgets#7", now: new Date() });
+      countLeftCheckouts(database.pool, { host, threadKey: "octo-org/widgets#7" });
     let n = 0;
     const checkout = async (threadKey = "octo-org/widgets#7", host = "worker-a") => {
       n += 1;
@@ -84,7 +84,14 @@ describe("resource migration", () => {
     const withProcess = await checkout();
     const failed = await checkout();
     await checkout();
-    assert.equal(await count(), 0, "checkouts in use");
+    // Kept for the next job, which did not come before its time ran out.
+    const idle = await checkout();
+    await database.pool.query(
+      `UPDATE resource SET last_used_at = now() - interval '2 days',
+                           expires_at = now() - interval '1 day' WHERE id = $1`,
+      [idle.id],
+    );
+    assert.equal(await count(), 0, "checkouts in use, and an idle one");
 
     await store.extend(givenUp.id, new Date(0));
     assert.equal(await count(), 1);

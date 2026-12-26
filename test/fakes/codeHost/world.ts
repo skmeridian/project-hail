@@ -1,4 +1,5 @@
 import { HostError, RateLimited } from "../../../src/forge/types.js";
+import type { BodyRevision } from "../../../src/forge/types.js";
 import type {
   Actor,
   ChangedFile,
@@ -26,6 +27,7 @@ import type {
   RequiredChecks,
   EditState,
   Review,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -36,13 +38,13 @@ export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
-  | `reviews.${"list" | "texts" | "approve" | "approvals" | "requestReview"}`
+  | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.ownSource"
   | "checks.publishOwn"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "deleteBranch"}`
+  | `repo.${"stableId" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
@@ -50,7 +52,7 @@ export type FakeOp =
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval" | "line"}`
-  | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
+  | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
 export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
@@ -107,15 +109,15 @@ export interface PrRecord {
   reviews: Review[];
   /** Who changed a review's text, by review id. Without an entry nobody did. */
   reviewEdits: Map<string, EditState>;
+  dismissals: ReviewDismissal[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   /** The commit the queue built for the entry; null while there is none. */
   queueCommit: Sha | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
   queueRemoval: QueueRemoval | null;
-  bodyEditor: Actor | null;
-  /** The body was changed after the pull request was opened. */
-  bodyEdited: boolean;
+  /** Every version of the body, newest first; the last one is the author's. */
+  bodies: BodyRevision[];
   titleEditor: Actor | null;
   labelAddedAt: Map<string, string>;
   /** Who added each label that is on the pull request now. */
@@ -136,6 +138,8 @@ export interface RepoRecord {
   readonly slug: string;
   defaultBranch: string;
   readonly branches: Map<string, Sha>;
+  /** Texts by `<commit>:<path>`. */
+  readonly files: Map<string, string>;
   readonly labelDefs: Map<string, { color: string; description?: string }>;
   readonly prs: Map<number, PrRecord>;
   readonly issues: Map<number, IssueRecord>;
@@ -267,7 +271,7 @@ export class World {
     const caps = this.config.capabilities;
     return copy({
       ...record.pr,
-      ...(caps.editHistory ? { bodyLastEditor: record.bodyEdited ? record.bodyEditor : null } : {}),
+      ...(caps.editHistory ? { bodyLastEditor: lastEditorOf(record) } : {}),
       ...(caps.mergeQueue ? { inMergeQueue: record.queue !== null } : {}),
     });
   }
@@ -342,6 +346,11 @@ export function hostFailure(kind: HostErrorKind, resetAt?: Date): Error {
   return new HostError(kind, `injected ${kind}`, status[kind]);
 }
 
+/** Who last changed the body, or null when nobody did. */
+export function lastEditorOf({ bodies }: Pick<PrRecord, "bodies">): Actor | null {
+  return bodies.length > 1 ? (bodies[0]?.editor ?? null) : null;
+}
+
 /** A deep copy, so a caller can never change the fake's state through a returned value. */
 export function copy<T>(value: T): T {
   return structuredClone(value);
@@ -379,12 +388,12 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeBlock: null,
     reviews: [],
     reviewEdits: new Map(),
+    dismissals: [],
     threads: [],
     queue: null,
     queueCommit: null,
     queueRemoval: null,
-    bodyEditor: pr.author,
-    bodyEdited: false,
+    bodies: [{ body: pr.body, editor: pr.author, editedAt: at }],
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
     labelAddedBy: new Map(pr.labels.map((label) => [label, pr.author])),
@@ -399,6 +408,7 @@ export function newRepoRecord(slug: string, defaultBranch: string, head: Sha): R
     slug,
     defaultBranch,
     branches: new Map([[defaultBranch, head]]),
+    files: new Map(),
     labelDefs: new Map(),
     prs: new Map(),
     issues: new Map(),

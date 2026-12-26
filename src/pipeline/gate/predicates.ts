@@ -1,20 +1,56 @@
 import type { JobKind } from "../../core/types.js";
 import { isListedBot } from "../../forge/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import type { Actor, EditState, ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
-import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
-import { block, inlineName, need, unread } from "./predicateKit.js";
+import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** The reason of the wait for the pull request that this one is stacked on. */
+export const BASE_STACKED = "base-stacked";
+
+/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
+function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
+  return text.replace(set, "?").slice(0, 160);
+}
+
+/** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
+function unboundText(checks: readonly UnboundCheck[]): string {
+  const quoted = (text: string): string => `\`${plain(text, /[^A-Za-z0-9 ._/+:*-]/gu)}\``;
+  const some = (texts: readonly string[]): string => {
+    const more = texts.length - MAX_PLACES;
+    return [...texts.slice(0, MAX_PLACES), ...(more > 0 ? [`${String(more)} more`] : [])].join(
+      ", ",
+    );
+  };
+  const lines = checks
+    .slice(0, MAX_PLACES)
+    .map(({ name, reportedBy }) =>
+      reportedBy.length === 0
+        ? `${quoted(name)}: nothing with an id has reported it at this commit.`
+        : `${quoted(name)}: reported at this commit by ${some(reportedBy.map(quoted))}.`,
+    );
+  const more = checks.length - lines.length;
+  const known = checks.some(({ reportedBy }) => reportedBy.length > 0);
+  return [
+    ...lines,
+    ...(more > 0 ? [`${String(more)} more.`] : []),
+    ...(known
+      ? ["Anyone who can post a check can choose its name, so look at who that is first."]
+      : []),
+  ].join(" ");
+}
 
 /**
  * Where the threads are, as `file:line`, for a notice. Pure.
@@ -25,8 +61,7 @@ const MAX_PLACES = 5;
 function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
   const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
     if (path === null) return "one not tied to a file";
-    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
-    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
@@ -112,27 +147,18 @@ export const hold: Predicate = {
 };
 
 /**
- * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
- *
- * What counts is the latest position of each account (`ApprovalRecord`): an
- * approval or a dismissal lifts a request, a plain comment does not. The
- * message names the accounts as inline code, so that nobody is notified.
+ * No person's request for changes stands. It outranks every automated
+ * approval, and it stands across new commits (`standingReviews`). Bot
+ * accounts' reviews are judged by the review predicates, not here.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
-  inputs: ["approval"],
+  inputs: ["changeRequests"],
   check: (snapshot) => {
-    const standing = need(snapshot.approval).approvers.filter(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    );
-    if (standing.length === 0) return "pass";
-    const names = standing.slice(0, MAX_PLACES).map(({ approver }) => inlineName(approver.login));
-    const more = standing.length - names.length;
-    const who = [...names, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-    const message = `Changes were requested by ${who}. Each of them has to approve, or the request has to be dismissed.`;
-    return block("human-review", "changes-requested", message, "refuse");
+    const requests = need(snapshot.changeRequests);
+    return requests.standing.length === 0
+      ? "pass"
+      : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
   },
   onUnreadable: "wait",
   onFail: "refuse",
@@ -274,7 +300,7 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -326,6 +352,23 @@ export function isCanonicalReply(
 }
 
 /**
+ * Whether a reply under a trusted person's name is still that person's word.
+ * An account with write access can change another account's comment, and it
+ * then still stands under the first name.
+ *
+ * Invariant: by account id. A hidden reply does not count, nor does one that
+ * was changed last by an account that is not trusted, or by one the code host
+ * cannot name any more (`lastEditor` null). A code host that never names an
+ * editor leaves `lastEditor` out: a changed reply cannot be recognised there
+ * and counts, which the page of each such code host says.
+ */
+function isStillTheirs(reply: EditState, trusted: (editor: Actor) => boolean): boolean {
+  if (reply.minimized === true) return false;
+  if (reply.lastEditor === undefined || reply.edited === false) return true;
+  return reply.lastEditor !== null && trusted(reply.lastEditor);
+}
+
+/**
  * Every review thread is resolved, and every current thread was answered. A
  * thread is answered by a qualifying reply: published (visible to everyone,
  * not pending), with text, and written by the bot's own account or a
@@ -334,7 +377,8 @@ export function isCanonicalReply(
  * an agent's "done" is a claim, and only a verified fix, a decline against a
  * `Spec:` line or a deferral to an issue answers a thread, each by the host's
  * own record of it. A trusted
- * person's reply is that person's decision and needs no form. A reply from
+ * person's reply is that person's decision and needs no form, but it must still
+ * be theirs ({@link isStillTheirs}). A reply from
  * anyone else, the thread's opener included, answers nothing; nor does a
  * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
@@ -346,6 +390,9 @@ export const threadsResolved: Predicate = {
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
     const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (
       thread: string,
@@ -353,12 +400,23 @@ export const threadsResolved: Predicate = {
     ): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      const listedBot =
-        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
-      if (trustedIds.includes(id) && !listedBot) return true;
+      const trusted = (account: Actor): boolean =>
+        known(account.id) &&
+        trustedIds.includes(account.id) &&
+        !(bots !== undefined && isListedBot(account, bots));
+      if (reply.author !== null && trusted(reply.author)) return isStillTheirs(reply, trusted);
       const settled = settledThreads?.includes(thread) === true;
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
       return (
-        id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], settled, reply.published)
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          settled,
+          reply.published,
+        )
       );
     };
     const open = threads.filter((thread) => !thread.resolved);
@@ -379,7 +437,7 @@ export const threadsResolved: Predicate = {
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
+          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed.`,
           "refuse",
         );
   },
@@ -387,6 +445,9 @@ export const threadsResolved: Predicate = {
   onFail: "refuse",
   recheckAtMerge: true,
 };
+
+const ROLE_UNREAD =
+  "The role of an account that wrote an `on` or `off` command could not be read on the code host. While that is so, its `off` counts and its `on` does not. A maintainer named in the configuration can decide with a newer `on` or `off` command.";
 
 /**
  * No trusted instruction is newer than the review: no fix work is queued,
@@ -418,6 +479,9 @@ export const noPendingInstruction: Predicate = {
       const message = "Could not determine whether a comment holds a new command.";
       return unread("pending-instruction", newComments, message);
     }
+    if (newComments.value === "role-unread") {
+      return block("pending-instruction", "command-role-unread", ROLE_UNREAD, "wait");
+    }
     return newComments.value
       ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
       : "pass";
@@ -448,10 +512,51 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
   ].join(" ");
 }
 
+const MAX_WORKFLOWS = 3;
+
+/** The reason for each way a workflow file can differ, and what helps. */
+const WORKFLOW_DIFFERS = {
+  outdated: {
+    reason: "checks-workflow-outdated",
+    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+  },
+  changed: {
+    reason: "checks-workflow-changed",
+    help: "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
+  },
+  differs: {
+    reason: "checks-workflow-differs",
+    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+  },
+} as const;
+
+/**
+ * A required check reported and does not count, because another version of its
+ * workflow file ran. Nothing that is waited for changes that, so a person is
+ * told now. Pure.
+ */
+function otherWorkflowBlocker(
+  id: string,
+  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+): StrictBlocker {
+  const more =
+    paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
+  const files = `${paths.slice(0, MAX_WORKFLOWS).map(inlineName).join(", ")}${more}`;
+  const where = branch === undefined ? "" : ` (${inlineName(branch)})`;
+  const { reason, help } = WORKFLOW_DIFFERS[why];
+  return block(
+    id,
+    reason,
+    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${help}`,
+    "refuse",
+  );
+}
+
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
- * no producer can never be satisfied, so it refuses at once. A verdict for
+ * no producer can never be satisfied, so it refuses at once, and so does one
+ * that ran another version of its workflow file. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
@@ -498,7 +603,10 @@ export const checksGreen: Predicate = {
           return block(
             id,
             "required-unbound",
-            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            [
+              "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              ...(checks.unbound === undefined ? [] : [unboundText(checks.unbound)]),
+            ].join(" "),
             "refuse",
           );
         }
@@ -507,6 +615,9 @@ export const checksGreen: Predicate = {
         }
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
+        }
+        if (checks.otherWorkflow !== undefined) {
+          return otherWorkflowBlocker(id, checks.otherWorkflow);
         }
         return block(
           id,
@@ -697,6 +808,41 @@ export const mergeable: Predicate = {
   recheckAtMerge: true,
 };
 
+/**
+ * The pull request points at a branch Hail merges into: the default branch,
+ * or one the operator listed. Anything else is reviewed like every pull
+ * request and never merged.
+ *
+ * Invariant: it waits only for a pull request that is open now. When that one
+ * is merged or closed, the next look finds none and this refuses, so nothing
+ * waits for something that is gone.
+ */
+export const baseBranch: Predicate = {
+  id: "base-branch",
+  inputs: [],
+  check: (_snapshot, { inputs }) => {
+    if (!inputs.base.ok) {
+      return unread(
+        "base-branch",
+        inputs.base,
+        "Could not read whether Hail merges into the base branch of the pull request.",
+      );
+    }
+    const { branch, mergesInto, stackedOn } = inputs.base.value;
+    if (mergesInto) return "pass";
+    const base = { branch: cleanName(branch), stackedOn };
+    if (stackedOn !== null) {
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      return { ...block("base-branch", BASE_STACKED, message, "park"), base };
+    }
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
 /** No budget that covers this thread has stopped it. The budget module's exhaustion policy decides; the gate only obeys. */
 export const budgetAvailable: Predicate = {
   id: "budget",
@@ -745,6 +891,8 @@ const UNIVERSAL: readonly (readonly [condition: Predicate, atQueue: QueueRole])[
   [secretsClean, "not-asked"],
   [vulnsWithinPolicy, "not-asked"],
   [checksGreen, "not-asked"],
+  // An entry that Hail made leaves the queue when its base changes (`queueHold.ts`).
+  [baseBranch, "not-asked"],
   [hostRules, "not-asked"],
   [mergeable, "not-asked"],
 ];

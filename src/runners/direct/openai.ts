@@ -4,6 +4,7 @@ import { ProviderApiError, ProviderConnectionError, ProviderProtocolError } from
 import {
   callProvider,
   checkProviderOptions,
+  configuredHeaders,
   count,
   DEFAULT_MAX_REPLY_CHARS,
   guardStream,
@@ -43,7 +44,7 @@ const RESERVED = ["model", "messages", "tools", "stream", "stream_options"];
 
 function headers(options: OpenAiCompatibleOptions, apiKey: string | undefined) {
   return {
-    ...options.headers,
+    ...configuredHeaders(options),
     "content-type": "application/json",
     // A local server needs no key; sending none is the normal case there.
     ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }),

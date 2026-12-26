@@ -4,8 +4,14 @@ import type { CheckRun, CodeHost, PullRequest } from "../../forge/types.js";
 import type { RepoRef, RequiredChecks, UnreadRules } from "../../forge/types.js";
 import { currentChecks } from "../../forge/types.js";
 import { isBound } from "../../pipeline/gate/hostRules.js";
-import { byNameOrder, checksVerdict, resolveRequired } from "../../pipeline/checks/index.js";
+import {
+  byNameOrder,
+  checksVerdict,
+  matchesGlob,
+  resolveRequired,
+} from "../../pipeline/checks/index.js";
 import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js";
+import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
@@ -13,7 +19,8 @@ import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
 
 /** Counts required checks that have not reported yet as waited for. Pure. */
 function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
-  const late = result.absent.filter((check) => check.detail !== "unbound");
+  const lasting = result.absent.filter(({ detail }) => detail !== undefined);
+  const late = result.absent.filter(({ detail }) => detail === undefined);
   if (late.length === 0) return result;
   return {
     ...result,
@@ -21,7 +28,7 @@ function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
       ? { verdict: "pending" as const, reason: "checks-not-reported" }
       : {}),
     waiting: [...result.waiting, ...late].sort(byNameOrder),
-    absent: result.absent.filter((check) => check.detail === "unbound"),
+    absent: lasting,
   };
 }
 
@@ -87,7 +94,8 @@ function withoutChecks(host: RequiredChecks): RequiredChecks {
  * `host-rules`. A required check that has not reported at this commit
  * is `pending` and listed under `waiting`: it may still start, and
  * `allow_no_checks` is about a repository that names no check. Only a check
- * that waiting cannot bring (it names no producer) stays `missing`.
+ * that waiting cannot bring (it names no producer, or its producer ran another
+ * version of the workflow file) stays `missing`.
  */
 export function requiredChecksOf(
   repo: RepoConfig,
@@ -109,6 +117,25 @@ export function requiredChecksOf(
   const required = resolveRequired({ forgeRequired, reported, config: settings });
   const verdict = awaitUnreported(checksVerdict(runs, required, headSha, settings));
   return refuseUnevaluated(refuseUnread(verdict, stated), stated);
+}
+
+/**
+ * The checks that name no producer, with the ids that reported a result
+ * under the name at `head`, each id once. Pure. A pattern is matched as the
+ * requirement itself is.
+ */
+export function unboundChecks(
+  absent: ChecksVerdict["absent"],
+  runs: Readable<readonly CheckRun[]>,
+  head: string,
+): UnboundCheck[] {
+  const here = runs.ok ? runs.value.filter((run) => run.headSha === head) : [];
+  return absent
+    .filter((check) => check.detail === "unbound")
+    .map(({ name }) => {
+      const ids = here.filter((run) => matchesGlob(name, run.name)).map((run) => run.sourceId);
+      return { name, reportedBy: [...new Set(ids.filter((id) => id !== undefined))].sort() };
+    });
 }
 
 /**

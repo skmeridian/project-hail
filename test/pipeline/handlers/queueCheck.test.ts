@@ -39,6 +39,8 @@ async function queued(
   const h = createStageHarness({ stages: { internal: "required", external: "off" }, settings });
   h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
   h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
+  // A request for changes counts from an account that can write.
+  h.permissions.setPermission("u-bob", "write");
   const pr = h.addOptedInPr();
   const { repo } = pr.ref;
   h.host.enableMergeQueue(repo, pr.baseBranch);
@@ -149,7 +151,7 @@ const BLOCKS: Readonly<
     stop: ({ h, pr }) => h.host.addReview(pr.ref, { state: "changes_requested", author: BOB }),
     lift: ({ h, pr }) => h.host.addReview(pr.ref, { state: "approved", author: BOB }),
     words:
-      /A person requested changes\. That person has to approve, or the request has to be dismissed\.$/u,
+      /A person requested changes\. That person has to approve, or somebody who may lift a hold has to clear the request\.$/u,
     told: "queue-changes-requested",
   },
   "threads-resolved": {
@@ -572,7 +574,7 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
   });
 
-  it("counts the latest position of each person: a comment lifts nothing, a dismissal does", async () => {
+  it("lifts a request for changes only for the approval of the same person", async () => {
     const s = await succeeded();
     const review = (author: typeof BOB | string, state: "changes_requested" | "commented") =>
       s.h.host.addReview(s.pr.ref, { state, author });
@@ -586,7 +588,7 @@ describe("Hail's own check on the commit of a merge queue", () => {
       ["success@built", "pending@built"],
       "a comment, and another's approval",
     );
-    s.h.host.addReview(s.pr.ref, { state: "dismissed", author: BOB });
+    s.h.host.addReview(s.pr.ref, { state: "approved", author: BOB });
     await s.look();
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built", "success@built"]);
   });
@@ -603,10 +605,7 @@ describe("Hail's own check on the commit of a merge queue", () => {
     }
     const [thread, request, ...more] = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
     assert.match(thread?.body ?? "", /review thread\(s\) are unresolved/u);
-    assert.match(
-      request?.body ?? "",
-      /Changes were requested by `bob`\. Each of them has to approve/u,
-    );
+    assert.match(request?.body ?? "", /The account with id u-bob.* requested changes/u);
     assert.doesNotMatch(request?.body ?? "", /@bob/u);
     assert.deepEqual(more, []);
   });
@@ -667,11 +666,12 @@ describe("Hail's own check on the commit of a merge queue", () => {
 
   it("is looked at soon after the event, also for an entry somebody else made", async () => {
     const s = await succeeded();
-    // A new review: the look at the check comes at once, although no external review is required.
+    // A new review: the planned look at the entry comes at once, although no external review is required.
     await BLOCKS["threads-resolved"]?.stop(s);
     const { queued: looks } = await s.h.run(s.h.jobFor("review", s.pr.ref, {}, "review-1"));
-    assert.ok(looks.some(({ kind }) => kind === "run.review-check"));
-    await s.h.store.supersedeQueued(s.h.threadKey(s.pr.ref), "test", ["run.review-check"]);
+    const [atOnce] = looks.filter(({ kind }) => kind === "run.merge");
+    assert.ok(atOnce !== undefined && atOnce.availableAt.getTime() <= s.h.clock.now().getTime());
+    // The look at the check, which a comment causes, corrects it as well.
     const checked = await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "check-1"));
     assert.deepEqual(s.atQueue(), ["success@built", "pending@built"]);
     assert.equal(notices(checked).length, 1);

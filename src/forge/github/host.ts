@@ -9,7 +9,7 @@ import type {
   ForgeCapabilities,
 } from "../types.js";
 import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
-import type { PullRequests, RepoMeta } from "../types.js";
+import type { PermissionLookup, PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchSync } from "./branchSync.js";
@@ -27,10 +27,12 @@ import { createMergeQueue } from "./mergeQueue.js";
 import { createOwnChecks } from "./ownChecks.js";
 import { createWritePacer } from "./pacing.js";
 import type { WritePacer } from "./pacing.js";
+import { createPermissionLookup } from "./permissions.js";
 import { createPullRequestWrites } from "./pullWrites.js";
 import type { GitHubPullRequestWrites } from "./pullWrites.js";
 import { createPullRequestReads } from "./pulls.js";
 import type { GitHubPullRequestReads } from "./pulls.js";
+import type { MayWriteContents } from "./requiredChecks.js";
 import { DEFAULT_WEB_URL, createDeleteBranch, createRepoReads } from "./repo.js";
 import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
@@ -59,6 +61,11 @@ export interface GitHubCodeHostOptions {
   readonly ciRerunTransport?: HttpTransport;
   /** Credentials for host-side `git`. API calls get theirs from the transport. */
   readonly tokens: TokenProvider;
+  /**
+   * For a GitHub App: whether its installation grants to write contents. The
+   * default asks GitHub with the writing credential, which fits a personal token.
+   */
+  readonly mayWriteContents?: MayWriteContents;
   /** For fetching only; must really be read-only. See `GitHubIdentityOptions.fetchTokens`. */
   readonly fetchTokens?: TokenProvider;
   /** For pushing only. Defaults to `tokens`. */
@@ -120,6 +127,7 @@ export interface GitHubCodeHost extends CodeHost {
   /** Present only with a `ciRerunTransport`. */
   readonly ciReruns?: CiReruns;
   readonly editHistory: Required<EditHistory>;
+  readonly permissionLookup: PermissionLookup;
 }
 
 /** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
@@ -202,7 +210,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     },
     threads: createReviewThreads(api, pacer),
     checks: {
-      ...createChecks(api),
+      ...createChecks(api, options.mayWriteContents),
       ...(options.ownChecks === undefined
         ? {}
         : createOwnChecks({
@@ -233,5 +241,6 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ? {}
       : { ciReruns: createCiReruns(apiOver(options.ciRerunTransport), pacer) }),
     editHistory: createEditHistory(api),
+    permissionLookup: createPermissionLookup(api),
   };
 }

@@ -794,6 +794,48 @@
       ]
     },
     {
+      "id": 36,
+      "type": "timeseries",
+      "title": "Repositories held",
+      "description": "Served names that now belong to another repository. Nothing runs there until an operator confirms it with hail repo confirm.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 43
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(hail_repositories_held)",
+          "legendFormat": "held"
+        }
+      ]
+    },
+    {
       "id": 21,
       "type": "row",
       "title": "Gate, checks and merges",
@@ -1131,6 +1173,46 @@
           },
           "expr": "sum by (reason) (increase(hail_merge_queue_not_left_total[1h]))",
           "legendFormat": "not out of the merge queue: {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "type": "stat",
+      "title": "Repositories by write mode",
+      "description": "Repositories Hail serves, live and in shadow mode. In shadow mode Hail writes nothing to the code host.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 68
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (write_mode) (hail_repositories)",
+          "legendFormat": "{{write_mode}}"
         }
       ]
     },

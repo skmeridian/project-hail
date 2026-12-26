@@ -7,7 +7,8 @@ import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { isHostError, isListedBot } from "../../forge/types.js";
 import type { Actor, CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
-import { standingRefusal } from "../../pipeline/gate/hostRules.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import { PUSH_UNKNOWN_TEXT, standingRefusal } from "../../pipeline/gate/hostRules.js";
 import { listedBots } from "./access.js";
 import type { CloneAnswer, CloneProbe } from "./cloneProbe.js";
 import { composeForges } from "./forges.js";
@@ -41,6 +42,10 @@ const SILENT: Logger = { event: () => undefined, child: () => SILENT };
 
 /** The kind of a failure. Never its text, which can come from the code host. */
 const why = (error: unknown): string => (isHostError(error) ? error.kind : "unexpected error");
+
+/** Whether the question got no answer. Then nothing is known, and no setting is to blame. */
+const noAnswer = (error: unknown): boolean =>
+  isHostError(error, "transient") || isHostError(error, "rate_limited");
 
 const UNREADABLE: Readonly<Record<Exclude<CloneAnswer, "readable">, string>> = {
   refused: "the code host refused git, or did not answer it",
@@ -86,11 +91,14 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
   try {
     const rules = await host.checks.requiredFor(repo, branch);
     const { mode, strategy } = settings.merge;
+    const shadow = writeModeOf(host, repo) === "shadow";
+    const { pushUnknown = false } = rules;
     const refusal = standingRefusal(
       {
         sources: rules.leftToHost ?? [],
         hidden: hiddenRules(rules),
         seesSignatures: host.prs.unsignedCommits !== undefined,
+        ...(pushUnknown ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
       },
       { mode, strategy },
     );
@@ -102,6 +110,12 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
       found.warnings.push({ path, message });
     }
     if (refusal !== null || unknown > 0) return;
+    if (pushUnknown) {
+      const message =
+        `${PUSH_UNKNOWN_TEXT} In shadow mode this stays an open condition: Hail says at best that it would merge ` +
+        "once that is known. In live mode it would refuse every merge into the default branch until its account may write contents";
+      found.warnings.push({ path, message });
+    }
     const parts = rules.unread?.parts.map((part) => `${part.rules} (needs ${part.permission})`);
     found.notes.push({
       path,
@@ -185,7 +199,7 @@ function accountsOf({ config, settings }: Asked): { maintainers: Named[]; others
   };
 }
 
-/** Whether every configured account id is an account, and whether anybody is left who can opt in. */
+/** Whether every configured account id is an account, and whether anybody is left whose work can be opted in. */
 async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   const { config, settings, found } = asked;
   const look = async ({ path, entry: { id, login } }: Named): Promise<Actor | null | undefined> => {
@@ -209,8 +223,8 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   const forge = config.forges[settings.forge];
   const bots = forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
   const blocked = new Set(settings.authz.blocked.map(({ id }) => id));
-  let able = settings.authz.roles.maintainer.teams.length > 0;
-  able ||= settings.authz.forge_permission.enabled;
+  // Neither a team nor a role on the code host puts an author on the allowlist.
+  let able = false;
   for (const named of maintainers) {
     const account = await look(named);
     const { id, login } = named.entry;
@@ -223,7 +237,7 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   found.problems.push({
     path: rolePath(settings, "maintainer"),
     message:
-      "names nobody who can opt a pull request in: each account does not exist, is a bot or is in authz.blocked",
+      "names nobody whose pull request can be opted in: the author has to be listed here by account id, and an account that does not exist, is a bot or is in authz.blocked does not count",
   });
 }
 
@@ -276,7 +290,9 @@ export async function trialFindings(
     } catch (error) {
       found.problems.push({
         path: formatPath(["repos", slug]),
-        message: `the code host does not show this repository to Hail (${why(error)}). Check the name, and that the bot account or the App has access to it`,
+        message: noAnswer(error)
+          ? `the code host did not answer (${why(error)}), so nothing is known about this repository. Try again later`
+          : `the code host does not show this repository to Hail (${why(error)}). Check the name, and that the bot account or the App has access to it`,
       });
       continue;
     }
@@ -337,16 +353,25 @@ export async function onlineFindings(
   };
 }
 
-/** The text `hail config check --online` adds to its report. */
-export function formatOnline({ problems, warnings, notes }: OnlineFindings): string {
+/** Findings under one heading, which says at once whether any of them is a problem. */
+export function formatFindings(what: string, found: OnlineFindings): string {
   const list = (title: string, issues: readonly ConfigIssue[]): string[] =>
     issues.length === 0 ? [] : [`${title} (${String(issues.length)}):`, issueLines(issues)];
+  const verdict =
+    found.problems.length === 0
+      ? "nothing found that keeps Hail from working"
+      : "Hail could not work like this";
   return [
     "",
-    `asked the code hosts: ${problems.length === 0 ? "nothing found that keeps Hail from working" : "Hail could not work like this"}`,
-    ...list("problems", problems),
-    ...list("warnings", warnings),
-    ...list("notes", notes),
+    `${what}: ${verdict}`,
+    ...list("problems", found.problems),
+    ...list("warnings", found.warnings),
+    ...list("notes", found.notes),
     "",
   ].join("\n");
+}
+
+/** The text `hail config check --online` adds to its report. */
+export function formatOnline({ problems, warnings, notes }: OnlineFindings): string {
+  return formatFindings("asked the code hosts", { problems, warnings, notes });
 }

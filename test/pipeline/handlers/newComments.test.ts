@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job, JsonObject } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Comment, PullRequest } from "../../../src/forge/types.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
@@ -128,6 +129,18 @@ describe("comments that nobody handled yet, at the gate", () => {
     assert.equal(reason(await s.run()), "gate-pass");
   });
 
+  it("knows a role that comes from the account's permission on the code host alone", async () => {
+    for (const [permission, expected] of [
+      ["admin", "new-comments"],
+      ["read", "gate-pass"],
+    ] as const) {
+      const s = scene(ROLE_FROM_HOST);
+      s.h.permissions.setPermission(EVE.id, permission);
+      s.comment(EVE, "bot:off");
+      assert.equal(reason(await s.run()), expected, permission);
+    }
+  });
+
   it("does not wait for text that is no command, or not a command of its author", async () => {
     const s = scene();
     s.comment(EVE, "bot:off");
@@ -194,6 +207,20 @@ describe("comments that nobody handled yet, at the gate", () => {
     );
   });
 
+  it("gives a new command its own hour", async () => {
+    const s = scene();
+    s.comment(MONA, "bot:retry");
+    assert.equal(reason(await s.run()), "new-comments");
+    s.h.clock.advance(61 * MINUTE);
+    // Another command arrives after an hour in which no gate ran.
+    s.comment(MONA, "bot:unhold");
+    assert.equal(reason(await s.run()), "new-comments");
+    s.h.clock.advance(59 * MINUTE);
+    assert.equal(reason(await s.run()), "new-comments");
+    s.h.clock.advance(2 * MINUTE);
+    assert.notEqual(reason(await s.run()), "new-comments", "no command arrived since");
+  });
+
   it("fails closed when the comments cannot be read", async () => {
     const s = scene();
     s.h.host.fail("comments.list", "forbidden");
@@ -220,9 +247,78 @@ describe("comments that nobody handled yet, at the gate", () => {
   });
 });
 
+describe("consent by command, for an account that may opt in only by its role", () => {
+  interface ByRole extends Scene {
+    /** What the code host says about EVE's right to opt in. */
+    answer: () => Promise<boolean>;
+  }
+  const byRole = async (): Promise<ByRole> => {
+    const { settings } = createHarness();
+    assert.ok(settings);
+    const { forgePermission } = ROLE_FROM_HOST.settings?.authz?.sources ?? {};
+    assert.ok(forgePermission);
+    const sources = { ...settings.authz.sources, forgePermission };
+    const s: ByRole = Object.assign(
+      scene({
+        settings: {
+          ...BY_COMMAND.settings,
+          authz: { ...settings.authz, sources },
+          optInByRole: (_repo, { id }) => (id === EVE.id ? s.answer() : Promise.resolve(false)),
+        },
+      }),
+      { answer: () => Promise.resolve(true) },
+    );
+    s.h.permissions.setPermission(EVE.id, "admin");
+    await s.handle(s.comment(MONA, "bot:on"));
+    await s.h.store.supersedeQueued(s.key, "test");
+    return s;
+  };
+
+  it("holds the merge for the off of that account, whose event was just read", async () => {
+    const s = await byRole();
+    const off = s.comment(EVE, "bot:off");
+    await s.event(off, { authorId: EVE.id });
+    assert.equal(reason(await s.run(true)), "new-comments");
+    assert.equal(merged(s), 0);
+    await s.handle(off);
+    assert.equal(reason(await s.run()), "no-consent");
+  });
+
+  it("takes the on of that account as the answer to an earlier off", async () => {
+    const s = await byRole();
+    await s.handle(s.comment(MONA, "bot:off"));
+    await s.handle(s.comment(EVE, "bot:on"));
+    await s.h.store.supersedeQueued(s.key, "test");
+    assert.equal(reason(await s.run()), "gate-pass");
+  });
+
+  it("waits while the role cannot be read, says nothing, and asks again at the next look", async () => {
+    const s = await byRole();
+    s.comment(EVE, "bot:off");
+    s.answer = () => Promise.reject(new HostError("forbidden", "no access"));
+    for (let look = 0; look < 3; look += 1) {
+      const report = await s.run();
+      assert.equal(reason(report), "command-role-unread");
+      assert.ok(report.queued.every(({ kind }) => kind !== "run.notice"));
+      s.h.clock.advance(5 * MINUTE);
+    }
+    s.h.clock.advance(50 * MINUTE);
+    const [notice] = (await s.run()).queued.filter(({ kind }) => kind === "run.notice");
+    assert.equal(notice?.payload["reason"], "command-role-unread-expired");
+    assert.match(
+      JSON.stringify(notice.payload["detail"]),
+      /role of an account .* could not be read/u,
+    );
+    // The role says now that this account may not stop anything.
+    s.answer = () => Promise.resolve(false);
+    s.h.permissions.setPermission(EVE.id, "read");
+    assert.equal(reason(await s.run()), "gate-pass");
+  });
+});
+
 describe("a comment whose author's role cannot be read", () => {
   for (const [text, expected] of [
-    ["bot:off", "new-comments"],
+    ["bot:off", "command-role-unread"],
     ["bot:retry", "gate-pass"],
     ["bot:unhold", "gate-pass"],
     ["bot:fix", "gate-pass"],

@@ -1,0 +1,173 @@
+import type { Db } from "./db.js";
+import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
+import type { CommandWords, Status, StatusFacts, StatusState } from "./status.js";
+
+/** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
+export interface StatusEffects {
+  /** The mark that a stop was announced at a head. */
+  readonly terminal: string;
+  readonly merge: string;
+  readonly fixPush: string;
+  /** The key in an effect's detail that marks a row of shadow mode. */
+  readonly shadowFlag: string;
+}
+
+/** Which pull requests to read. */
+export interface StatusFilter {
+  /**
+   * The repositories the asker may see, in any letter case, applied in the SQL.
+   * With a list, only pull requests that are opted in or that Hail merged are
+   * found: anything else looks like one that does not exist. Null: the
+   * operator, who may see all.
+   */
+  readonly repos: readonly string[] | null;
+  /** Only this repository of those, in any letter case. */
+  readonly repo?: string;
+  /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in. */
+  readonly threadKey?: string;
+}
+
+/** One pull request with its facts. */
+export interface StatusEntry {
+  readonly facts: StatusFacts;
+  readonly status: Status;
+}
+
+/** The answer, all of it from one moment. */
+export interface StatusList {
+  /** The time of the database at which everything was read. */
+  readonly readAt: Date;
+  /** Those that need somebody first; within a state the longest first. */
+  readonly entries: readonly StatusEntry[];
+  /** All that match, also those over {@link MAX_READ}, which are in no other number. */
+  readonly total: number;
+  /** How many are in each state; a state with none is absent. */
+  readonly counts: ReadonlyMap<StatusState, number>;
+}
+
+/** The most pull requests one answer reads. */
+export const MAX_READ = 1_000;
+
+/** Hail's own word for a condition, or else its name: a detail can also be a sentence with text of others. */
+const GATE_CODES = `ARRAY(
+  SELECT CASE WHEN b->>'detail' ~ '^[a-z][a-z0-9-]{0,79}$' THEN b->>'detail' ELSE b->>'id' END
+    FROM jsonb_array_elements(
+      CASE WHEN jsonb_typeof(g.outcome->'blockers') = 'array' THEN g.outcome->'blockers' ELSE '[]' END) b)`;
+
+const reasonsOf = (list: string): string =>
+  `ARRAY(SELECT r->>'reason' FROM jsonb_array_elements(d.detail->'${list}') r)`;
+
+const FOR_REAL = `e.thread_key = t.thread_key AND e.state = 'confirmed' AND COALESCE(e.detail->>$7, '') <> 'true'`;
+const MERGED = `${FOR_REAL} AND e.kind = $5 AND e.detail->>'state' = 'merged'`;
+
+/**
+ * One row per pull request. `$1` repositories, `$2` thread key, `$3` most
+ * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository, `$9`
+ * {@link HOUSEKEEPING}; the jobs are ranked as `jobRank` does. The names in the JSON are those of
+ * {@link StatusFacts}; its times are told by {@link DATES}.
+ */
+const READ = `
+SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
+    'threadKey', t.thread_key, 'repo', t.repo, 'number', t.pr, 'head', t.head_sha,
+    'closedAt', t.closed_at, 'shadow', o.shadow, 'optedInAt', o.opted_in_at,
+    'job', (SELECT jsonb_build_object('kind', j.kind, 'claimed', j.state = 'claimed',
+        'since', CASE j.state WHEN 'claimed' THEN j.claimed_at ELSE j.created_at END,
+        'dueAt', j.available_at, 'lastSign', j.heartbeat_at, 'waitReason', j.wait_reason)
+      FROM job j WHERE j.thread_key = t.thread_key AND j.state IN ('queued', 'claimed')
+      ORDER BY CASE WHEN j.kind = ANY ($9) THEN 2 WHEN starts_with(j.kind, 'run.') THEN 0 ELSE 1 END,
+        j.state, j.available_at, j.id LIMIT 1),
+    'agent', (SELECT jsonb_build_object('startedAt', a.started_at, 'lastOutputAt', a.last_activity_at)
+      FROM agent_run a JOIN job j ON j.id::text = a.job_id AND j.state = 'claimed'
+      WHERE a.thread_key = t.thread_key AND a.finished_at IS NULL
+      ORDER BY a.started_at DESC LIMIT 1),
+    'wait', (SELECT jsonb_build_object('reason', w.reason, 'since', w.created_at, 'until', w.expires_at)
+      FROM thread_wait w WHERE w.thread_key = t.thread_key
+      ORDER BY COALESCE(w.expires_at <= now(), false), w.expires_at NULLS LAST LIMIT 1),
+    'stop', (SELECT jsonb_build_object('reason', COALESCE(e.detail->>'reason', ''), 'at', e.updated_at)
+      FROM effect e WHERE e.thread_key = t.thread_key AND e.kind = $4 AND e.state = 'confirmed'
+        AND e.head = t.head_sha AND COALESCE(e.detail->>$7 = 'true', false) = o.shadow
+      ORDER BY e.updated_at DESC LIMIT 1),
+    'gate', (SELECT jsonb_build_object('head', g.payload->>'headSha', 'at', g.finished_at,
+        'reasons', CASE WHEN cardinality(${GATE_CODES}) > 0 THEN ${GATE_CODES}
+                        WHEN g.outcome->>'reason' = 'gate-pass' THEN '{}'
+                        ELSE array_remove(ARRAY[g.outcome->>'reason'], NULL) END)
+      FROM job g WHERE g.thread_key = t.thread_key AND g.kind = 'run.merge' AND NOT o.shadow
+        AND g.state = 'done' AND g.outcome->>'kind' = 'done'
+      ORDER BY g.finished_at DESC, g.id DESC LIMIT 1),
+    'decision', (SELECT jsonb_build_object('outcome', d.outcome, 'at', d.decided_at,
+        'because', ${reasonsOf("because")}, 'onlyIf', ${reasonsOf("onlyIf")})
+      FROM shadow_decision d
+      WHERE d.thread_key = t.thread_key AND d.head_sha = t.head_sha AND o.shadow),
+    'lastJob', (SELECT jsonb_build_object('reason', l.outcome->>'reason', 'at', l.finished_at)
+      FROM job l WHERE l.thread_key = t.thread_key AND l.state IN ('done', 'failed')
+        AND l.kind NOT IN ('run.notice', 'run.cleanup-workspace', 'run.review-check')
+      ORDER BY l.finished_at DESC, l.id DESC LIMIT 1),
+    'holds', (SELECT jsonb_build_object('count', count(*), 'since', min(h.placed_at))
+      FROM hold h WHERE h.thread_key = t.thread_key AND h.lifted_at IS NULL HAVING count(*) > 0),
+    'reviews', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM (
+        SELECT DISTINCT ON (source) source, verdict, head_sha AS head, recorded_at AS at FROM verdict
+        WHERE thread_key = t.thread_key AND shadow = o.shadow ORDER BY source, seq DESC) v), '[]'),
+    'done', COALESCE((SELECT jsonb_agg(jsonb_build_object('head', e.head, 'at', e.updated_at,
+          'what', CASE e.kind WHEN $5 THEN 'merged' ELSE 'fix-pushed' END) ORDER BY e.updated_at DESC)
+        FROM effect e WHERE (${MERGED}) OR (${FOR_REAL} AND e.kind = $6)), '[]'),
+    'polled', (SELECT jsonb_build_object('at', p.updated_at, 'state', p.cursor#>>ARRAY['prs', t.pr::text, 'state'])
+      FROM poll_cursor p WHERE p.repo_key = t.repo || CASE t.forge WHEN '' THEN '' ELSE '@' || t.forge END)
+  )::text AS facts
+FROM thread t
+LEFT JOIN LATERAL (SELECT shadow, opted_in_at FROM opt_in WHERE opt_in.thread_key = t.thread_key
+  ORDER BY created_at DESC, shadow LIMIT 1) o ON true
+WHERE ($1::text[] IS NULL OR (lower(t.repo) = ANY ($1)
+       AND (o.shadow IS NOT NULL OR EXISTS (SELECT 1 FROM effect e WHERE ${MERGED}))))
+  AND ($8::text IS NULL OR lower(t.repo) = lower($8))
+  AND CASE WHEN $2::text IS NULL THEN t.closed_at IS NULL AND o.shadow IS NOT NULL
+           ELSE lower(t.thread_key) = lower($2) END
+ORDER BY t.updated_at DESC, t.thread_key LIMIT $3`;
+
+/** The keys of {@link StatusFacts} that hold a time. */
+const DATES = /^(?:\w+At|at|since|until|lastSign)$/u;
+
+const revive = (key: string, value: unknown): unknown =>
+  DATES.test(key) && typeof value === "string" ? new Date(value) : value;
+
+/**
+ * How the pull requests stand. The one way to ask, for the command line and
+ * for anything else that answers a person.
+ *
+ * Invariants:
+ * - It runs in a read-only transaction, so Postgres itself refuses a write,
+ *   and everything in one answer is from one moment.
+ * - It selects codes, commits, times and counts, never a text of a pull
+ *   request, a person, a log or an agent.
+ */
+export async function readStatus(
+  db: Pick<Db, "transaction">,
+  filter: StatusFilter,
+  effects: StatusEffects,
+  /** The command words of a repository by its name; null when nobody can say. */
+  wordsOf: (repo: string) => CommandWords | null = () => null,
+): Promise<StatusList> {
+  const { rows, readAt } = await db.transaction(async (tx) => {
+    // The first statement of the transaction, as Postgres asks for.
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
+    const read = await tx.query<{ total: number; facts: string }>(READ, [
+      ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.threadKey ?? null],
+      ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
+      ...[filter.repo ?? null, HOUSEKEEPING],
+    ]);
+    const at = clock.rows[0]?.at;
+    if (at === undefined) throw new Error("status: the database gave no time");
+    return { rows: read.rows, readAt: at };
+  });
+  const entries = rows.map((row): StatusEntry => {
+    // The shape is that of the statement above, which names every key.
+    const facts = JSON.parse(row.facts, revive) as StatusFacts;
+    return { facts, status: statusOf(facts, readAt, wordsOf(facts.repo)) };
+  });
+  const rank = ({ status }: StatusEntry): number => STATUS_STATES.indexOf(status.state);
+  const since = ({ status }: StatusEntry): number => status.since?.getTime() ?? 0;
+  entries.sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
+  const counts = new Map<StatusState, number>();
+  for (const { status } of entries) counts.set(status.state, (counts.get(status.state) ?? 0) + 1);
+  return { readAt, entries, total: rows[0]?.total ?? 0, counts };
+}

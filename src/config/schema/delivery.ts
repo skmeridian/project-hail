@@ -81,6 +81,8 @@ export const checks = z
     setup: z.array(namedCommand).default([]),
     /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
     commands: z.array(namedCommand).default([]),
+    /** The most time for finding out whether a failed command is the fix's fault. */
+    recheck_timeout: duration.default("30m"),
     /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
     claim_tests: z.array(claimTest).default([]),
   })
@@ -157,6 +159,8 @@ export const merge = z
     title_template: template.optional(),
     body_template: template.optional(),
     co_author_trailers: z.boolean().default(true),
+    /** Branches Hail merges into besides the default branch, by exact name. A pull request on any other one is reviewed and not merged. */
+    base_branches: z.array(text).default([]),
     /** Delete the head branch after the merge. Never a branch another open pull request targets. */
     delete_branch: z.boolean().default(false),
     /** Label that marks a pull request ready in `manual` mode. */

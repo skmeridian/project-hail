@@ -21,7 +21,11 @@ import type {
   FixSettings,
   PreserveOutcome,
 } from "../../../src/pipeline/handlers/fixPorts.js";
+import { measureChange } from "../../../src/pipeline/limits/measure.js";
+import type { ChangeMeasure } from "../../../src/pipeline/limits/sizeTypes.js";
 import type {
+  BaseChangeLimits,
+  BaseChanges,
   AgentAccount,
   AgentRepoSettings,
   AgentStepPorts,
@@ -256,6 +260,12 @@ export class FakeCheckouts {
   /** For each release: whether a process was left in the checkout. */
   readonly left: boolean[] = [];
   failWith: Error | null = null;
+  /** The commits in the history of every checked out head. */
+  history: readonly string[] = [];
+  /** What the base did to the files of the change, and the limits each review asked with. */
+  baseChanges: BaseChanges | null = null;
+  readonly baseLimits: BaseChangeLimits[] = [];
+  baseFailure: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -263,6 +273,12 @@ export class FakeCheckouts {
     return Promise.resolve({
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
+      contains: (sha) => Promise.resolve(this.history.includes(sha)),
+      baseChanges: (limits) => {
+        this.baseLimits.push(limits);
+        if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
+        return Promise.resolve(this.baseChanges);
+      },
       workspaceId: `res-${String(this.acquired.length)}`,
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -284,6 +300,7 @@ export class FakeUnpushedCheckouts {
   readonly acquired: UnpushedCheckoutRequest[] = [];
   readonly commits = new Map<string, Pick<UnpushedCheckout, "files" | "diff">>();
   released = 0;
+  baseChanges: BaseChanges | null = null;
   private readonly fixes: FakeFixCheckouts;
 
   constructor(fixes: FakeFixCheckouts) {
@@ -305,6 +322,8 @@ export class FakeUnpushedCheckouts {
       found === undefined
         ? null
         : {
+            contains: () => Promise.resolve(false),
+            baseChanges: () => Promise.resolve(this.baseChanges),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -320,6 +339,14 @@ export class FakeUnpushedCheckouts {
     );
   }
 }
+
+/** A change of so many lines in one file. */
+const measureOf = (lines: number): ChangeMeasure =>
+  measureChange(
+    [{ path: "src/a.ts", addedLines: lines, deletedLines: 0 }],
+    { lockfiles: [], excludedPaths: [] },
+    { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] },
+  );
 
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
@@ -339,6 +366,10 @@ export class FakeFixCheckouts {
   onPushed: (head: string) => void = () => undefined;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
+  /** The lines the round's commit changes. */
+  changedLines = 10;
+  /** The changed lines of the whole pull request with that commit. */
+  pullLines = 10;
   /** Called while the checks run, for what a person does meanwhile. */
   duringChecks: (signal: AbortSignal) => void | Promise<void> = () => undefined;
   /** Called while a push is under way. */
@@ -356,6 +387,8 @@ export class FakeFixCheckouts {
     return Promise.resolve({
       cwd: "checkout",
       scratchDir: "scratch",
+      contains: () => Promise.resolve(false),
+      baseChanges: () => Promise.resolve(null),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -364,6 +397,11 @@ export class FakeFixCheckouts {
       },
       commitLeftovers: () => note("commitLeftovers", true),
       pendingDiff: () => note("pendingDiff", this.diff),
+      measure: () =>
+        Promise.resolve({
+          round: measureOf(this.changedLines),
+          pull: measureOf(this.pullLines),
+        }),
       runChecks: async (commit, signal) => {
         this.commits.push(commit);
         const [next = { kind: "none" as const }, ...rest] = this.checkRuns;
@@ -438,6 +476,8 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
+  /** What `ports.fixUnsupported` answers. True: `fixSettingsFor` throws, as composition does. */
+  fixUnsupported: boolean;
   /** The required checks that fail, as `fixSettings.failingChecks` answers. */
   failingChecks: readonly FailingCheck[];
   /** The credentials the installation knows by value. */
@@ -504,6 +544,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       distinctFromFixer: options.distinctFromFixer ?? "require",
       maxAutoRetries: 1,
     },
+    fixUnsupported: false,
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
@@ -529,7 +570,11 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
-      fixSettingsFor: () => fakes.fixSettings,
+      fixSettingsFor: () => {
+        if (fakes.fixUnsupported) throw new Error("the fix role may not run here");
+        return fakes.fixSettings;
+      },
+      fixUnsupported: () => fakes.fixUnsupported,
       instructionsFor: () => Promise.resolve(fakes.instructions),
       steps,
       verdicts,

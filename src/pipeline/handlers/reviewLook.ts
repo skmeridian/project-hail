@@ -77,7 +77,6 @@ export async function lookAtReviewCheck(
  */
 export function reviewCheckHandler(deps: GateDeps): Handler {
   return async (ctx) => {
-    const { threadKey } = ctx.job;
     const scope = await scopeOf(deps, ctx, EVENT);
     if (isOutcome(scope)) return scope;
     const { host, repo, settings } = scope;
@@ -94,7 +93,7 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     if (standingState(runs, settings.reviewCheck, source) === null) {
       return ignore(ctx, EVENT, "no-check", "Hail has published no check at this commit");
     }
-    const facts = await readGateFacts(deps, scope, threadKey);
+    const facts = await readGateFacts(deps, ctx, scope);
     const shown = await showReviews(deps, ctx, scope, facts);
     // The queue may merge on the commit it built before the entry is looked at again.
     const told =
@@ -102,7 +101,7 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
         ? []
         : [
             ...(facts.newComments?.jobs ?? []),
-            ...(await showAtQueue({ deps, ctx, scope, threadKey }, facts)).told,
+            ...(await showAtQueue({ deps, ctx, scope, threadKey: ctx.job.threadKey }, facts)).told,
           ];
     if (shown === "unread") {
       throw new TransientError("the reviews behind Hail's own check could not be read");

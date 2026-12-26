@@ -7,7 +7,7 @@ import type { QueueLine } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { noticeKey } from "../notices.js";
 import type { Notice } from "../types.js";
-import { NOTICE_EFFECT } from "./common.js";
+import { NOTICE_EFFECT, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
@@ -18,12 +18,11 @@ import { blockNotice, blockWords, hasUnheard, isSwitchedOff } from "./queueBlock
 import { mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
 import { publishReviewCheck, reviewCheckState, standingState } from "./reviewCheck.js";
-import { stopJob } from "./stageKit.js";
 
 /** The job that looks at an entry, and the pull request it is about. */
 export interface QueueLook {
   readonly deps: GateDeps;
-  readonly ctx: Pick<HandlerContext, "lease" | "log" | "job">;
+  readonly ctx: Pick<HandlerContext, "lease" | "log" | "job" | "signal">;
   readonly scope: Scope;
   readonly threadKey: string;
 }
@@ -127,13 +126,13 @@ export async function showAtQueue(look: QueueLook, facts: GateFacts): Promise<At
  * @param facts Null when they could not be read, which counts as a block. Absent: they are read here.
  */
 export async function takeBackAtQueue(look: QueueLook, facts?: GateFacts | null): Promise<AtQueue> {
-  const { deps, scope, threadKey } = look;
+  const { deps, ctx, scope } = look;
   const pr = facts?.snapshot.pr;
   if (!publishes(scope) || (pr?.ok === true && pr.value.inMergeQueue === false)) return NOTHING;
   if (facts !== undefined) return show(look, facts);
   const { commit = null } = (await scope.host.mergeQueue?.line?.(scope.pr)) ?? {};
   if (commit === null || (await standingAt(scope, commit)) === null) return NOTHING;
-  return show(look, await readGateFacts(deps, scope, threadKey));
+  return show(look, await readGateFacts(deps, ctx, scope));
 }
 
 /** What Hail's own check says at a commit, read now. */
@@ -173,9 +172,9 @@ async function tellWhy(
 }
 
 /** The facts read again. Null: they could not be read. */
-async function readAgain({ deps, scope, threadKey }: QueueLook): Promise<GateFacts | null> {
+async function readAgain({ deps, ctx, scope }: QueueLook): Promise<GateFacts | null> {
   try {
-    return await readGateFacts(deps, scope, threadKey);
+    return await readGateFacts(deps, ctx, scope);
   } catch (error) {
     if (error instanceof LeaseLostError) throw error;
     return null;
@@ -251,7 +250,7 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
     }
     // Everything once more, right before the write: all of it may have changed since.
     if (!(await allPassed())) return NOTHING;
-    const now = await readGateFacts(deps, scope, threadKey);
+    const now = await readGateFacts(deps, ctx, scope);
     if (stateOf(now) !== state || headOf(now) !== head || !mayAct(now)) return NOTHING;
     if ((await blocksOf(deps, now)).length > 0) return NOTHING;
     if (hasUnheard(now)) return { ...NOTHING, unheard: true };

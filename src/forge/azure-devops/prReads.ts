@@ -204,9 +204,11 @@ export class AdoPullRequestReads {
     const state = prStateOf(wire.status);
     const merged = state === "merged";
     const targetRepo = wire.repository?.id ?? "";
+    // The id of the repository that has the name now, spelled as `stableId` spells it.
+    const repoId = targetRepo.trim().toLowerCase();
     const forkRepo = wire.forkSource?.repository?.id ?? "";
     return {
-      ref: pr,
+      ref: repoId === "" ? pr : { ...pr, repo: { ...pr.repo, id: repoId } },
       hostId: String(wire.pullRequestId),
       state,
       draft: wire.isDraft === true,

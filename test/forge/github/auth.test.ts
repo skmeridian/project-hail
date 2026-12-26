@@ -122,7 +122,10 @@ describe("AppJwtProvider", () => {
 });
 
 /** An app-level transport stub: answers the installation lookup and counts token creations. */
-function appStub(clock: SteppingClock, options: { lifetimeMs?: number } = {}) {
+function appStub(
+  clock: SteppingClock,
+  options: { lifetimeMs?: number; granted?: () => unknown } = {},
+) {
   const requests: HttpRequest[] = [];
   let created = 0;
   let failLookup: Error | null = null;
@@ -138,7 +141,9 @@ function appStub(clock: SteppingClock, options: { lifetimeMs?: number } = {}) {
       requests.push(request);
       if (request.method === "GET") {
         if (failLookup !== null) return Promise.reject(failLookup);
-        return Promise.resolve(respond({ id: 4242, app_slug: "hail-bot" }));
+        return Promise.resolve(
+          respond({ id: 4242, app_slug: "hail-bot", permissions: options.granted?.() }),
+        );
       }
       created += 1;
       const expires = new Date(clock.now().getTime() + (options.lifetimeMs ?? HOUR));
@@ -164,6 +169,25 @@ function appStub(clock: SteppingClock, options: { lifetimeMs?: number } = {}) {
 }
 
 describe("GitHubAppTokens", () => {
+  it("says that the app may write contents only when the installation grants it now", async () => {
+    const clock = new SteppingClock(start);
+    let granted: unknown = { contents: "read", metadata: "read" };
+    const stub = appStub(clock, { granted: () => granted });
+    const tokens = new GitHubAppTokens({ app: stub.app, clock });
+    await tokens.token({ repo });
+    assert.equal(await tokens.mayWriteContents(repo), false);
+    granted = { contents: "write", metadata: "read" };
+    assert.equal(await tokens.mayWriteContents(repo), true, "an answer from before is not kept");
+    for (const odd of [undefined, null, "write", {}, { contents: true }]) {
+      granted = odd;
+      assert.equal(await tokens.mayWriteContents(repo), false, JSON.stringify(odd));
+    }
+    assert.equal(stub.created(), 1, "no token is created to find it out");
+    const gone = new HostError("not_found", "gone", 404);
+    stub.failLookupWith(gone);
+    await assert.rejects(tokens.mayWriteContents(repo), gone);
+  });
+
   it("looks up the installation, then creates a token limited to the repository", async () => {
     const clock = new SteppingClock(start);
     const stub = appStub(clock);

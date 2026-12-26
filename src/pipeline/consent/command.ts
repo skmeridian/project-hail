@@ -2,7 +2,7 @@ import { commandAuthors } from "../../forge/types.js";
 import type { Comment, ConsentPolicy } from "../../forge/types.js";
 import { mentionsTag } from "../../util/tags.js";
 import type { CommandConsentRecord, ConsentContext } from "./types.js";
-import { identified, isTrustedAccount } from "./types.js";
+import { identified, mayOptIn } from "./types.js";
 
 /** The `command` variant of the consent policy. */
 export type CommandPolicy = Extract<ConsentPolicy, { mode: "command" }>;
@@ -27,13 +27,14 @@ export type UnsureText = "hidden" | "editor-unknown" | "editor-not-trusted";
  * text then still stands under the author's name. Pure.
  *
  * Invariant: what grants is read narrowly. Only a comment that is shown, and
- * that nobody changed or a trusted account changed last, by account id, passes.
+ * that nobody changed, or that an account which may opt in changed last, by
+ * account id, passes.
  */
 export function unsureText(comment: Comment, ctx: ConsentContext): UnsureText | null {
   if (comment.minimized === true) return "hidden";
   const writers = commandAuthors(comment);
   if (writers === null) return "editor-unknown";
-  return writers.every((writer) => isTrustedAccount(ctx, writer)) ? null : "editor-not-trusted";
+  return writers.every((writer) => mayOptIn(ctx, writer)) ? null : "editor-not-trusted";
 }
 
 /** What the comments of a thread say about consent. */
@@ -54,9 +55,9 @@ export function countsFrom(comment: Comment, state: "on" | "off"): string {
 /**
  * Derives the command-consent state of a thread from its complete comment
  * list (oldest first, as `Comments.list` returns it). The newest command from
- * a trusted author decides; comments by anyone else, and by the bot itself,
- * are ignored however they are worded. Who is trusted and who is the bot is
- * decided on the stable account id; a comment whose author the forge
+ * an account that may opt a pull request in decides; comments by anyone else,
+ * and by the bot itself, are ignored however they are worded. Who may and who
+ * is the bot is decided on the stable account id; a comment whose author the forge
  * reported without an id is ignored. Bodies are read as they are now, so
  * editing a command out of a comment withdraws it. An `on` gives consent only
  * in a text that is surely its author's ({@link unsureText}); an `off` counts in
@@ -78,7 +79,7 @@ export function deriveCommandConsent(
   let newest = Number.NEGATIVE_INFINITY;
   for (const comment of comments) {
     const author = identified(comment.author);
-    if (author === null || !isTrustedAccount(ctx, author)) continue;
+    if (author === null || !mayOptIn(ctx, author)) continue;
     const state = commandIn(policy, comment.body);
     if (state === null) continue;
     const at = countsFrom(comment, state);

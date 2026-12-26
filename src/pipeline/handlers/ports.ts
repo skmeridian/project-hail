@@ -109,6 +109,31 @@ export interface CheckoutRequest {
   readonly onActivity?: () => void;
 }
 
+/** How much of the base's side a review is given. */
+export interface BaseChangeLimits {
+  /** Files shown with the base's diff. The others are named. */
+  readonly maxFiles: number;
+  /** Lines of diffs in all. */
+  readonly maxLines: number;
+}
+
+/** The files a pull request changes and its base changed too since the two parted. Repository text: untrusted. */
+export interface BaseChanges {
+  /** The commit both sides are compared with. */
+  readonly mergeBase: string;
+  readonly baseTip: string;
+  /** Never empty. */
+  readonly files: readonly {
+    readonly path: string;
+    /** The id of its contents at the tip of the base. Null: not there. */
+    readonly blob: string | null;
+    /** What the base did to it, or the hunks nearest to the pull request's own. Null: nothing is shown. */
+    readonly diff: string | null;
+    /** True when `diff` leaves hunks out. */
+    readonly partial: boolean;
+  }[];
+}
+
 /**
  * A prepared checkout and the duty to give it back. The implementation
  * registers the checkout in the resource ledger before creating anything;
@@ -119,6 +144,13 @@ export interface Checkout {
   readonly cwd: string;
   /** A registered per-job directory the agent may write to. */
   readonly scratchDir: string;
+  /** Whether a commit is in the history of the head the checkout was made at. The id is untrusted. */
+  contains(sha: string): Promise<boolean>;
+  /**
+   * What the base branch, read from the remote now, did to the files of this
+   * change since the two parted. Null when it touched none of them.
+   */
+  baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | null>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**
@@ -199,6 +231,12 @@ export interface AgentStepPorts {
   settingsFor(repo: RepoRef): AgentRepoSettings | null;
   /** The fix step's settings, or null when the repository has no fixer: nothing is run, and open findings go to a person. */
   fixSettingsFor(repo: RepoRef): FixSettings | null;
+  /**
+   * True when the repository has a fixer that this version of Hail may not
+   * run in the repository's write mode. The fix step then stops with a notice
+   * before anything runs, and `fixSettingsFor` may throw.
+   */
+  fixUnsupported(repo: RepoRef): boolean;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
   readonly steps: StepLedger;

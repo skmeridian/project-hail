@@ -29,6 +29,7 @@ import type { WorkRootLayout } from "../../workspace/paths.js";
 import { composeStore } from "./base.js";
 import { toJanitorPolicy, toRetentionDays } from "./host.js";
 import { ComposeError } from "./runtime.js";
+import { rootProblems } from "./startChecks.js";
 import type { HostRuntime } from "./runtime.js";
 
 /**
@@ -67,14 +68,28 @@ async function rootsOf(config: HailConfig): Promise<ManagedRoot[] | null> {
   try {
     return cleanupRoots(await resolveWorkRoot(path.resolve(root), path.resolve(hostRoot)));
   } catch {
-    throw new ComposeError(both);
+    const problems = await rootProblems(config);
+    throw new ComposeError(problems.length === 0 ? both : problems.join("; "));
   }
+}
+
+/** A directory the worker's user may not read or write is a set-up problem, so it is named. */
+function asSetupProblem(directory: string, error: unknown): unknown {
+  if (error instanceof RootConfigError) return new ComposeError(error.message);
+  const code: unknown = error instanceof Error && "code" in error ? error.code : undefined;
+  if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") return error;
+  return new ComposeError(
+    `the directory ${directory} cannot be used (${code}): the user this process runs as must ` +
+      "be able to write workspace.root and workspace.host_root",
+  );
 }
 
 const REFUSED_ROOT: Partial<Record<RootState, string>> = {
   foreign:
-    "belongs to another Hail installation; give each installation its own workspace.root and " +
-    "workspace.host_root",
+    "belongs to another Hail installation, which is one with another database; give each " +
+    "installation its own workspace.root and workspace.host_root. If your database is new and no " +
+    "other installation uses these directories, stop the workers, empty both and start again " +
+    '(docs/cleanup.md, "A new database with old directories")',
   linked:
     "is a link; make it a directory, or point workspace.root or workspace.host_root at the other disk",
 };
@@ -98,12 +113,15 @@ export async function claimRoots(config: HailConfig, db: Db, log: Logger): Promi
   // Look at every directory before the first marker is written, so that a
   // refusal leaves nothing behind in what belongs to somebody else.
   for (const root of roots) {
-    const refused = REFUSED_ROOT[await rootState(root.path, installation)];
+    const state = await rootState(root.path, installation).catch((error: unknown) => {
+      throw asSetupProblem(root.path, error);
+    });
+    const refused = REFUSED_ROOT[state];
     if (refused !== undefined) throw new ComposeError(`the directory ${root.path} ${refused}`);
   }
   for (const root of roots) {
     const state = await ensureManagedRoot(root, installation).catch((error: unknown) => {
-      throw error instanceof RootConfigError ? new ComposeError(error.message) : error;
+      throw asSetupProblem(root.path, error);
     });
     if (state !== "ours") log.event("cleanup.root-unmanaged", { path: root.path });
   }
@@ -196,7 +214,7 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
         policy: toJanitorPolicy(config),
         readHostDisk: () => fullerDisk([root, hostRoot]),
         removers: { process: processRemover(control) },
-        starterLives: (row) => starterLives(control, row, now()),
+        starterLives: (row) => starterLives(control, row),
         // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
         lockStore: createTryAdvisoryLock(db),
       },

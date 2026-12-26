@@ -10,6 +10,7 @@ import type { Actor, PrRef, PullRequest } from "../../../src/forge/types.js";
 import type { LoopQuestion, LoopVerdict, StageMode } from "../../../src/pipeline/handlers/deps.js";
 import type { AgentFakeOptions } from "./agentFakes.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
+import { assertTold } from "./told.js";
 
 export * from "./agentFakes.js";
 
@@ -163,14 +164,17 @@ export type World = ReturnType<typeof world>;
 
 /** The follow-up jobs of an outcome, as `kind` strings. */
 export function followUpKinds(outcome: OutcomeWithFollowUps): string[] {
+  notices(outcome);
   return (outcome.followUps ?? []).map((job) => job.kind);
 }
 
-/** The notice jobs of an outcome. */
+/** The notice jobs of an outcome, each of which must carry what its stop wrote. */
 export function notices(outcome: OutcomeWithFollowUps): Job["payload"][] {
-  return (outcome.followUps ?? [])
+  const payloads = (outcome.followUps ?? [])
     .filter((job) => job.kind === "run.notice")
     .map((job) => job.payload);
+  payloads.forEach(assertTold);
+  return payloads;
 }
 
 /** Lists an account as an external reviewer of the repository, by its id. */

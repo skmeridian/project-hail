@@ -40,7 +40,7 @@ const WORDS: Readonly<Record<string, readonly [known: string, unread: string]>> 
     "Hail could not read whether a merge hold is in force.",
   ],
   "human-review": [
-    "A person requested changes. That person has to approve, or the request has to be dismissed.",
+    "A person requested changes. That person has to approve, or somebody who may lift a hold has to clear the request.",
     "Hail could not read whether a person requested changes.",
   ],
   "threads-resolved": [
@@ -102,7 +102,7 @@ export function isSwitchedOff(blocks: readonly QueueBlock[]): boolean {
  * from the comment itself. Pure.
  */
 export function hasUnheard({ inputs: { newComments } }: GateFacts): boolean {
-  return !newComments.ok || newComments.value;
+  return !newComments.ok || newComments.value !== false;
 }
 
 /** What the check says about `blocks`. Fixed words only. Pure. */
