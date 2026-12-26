@@ -27,6 +27,7 @@ import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
@@ -148,6 +149,10 @@ async function mergeHead(
       if (state === "merged") return finishMerged(run, "merge-already-done");
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
         return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+      }
+      const evicted = state === "evicted" ? row?.detail : undefined;
+      if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+        return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
       }
       return ended("merge-already-done", "this head was already handled");
     }
