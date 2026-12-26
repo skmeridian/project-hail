@@ -5,6 +5,7 @@
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -56,11 +57,40 @@ export type PushScan =
       readonly actions: readonly string[];
     };
 
+/**
+ * What running the repository's own checks on the commits about to be pushed
+ * said.
+ *
+ * - `none`: no command is configured, or nothing was committed; nothing ran.
+ * - `failed`: a command ran to its end and reported a failure. `output` is
+ *   the end of what it printed, which is untrusted text.
+ * - `unknown`: the checks could not be carried out, which is no failure of
+ *   the fix: a command did not start or was stopped, a setup command failed,
+ *   or the commit holds a link that leads out of its own files.
+ */
+export type CheckRun =
+  | { readonly kind: "none" }
+  | { readonly kind: "passed" }
+  | { readonly kind: "failed"; readonly name: string; readonly output: string }
+  | {
+      readonly kind: "unknown";
+      readonly name: string;
+      readonly why: "not-started" | "stopped" | "setup-failed" | "link-leads-out";
+    };
+
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
   | { readonly kind: "saved"; readonly id: string; readonly bytes: number }
   | { readonly kind: "too-large"; readonly bytes: number };
+
+/** The size of a commit a fixer made. */
+export interface FixMeasure {
+  /** What it changes against the head the round started from. */
+  readonly round: ChangeMeasure;
+  /** The whole pull request with it, measured as before a review: against the merge base with the base branch. */
+  readonly pull: ChangeMeasure;
+}
 
 /**
  * A checkout for a write-profile run. The agent only commits locally (or
@@ -80,14 +110,27 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
+   * Measures `commit`, without what the size limits leave out (lockfiles,
+   * excluded paths, files the base branch marks generated).
+   */
+  measure(commit: string): Promise<FixMeasure>;
+  /**
+   * Runs the operator's checks on `commit`, the one a push would send. It
+   * changes nothing in the checkout. Can take minutes: facts that guard the
+   * push are read again afterwards.
+   */
+  runChecks(commit: string): Promise<CheckRun>;
+  /**
    * Applies the host's diff policy and, with `send`, pushes without force,
    * guarded by the starting head. With `dry-run` the policy runs and nothing
    * is sent: the answer is `would-push` in place of `pushed`. The
    * handler asks for `send` only when the repository's write mode is `live`,
    * and the host's push asks the write guard once more: when the mode changed
    * in between, `send` answers `would-push` and nothing left the host.
+   *
+   * @param commit the commit the caller scanned and checked; any other head is refused.
    */
-  push(mode: "send" | "dry-run"): Promise<FixPushOutcome>;
+  push(mode: "send" | "dry-run", commit: string): Promise<FixPushOutcome>;
   /**
    * Keeps the commit a dry run accepted, so that a later step of shadow mode
    * can look at it. `too-large`: it exceeds what may be stored, and nothing

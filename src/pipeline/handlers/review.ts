@@ -22,6 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
+import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
@@ -46,8 +47,9 @@ import {
 import { stepJob } from "./stages.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { baseDetail, readReviewedBase } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
-import { afterShadowReview, endShadowLoop, unpushedReviewJob } from "./shadowLoop.js";
+import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
 
 /** The step name under which unusable review results are counted per head. */
@@ -82,6 +84,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
+  let processLeft = false;
   try {
     await ctx.heartbeat();
     const run = {
@@ -89,9 +92,13 @@ async function runReview(
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return first;
@@ -124,7 +131,7 @@ async function runReview(
     }
     return { parsed, result, ticket: used };
   } finally {
-    await checkout.release();
+    await checkout.release({ processLeft });
   }
 }
 
@@ -175,7 +182,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
     // What a person sees, and what a notice is about: the head on the code host.
-    const at = { threadKey, head: pull.headSha };
+    const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -190,7 +197,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       skipped("stage-off");
       const commit = unpushedCommitOf(scene, pull);
       if (typeof commit === "object" && commit !== null) return commit;
-      if (commit !== null) return endShadowLoop(deps, scene, pull, commit);
+      if (commit !== null) return toShadowGate(scene, pull, commit);
       return {
         kind: "ignored",
         reason: "stage-off",
@@ -249,7 +256,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       }
       const { reason } = needed;
       if (settings.stages.internal === "advisory") {
-        if (unpushed) return endShadowLoop(deps, scene, pull, headSha);
+        if (unpushed) return toShadowGate(scene, pull, headSha);
         const next = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
         const summary = "there is nothing to review; an advisory review holds nothing up";
         return { kind: "ignored", reason, summary, followUps: [next] };
@@ -283,7 +290,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
       stopWith(
-        reviewUnusableNotice({ ...at, retryTag: settings.retryTag }, reason, detail),
+        reviewUnusableNotice(at, reason, detail),
         "the review produced no usable result within its retries",
       );
     if (unusable > settings.maxAutoRetries) {
@@ -294,6 +301,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const authors =
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
+    const base = unpushed ? null : await readReviewedBase(scope, pull, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
@@ -318,7 +326,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
       excludeIsPreference: settings.distinctFromFixer === "prefer",
+      ...waitNotices(kit, ctx, scope, at),
       now: clock.now(),
+      queuedAt: job.createdAt,
       log,
     };
     const ticket = await openTicket(deps, turn);
@@ -353,7 +363,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (decision.verdict === "unparseable") {
       log.event("review.unusable", { reason: decision.reason, head: headSha });
       if (advisory) {
-        if (unpushed) return endShadowLoop(deps, scene, pull, headSha);
+        if (unpushed) return toShadowGate(scene, pull, headSha);
         return {
           kind: "done",
           reason: "review-advisory-unusable",
@@ -380,6 +390,8 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const findings = [...decision.blocking, ...decision.minor];
     const detail = {
       ...verdictDetail(summary, findings, advisory),
+      // After a change of the base branch during the run it is not certain which one was compared.
+      ...baseDetail(fresh.baseBranch === pull.baseBranch ? base : null),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({
@@ -404,7 +416,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       advisory,
     });
     if (unpushed) {
-      return afterShadowReview(deps, scene, pull, { headSha, verdict: decision.verdict, detail });
+      return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
     return publish(deps, scene, headSha, decision.verdict, summary, findings);
   };

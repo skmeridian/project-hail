@@ -142,7 +142,7 @@ Reads a secret version, `latest` unless one is named.
 - When the consumer of a secret reports that the credential was rejected, the secret is resolved again and the operation is repeated **once**. If the source still returns the same value, nothing is repeated: sending a rejected credential again cannot succeed and can lock an account.
 - A failed lookup is not cached and is not answered with an older value. A secret that was removed or revoked at its source stops working in Hail within one `ttl`.
 - Concurrent requests for the same secret share one provider call.
-- Rotating a secret therefore needs no restart: change it at the source and Hail picks it up within the `ttl`, or immediately after the old value is rejected.
+- Rotating a secret therefore needs no restart: change it at the source and Hail picks it up within the `ttl`, or immediately after the old value is rejected. The webhook secret is the exception: `hail serve` reads it at start, see [Receiving webhooks](deployment.md#receiving-webhooks).
 - A failure to reach a provider is temporary (the job is retried with backoff). A missing, refused or malformed secret is not; it needs an operator.
 
 ## Checking and auditing

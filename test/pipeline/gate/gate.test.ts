@@ -4,7 +4,9 @@ import { describe, it } from "node:test";
 import { REVIEW_STAGE_CASES } from "../../config/reviewStageCases.js";
 import {
   DEFAULT_GATE_CONFIG,
+  NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
+  checksGreen,
   decideStop,
   evaluateGate,
   universalGate,
@@ -158,6 +160,8 @@ describe("universalGate", () => {
       { pendingInstruction: readable(true) },
       "route:run.fixer:instruction-pending",
     ],
+    ["a comment nobody handled yet", {}, { newComments: readable(true) }, "wait:new-comments"],
+    ["unreadable new comments", {}, { newComments: unreadable() }, "wait:unreadable"],
     [
       "an unreadable pending-instruction read",
       {},
@@ -239,36 +243,53 @@ describe("universalGate", () => {
       { vulnerabilities: { head: OTHER, outcome: "clean" } },
       "retry:vulns-within-policy-stale",
     ],
-    ["pending checks", {}, { checks: { head: HEAD, verdict: "pending" } }, "park:checks-pending"],
+    [
+      "pending checks",
+      {},
+      { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } },
+      "park:checks-pending",
+    ],
     [
       "a missing required check",
       {},
-      { checks: { head: HEAD, verdict: "missing" } },
+      { checks: { head: HEAD, verdict: "missing", hostRules: NO_HOST_RULES } },
       "park:checks-missing",
     ],
-    ["red checks", {}, { checks: { head: HEAD, verdict: "red" } }, "route:run.fixer:checks-red"],
+    [
+      "red checks",
+      {},
+      { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+      "route:run.fixer:checks-red",
+    ],
     [
       "unreadable checks",
       {},
-      { checks: { head: HEAD, verdict: "unreadable" } },
+      { checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES } },
       "wait:checks-unreadable",
     ],
     [
       "green checks for another commit",
       {},
-      { checks: { head: OTHER, verdict: "green" } },
+      { checks: { head: OTHER, verdict: "green", hostRules: NO_HOST_RULES } },
       "retry:checks-wrong-head",
     ],
     [
       "checks that could not be read just now",
       {},
-      { checks: { head: HEAD, verdict: "unreadable", transient: true } },
+      { checks: { head: HEAD, verdict: "unreadable", transient: true, hostRules: NO_HOST_RULES } },
       "retry:checks-transient",
     ],
     [
       "a required check that names no producer",
       {},
-      { checks: { head: HEAD, verdict: "missing", reason: "required-unbound" } },
+      {
+        checks: {
+          head: HEAD,
+          verdict: "missing",
+          reason: "required-unbound",
+          hostRules: NO_HOST_RULES,
+        },
+      },
       "refuse:required-unbound",
     ],
     [
@@ -290,6 +311,17 @@ describe("universalGate", () => {
     });
   }
 
+  it("says whether a required check is late or none is required at all", () => {
+    const textFor = (reason: string): string => {
+      const checks = { head: HEAD, verdict: "missing", reason, hostRules: NO_HOST_RULES } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ checks }));
+      const decision = decideStop(result);
+      return decision.kind === "merge" ? "" : decision.blocker.message;
+    };
+    assert.match(textFor("checks-missing"), /has not reported/u);
+    assert.match(textFor("no-checks-configured"), /^No check is required.*checks\.required/u);
+  });
+
   it("passes with an external approval at the head and with resolved threads", () => {
     assert.equal(
       gate({
@@ -302,7 +334,11 @@ describe("universalGate", () => {
 
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
-      gate({}, { checks: { head: HEAD, verdict: "red" } }, { fixOnRedChecks: false }),
+      gate(
+        {},
+        { checks: { head: HEAD, verdict: "red", hostRules: NO_HOST_RULES } },
+        { fixOnRedChecks: false },
+      ),
       "refuse:checks-red",
     );
   });
@@ -396,7 +432,7 @@ describe("review threads need an answer, not only a click", () => {
 
 describe("quiet stops are bounded", () => {
   const T = (ms: number): Date => new Date(ms);
-  const pending = { checks: { head: HEAD, verdict: "pending" } } as const;
+  const pending = { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } } as const;
   const at = (
     takenAt: Date,
     inputs: Partial<GateInputs>,
@@ -447,7 +483,9 @@ describe("quiet stops are bounded", () => {
     const own = { parkExpiryMs: 500, expiryMs: { "checks-pending": 3000 } };
     assert.equal(outcome(at(T(2000), { ...pending, headSince: T(0) }, own)), "park:checks-pending");
     // A failed read is not about the head: an old head does not expire it at once.
-    const unread = { checks: { head: HEAD, verdict: "unreadable" } } as const;
+    const unread = {
+      checks: { head: HEAD, verdict: "unreadable", hostRules: NO_HOST_RULES },
+    } as const;
     assert.equal(
       outcome(at(T(9_000_000), { ...unread, headSince: T(0) }, { waitExpiryMs: 1000 })),
       "wait:checks-unreadable",
@@ -563,7 +601,7 @@ describe("evaluation order", () => {
         }),
         threads: readable([thread(false)]),
       }),
-      passingInputs({ checks: { head: HEAD, verdict: "pending" } }),
+      passingInputs({ checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
     );
     assert.ok(result.kind === "blocked");
     assert.deepEqual(
@@ -595,6 +633,18 @@ describe("evaluation order", () => {
     );
     const ids = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it("names where a secret was found, when the scan says it", () => {
+    const messageWith = (found?: readonly string[]) => {
+      const secrets = { head: HEAD, outcome: "blocked", ...(found && { found }) } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ secrets }));
+      assert.ok(result.kind === "blocked");
+      return result.blockers.map((blocker) => blocker.message);
+    };
+    const line = "- src/a.ts:3 [github-token] GitHub token";
+    assert.deepEqual(messageWith([line]), [`The secret scan stops this pull request:\n${line}`]);
+    assert.deepEqual(messageWith(), ["The secret scan found a credential in the pull request."]);
   });
 
   it("writes blocker messages without untrusted text", () => {
@@ -661,7 +711,10 @@ describe("decideStop", () => {
     };
     assert.equal(notices({ threads: readable([thread(false)]) }), true);
     assert.equal(notices({ consent: readable({ granted: false, authorTrusted: true }) }), false);
-    assert.equal(notices({}, { checks: { head: HEAD, verdict: "pending" } }), false);
+    assert.equal(
+      notices({}, { checks: { head: HEAD, verdict: "pending", hostRules: NO_HOST_RULES } }),
+      false,
+    );
     assert.equal(notices({ mergeability: readable({ conflicts: "unknown" }) }), false);
     assert.equal(notices(withVerdict(null)), false);
   });
@@ -828,11 +881,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    assert.equal(answered([by(bot, "Deferred to #12.")]), "merge");
-    assert.equal(
-      answered([by(bot, "Declined: out of scope.\r\nSpec: caching is opt-in")]),
-      "merge",
-    );
+    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
+    const settledThreads = [declined.id];
+    const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
+    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });
 
@@ -852,25 +905,78 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
   });
 });
 
+it("takes no reply for a person's when its trusted account is also a listed bot", () => {
+  const alice = { login: "Alice", id: ALICE_ID };
+  const answered = (ids: string[], logins: string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: alice, body: "Done.", published: true }])]) },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID], bots: { ids, logins } } },
+    );
+  assert.equal(answered([BOT_ID], ["hail-bot[bot]"]), "merge");
+  assert.equal(answered([ALICE_ID], []), "refuse:threads-unanswered");
+  assert.equal(answered([], ["alice"]), "refuse:threads-unanswered");
+});
+
 describe("the bot's own reply answers a thread only in a canonical form", () => {
   const bot = { login: "hail-bot[bot]", id: BOT_ID };
-  const answered = (body: string, verifiedFixes?: readonly string[]): string =>
-    gate(
-      { threads: readable([thread(true, [{ author: bot, body, published: true }])]) },
+  const answered = (body: string, verified?: readonly string[], of = "T"): string => {
+    const answer = thread(true, [{ author: bot, body, published: true }]);
+    return gate(
+      { threads: readable([{ ...answer, id: "T" }]) },
       {
         replyAuthors: {
           botId: BOT_ID,
           trustedIds: [ALICE_ID],
-          ...(verifiedFixes ? { verifiedFixes } : {}),
+          ...(verified
+            ? {
+                verifiedFixes: verified.map((sha) => ({
+                  thread: of,
+                  sha,
+                  at: "measured" as const,
+                })),
+              }
+            : {}),
         },
       },
     );
+  };
   const unanswered = "refuse:threads-unanswered";
 
-  it("does not accept free text, a decline without a Spec line or a deferral to nothing", () => {
+  it("accepts a fix measured on another head only when a review is required at this one", () => {
+    const answer = thread(true, [
+      { author: bot, body: `Fixed in ${HEAD}. Test: test/a.test.ts`, published: true },
+    ]);
+    const at = (measured: "measured" | "contained", config: Partial<GateContext["config"]>) =>
+      gate(
+        {
+          threads: readable([{ ...answer, id: "T" }]),
+          ...(config.externalReview === "required"
+            ? { externalVerdict: readable({ kind: "approved", at: HEAD, by: ["second-reader"] }) }
+            : {}),
+        },
+        {
+          replyAuthors: {
+            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
+            verifiedFixes: [{ thread: "T", sha: HEAD, at: measured }],
+          },
+        },
+        { allowUnreviewed: true, ...config },
+      );
+    for (const internalReview of ["off", "advisory"] as const) {
+      for (const externalReview of ["off", "advisory"] as const) {
+        const config = { internalReview, externalReview };
+        assert.equal(at("contained", config), unanswered, "nothing would see it undone");
+        assert.equal(at("measured", config), "merge");
+      }
+      assert.equal(at("contained", { internalReview, externalReview: "required" }), "merge");
+    }
+    assert.equal(at("contained", { internalReview: "required", externalReview: "off" }), "merge");
+  });
+
+  it("does not go by the words of a decline or a deferral, which others can change", () => {
     assert.equal(answered("Done."), unanswered);
-    assert.equal(answered("Declined, not needed."), unanswered);
-    assert.equal(answered("Deferred to later."), unanswered);
+    assert.equal(answered("Declined. Spec: caching is opt-in"), unanswered);
+    assert.equal(answered("Deferred to #12."), unanswered);
   });
 
   it("counts Fixed in only for a verified commit and only with a test named", () => {
@@ -878,6 +984,9 @@ describe("the bot's own reply answers a thread only in a canonical form", () => 
     assert.equal(answered(body), unanswered, "no claim was verified");
     assert.equal(answered(body, [OTHER]), unanswered, "another commit was verified");
     assert.equal(answered(body, [HEAD]), "merge");
+    assert.equal(answered(body, [HEAD], "other"), unanswered, "verified for another thread");
+    const long = "a".repeat(64);
+    assert.equal(answered(`Fixed in ${long}. Test: x`, [long]), "merge", "a SHA-256 commit id");
     assert.equal(answered(`Fixed in ${HEAD.slice(0, 9)}.`, [HEAD]), unanswered, "names no test");
     assert.equal(answered("Fixed in abc. Test: x", [HEAD]), unanswered, "names no commit");
   });
@@ -904,5 +1013,41 @@ describe("a rate limit is a wait until the stated time", () => {
     );
     assert.ok(inCheck.kind === "blocked");
     assert.deepEqual(inCheck.blockers[0]?.retryAt, retryAt);
+  });
+});
+
+describe("the notice for a required check that names no producer", () => {
+  const messageFor = (unbound?: GateInputs["checks"]["unbound"]): string => {
+    const checks: GateInputs["checks"] = {
+      ...{ head: HEAD, verdict: "missing", reason: "required-unbound", hostRules: NO_HOST_RULES },
+      ...(unbound === undefined ? {} : { unbound }),
+    };
+    const result = checksGreen.check(passingSnapshot(), context({ ...passingInputs(), checks }));
+    assert.ok(result !== "pass" && "message" in result);
+    return result.message;
+  };
+
+  it("says who reported it, without advising to trust them", () => {
+    const text = messageFor([
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.match(text, /`build`: reported at this commit by `app:4242`, `user:77`\./u);
+    assert.match(text, /`deploy`: nothing with an id has reported it/u);
+    assert.match(text, /Anyone who can post a check can choose its name/u);
+    assert.doesNotMatch(messageFor([{ name: "deploy", reportedBy: [] }]), /Anyone/u);
+    assert.doesNotMatch(messageFor(), /reported/u);
+  });
+
+  it("quotes names and ids as data and keeps the list short", () => {
+    const text = messageFor([
+      { name: "a`@octo-org/all <b>\n# hi", reportedBy: ["app:1:workflow:x`](https://e.test)"] },
+      { name: "many", reportedBy: Array.from({ length: 8 }, (_, i) => `app:${String(i)}`) },
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `c${String(i)}`, reportedBy: [] })),
+    ]);
+    assert.doesNotMatch(text, /[@<>()[\]#\n]/u);
+    assert.equal((text.match(/`/gu) ?? []).length % 2, 0);
+    assert.match(text, /`app:4`, 3 more\./u);
+    assert.match(text, /`c2`: .* 3 more\. Anyone/u);
   });
 });

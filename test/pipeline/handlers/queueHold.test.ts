@@ -55,6 +55,8 @@ const merges = (jobs: readonly Job[]): Job[] => jobs.filter((job) => job.kind ==
 
 const HOLDS: Readonly<Record<string, (s: Scene, round: number) => unknown>> = {
   "by command": (s, round) => s.h.holds.place(s.key, `comment:${String(round)}`, "held", BY),
+  "in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "in the description": (s) => s.h.host.editPr(s.pr.ref, { body: HELD }),
 };
 const lift = async (s: Scene): Promise<void> => {
@@ -111,6 +113,17 @@ describe("a hold on a pull request in the merge queue", () => {
     });
   }
 
+  it("ends the job when the lease cannot be read before the request", async () => {
+    const s = scene();
+    await s.merge();
+    s.h.host.editPr(s.pr.ref, { body: HELD });
+    s.h.store.heartbeat = () => Promise.reject(new Error("connection refused"));
+    const { result } = await s.merge();
+    assert.equal(result, "retry");
+    assert.equal(s.sent("mergeQueue.dequeue"), 0);
+    assert.ok(!s.h.log.names().includes("merge.held"));
+  });
+
   describe("a person's request for changes", () => {
     const review = (s: Scene, state: "changes_requested" | "approved") =>
       s.h.host.addReview(s.pr.ref, { author: BOB, state });
@@ -157,7 +170,8 @@ describe("a hold on a pull request in the merge queue", () => {
       assert.ok(settings !== null);
       const sources = {
         ...settings.authz.sources,
-        forgePermission: DEFAULT_FORGE_PERMISSION_ROLES,
+        // Could give MONA more than the maintainers' list does, so it is asked.
+        forgePermission: { ...DEFAULT_FORGE_PERMISSION_ROLES, admin: "operator" as const },
       };
       s.h.settings = { ...settings, authz: { ...settings.authz, sources } };
       const { id } = review(s, "changes_requested");

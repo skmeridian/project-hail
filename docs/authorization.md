@@ -38,11 +38,33 @@ Hail identifies an account by the forge's **stable account id**, never by its lo
 
 Hail never grants a role from a display name, an e-mail address or the "author association" text in an event, because those can be chosen or spoofed.
 
-A forge permission or a membership that cannot be read grants nothing. Reading them needs the optional forge capability `PermissionLookup`. No adapter provides it yet; until one does, only explicit lists grant roles.
+A forge permission or a membership that cannot be read grants nothing. What the forge says is asked at most once per account and job, and only when the lists do not already grant as much.
+
+**Read access never grants a role.** On a public repository every account has it, so `forge_permission.read` accepts only `none`. To let such an account command Hail, list it, or give it the triage or write role and set what that level grants.
+
+**On GitHub** (`forge_permission.enabled`, off by default):
+
+- Hail asks for the account's role in the repository, with the app's Metadata permission, which every app has. GitHub's answer already includes access that comes through a team or the organisation.
+- GitHub is asked by login, so the answer must name the same account id. Another id, or none, counts as "cannot be read".
+- A custom role counts as the permission it is built on: write or read, for example. Its name never gives more.
+- "Not found" is not "no access". GitHub says it for an unknown login and for a repository Hail cannot see, and it counts as "cannot be read".
+- A command whose author's role cannot be read is tried again a few times and then refused with that reason.
+- **Membership of a named team is not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. Give the team a role in the repository and turn on `forge_permission.enabled`: its members then have that role in GitHub's answer. Or list the people by account id.
+- An older GitHub Enterprise Server whose answer has no `role_name` counts as "cannot be read", so nobody gets a role from it.
+
+A role from the forge lets an account command Hail and approve a merge.
+
+**It also decides who may opt a pull request in.** With `forge_permission.enabled`, whoever holds `maintain` or `admin` on the repository may do that as well, by the label or by `bot:on`. **These people can start paid work that may end in a merge.** Turn the setting on only when you trust everybody with that access.
+
+- `write` and less never opt in, whatever role you give those levels. If you map `maintain` or `admin` to less than `maintainer`, or set `opt-in` to `operator`, that level does not opt in either.
+- The role is read each time consent is read, so it ends when the access ends. When it cannot be read, there is no consent. Each such read is one more request to the code host.
+- Whose pull requests Hail acts on still comes only from the listed maintainers. A role never makes the author of a pull request a trusted one.
+- There is no separate switch for this.
+- The log names the account behind every opt-in by its id (`consent.opted-in`, field `by`).
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
 
 ## What each role may do
 
@@ -67,6 +89,26 @@ By default only maintainers opt in and command. A pull request author without a 
 
 An override that names an unknown action or role, sets a minimum of `none`, or lowers a guarded action is a configuration error, and Hail refuses to start with it.
 
+### Whose approval counts
+
+On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
+
+- The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
+- It is not the author, not a bot and not Hail itself. Hail's own account (`bot_id`) and the other bots (`foreign_bots`) are known by account id. A matching login leaves an account out too, but another login never makes one count.
+- The review is for exactly the current commit.
+
+This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+Hail cannot recognise an account of its own that you did not list. If it also posts or approves as a second account, a person's for example, put that account's id on `foreign_bots`.
+
+A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
+
+**Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
+
+A request for changes is judged apart from this. It blocks the merge whatever role the person has. One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
+
+An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
+
 ## When a comment counts as a command
 
 Commands are plain-text tags such as `bot:fix`. A comment is a command only if all of these hold:
@@ -76,7 +118,7 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 3. The author is not a bot.
 4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
 5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
-6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is the one exception.
+6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. (The newest `on` or `off` decides about consent, so an old `off` does not end what a newer `on` started.) A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
 
 Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 
@@ -87,6 +129,8 @@ On a public repository anybody can write a review comment, and some of them will
 - A comment reaches the fixer when its author may use `bot:fix`, or is an account of an external reviewer listed for the repository in `external_review.reviewers`. For such a reviewer it does not matter whether the stage is required, advisory or off, or at which commit the comment was made.
 - This is decided by account id, never by login, and read just before the run. An account without an id, any other bot, a blocked account and a role that cannot be read do not count.
 - Every comment is judged by its own author. In a maintainer's thread, a stranger's reply is left out. In a stranger's thread, a maintainer's reply is passed on.
+- An account with write access can change somebody else's comment or the text of their review. A text that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account. On the other code hosts a changed comment is always left out, and so is the text of every review, because they do not say whether it was changed. What each host can tell: [GitLab](forges/gitlab.md#text-that-the-fixer-may-read), [Gitea and Forgejo](forges/gitea.md#text-that-the-fixer-may-read), [Bitbucket](forges/bitbucket.md#text-that-the-fixer-may-read), [Azure DevOps](forges/azure-devops.md#text-that-the-fixer-may-read).
+- A comment or a review that somebody hid on GitHub is left out as well.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
 - A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
 - A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
@@ -109,9 +153,34 @@ The policy is one of:
 
 There is no automatic mode. Whatever the pull request, configuration, prompts, policy plugins and allow-lists are read from the base branch, never from the pull request's head, so a pull request cannot grant itself anything.
 
+## When a command counts
+
+A comment can be handled long after it was written: polling, a worker that was down, or a command that had to be tried again. By then somebody may have pushed a commit or placed a hold. So a command counts from the time its comment was written, or last edited, as the code host states it. Hail's own clock is not used for this.
+
+- `approve` counts for the commit it names: `bot:approve <commit>`, with at least 7 characters. Without a commit, or with one that is not the current one, nothing is recorded. One answer per comment names the current commit and holds the line to copy. Look at that commit before you copy it.
+- `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
+- `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so. A hold that Hail finds only after the `unhold` was handled follows the same rule: an older one is over, a newer one or one from the same second holds.
+- `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
+- With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
+
+Hail learns since when a pull request is at a commit when it handles the push. When it was down, or polls, an `extend` without a commit that was written before it looked is asked for again.
+
+### Two ways to approve
+
+|                 | Approving review on the code host                                                         | `bot:approve <commit>`                                             |
+| --------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Which commit    | The code host binds the review to a commit                                                | The person names the commit                                        |
+| Whose counts    | As an [external review](reviewers.md): only the accounts the operator lists for it, by id | The role that `approve-merge` needs, `maintainer` by default       |
+| Where it counts | As the external review of a commit                                                        | **Nowhere yet.** It is recorded and audited, and no check reads it |
+
+Some settings ask for the approval of a person: `approval.human_approvals`, a risky change with `require-approval`, and the rules `human-approvals` and `dependency-added-needs-approval`. **`hail worker` does not count approvals for them yet**, neither reviews nor commands. While such a setting is on (a rule: in mode `required`), it blocks every merge with a notice that names the setting.
+
+The command is meant for code hosts whose approvals are not bound to a commit.
+
 ## Abuse limits
 
 - **Rate limits.** Authorized commands are counted per account and per pull request in a sliding window (defaults: 10 per account in any hour, 30 per pull request in any hour). Only commands that passed authorization count, so an outsider cannot use up a pull request's allowance. A command is counted once per comment, so an event delivered twice is not charged twice, and a command that either limit refuses is charged to neither. If the count cannot be read, the command is refused.
+- **Nothing is refused on facts that could not be read.** When the role, the consent or the opt-in cannot be read, the command does not run and the comment is tried again, up to 6 times in all. If the role is still unreadable at the last try, the command is refused and the answer says so.
 - **Quiet denials.** A refused command gets at most one short notice per account per pull request, and none at all when notices are set to `silent`. Bots are never answered. Hail posts nothing on a pull request that is not opted in. Denial therefore cannot be used to make Hail post repeatedly.
 
 ## Audit

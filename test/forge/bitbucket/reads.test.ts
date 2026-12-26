@@ -60,6 +60,18 @@ describe("bitbucket pull request reads", () => {
     });
   });
 
+  it("names the repository by the same id as stableId", async () => {
+    const uuid = "{4E900000-0000-4000-8000-00000000000B}";
+    const destination = {
+      branch: { name: "main" },
+      commit: { hash: "c0ffee000000" },
+      repository: { ...repository(), uuid },
+    };
+    const transport = new StubTransport().on(`GET ${PULL}`, pullRequest({ destination }));
+    const { ref } = await reads(transport).prs.get(PR);
+    assert.deepEqual(ref, { ...PR, repo: { ...PR.repo, id: bareUuid(uuid) } });
+  });
+
   it("marks a fork head and resolves its commit in the source repository", async () => {
     const source = {
       branch: { name: "patch" },
@@ -240,11 +252,13 @@ describe("bitbucket comments, threads and approvals", () => {
         author: { login: BOB, id: bareUuid(BOB), isBot: false },
         body: "comment 3",
         published: true,
+        edited: false,
       },
       {
         author: { login: ALICE, id: bareUuid(ALICE), isBot: false },
         body: "comment 4",
         published: false,
+        edited: false,
       },
     ]);
   });

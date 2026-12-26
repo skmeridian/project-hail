@@ -17,7 +17,7 @@ The process is coded; a model is called only for judgment. A webhook (or a poll)
 | Runners       | `src/runners`       | Agent adapters (CLI and in-process), process supervision, role assignment                             | `src/runners/types.ts`       | implemented as libraries; nothing starts a run                                |
 | Reviewers     | `src/reviewers`     | External reviewers and how several combine                                                            | `src/reviewers/types.ts`     | comment-summoned reviewer and chain; no handler                               |
 | Pipeline      | `src/pipeline`      | Snapshot, gate predicates, result protocol, handlers for each job kind, notices                       | `src/pipeline/types.ts`      | decisions as pure libraries; no handlers                                      |
-| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server; no job store behind them                                  |
+| Webhook       | `src/webhook`       | Stateless ingest: verify, normalise, enqueue                                                          | `src/webhook/types.ts`       | handler and server, run by `hail serve`                                       |
 | Workspace     | `src/workspace`     | Checkouts and host-side git (merge base, conflict detection, push)                                    | `src/workspace/types.ts`     | workspaces, cache, git runner; no merges or pushes                            |
 | Configuration | `src/config`        | Typed configuration file with per-repository overrides                                                | `src/config/types.ts`        | schema, loader, `checkConfig`; nothing consumes it                            |
 | Secrets       | `src/secrets`       | One resolver for every secret, values that redact themselves                                          | `src/secrets/types.ts`       | implemented; not wired in                                                     |
@@ -60,7 +60,7 @@ flowchart TD
 5. **An agent** works in a prepared workspace with a prompt in which all untrusted text is quoted as data. It ends with one structured result block. No block, several blocks or an invalid block means the step did not happen.
 6. **The host** verifies the result (commits, checks, claims), then performs the side effects itself: comments, thread replies, pushes, merges.
 
-Where a code host cannot send webhooks, a planned polling ingest run by `hail tick` produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
+Where a code host cannot send webhooks, polling ingest, run by a worker or by `hail tick`, produces the same `NormalisedEvent`s with the same dedupe keys, so webhook and poll together never run a job twice.
 
 ## Keys
 
@@ -133,7 +133,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 
 1. **Humans opt in per pull request and can stop it at any time.** Consent is re-read immediately before every side effect. A withdrawal that races a call already in flight is detected by the read after the call and reported with a notice; it cannot be prevented.
 2. **Verdicts come only from posted, structured results.** Never from prose, silence, a timeout or an exit code.
-3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically.
+3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically. The exception has no effect yet: no step applies it, so today every new head needs a new review.
 4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
 5. **Untrusted text is data, never instructions.**
 6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.
@@ -142,7 +142,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 9. **All state lives in Postgres.**
 10. **Ingest is stateless** and only verifies, normalises and enqueues.
 11. **No handler assumes a long-lived process.**
-12. **Scheduled work is idempotent** and driven by an external timer through `hail tick`.
+12. **Scheduled work is idempotent.** A running worker begins what is due, and an external timer can do the same through `hail tick`. What is due stands in Postgres.
 13. **Register before create, release in `finally`.**
 14. **Budgets are enforced.** Exceeding one is a stop with a notice, never a silent overrun.
 15. **An unknown outcome is not a failure.** Effects move `reserved` → `attempted` → `confirmed`, fenced by the job lease; an `attempted` effect is settled by a read before any retry.
@@ -163,15 +163,15 @@ The contracts encode several of these directly: `Readable<T>` has no default val
 
 ## Trust model
 
-| Source                                                                      | Treated as                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Configuration and the trusted-author allowlist                              | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
-| Comments by trusted authors, and `Spec:` lines of a body last edited by one | Instruction                                                                                       |
-| Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
-| Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
-| Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+| Source                                                                                                | Treated as                                                                                        |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Configuration and the trusted-author allowlist                                                        | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
+| Comments by trusted authors, and `Spec:` lines a trusted account wrote into a body last edited by one | Instruction                                                                                       |
+| Pull request titles, bodies, comments, diffs, file contents, branch names                             | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
+| Agent output and external reviewer output                                                             | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
+| Webhook requests                                                                                      | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
 
-A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted. If nobody edited it, that is its author. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. They count again when a trusted person edits the description. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
+A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted, and so is the account that brought the line in. If nobody edited it, both are its author. Who brought a line in is read from the versions of the description: a line that a stranger wrote does not count because a trusted person corrected something else later. No line of an edited description counts when a version is missing. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. A line somebody else wrote counts once a trusted person changes its words, or takes it out, saves, and writes it again. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
 
 Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
 

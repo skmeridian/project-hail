@@ -60,6 +60,7 @@ function snapshot(consentReadable: boolean): PrSnapshot {
     }),
     approval: readable({ state: "none", approvers: [] }),
     changeRequests: readable({ standing: [], clearTag: "bot:clear-review" }),
+    approverRoles: readable([]),
     mergeability: readable({ conflicts: "none" }),
     checks: readable([]),
     threads: readable([]),
@@ -265,6 +266,7 @@ describe("webhook contracts", () => {
     };
     const log = new MemoryLogger();
     const handle = create({
+      serves: () => true,
       sourceFor: (forgeId) =>
         forgeId === "main"
           ? {

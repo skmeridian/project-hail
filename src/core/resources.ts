@@ -331,8 +331,10 @@ export interface ResourceStore {
    */
   release(id: string): Promise<void>;
 
-  /** Moves the expiry of an `active` resource that is reused on purpose. */
-  extend(id: string, expiresAt: Date): Promise<void>;
+  /** Moves the expiry of an `active` resource that is reused on purpose. False when it is not active: do not use it. */
+  extend(id: string, expiresAt: Date): Promise<boolean>;
+  /** Whether a row that is not released depends on this one. */
+  isNeeded(id: string): Promise<boolean>;
 
   /** Reads one row, or null. */
   get(id: string): Promise<ResourceRecord | null>;

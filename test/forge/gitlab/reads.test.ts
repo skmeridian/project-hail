@@ -30,7 +30,7 @@ describe("gitlab merge request reads", () => {
     const transport = new StubTransport().on("GET", MR, ok(mergeRequest()));
     const got = await reads.gitlabPullRequestReads(apiOver(transport)).get(pr);
     assert.deepEqual(got, {
-      ref: pr,
+      ref: { ...pr, repo: { ...pr.repo, id: "31" } },
       hostId: "9001",
       state: "open",
       draft: false,
@@ -268,8 +268,11 @@ describe("gitlab comments and threads", () => {
       author: { login: "carol", id: "13" },
       body: "note 3",
       createdAt: "2026-01-02T00:00:00.000Z",
+      edited: false,
       reviewCommit: SHA_A,
-      replies: [{ author: { login: "bob", id: "12" }, body: "fixed", published: true }],
+      replies: [
+        { author: { login: "bob", id: "12" }, body: "fixed", published: true, edited: false },
+      ],
     });
     assert.deepEqual([threads[1]?.path, threads[1]?.line], [null, null]);
   });

@@ -1,7 +1,10 @@
 /** What an account may do on the pull request, read at most once per job. */
 import { authorize } from "../../authz/matrix.js";
 import { readRole } from "../../authz/roleReader.js";
-import type { Actor } from "../../forge/types.js";
+import { sameAccount } from "../../forge/types.js";
+import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import { readable, unreadable } from "../types.js";
+import type { ApproverRole, Readable } from "../types.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -15,6 +18,8 @@ export interface AccountRole {
   readonly trusted: boolean;
   /** Whether the account may lift a hold, and so may dismiss a request for changes. */
   readonly mayLift: boolean;
+  /** Whether the account may approve a merge (`approve-merge`), as for the approve command. */
+  readonly mayApprove: boolean;
   /** True only when the code host said that the account cannot write to the repository. */
   readonly noWriteAccess: boolean;
 }
@@ -31,9 +36,9 @@ export interface KeptRoles {
 export const KEPT_ROLE_EFFECT = "queue-reviewer-role";
 
 /** Reads the role by account id, now. An account without an id may do nothing, and its role is unread. */
-async function readNow(deps: HandlerDeps, scope: Scope, actor: Actor): Promise<AccountRole> {
+async function readNow(scope: Scope, actor: Actor): Promise<AccountRole> {
   const { sources, matrix } = scope.settings.authz;
-  const { facts, resolution } = await readRole(deps.permissions(scope.repo.forgeId), sources, {
+  const { facts, resolution } = await readRole(scope.permissions, sources, {
     actor: accountOf(actor),
     repo: scope.repo,
   });
@@ -42,12 +47,14 @@ async function readNow(deps: HandlerDeps, scope: Scope, actor: Actor): Promise<A
     unread: (actor.id ?? "") === "" || resolution.unreadable.length > 0,
     trusted: authorize("command.fix", resolution.role, matrix).allowed,
     mayLift: authorize("unhold", resolution.role, matrix).allowed,
+    mayApprove: authorize("approve-merge", resolution.role, matrix).allowed,
     noWriteAccess: level?.ok === true && ["none", "read", "triage"].includes(level.value),
   };
 }
 
 /**
- * The role of an account that reviewed, or dismissed the review `reviewId`.
+ * The role of an account that reviewed, or dismissed the review `reviewId`, by
+ * its stable id, from the same sources and the same matrix as a command by it.
  *
  * Invariants:
  * - Read from its sources at most once per job (`scope.roles`).
@@ -61,7 +68,7 @@ async function readNow(deps: HandlerDeps, scope: Scope, actor: Actor): Promise<A
 export async function accountRole(
   deps: HandlerDeps,
   scope: Scope,
-  { actor, reviewId, kept }: { actor: Actor; reviewId: string; kept?: KeptRoles | undefined },
+  { actor, reviewId = "", kept }: { actor: Actor; reviewId?: string; kept?: KeptRoles | undefined },
 ): Promise<AccountRole> {
   const id = actor.id ?? "";
   const forReview = `${reviewId}:${id}`;
@@ -80,16 +87,47 @@ export async function accountRole(
       unread: false,
       trusted: was["trusted"] === true,
       mayLift: was["mayLift"] === true,
+      mayApprove: was["mayApprove"] === true,
       noWriteAccess: was["noWriteAccess"] === true,
     };
     scope.roles.set(forReview, role);
     return role;
   }
-  const role = await readNow(deps, scope, actor);
+  const role = await readNow(scope, actor);
   scope.roles.set(id, role);
   if (row !== null && !role.unread) {
-    const { trusted, mayLift, noWriteAccess } = role;
-    await recordFact(deps, scope, row, { trusted, mayLift, noWriteAccess });
+    const { trusted, mayLift, mayApprove, noWriteAccess } = role;
+    await recordFact(deps, scope, row, { trusted, mayLift, mayApprove, noWriteAccess });
   }
   return role;
 }
+
+/**
+ * Whether each account that approved the head may approve a merge.
+ *
+ * Invariants: a role is read only for an account that could count at all, so
+ * an approval of another commit, one by the author and one without an account
+ * id cost nothing; a role that grants the right although another source could
+ * not be read counts, as it does for a command; approvals that could not be
+ * read stay unread.
+ */
+export async function approverRoles(
+  deps: HandlerDeps,
+  scope: Scope,
+  pull: PullRequest,
+  approval: Readable<ApprovalSummary>,
+): Promise<Readable<readonly ApproverRole[]>> {
+  if (!approval.ok) return approval;
+  const roles = new Map<string, ApproverRole>();
+  for (const { approver, state, commit } of approval.value.approvers) {
+    const accountId = approver.id ?? "";
+    if (state !== "approved" || commit !== pull.headSha || accountId === "") continue;
+    if (roles.has(accountId) || sameAccount(approver, pull.author)) continue;
+    const { mayApprove, unread } = await accountRole(deps, scope, { actor: approver });
+    roles.set(accountId, { accountId, mayApprove: mayApprove ? "yes" : unread ? "unread" : "no" });
+  }
+  return readable([...roles.values()]);
+}
+
+/** What the snapshot holds when no rule of the repository asks for an approval. A rule that asks all the same waits. */
+export const ROLES_NOT_ASKED: Readable<never> = unreadable("unreadable", "not-asked");

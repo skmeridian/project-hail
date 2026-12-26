@@ -1,21 +1,22 @@
 import { FOLLOWS_QUEUE } from "../../core/killSwitch.js";
-import { LeaseLostError } from "../../core/types.js";
+import { isLeaseNotHeld } from "../../core/types.js";
 import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
 import { readChangeRequests } from "./changeRequests.js";
+import { stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { SHADOW_FLAG, liveKeyOf, standingRow } from "./effect.js";
 import { executeJob } from "./gate.js";
 import { holdsInForce } from "./holds.js";
+import { readNewComments } from "./newComments.js";
 import { dequeueKey, leaveQueue } from "./mergeAfter.js";
 import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
 import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
@@ -54,9 +55,9 @@ type Held = "held" | "requested";
 
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
- * the description, or a review by a person that requests changes and still
- * stands. `over` when the pull request is no longer open at the tracked head,
- * and the error when any of it cannot be read.
+ * the description, an `off` that nobody handled yet, or a review by a person
+ * that requests changes and still stands. `over` when the pull request is no
+ * longer open at the tracked head, and the error when any of it cannot be read.
  */
 async function holdNow(
   run: MergeJob,
@@ -66,8 +67,12 @@ async function holdNow(
   try {
     const pull = await scope.host.prs.get(scope.pr);
     if (pull.state !== "open" || pull.headSha !== head) return "over";
-    const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull);
+    const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+    const read = Promise.resolve(comments);
+    const { byCommand, inBody } = await holdsInForce(deps, scope, threadKey, pull, read);
     if (byCommand.length + inBody.length > 0) return "held";
+    // The queue can merge before the job of an `off` ran. The gate queues that job.
+    if ((await readNewComments(deps, scope, threadKey, head, comments)).off) return "held";
     const kept = { threadKey, head, enqueuedAt };
     const requests = await readChangeRequests(deps, scope, threadKey, kept);
     return requests.length > 0 ? "requested" : "free";
@@ -181,8 +186,8 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
       left = now.state === "open" && now.headSha === head;
     }
   } catch (error) {
-    // A lost lease ends the job. Anything else leaves the entry where it was, or unknown.
-    if (error instanceof LeaseLostError) throw error;
+    // A lease that is lost or cannot be read ends the job. Anything else leaves the entry where it was, or unknown.
+    if (isLeaseNotHeld(error)) throw error;
   }
   ctx.log.event("merge.held", { head, reason, left });
   if (!left) {

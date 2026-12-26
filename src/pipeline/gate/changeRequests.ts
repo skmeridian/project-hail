@@ -69,6 +69,8 @@ export function isPersonsReview(review: Review, selfIds: readonly string[]): boo
  * Invariants:
  * - A request stands until the same account, by id, approves later, or an
  *   authorised person dismisses that review or clears it by command.
+ * - An approval that was dismissed grants nothing, so it lifts nothing: neither
+ *   when the code host dismissed it for a new commit nor when a person did.
  * - New commits lift nothing. A dismissal by the code host itself (because the
  *   review went stale), by an account that may not, or by nobody the code
  *   host names lifts nothing either.
@@ -84,6 +86,7 @@ export function standingReviews(input: StandingInput): Review[] {
     const said = review.state === "dismissed" ? (dismissal?.previous ?? null) : review.state;
     if (said === "commented") continue;
     if (said === "approved") {
+      if (review.state === "dismissed") continue;
       const { id } = review.author;
       if (id !== undefined) standing = standing.filter((earlier) => earlier.author.id !== id);
       continue;
@@ -128,6 +131,6 @@ export function describeChangeRequests({ standing, clearTag }: ChangeRequests): 
     ...named,
     ...(more > 0 ? [`${String(more)} more stand.`] : []),
     ...all,
-    "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, and neither does the code host when it dismisses a review as stale.",
+    "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, nor an approval that was dismissed, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");
 }

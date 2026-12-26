@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { SETTINGS_WITHOUT_EFFECT, valuesAt } from "../../src/config/checks/noEffect.js";
+import { checkConfig } from "../../src/config/check.js";
+import { toJsonSchema } from "../../src/config/jsonSchema.js";
+import { parseConfig } from "../../src/config/parse.js";
+import { minimal } from "./fixtures.js";
+import type { Raw } from "./fixtures.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const table = readFileSync(path.join(root, "docs", "configuration.md"), "utf8").split(/\r?\n/u);
+const nameOf = (setting: string): string => setting.split(".").at(-1) ?? "";
+const listed = SETTINGS_WITHOUT_EFFECT.map((entry) => entry.path);
+
+/** The code that could act on a setting: all of `src` but the configuration loader, without comments. */
+const text = (function read(dir: string): string {
+  return readdirSync(dir, { withFileTypes: true })
+    .map((entry) => {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) return file === path.join(root, "src", "config") ? "" : read(file);
+      return entry.name.endsWith(".ts") ? readFileSync(file, "utf8") : "";
+    })
+    .join("\n");
+})(path.join(root, "src"))
+  .replace(/\/\*[\s\S]*?\*\//gu, "")
+  .replace(/^\s*\/\/.*$/gmu, "");
+/** How often each word occurs, without the import and re-export lists. */
+const uses = new Map<string, number>();
+for (const [word] of text
+  .replace(/^(?:import|export) (?:type )?\{[^}]*\} from .*$/gmu, "")
+  .matchAll(/\w+/gu)) {
+  uses.set(word, (uses.get(word) ?? 0) + 1);
+}
+/** {@link text} without the exported functions nobody uses: a mapper that is never called reads nothing. */
+const code = text.replace(
+  /^export (?:async )?function (\w+)[\s\S]*?^\}$/gmu,
+  (whole, name: string) => (uses.get(name) === 1 ? "" : whole),
+);
+const named = (name: string): boolean => new RegExp(`\\b${name}\\b`, "u").test(code);
+
+/** Every setting in the published schema, as a path with `*` for any key. */
+function settings(): ReadonlySet<string> {
+  const schema = toJsonSchema() as Raw;
+  const found = new Set<string>();
+  const isRaw = (value: unknown): value is Raw => typeof value === "object" && value !== null;
+  const walk = (node: unknown, at: readonly string[], refs: readonly string[]): void => {
+    if (Array.isArray(node)) {
+      for (const part of node) walk(part, at, refs);
+      return;
+    }
+    if (!isRaw(node)) return;
+    const { $ref: ref } = node;
+    if (typeof ref === "string" && !refs.includes(ref)) {
+      const target = ref.replace(/^#\//u, "").split("/");
+      const next = target.reduce<unknown>((part, key) => (isRaw(part) ? part[key] : null), schema);
+      walk(next, at, [...refs, ref]);
+    }
+    for (const key of ["anyOf", "oneOf", "allOf"]) walk(node[key], at, refs);
+    walk(node["additionalProperties"], [...at, "*"], refs);
+    for (const [key, value] of Object.entries(
+      isRaw(node["properties"]) ? node["properties"] : {},
+    )) {
+      found.add([...at, key].join("."));
+      walk(value, [...at, key], refs);
+    }
+  };
+  walk(schema, [], []);
+  return found;
+}
+
+/**
+ * Settings on the list whose name is also an ordinary word in the code. The
+ * name says nothing about them: each was read by hand when it was added.
+ */
+const COMMON_NAMES = new Set([
+  ...["enabled", "webhook", "settle", "max_size", "level", "sinks", "exporter", "endpoint"],
+  ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
+  ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
+  // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
+  "max_file_size",
+]);
+
+/**
+ * What these tests prove, and what they do not. They compare names. A setting
+ * whose name appears nowhere outside the loader cannot have an effect, and
+ * has to be on the list. An exported function that nothing uses does not count
+ * as code. A name that does appear proves nothing: the word may mean something
+ * else, and a value that is read may still be ignored.
+ */
+describe("the list of settings without effect", () => {
+  it("holds every setting whose name appears nowhere in the code that could act on it", () => {
+    // Two fill `authz.roles` inside the loader. `tenant_id` belongs to a kind of forge the start refuses.
+    const elsewhere = ["maintainers", "command_authors", "tenant_id"];
+    const missing = [...settings()]
+      .filter((setting) => !/^(?:defaults|secrets\.providers)\b/u.test(setting))
+      .map((setting) => setting.replace(/\.roles\.\w+\./u, ".roles.*."))
+      .filter((setting) => nameOf(setting) !== "*" && !named(nameOf(setting)))
+      .filter((setting) => !elsewhere.includes(nameOf(setting)) && !listed.includes(setting));
+    assert.deepEqual(
+      missing,
+      [],
+      "add these to SETTINGS_WITHOUT_EFFECT and mark their rows, or build them",
+    );
+  });
+
+  it("holds nothing the code names, unless the name is an ordinary word", () => {
+    const built = SETTINGS_WITHOUT_EFFECT.filter(({ blocks }) => blocks !== true)
+      .map((entry) => nameOf(entry.path))
+      .filter((name) => named(name) && !COMMON_NAMES.has(name));
+    assert.deepEqual(built, [], "take these off SETTINGS_WITHOUT_EFFECT and unmark their rows");
+  });
+
+  it("names settings that exist, with their real defaults", () => {
+    const model = {
+      type: "direct",
+      api: "openai-compatible",
+      model: "example",
+      base_url: "https://model.example.net",
+    };
+    const cli = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
+    const config = parseConfig(minimal({ agents: { helper: cli, model } }));
+    const all = settings();
+    for (const { path: setting, normal } of SETTINGS_WITHOUT_EFFECT) {
+      const known = setting.replace(".roles.*.", ".roles.review.");
+      assert.ok(all.has(known), `${setting} is not in the schema`);
+      const values = valuesAt(config, setting.split(".")).map(({ value }) => value);
+      assert.deepEqual(values, normal === undefined ? [] : values.map(() => normal), setting);
+      if (normal !== undefined) assert.notEqual(values.length, 0, setting);
+    }
+  });
+
+  it("agrees with the marks in docs/configuration.md", () => {
+    let section = "";
+    const marked = new Set<string>();
+    for (const line of table) {
+      section = /^#{2,3} `(\w+)`/u.exec(line)?.[1] ?? section;
+      const key = /^\| `([\w.]+)`/u.exec(line)?.[1];
+      if (key !== undefined && /\*\*(?:No effect|Not built) yet[.:]\*\*/u.test(line)) {
+        marked.add(`${section}.${key}`);
+      }
+    }
+    const rows = listed
+      // An option of one kind of login, described in a row about all of them.
+      .filter((setting) => !setting.endsWith(".installation_id"))
+      .map((setting) => setting.replace(/^repos\.\*\./u, "").replace(/\.\*\./gu, "."));
+    assert.deepEqual([...marked].sort(), rows.sort());
+  });
+});
+
+describe("hail config check, for a setting without effect", () => {
+  const warned = (patch: Raw): string[] =>
+    checkConfig(minimal(patch))
+      .warnings.filter(({ message }) =>
+        /effect yet|not built yet|treats as|does not check|no effect on/u.test(message),
+      )
+      .map(({ path: at, message }) => `${at} ${message}`);
+  const repo = (settingsOf: Raw): string[] => warned({ repos: { "octo-org/widgets": settingsOf } });
+
+  it("warns when it is changed, and is quiet about defaults and repositories that are off", () => {
+    assert.deepEqual(warned({}), []);
+    assert.deepEqual(repo({ review: { skip_paths: [] }, merge: { co_author_trailers: true } }), []);
+    const [skip = "", ...others] = repo({ review: { skip_paths: ["docs/**"] } });
+    assert.deepEqual(others, []);
+    assert.match(skip, /octo-org\/widgets.*review\.skip_paths is set and has no effect yet:/u);
+    assert.deepEqual(repo({ mode: "off", review: { skip_paths: ["docs/**"] } }), []);
+    assert.match(warned({ supervisor: { version_file: "VERSION" } })[0] ?? "", /version_file/u);
+  });
+
+  it("says once how many repositories share it", () => {
+    const own = { merge: { ready_label: "ready" } };
+    const found = warned({ repos: { "octo-org/a": own, "octo-org/b": own, "octo-org/c": {} } });
+    assert.equal(found.length, 1);
+    assert.match(found[0] ?? "", /octo-org\/a.*\(and in 1 more places\)/u);
+  });
+
+  it("says that a promise of protection is not kept but refused", () => {
+    for (const settingsOf of [
+      { approval: { human_approvals: 1 } },
+      { gate: { on_unreadable: { "checks-green": "refuse" } } },
+    ]) {
+      const [first = "", ...others] = repo(settingsOf);
+      assert.deepEqual(others, []);
+      assert.match(first, /not built yet.*every merge is refused/u);
+    }
+  });
+
+  it("says that an advisory rule and a finding for a risky change report nothing", () => {
+    const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
+    const [rules = "", risky = "", ...others] = repo({
+      rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
+      security: { risky_changes: [finding] },
+    });
+    assert.deepEqual(others, []);
+    assert.match(rules, /rules\.conventional-title is set, but .*reports nothing.*linked-issue$/u);
+    assert.match(risky, /risky_changes\.ci-files is set, but .*raises no finding for it$/u);
+    assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
+    assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
+  });
+
+  it("says once that required rules and approvals for risky changes refuse every merge", () => {
+    const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
+    const settings = {
+      rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
+      security: { risky_changes: [approval] },
+    };
+    const [line = "", ...others] = repo(settings);
+    assert.deepEqual(others, []);
+    assert.match(
+      line,
+      /conventional-title is set, but .*refuses every merge.*linked-issue, ci-files$/u,
+    );
+    const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
+    assert.equal(two.length, 1);
+    assert.match(two[0] ?? "", /Set in 2 repositories$/u);
+  });
+
+  it("says that teams give nobody a role on GitHub", () => {
+    const [line = "", ...others] = repo({
+      authz: { roles: { maintainer: { teams: ["widget-owners"] } } },
+    });
+    assert.deepEqual(others, []);
+    assert.match(line, /authz\.roles\.maintainer\.teams is set, but it has no effect on GitHub/u);
+  });
+
+  it("warns about a secret store and about trusting an author", () => {
+    const vault = { address: "https://vault.example.net", token: "${env:HAIL_VAULT_TOKEN}" };
+    assert.match(warned({ secrets: { providers: { vault } } })[0] ?? "", /no secret store/u);
+    assert.match(repo({ trust: { body_trust: "author" } })[0] ?? "", /treats as last-editor/u);
+    assert.deepEqual(repo({ trust: { body_trust: "none" } }), []);
+  });
+});

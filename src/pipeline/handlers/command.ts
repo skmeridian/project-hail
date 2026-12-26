@@ -1,27 +1,22 @@
 import { recordDecision } from "../../authz/audit.js";
-import { authorizeCommand } from "../../authz/command.js";
 import {
   DENIAL_NOTICE_EFFECT,
   decideDenialNotice,
   denialNoticeKey,
 } from "../../authz/denialNotice.js";
 import { checkCommandRate } from "../../authz/rateLimit.js";
-import { readRoleFacts } from "../../authz/roleReader.js";
 import { isBotIdentity } from "../../authz/roles.js";
-import { editStateOf } from "../../authz/types.js";
-import type { Account, Action, Decision, DenyReason, EditState } from "../../authz/types.js";
+import type { Decision, DenyReason } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfEvents.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
-import type { Comment, PullRequest } from "../../forge/types.js";
-import { findMarker, formatMarker } from "../../util/markers.js";
-import { holdMarks } from "../../util/holdTag.js";
-import { mentionsTag, tagArguments } from "../../util/tags.js";
+import { wordsAfterTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
-import { guardOutbound } from "../outboundGuard.js";
 
 import { ACCOUNT_PREFIX } from "../gate/changeRequests.js";
 import { REVIEW_CLEARED_EFFECT, readChangeRequests } from "./changeRequests.js";
@@ -36,7 +31,12 @@ import {
   scopeOf,
 } from "./common.js";
 import type { Scope } from "./common.js";
-import type { CommandTagSet, HandlerDeps } from "./deps.js";
+import { countsForHead, liftHolds, refuse } from "./commandAct.js";
+import type { Act } from "./commandAct.js";
+import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
+import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./commandRead.js";
+import type { CommandName } from "./commandRead.js";
+import type { HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
@@ -44,47 +44,16 @@ import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
 import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
-import { ConsentWithdrawnError, postOnce, readConsentOrRetry, requireConsent } from "./post.js";
+import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { optInFacts, planStep, standDown } from "./route.js";
+import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
 import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
 import { lookAfterComment } from "./wake.js";
 
-/** A command a human can give in a comment. */
-export type CommandName = keyof CommandTagSet;
-
-/**
- * The order commands in one comment run in. Stopping comes first and ends the
- * comment: a text that says both "off" and "fix" means off.
- */
-export const COMMAND_ORDER: readonly CommandName[] = [
-  "off",
-  "hold",
-  "unhold",
-  "clearReview",
-  "on",
-  "approve",
-  "extend",
-  "retry",
-  "review",
-  "fix",
-];
-
-/** The permission each command needs. `extend` raises a limit, so it has a permission of its own, never lower than `maintainer`. */
-export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
-  off: "consent.off",
-  hold: "hold",
-  unhold: "unhold",
-  clearReview: "unhold",
-  on: "consent.on",
-  approve: "approve-merge",
-  extend: "extend",
-  retry: "retry",
-  review: "command.review",
-  fix: "command.fix",
-};
+/** The attempt that answers a command although its giver's role still cannot be read. */
+const LAST_TRY = DEFAULT_RETRY_POLICY.maxAttempts;
 
 /** The effect kind of a human approval for merge, bound to the head it was given at (key `<head>:<account id>`). */
 export const APPROVAL_EFFECT = "approval";
@@ -101,58 +70,6 @@ const REFUSALS: Readonly<Partial<Record<DenyReason, string>>> = {
   "before-opt-in": "the comment is older than this pull request's opt-in",
   "rate-limited": "too many commands were given recently",
 };
-
-/**
- * What is known about edits to a comment. `never-edited` only on a positive
- * statement from the forge: its `edited: false` with no editor named, or
- * equal timestamps. Everything else is as `editStateOf` reads it.
- */
-function editOf(comment: Comment): EditState {
-  const editor = comment.lastEditor;
-  if (comment.edited === false && (editor === undefined || editor === null)) {
-    return { kind: "never-edited" };
-  }
-  return editStateOf(comment);
-}
-
-/** Everything one command acts with. All of it was read from the forge or the store in this job. */
-interface Act {
-  readonly deps: HandlerDeps;
-  readonly ctx: HandlerContext;
-  readonly scope: Scope;
-  readonly threadKey: string;
-  readonly pr: PullRequest;
-  readonly actor: Account;
-  readonly comment: Comment;
-  /** Re-reads consent now; throws when the pull request may no longer be acted on. */
-  readonly allowed: () => Promise<void>;
-}
-
-/** Posts one host-written refusal, at most once per `(kind, key)` on the pull request. */
-async function refuse(act: Act, kind: string, key: string, sentence: string): Promise<void> {
-  const { deps, ctx, scope, threadKey } = act;
-  const namespace = scope.settings.markerNamespace;
-  const text = guardOutbound(sentence, {
-    origin: "host",
-    maxChars: 1_000,
-    commandTags: Object.values(scope.settings.tags),
-  }).text;
-  const fields = { kind, key };
-  const body =
-    namespace === null ? text : `${text}\n\n${formatMarker(namespace, "refusal", fields)}`;
-  const result = await postOnce(deps, ctx, scope, {
-    threadKey,
-    effectKind: kind,
-    effectKey: key,
-    body,
-    isThisPost: (comment) => {
-      if (namespace === null) return comment.body.trim() === body.trim();
-      const found = findMarker(comment.body, namespace, "refusal")?.fields;
-      return found?.["kind"] === kind && found["key"] === key;
-    },
-  });
-  ctx.log.event("command.refusal", { effect: kind, result });
-}
 
 /** The effect kind of the answer that a retry does not repeat a merge: key = the comment's id. */
 export const MERGE_NOT_RETRIED_EFFECT = "command.merge-not-retried";
@@ -172,10 +89,29 @@ async function mergeRecord(act: Act): Promise<"attempted" | "evicted" | null> {
   return row?.state === "confirmed" && row.detail?.["state"] === "evicted" ? "evicted" : null;
 }
 
+/**
+ * What a command does at a head its author may not have seen: nothing is
+ * voided or allowed again there, because the command was about another commit.
+ * A thread that nothing carries still gets its next step.
+ */
+async function carryOn(act: Act): Promise<NewJob[]> {
+  const { deps, ctx, scope, threadKey, pr } = act;
+  const head = pr.headSha;
+  ctx.log.event("command.older-than-head", { head });
+  await deps.waits.resume(threadKey, "command", head);
+  const stop = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
+  if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
+  if (await isDone(deps, scope, stop)) return [];
+  await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
+  const stage = firstStage(deps.stages(scope.repo));
+  return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
+}
+
 /** Another attempt at this head, unless its merge was sent with an unknown outcome, which is answered and changes nothing. Otherwise: void the notices that stand at it, start its waits afresh, let the external reviewers be asked again, wake what waits for a command, re-drive. */
 async function tryAgain(act: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr } = act;
   const head = pr.headSha;
+  if (!act.sawHead) return carryOn(act);
   const merge = await mergeRecord(act);
   if (merge === "attempted") {
     // The notice that stands is left in place: nothing changes, and the thread stays carried by it.
@@ -198,7 +134,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
   await retryExternal(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
-  if ((await otherLiveJobs(deps, ctx.job)).length > 0) return [];
+  if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
   const stage = firstStage(deps.stages(scope.repo));
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
@@ -224,7 +160,7 @@ const CLEAR_COMMAND_EFFECT = "command.clear-review";
 async function clearReviews(a: Act): Promise<NewJob[]> {
   const { deps, scope, threadKey, pr, actor, comment } = a;
   const tag = scope.settings.tags.clearReview;
-  const named = new Set(tagArguments(comment.body, tag));
+  const named = new Set(wordsAfterTag(comment.body, tag));
   const standing = await readChangeRequests(deps, scope, threadKey);
   const found = standing.filter(
     ({ reviewId, accountId, submittedAt }) =>
@@ -293,6 +229,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
     case "retry":
       return tryAgain(a);
     case "extend": {
+      if (!(await countsForHead(a, name))) return [];
       const grant = { threadKey, head, grantedBy: by, commentId: comment.id };
       if (await deps.limitGrants.grant(grant)) {
         await deps.audit.append({
@@ -307,29 +244,36 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
           detail: { head, commentId: comment.id },
         });
       }
-      return tryAgain(a);
+      return tryAgain({ ...a, sawHead: true });
     }
     case "hold":
-      await deps.holds.place(threadKey, `comment:${comment.id}`, "held by command", by);
+      // An `unhold` that was written later and handled first has lifted it.
+      if (await liftedAlready(deps, threadKey, comment)) return [];
+      await deps.holds.place(
+        threadKey,
+        `comment:${comment.id}`,
+        "held by command",
+        by,
+        writtenAt(comment),
+      );
       // It may sit in the merge queue already: take it out now, not at the next planned look.
       return lookAtQueueNow(deps, threadKey, head);
     case "unhold":
-      for (const hold of await deps.holds.active(threadKey)) {
-        await deps.holds.lift(threadKey, hold.id, by);
-      }
-      return tryAgain(a);
+      return (await liftHolds(a)) ? tryAgain(a) : [];
     case "clearReview":
       return clearReviews(a);
     case "approve": {
+      if (!(await countsForHead(a, name))) return [];
       const key = `${head}:${actor.id}`;
       const approval = { threadKey, kind: APPROVAL_EFFECT, key, head };
       await markDone(deps, scope, approval, { commentId: comment.id });
-      return tryAgain(a);
+      return tryAgain({ ...a, sawHead: true });
     }
     case "on": {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
+      ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       return tryAgain(a);
     }
     case "off":
@@ -349,9 +293,17 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  * - One comment runs its commands once however often it arrives (webhook,
  *   poll, redelivery, edit): its key is recorded in the effect ledger before
  *   anything is done, and only the job that recorded it may continue.
+ * - A command is refused only on facts that were read. While the role, the
+ *   consent or the opt-in cannot be read, the job is tried again; nothing
+ *   runs meanwhile. The last try answers that the role could not be read.
+ * - A hold is recorded on a pull request that is not opted in, too, and
+ *   nothing else happens there. Otherwise it would be lost at the opt-in.
  * - A refused command costs nothing: no agent job, and at most one terse
  *   answer per account per pull request, never on a pull request that is not
  *   opted in. Every decision but "not a command" is audited before acting.
+ * - A command counts from when its comment was written, not from when it is
+ *   handled. It lifts only older holds, and it approves, raises a limit or
+ *   voids a stop only at a head that was there by then (`commandTime.ts`).
  * - Commands change state through the stores (a hold lives in the hold
  *   store, not in the comment) and continue the thread through follow-up
  *   jobs stored with this job's ending.
@@ -363,6 +315,22 @@ export const commandHandler: HandlerFactory = (deps) => async (ctx) => {
   const jobs = [...(outcome.followUps ?? []), ...left];
   return { ...outcome, followUps: [...new Map(jobs.map((job) => [job.dedupeKey, job])).values()] };
 };
+
+/** When this pull request was opted in; recorded now when it was not yet. A failing store is tried again. */
+async function optInOf(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+): Promise<{ readonly at: string }> {
+  try {
+    const known = await deps.optIns.get(threadKey);
+    if (known !== null) return known;
+    const { at, byId } = await optInFacts(deps, scope, threadKey);
+    return await deps.optIns.open(threadKey, at, byId);
+  } catch {
+    throw new TransientError("the opt-in of the pull request could not be read");
+  }
+}
 
 /** Handles one comment. `left` receives what must run however this ends, once consent is gone. */
 async function runComment(
@@ -397,10 +365,12 @@ async function runComment(
     await refreshCommandConsent(
       {
         ...settings.consentContext,
+        ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
         policy: settings.consent,
         store: deps.commandConsent,
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
+        log: ctx.log,
       },
       scope.pr,
     );
@@ -417,12 +387,7 @@ async function runComment(
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
   // People write the tag of the description in a comment too. Both hold, in every form.
-  const holdTags = [settings.tags.hold, settings.holdMarker];
-  const named = COMMAND_ORDER.filter(
-    (name) =>
-      mentionsTag(comment.body, settings.tags[name]) ||
-      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
-  );
+  const named = commandsIn(comment.body, settings);
   // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
   const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
     ...outcome,
@@ -459,57 +424,23 @@ async function runComment(
 
   const actor = accountOf(comment.author);
   const { sources } = settings.authz;
-  const lookup = deps.permissions(scope.repo.forgeId);
-  const authorFacts = await readRoleFacts(lookup, sources, { actor, repo: scope.repo });
-  const edit = editOf(comment);
-  const editorFacts =
-    edit.kind === "edited" && settings.authz.edited === "trusted-editor"
-      ? await readRoleFacts(lookup, sources, { actor: edit.editor, repo: scope.repo })
-      : null;
-  const consent = await deps.readConsent(scope.pr);
-  const optedIn: Readable<boolean> =
-    consent.reason === "unreadable" || consent.reason === "rate-limited"
-      ? { ok: false, why: "unreadable" }
-      : { ok: true, value: consent.granted };
-  let optIn: Readable<{ readonly at: string } | null>;
-  if (!optedIn.ok) optIn = optedIn;
-  else if (!optedIn.value) optIn = { ok: true, value: null };
-  else {
-    try {
-      let value = await deps.optIns.get(threadKey);
-      if (value === null) {
-        const { at, byId } = await optInFacts(deps, scope, threadKey);
-        value = await deps.optIns.open(threadKey, at, byId);
-      }
-      optIn = { ok: true, value };
-    } catch {
-      optIn = { ok: false, why: "unreadable" };
-    }
-  }
+  const facts = await commandFacts(scope, comment);
+  // A fact nobody could read refuses nothing yet: the job runs again, or the command would be lost.
+  const { granted } = await readConsentOrRetry(deps, scope.pr);
+  const optedIn = { ok: true, value: granted } as const;
+  const optIn = {
+    ok: true,
+    value: granted ? await optInOf(deps, scope, threadKey) : null,
+  } as const;
 
   const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
-  const a: Act = { deps, ctx, scope, threadKey, pr, actor, comment, allowed };
+  const sawHead = await headBefore(deps, scope, threadKey, pr.headSha, comment);
+  const a: Act = { deps, ctx, scope, threadKey, pr, actor, comment, allowed, sawHead };
   const followUps: NewJob[] = [];
   const ran: CommandName[] = [];
   for (const name of named) {
     const action = COMMAND_ACTIONS[name];
-    let decision: Decision = authorizeCommand({
-      action,
-      tag: settings.tags[name],
-      holdTags,
-      comment: {
-        id: comment.id,
-        author: actor,
-        body: comment.body,
-        createdAt: comment.createdAt,
-        edit,
-        ...(comment.minimized === undefined ? {} : { minimized: comment.minimized }),
-      },
-      authorFacts,
-      editorFacts,
-      optIn,
-      policy: settings.authz,
-    });
+    let decision: Decision = judgeCommand(name, comment, facts, optIn, settings);
     if (decision.allowed) {
       const subject = {
         forgeId: scope.repo.forgeId,
@@ -524,9 +455,18 @@ async function runComment(
         subject,
         settings.rateLimits,
       );
-      if (!rate.allowed) {
+      // A hold counts against the rate, and is never refused for it: the next look would find it.
+      if (!rate.allowed && name !== "hold") {
         decision = { allowed: false, action, role: decision.role, reason: rate.reason };
       }
+    }
+    if (!decision.allowed && ctx.job.attempts < LAST_TRY) {
+      const unread =
+        decision.reason === "role-unreadable" ||
+        decision.reason === "rate-unreadable" ||
+        // Without facts the forge does not say who edited: reading again would not help.
+        (decision.reason === "editor-unreadable" && facts.editorFacts !== null);
+      if (unread) throw new TransientError(`the command cannot be judged (${decision.reason})`);
     }
     // Audited before acting: a command that cannot be audited does not run.
     await recordDecision({ log: ctx.log, audit: deps.audit }, decision, {
@@ -562,8 +502,9 @@ async function runComment(
     }
     try {
       // Consent is re-read immediately before the command changes anything. `on` and `off`
-      // are the commands that decide consent and read it themselves.
-      if (name !== "on" && name !== "off") await allowed();
+      // are the commands that decide consent and read it themselves. A hold is only written
+      // down: a later opt-in must find it.
+      if (name !== "on" && name !== "off" && name !== "hold") await allowed();
       followUps.push(...(await act(name, a)));
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;

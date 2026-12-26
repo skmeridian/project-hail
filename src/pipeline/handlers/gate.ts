@@ -1,23 +1,39 @@
-import { RateLimitedError, TransientError } from "../../core/types.js";
+import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, gateBlockedNotice, noticeKey, roundBrakeNotice } from "../notices.js";
+import {
+  buildNotice,
+  gateBlockedNotice,
+  noticeKey,
+  retryAction,
+  roundBrakeNotice,
+} from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
+import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
-import type { GateDeps, GateSetup } from "./gateFacts.js";
+import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS, commentWaitKey } from "./newComments.js";
 import { recordFailedScan } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
-import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
-import { gateMissing, openStage, stopJob } from "./stageKit.js";
+import {
+  judge,
+  orUndecided,
+  recordDecision,
+  reviewsUsed,
+  UndecidedError,
+} from "./shadowDecision.js";
+import type { DecisionTarget } from "./shadowDecision.js";
+import { decideUnpushed } from "./shadowGate.js";
+import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
+import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -31,12 +47,24 @@ const EVENT = "gate.skipped";
 /** How soon a `wait` is looked at again. */
 const WAIT_RETRY_MS = 5 * 60_000;
 /**
- * How soon a parked gate looks again by itself. Events wake it at once; this
+ * How soon a parked gate looks again by itself, and an external review that
+ * waits for an answer polling does not report. Events wake them at once; this
  * look is for events that got lost and for polling, which reports no checks.
  * An hour, because a look costs about 20 to 25 requests on GitHub: 100 parked
  * pull requests then use half of its usual limit of 5,000 an hour.
  */
 export const PARK_LOOK_MS = 60 * 60_000;
+
+/** The condition `host-rules` waits for people to approve the current head. */
+const APPROVALS_MISSING = "approvals-missing";
+
+/** Whether the code host names Hail's own account as the last pusher of the head. */
+function pushedBySelf({ inputs }: GateFacts): boolean {
+  const rules = inputs.checks.hostRules;
+  const pusher = rules.state === "read" ? rules.lastPusher : null;
+  const id = pusher?.ok === true ? pusher.value?.id : undefined;
+  return id !== undefined && inputs.replyAuthors.selfIds?.includes(id) === true;
+}
 
 /**
  * The job that carries out the merge the gate passed for `head`.
@@ -64,6 +92,7 @@ function triggersFor(reason: string): WaitTrigger[] {
   const always: WaitTrigger[] = ["command", "push"];
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
+  if (reason.startsWith("approvals-")) return [...always, "review"];
   if (reason === "draft") return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
 }
@@ -95,7 +124,9 @@ async function waitSince(
 ): Promise<Date> {
   const key = lacksScan(blocker)
     ? scanWaitKey(threadKey, head)
-    : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
+    : blocker.reason === NEW_COMMENTS
+      ? commentWaitKey(threadKey, head)
+      : { threadKey, kind: GATE_WAIT_EFFECT, key: `${head}:${blocker.reason}`, head };
   const stored = async (): Promise<Date | null> => {
     const since = (await standingRow(deps, target, key))?.detail?.["since"];
     const ms = typeof since === "string" ? Date.parse(since) : Number.NaN;
@@ -159,6 +190,13 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
+ * - In shadow mode every decision is recorded (`recordDecision`), however it
+ *   ends, so the row at a head is the newest answer. The next step of the loop
+ *   and a pull request that opted out only replace an older answer. A pass is
+ *   recorded by the merge, which decides the rest, and an evaluation that
+ *   fails is recorded as undecided.
+ * - A job that names a commit of shadow mode is decided by `decideUnpushed`
+ *   and never reaches the merge.
  */
 export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -169,47 +207,97 @@ export function gateHandler(deps: GateDeps, execute?: Handler): Handler {
     const threadKey = ctx.job.threadKey;
     const target = await openStage(deps, ctx, EVENT);
     if (isOutcome(target)) return target;
-    await recordFailedScan(deps, target, threadKey, ctx.job.payload);
-    const facts = await readGateFacts(deps, target, threadKey);
-    // Built for this decision from the facts just read: the optional rules judge this head.
-    const setup = deps.gateFor(target.repo, facts.rules);
-    const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
-    if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
-    await endScanWait(deps, target, threadKey, head, facts.scans);
-    let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
-    if (
-      (decision.kind === "park" || decision.kind === "wait") &&
-      decision.blocker.retryAt === undefined
-    ) {
-      // Evaluate again with the time this stop began, so its expiry is the first one, not a new one.
-      const bound = decision.blocker;
-      const { reason } = bound;
-      const { takenAt } = facts.snapshot;
-      const since = await waitSince(deps, target, threadKey, head, bound, takenAt);
-      const inputs = { ...facts.inputs, waitingSince: { reason, since } };
-      decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
-    }
-    // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
-    // One event per scan: a field named after secrets would be redacted.
-    for (const scan of ["secrets", "vulnerabilities"] as const) {
-      ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
-    }
-    if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
-    return act(deps, ctx, decision, {
-      threadKey,
-      head,
-      retryTag: target.settings.tags.retry,
-      stages: deps.stages(target.repo),
-      baseTip: () => baseTipOf(target, target.pull),
-      canMerge: execute !== undefined,
-      scans: facts.scans,
-      notice: (notice) => setup.notice?.(notice) ?? notice,
-      noticeStands: (reason) => {
-        const key = noticeKey({ kind: "gate-blocked", reason, head });
-        return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
-      },
-    });
+    const at = { deps, ctx, scope: target, threadKey, head: target.pull.headSha };
+    if (ctx.job.payload["unpushedSha"] !== undefined) return decideUnpushed(at);
+    return orUndecided(at, () => evaluate(at, target, execute !== undefined));
   };
+}
+
+/** What stands against a merge when the gate passed and no merge handler is registered. */
+const NOBODY_MERGES: Blocker = {
+  ...{ predicate: "merge-mode", reason: "no-merge-executor", stop: "park" },
+  message: "Nothing here carries out the merge.",
+};
+
+/** One evaluation of the gate, carried out. */
+async function evaluate(
+  at: DecisionTarget,
+  target: StageTarget,
+  canMerge: boolean,
+): Promise<StageOutcome> {
+  const { deps, ctx, threadKey } = at;
+  await recordFailedScan(deps, target, threadKey, ctx.job.payload);
+  const facts = await readGateFacts(deps, ctx, target);
+  // Built for this decision from the facts just read: the optional rules judge this head.
+  const setup = deps.gateFor(target.repo, facts.rules);
+  const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
+  await endScanWait(deps, target, threadKey, head, facts.scans);
+  let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
+  if (
+    (decision.kind === "park" || decision.kind === "wait") &&
+    decision.blocker.retryAt === undefined
+  ) {
+    // Evaluate again with the time this stop began, so its expiry is the first one, not a new one.
+    const bound = decision.blocker;
+    const { reason } = bound;
+    const { takenAt } = facts.snapshot;
+    const since = await waitSince(deps, target, threadKey, head, bound, takenAt);
+    const inputs = { ...facts.inputs, waitingSince: { reason, since } };
+    decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
+  }
+  // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
+  // One event per scan: a field named after secrets would be redacted.
+  for (const scan of ["secrets", "vulnerabilities"] as const) {
+    ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
+  }
+  if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
+  let said: Notice | null = null;
+  const limits: Blocker[] = [];
+  const outcome = await act(deps, ctx, decision, {
+    threadKey,
+    head,
+    retryTag: target.settings.tags.retry,
+    stages: deps.stages(target.repo),
+    baseTip: () => baseTipOf(target, target.pull),
+    canMerge,
+    scans: facts.scans,
+    pushedBySelf: pushedBySelf(facts),
+    notice: (notice) => (said = setup.notice?.(notice) ?? notice),
+    // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
+    atLimit: ({ reason, detail }) =>
+      limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
+    noticeStands: (reason) => {
+      const key = noticeKey({ kind: "gate-blocked", reason, head });
+      return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
+    },
+  });
+  // A pass that goes on is recorded by the merge, which decides the rest.
+  const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
+  if (decision.kind === "merge" && goesOn) return outcome;
+  if (decision.kind === "refuse") {
+    // Told or told already: the row names the notice a live run stands on.
+    const context = { threadKey, head, retryTag: target.settings.tags.retry };
+    const built = gateBlockedNotice(context, decision.blockers);
+    said ??= setup.notice?.(built) ?? built;
+  }
+  const blockers = decision.kind === "merge" ? [NOBODY_MERGES] : decision.blockers;
+  const judgement = judge([...blockers, ...limits], said);
+  const judged = { ...reviewsUsed(facts.snapshot), ...judgement, notice: said };
+  // The next step of the loop and a pull request that opted out are no answer of their own. The
+  // answer about a stored fix stays while the loop goes on: the loop ends at that commit again.
+  if (decision.kind === "skip") {
+    await recordDecision({ ...at, head }, { ...judged, onlyReplace: "any" });
+  } else if (decision.kind === "route" && goesOn) {
+    await recordDecision({ ...at, head }, { ...judged, onlyReplace: "same-commit" });
+  } else {
+    await recordDecision({ ...at, head }, judged);
+  }
+  if (lost.length === 0) return outcome;
+  // Their events are late or lost, so nobody else would handle these comments.
+  ctx.log.event("gate.comments-found", { head, comments: lost.length });
+  return { ...outcome, followUps: [...(outcome.followUps ?? []), ...lost] };
 }
 
 /**
@@ -251,6 +339,8 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
+  /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
+  atLimit(limit: { readonly reason: string; readonly detail: string }): void;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
   readonly threadKey: string;
@@ -259,6 +349,8 @@ interface ActOn {
   readonly canMerge: boolean;
   readonly retryTag: string;
   readonly scans: ScanFacts;
+  /** True when Hail itself pushed the head, so earlier approvals stopped counting because of it. */
+  readonly pushedBySelf: boolean;
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
@@ -317,13 +409,24 @@ async function act(
     case "skip":
       return { kind: "ignored", reason: blocker.reason, summary: blocker.message };
     case "retry":
-      throw new TransientError(`gate: ${blocker.reason}`);
-    case "refuse":
+      throw new UndecidedError(`gate: ${blocker.reason}`, {
+        condition: blocker.predicate,
+        reason: blocker.reason,
+      });
+    case "refuse": {
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
       for (const reason of unfinishedScan(blocker)) {
         if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
       }
+      if (
+        blocker.reason === `${APPROVALS_MISSING}-expired` &&
+        (await on.noticeStands(APPROVALS_MISSING))
+      ) {
+        // The end of a wait that was announced when it began: one stop, one notice.
+        return done(`stopped: ${blocker.reason}, already told`);
+      }
       return refuse(gateBlockedNotice(on, decision.blockers));
+    }
     case "park":
     case "wait": {
       if (blocker.retryAt !== undefined) {
@@ -341,15 +444,26 @@ async function act(
       const { ask } = on.scans;
       const scan = ask === null ? [] : [ask];
       if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
+      if (
+        blocker.reason === APPROVALS_MISSING &&
+        on.pushedBySelf &&
+        !(await on.noticeStands(APPROVALS_MISSING))
+      ) {
+        // People may have approved before Hail pushed. Said once at this head; the wait above
+        // stays, so an approval still wakes the gate.
+        const notice = on.notice(gateBlockedNotice(on, [blocker]));
+        return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
+      }
       if (decision.kind === "park") return done(`parked: ${blocker.reason}`, scan);
       if (awaitsScan(blocker)) {
         // The scan wakes the gate. A key of its own keeps this look from holding that job back.
-        const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}:scan-overdue` };
+        const look = { ...gateJob, dedupeKey: `${gateJob.dedupeKey}${OVERDUE_LOOK}` };
         const overdue = { ...look, availableAt: blocker.expiresAt };
         return done(`waiting: ${blocker.reason}`, [...scan, overdue]);
       }
       const now = deps.clock.now().getTime();
-      const again = new Date(Math.min(now + WAIT_RETRY_MS, blocker.expiresAt.getTime()));
+      const soon = blocker.reason === NEW_COMMENTS ? COMMENT_LOOK_MS : WAIT_RETRY_MS;
+      const again = new Date(Math.min(now + soon, blocker.expiresAt.getTime()));
       return done(`waiting: ${blocker.reason}`, [...scan, { ...gateJob, availableAt: again }]);
     }
     case "route": {
@@ -368,7 +482,10 @@ async function act(
             reason: "required-stage-off",
             what: "The pull request was not merged.",
             why: `${blocker.message} The gate requires a review stage that is switched off for this repository.`,
-            actions: ["Ask the operator to switch the stage on or to stop requiring it."],
+            actions: [
+              "Ask the operator to switch the stage on or to stop requiring it.",
+              retryAction(on),
+            ],
           }),
         );
       }
@@ -377,14 +494,14 @@ async function act(
         const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
         const planned = { threadKey, headSha: head, step, planning: true } as const;
         const loop = await deps.loopGovernor({ ...planned, ...base });
-        if (loop.action === "park" && loop.until > deps.clock.now()) {
-          await park(loop.reason, loop.until, true);
-          return done(`parked by the loop governor: ${loop.reason}`);
-        }
         if (loop.action !== "continue") {
-          return refuse(
-            roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-          );
+          const kind = limitNoticeKind(loop.action);
+          const notice = roundBrakeNotice(on, loop.reason, loop.detail, kind);
+          if (loop.action === "stop" || loop.until <= deps.clock.now()) return refuse(notice);
+          // A park at a limit waits for a person, so the person is told when it begins.
+          await park(loop.reason, loop.until, true);
+          on.atLimit(loop);
+          return done(`parked by the loop governor: ${loop.reason}`, [stopJob(on.notice(notice))]);
         }
         unmeasured = loop.unmeasured;
       }

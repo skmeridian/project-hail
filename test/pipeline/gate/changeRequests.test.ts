@@ -51,10 +51,16 @@ test("a dismissal counts only when an authorised person made it", () => {
   assert.equal(standingReviews({ ...input, ...byStranger }).length, 1);
 });
 
-test("a dismissed approval or comment is not a request", () => {
+test("a dismissed approval or comment is not a request, and lifts none", () => {
   const asked = review("a", "changes_requested");
   const later = review("b", "dismissed");
-  assert.deepEqual(standing([asked, later], [gone("b", { previous: "approved" })]), []);
+  for (const stale of [true, false]) {
+    const approval = gone("b", { previous: "approved", stale });
+    assert.deepEqual(standing([asked, later], [approval]), ["a"], `stale: ${String(stale)}`);
+    assert.deepEqual(standing([later], [approval]), []);
+    const again = review("c", "approved");
+    assert.deepEqual(standing([asked, later, again], [approval]), [], "approved once more");
+  }
   assert.deepEqual(standing([later], [gone("b", { previous: "commented" })]), []);
 });
 

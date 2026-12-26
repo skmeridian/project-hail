@@ -1,9 +1,11 @@
 /** Reads which people's "Request changes" reviews stand, for the gate and for the command that clears one. */
+import { isBotIdentity } from "../../authz/roles.js";
 import type { ReviewDismissal } from "../../forge/types.js";
 import { isPersonsReview, requestCounts, standingReviews } from "../gate/changeRequests.js";
 import type { ChangeRequest } from "../gate/changeRequests.js";
 import { accountRole } from "./accountRole.js";
 import type { KeptRoles } from "./accountRole.js";
+import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone } from "./effect.js";
@@ -30,8 +32,10 @@ export async function readChangeRequests(
 ): Promise<ChangeRequest[]> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
-  const reviews = (await host.reviews.list(pr)).filter((review) =>
-    isPersonsReview(review, selfIds),
+  const { sources } = scope.settings.authz;
+  const reviews = (await host.reviews.list(pr)).filter(
+    (review) =>
+      isPersonsReview(review, selfIds) && !isBotIdentity(accountOf(review.author), sources),
   );
   const asked = reviews.filter(
     ({ state }) => state === "dismissed" || state === "changes_requested",

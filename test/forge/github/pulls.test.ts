@@ -38,6 +38,13 @@ describe("GitHub pull requests: get", () => {
     });
   });
 
+  it("names the repository of a pull request by its immutable id", async () => {
+    const { transport, prs } = setup();
+    const base = { ref: "main", sha: BASE, repo: { id: 4711, full_name: "octo-org/widgets" } };
+    transport.on("GET", `${R}/pulls/7`, { json: pullJson({ base }) });
+    assert.deepEqual((await prs.get(pr)).ref, { ...pr, repo: { ...repo, id: "4711" } });
+  });
+
   it("does not report the test merge of an open pull request as a merge commit", async () => {
     const { transport, prs } = setup();
     transport.on("GET", `${R}/pulls/7`, { json: pullJson() });
