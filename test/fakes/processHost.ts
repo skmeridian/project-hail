@@ -80,6 +80,31 @@ export class FakeProcess implements SpawnedProcess {
   }
 }
 
+/** A host whose processes end as they do, but which reports each one as still alive. */
+export function neverGone(host: ProcessHost): ProcessHost {
+  return {
+    spawn: (spec) => {
+      const child = host.spawn(spec);
+      return {
+        pid: child.pid,
+        onStdoutLine: (listener) => {
+          child.onStdoutLine(listener);
+        },
+        onStderrLine: (listener) => {
+          child.onStderrLine(listener);
+        },
+        markFinal: () => {
+          child.markFinal();
+        },
+        kill: () => child.kill(),
+        exited: child.exited.then((exit) => ({ ...exit, killFailed: true as const })),
+      };
+    },
+    killTree: (pid) => host.killTree(pid),
+    isAlive: (pid) => host.isAlive(pid),
+  };
+}
+
 /**
  * An in-memory {@link ProcessHost}. Nothing is started; every spawn hands
  * back a {@link FakeProcess} the test drives. `onSpawn` lets a test script a

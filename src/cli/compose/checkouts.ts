@@ -461,14 +461,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     input.claimTests === undefined
       ? input.runClaimedTest
       : createClaimTestRunner({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
   const runFixChecks =
     input.fixChecks === undefined
       ? undefined
       : createFixChecks({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.fixChecks,
         });
   return createCheckoutPorts({
@@ -484,7 +484,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
-    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });

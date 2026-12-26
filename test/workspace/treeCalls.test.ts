@@ -289,6 +289,7 @@ describe("host git in a tree with other repositories in it", () => {
         git,
         layout: await layoutOf(rig),
         tracker: rig.tracker,
+        clock: systemClock,
         hostname: "host-a",
       };
       const signal = new AbortController().signal;
