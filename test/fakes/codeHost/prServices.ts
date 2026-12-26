@@ -42,7 +42,7 @@ function commitsOf(record: PrRecord, repo: RepoRecord): PullCommit[] {
   for (let sha = next.shift(); sha !== undefined; sha = next.shift()) {
     if (sha === base || found.some((commit) => commit.sha === sha)) continue;
     const { parents = [], accountIds = [] } = repo.commits.get(sha) ?? {};
-    found.push({ sha, message: `Change ${sha.slice(0, 7)}`, parents, accountIds });
+    found.push({ sha, message: `Change ${sha.slice(0, 7)}`, parents, accountIds, emails: [] });
     next.push(...parents);
   }
   return found.reverse();
