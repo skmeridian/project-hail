@@ -21,7 +21,7 @@ Since 2031-03-04 06:31 UTC (1 h 29 min). To move it, comment on the pull request
 - **Merged** is said only when Hail recorded its own merge, or when polling saw it. Otherwise a closed pull request is only "closed".
 - **Shadow mode:** Hail changed nothing on the code host.
 - An idle worker leaves no trace, so `worker` is `unknown` when none is at work.
-- **The words of a command**, such as `bot:retry`, are those of your configuration when `hail status` finds it (`--config <file>`, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, or `hail.config.yaml` where you are). It reads nothing else from that file. Without one they are the defaults, and the answer says so. In this version `bot:retry` is the only one of them that can be renamed; `bot:extend`, `bot:unhold` and `bot:clear-review` are fixed.
+- **The words of a command**, such as `bot:retry`, are those of your configuration when `hail status` finds it (`--config <file>`, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, or `hail.config.yaml` where you are). It reads nothing else from that file. Without one they are the defaults, and the answer says so.
 
 ## Give an assistant an account that can only read
 
