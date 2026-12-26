@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { Handler, JsonObject, NewJob } from "../../core/types.js";
+import type { Handler, JsonObject, Logger, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
-import { buildNotice } from "../notices.js";
+import { buildNotice, retryAction } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
@@ -12,11 +12,13 @@ import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
+import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
+import type { ReviewedBase } from "./reviewedBase.js";
 import { stepJob } from "./stages.js";
-import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome, stopJob } from "./common.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
-import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
+import { consentStop, headSince, openStage } from "./stageKit.js";
 import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Wait reason of a thread parked on its external reviewers. */
@@ -67,6 +69,11 @@ function findingDetail(finding: FindingRef, keepBody: boolean): JsonObject {
  * answer the same request end ONE round: the n-th verdict of any reviewer at
  * a head belongs to round n, which is spent once. It is spent before the
  * verdict is recorded, so a crash can count a round twice, never lose one.
+ *
+ * The base branch is written down as it is when the answer is recorded, not
+ * when the reviewer read the change, which nobody tells the host. Unless
+ * somebody rewrote the base, it has only gained commits since, so the
+ * reviewer read at least what the pull request adds to it now.
  */
 async function recordVerdicts(
   deps: StageDeps,
@@ -74,7 +81,12 @@ async function recordVerdicts(
   threadKey: string,
   head: string,
   members: readonly MemberState[],
+  log: Logger,
 ): Promise<void> {
+  // Read only when there is something new to record, and once for all of it.
+  let reading: Promise<ReviewedBase | null> | undefined;
+  const base = (): Promise<ReviewedBase | null> =>
+    (reading ??= readReviewedBase(target, target.pull, log));
   const known = await deps.verdicts.atHead(threadKey, head);
   for (const { id, verdict } of members) {
     // Only a verdict that names this head is recorded for it.
@@ -95,7 +107,9 @@ async function recordVerdicts(
     const same: unknown = JSON.parse(JSON.stringify(detail));
     const repeat = known.some(
       (row) =>
-        row.source === id && row.verdict === outcome && isDeepStrictEqual({ ...row.detail }, same),
+        row.source === id &&
+        row.verdict === outcome &&
+        isDeepStrictEqual(answerDetail(row.detail), same),
     );
     if (repeat) continue;
     const earlier = (await deps.verdicts.history(threadKey, id)).filter(
@@ -116,7 +130,7 @@ async function recordVerdicts(
       source: id,
       verdict: outcome,
       cycle,
-      detail,
+      detail: { ...detail, ...baseDetail(await base()) },
     });
   }
 }
@@ -178,7 +192,10 @@ export function externalReviewHandler(deps: StageDeps): Handler {
           reason: "external-not-configured",
           what: "The external review did not run.",
           why: "External review is switched on for this repository, but no usable reviewer chain is configured.",
-          actions: ["Ask the operator to configure the reviewer chain or to switch the stage off."],
+          actions: [
+            "Ask the operator to configure the reviewer chain or to switch the stage off.",
+            retryAction({ retryTag: settings.tags.retry }),
+          ],
         }),
         "no usable reviewer chain is configured",
       );
@@ -204,12 +221,12 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(deps, target, threadKey, head, reading.members);
+        await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
         return limited;
       }
       reading = await readChain({ ...chain, ctx });
     }
-    await recordVerdicts(deps, target, threadKey, head, reading.members);
+    await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
     const { verdict } = reading;
     // An answer ends the wait for one: left behind, it would only ask for this look again.
     if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);

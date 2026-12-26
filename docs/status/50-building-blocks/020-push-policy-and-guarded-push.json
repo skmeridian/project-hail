@@ -6,6 +6,7 @@
   "evidence": [
     "test/workspace/policy.test.ts",
     "test/workspace/hostGit.test.ts",
+    "test/workspace/hostGitChecks.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
   "limits": "Pushes go to a local bare repository. No push to a real code host has ever been made."

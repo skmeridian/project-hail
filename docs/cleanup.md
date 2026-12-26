@@ -86,7 +86,7 @@ The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. 
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
 - **It never removes a checkout before the last process in it is gone.** The row of each agent process depends on the row of its checkout. That the run ended, or counts as lost, is not enough: the process itself is looked up by its id and start time, and a process list that cannot be read counts as alive. When the row of the process expires, the process is ended even if its worker still runs, and the checkout follows. A process that survives that too is tried again on later passes (`gc.failed`), and its checkout stays.
-- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
+- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. A kept checkout that is only idle is not counted. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
@@ -112,6 +112,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 | Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `shadow_patch`    | nothing that decides. For people who compare; see [below](#commits-of-shadow-mode)                                               | stays                                    |
 | `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
 | `work_log`        | the limit on running time                                                                                                        | stays                                    |
 | `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
@@ -128,9 +129,18 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
 - The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
-- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
+- **All commits of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
 - A commit that a waiting or running job names is kept, whatever its age, until that job has ended or the pull request is closed.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
+
+**What such a commit changes is kept longer, for people**, in the table `shadow_patch`: which files, and the whole patch from the head of the pull request to the commit. In a trial people merge by hand and compare afterwards, so this row does not go with the commit.
+
+- A pull request keeps the newest three patches. They go when the pull request has been closed for `retention.shadow_patches` (14 days unless you set it). As long as it is open they stay.
+- A patch over 5 MiB is not stored and never cut. The row then names the files only, the first 500 of them. When git cannot make a patch, the fix is stored without one, and the log has one line `fix.shadow-patch-missing`.
+- No step of the loop reads this table.
+- **What it can cost:** at most 15 MiB for one pull request, and only when three fixes reach the limit. An ordinary fix is a few KB.
+
+The text of a comment that shadow mode held back is kept whole as well. It stands in the row of `effect` that is written for the comment anyway, so it adds no row, and it goes when that row goes. From the second round on, a fix has one row more, with what the fixer said: a comment about a commit that nobody can see is not even held back. `bot:retry` clears the notice of a stop, and its text goes with it.
 
 ## Running it
 

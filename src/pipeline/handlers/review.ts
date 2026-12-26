@@ -47,6 +47,7 @@ import {
 import { stepJob } from "./stages.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { baseDetail, readReviewedBase } from "./reviewedBase.js";
 import { leftBehind, openSubject, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import { afterShadowReview, toShadowGate, unpushedReviewJob } from "./shadowLoop.js";
 import type { ReviewSubject } from "./reviewSubject.js";
@@ -181,7 +182,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
     }
     // What a person sees, and what a notice is about: the head on the code host.
-    const at = { threadKey, head: pull.headSha };
+    const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(REVIEW_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -289,7 +290,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const advisory = settings.stages.internal === "advisory";
     const unusableStop = (reason: string, detail: string): OutcomeWithFollowUps =>
       stopWith(
-        reviewUnusableNotice({ ...at, retryTag: settings.retryTag }, reason, detail),
+        reviewUnusableNotice(at, reason, detail),
         "the review produced no usable result within its retries",
       );
     if (unusable > settings.maxAutoRetries) {
@@ -300,6 +301,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const authors =
       settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
     const nonce = deps.newNonce();
+    const base = unpushed ? null : await readReviewedBase(scope, pull, log);
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
@@ -388,6 +390,8 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const findings = [...decision.blocking, ...decision.minor];
     const detail = {
       ...verdictDetail(summary, findings, advisory),
+      // After a change of the base branch during the run it is not certain which one was compared.
+      ...baseDetail(fresh.baseBranch === pull.baseBranch ? base : null),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({

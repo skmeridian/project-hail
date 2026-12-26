@@ -50,6 +50,8 @@ export interface RetentionDays {
   readonly scanResult: number | null;
   /** Commits a fix made in shadow mode (`shadow_commit`): content of the repository. */
   readonly shadowCommit: number | null;
+  /** What those commits change, for a person (`shadow_patch`), from the time the pull request closed. */
+  readonly shadowPatch: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -63,6 +65,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   processedEvent: 30,
   scanResult: 30,
   shadowCommit: 7,
+  shadowPatch: 14,
 };
 
 /**
@@ -127,6 +130,13 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       timeColumn: "created_at",
       where: `NOT ${SHADOW_COMMIT_NEEDED}`,
       keepDays: days.shadowCommit,
+    },
+    // People compare after they have merged by hand, so it outlives the commit it belongs to.
+    {
+      table: "shadow_patch",
+      timeColumn: "created_at",
+      pullRequest: "must-be-closed",
+      keepDays: days.shadowPatch,
     },
     {
       table: "conflict_try",
