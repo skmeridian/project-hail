@@ -64,7 +64,9 @@ async function byConsent(
  * The `off` comments that count and are not on record. `comments` must be the
  * whole list, read just now. With `event`, only that comment is looked at, as
  * for its event; without it, comments older than the opt-in are left out,
- * because giving the opt-in again lifts what was said before.
+ * because giving the opt-in again lifts what was said before. That needs a
+ * time of the opt-in which the code host stated: Hail's own clock is later
+ * than the opt-in, and an `off` in between would be lost.
  *
  * Invariants:
  * - `judgeCommand` decides who may stop, as for every command. A role that
@@ -99,7 +101,7 @@ export async function stopsDue(
 
   const known = (await deps.holds.history(threadKey)).filter(({ id }) => isStopId(id));
   const optIn = event === undefined ? await deps.optIns.get(threadKey) : null;
-  const since = optIn === null ? Number.NEGATIVE_INFINITY : Date.parse(optIn.at);
+  const since = optIn?.stated !== true ? Number.NEGATIVE_INFINITY : Date.parse(optIn.at);
   const factsOf = commandFactsReader(scope);
   const due: DueStop[] = [];
   for (const comment of asking) {

@@ -29,4 +29,4 @@ Two rules stood in the way of a simple fix. Hail posts nothing on a pull request
 - Where consent is given by command, a trusted author's `off` stays what it was, part of the consent itself: a trusted account that edits the tag out of the comment withdraws it. The recorded stop covers the people who hold the role but are not on the list of trusted authors.
 - A person who may use `off` can stop a pull request that somebody else opted in. That is meant. `off` needs the role `maintainer` unless the installation lowers it.
 - While roles cannot be read at all, any account can stop a pull request with a comment. It cannot start or change anything. Lists of account ids need no such read and are not affected.
-- A stop can be forgotten. The answer names the way back; showing stopped pull requests in the overview and a reminder come separately.
+- A stop can be forgotten. The answer names the way back; showing stopped pull requests in the overview comes separately. No reminder is posted: after the one answer Hail writes nothing more.

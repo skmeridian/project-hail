@@ -22,6 +22,7 @@ Numbers are handed out in blocks of ten per area, so areas built in parallel do 
 | `200`-`209` | Decisions of shadow mode                                     |
 | `210`-`219` | Presence of worker processes                                 |
 | `230`-`239` | Pauses after a rate limit                                    |
+| `240`-`249` | When an opt-in began                                         |
 
 The numbers below `100` belong to the core store (queue, threads, effects, waits, holds, runtime settings, agent runs) and are numbered one by one.
 
@@ -87,6 +88,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `210_worker_presence.sql`      | `worker_presence`: one row per worker process with its last sign of life, and the last two of each kind that are gone                                            | `src/core/workerPresence.ts`                            |
 | `220_agent_run_activity.sql`   | Adds `agent_run.tool`, `tool_since`, `idle_limit_ms` and `ended`: what an agent is doing now and why its run ended                                               | `src/core/agentRunsPg.ts`                               |
 | `230_forge_pause.sql`          | `forge_pause`: until when an account sends nothing, or no writes, to a code host after a rate limit                                                              | `src/core/forgePauses.ts`                               |
+| `240_opt_in_stated.sql`        | Adds `opt_in.at_stated`: whether the code host stated the time of the opt-in, or it is Hail's own clock                                                          | `src/pipeline/stores/optIns.ts`                         |
 
 ## Status
 
