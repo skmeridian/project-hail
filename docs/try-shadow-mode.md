@@ -5,7 +5,7 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Real sessions of Claude Code and Codex have gone through Hail in this mode, on an invented repository. Nothing has run against the real GitHub yet. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 
@@ -361,7 +361,7 @@ Set a limit at your agent's provider as well. It is the only one that still hold
 If the machine crashed, or you ended Hail with `kill -9`, start it again as in step 6. Nothing is lost.
 
 - A pull request that was being worked on **stands still for about five minutes** and then goes on. Hail first has to be sure that the old process is gone. The interrupted agent run is repeated, and costs tokens again.
-- **The agent that was running can live on without Hail, and costs tokens.** Once Hail runs again it ends that agent and deletes its files, but only after up to 20 minutes. If Hail does not run again, nobody ends it: look for `claude` or `codex` among your processes.
+- **The agent that was running can live on without Hail, and costs tokens.** As soon as Hail runs again it ends that agent, at the latest about a minute after the pull request goes on. If Hail does not run again, nobody ends it: look for `claude` or `codex` among your processes.
 
 ## Remove Hail again
 
