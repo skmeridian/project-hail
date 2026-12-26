@@ -50,7 +50,8 @@ import { expiredWaitsSweep } from "./expiredWaits.js";
 import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { composeMetrics } from "./metrics.js";
-import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { foreignReposReader } from "./foreignRepos.js";
+import { toClaimLimits, toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { followStops } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
@@ -58,7 +59,12 @@ import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation, servedRepos, warnUncheckedFixes } from "./startChecks.js";
+import {
+  assertGitVersion,
+  assertRootIsolation,
+  servedRepos,
+  warnUncheckedFixes,
+} from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
@@ -90,6 +96,8 @@ export interface ComposeWorkerOptions {
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
   readonly rootProbe?: RootProbe;
+  /** Replaces the call of `git --version` at start. Tests only need this seam; the default is the real one. */
+  readonly gitVersion?: () => Promise<string>;
   /** Replaces `observability.metrics.port`, for a second process on the same host. */
   readonly metricsPort?: number;
 }
@@ -151,7 +159,7 @@ function jobRegistry(around: (handler: Handler) => Handler): HandlerRegistry {
  *   redaction before the first log line that could carry it is written.
  * - It refuses rather than degrade: no instance id, no database URL, a state
  *   store that does not exist in this build, in-memory state for a live
- *   repository, a failed isolation check and an uncomposed forge kind are
+ *   repository, a failed isolation check, a git that is too old and an uncomposed forge kind are
  *   all {@link ComposeError}s, raised before anything is claimed. Without a
  *   served repository it runs only to take out Hail's own merge-queue entries
  *   of the ones that were given up.
@@ -180,6 +188,7 @@ export async function composeWorker(
       ? undefined
       : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
+  await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
 
   const { configOrigin: origin, warn } = options;
@@ -422,6 +431,11 @@ export async function composeWorker(
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
+            claimLimits: { configured: toClaimLimits(config), store: runtimeConfig },
+            excludeRepos: foreignReposReader(db, {
+              ...{ config, instanceId },
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+            }),
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             // A full disk and the end of the time are asked together: either leaves a kind in the queue.
             excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],
