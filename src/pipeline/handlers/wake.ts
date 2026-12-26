@@ -101,26 +101,25 @@ export const checksHandler: HandlerFactory = (deps) => {
  * - A closed opt-in is a new one, whatever carries the thread, as in the router.
  * - Asks the code host only when there is something to start, or while no head
  *   is on record. The router plans the step, and reads consent before each change.
+ * - `reopened`: the job itself opened a closed opt-in. It is as new as a closed one.
  */
 export async function startUncarried(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
-  threadKey: string,
+  { threadKey, reopened }: { readonly threadKey: string; readonly reopened: boolean },
   planned: readonly NewJob[],
 ): Promise<readonly NewJob[]> {
   if (planned.some(carries)) return [];
-  const optedIn = (await deps.optIns.get(threadKey)) !== null;
-  const carriedAt = async (head: string): Promise<boolean> =>
-    optedIn && (await coverageOf(deps, scope, ctx.job, { threadKey, head }, [])) !== "uncovered";
+  const optedIn = !reopened && (await deps.optIns.get(threadKey)) !== null;
   const head = (await deps.threads.get(threadKey))?.headSha ?? null;
-  if (head !== null && (await carriedAt(head))) return [];
+  if (optedIn && head !== null) {
+    const state = await coverageOf(deps, scope, ctx.job, { threadKey, head }, []);
+    if (state !== "uncovered") return [];
+  }
   const pr = await readPr(scope);
   if (pr?.state !== "open") return [];
-  // Opted in by a command before the router saw the pull request: no head is recorded yet, and
-  // the router would take that for a new commit and plan the first step beside the one under way.
-  if (head === null && (await carriedAt(pr.headSha))) return [];
-  return (await routeOpen(deps, ctx, scope, pr)).followUps ?? [];
+  return (await routeOpen(deps, ctx, scope, pr, reopened)).followUps ?? [];
 }
 
 /**
