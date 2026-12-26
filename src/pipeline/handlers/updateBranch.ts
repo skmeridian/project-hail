@@ -1,5 +1,5 @@
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, NewJob } from "../../core/types.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { readMergeability } from "./baseDrift.js";
 import { isOutcome } from "./common.js";
@@ -21,6 +21,20 @@ import {
 } from "./syncPush.js";
 import type { Update } from "./syncPush.js";
 import type { SyncSettings } from "./syncPorts.js";
+
+/**
+ * The job that settles a conflict git itself met. It says so, because the code
+ * host may show no conflict there: the job must not go back to the gate for
+ * that, which would ask for the same update again.
+ */
+function conflictMetJob(threadKey: string, headSha: string): NewJob {
+  const job = stepJob("run.resolve-conflict", threadKey, headSha);
+  return { ...job, payload: { ...job.payload, conflictMet: true } };
+}
+
+/** Whether the job was asked for because git met a conflict, see {@link conflictMetJob}. */
+export const conflictMet = ({ job }: HandlerContext): boolean =>
+  job.payload["conflictMet"] === true;
 
 /**
  * The pull request read fresh and the settings, or the outcome that ends the
@@ -124,7 +138,7 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });
         return {
           ...{ kind: "done", reason: "conflict", summary: "the merge conflicts" },
-          followUps: [stepJob("run.resolve-conflict", threadKey, headSha)],
+          followUps: [conflictMetJob(threadKey, headSha)],
         };
       }
       const { baseSha } = merged;

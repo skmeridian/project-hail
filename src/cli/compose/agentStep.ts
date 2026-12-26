@@ -295,9 +295,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     if (settings !== null) assertShadow(repo, "the fix role");
     return settings;
   };
-  /** A conflict is settled only where the branch may be updated at all. */
-  const resolverOf = (repo: RepoConfig) =>
-    repo.sync.policy === "merge-base" ? toResolverSettings(config, repo, resolver) : null;
+  const resolverOf = (repo: RepoConfig) => toResolverSettings(config, repo, resolver);
   // Settings that cannot be honoured stop the worker here, not the first fix job.
   const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
     const fix = fixSettingsOf(repo)?.fix ?? null;

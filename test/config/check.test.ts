@@ -14,6 +14,7 @@ import { minimal } from "./fixtures.js";
 import { staffingOf } from "../../src/cli/compose/staffing.js";
 
 const checkConfig = (source: unknown) => checkWith(source, staffingOf);
+const NOBODY = "resolve: nobody; a conflict with the base branch goes to a person";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const example = (name: string): string => readFileSync(path.join(root, "examples", name), "utf8");
@@ -205,9 +206,10 @@ describe("checkConfig", () => {
     };
     assert.deepEqual(lines({ external: "required" }), [
       "review: a",
+      NOBODY,
       "external (second): b, c (rotates every round); not the agent that wrote the change: require; not the agent that did the internal review: prefer",
     ]);
-    assert.deepEqual(lines({ external: "off" }), ["review: a"]);
+    assert.deepEqual(lines({ external: "off" }), ["review: a", NOBODY]);
   });
 
   it("lists who takes each role, and says when independence or rotation cannot be had", () => {
@@ -241,6 +243,7 @@ describe("checkConfig", () => {
     assert.deepEqual(three.lines, [
       "review: a, b, c (rotates every round); not the agent that wrote the change: require",
       "fix: b, a, c (rotates every round); failover c; not the agent that raised the findings: prefer",
+      "resolve: b, a, c (in order of preference, no rotation); failover c; the agents of fix",
     ]);
     assert.deepEqual([three.warnings, three.notes], [[], []]);
     assert.match(

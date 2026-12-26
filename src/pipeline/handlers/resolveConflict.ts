@@ -36,7 +36,7 @@ import {
   UPDATE_SKIPPED_EVENT,
 } from "./syncPush.js";
 import type { Update } from "./syncPush.js";
-import { enter } from "./updateBranch.js";
+import { conflictMet, enter } from "./updateBranch.js";
 
 /**
  * The record that an agent tried the conflict of a head with one commit of the
@@ -67,6 +67,8 @@ function unsettled(
  *   lockfiles were made again, is pushed like a branch update. A model is
  *   called only for a conflict in a text file somebody wrote, and never for
  *   one in a protected path.
+ * - A conflict that git met for a branch update is worked on also when the
+ *   code host shows none. Any other job needs the code host to show one.
  * - Whatever keeps the fixer away keeps this step away, before anything is
  *   spent: consent, an `off`, a hold, a fork, a shared or stacked branch, a
  *   spent budget, and an agent that may read outside its checkout.
@@ -102,8 +104,10 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         summary: "shadow mode already ran the update of this head",
       };
     }
-    const { conflicts } = await host.prs.mergeability(pr);
-    if (conflicts !== "conflicting") return idle(update, settings, "no-conflict");
+    if (!conflictMet(ctx)) {
+      const { conflicts } = await host.prs.mergeability(pr);
+      if (conflicts !== "conflicting") return idle(update, settings, "no-conflict");
+    }
     const resolver = ports.resolverFor(repo);
     if (resolver === null || settings.policy !== "merge-base") {
       const why = "The configuration leaves conflicts to a person.";
