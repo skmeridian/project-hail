@@ -39,6 +39,8 @@ export interface PipelineRun {
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
   readonly url?: string;
+  /** How often it was started, from 1. Absent: the forge does not say. */
+  readonly runAttempt?: number;
 }
 
 /**

@@ -1,0 +1,1 @@
+Fixed: a worker left the jobs of a repository that was switched off or removed in the queue when another instance held a repository with the same number on another code host. It now compares the code host as well, so an entry that Hail still has in a merge queue there is taken out.

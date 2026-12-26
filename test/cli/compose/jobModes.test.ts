@@ -185,6 +185,11 @@ describe("live at the start, shadow in the file while a job runs", () => {
       if (ended) sentFirst += 1;
 
       // The job of shadow mode that follows leaves no attempt open, and says which it was.
+      // One that may have been sent is looked for twice, some time apart.
+      if (row?.state === "attempted") {
+        await assert.rejects(s.run(), RunnersPausedError);
+        s.w.clock.advance(45_000);
+      }
       await s.run();
       const settled = await s.posts();
       assert.equal(s.w.host.writes().length, sent, String(after));

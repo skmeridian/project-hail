@@ -24,6 +24,10 @@ const config = parseConfig(
   }),
 );
 
+/** Only the configured code host is known here. */
+const instanceOf = (forgeId: string): string | null =>
+  forgeId === config.default_forge ? HOST : null;
+
 describe("the repositories an instance leaves in the queue", () => {
   let scratch: TestDb;
   before(async () => {
@@ -53,6 +57,7 @@ describe("the repositories an instance leaves in the queue", () => {
       const id = IDS[slug];
       return id === undefined ? null : `${HOST}#id:${id}`;
     },
+    instanceOf,
   });
   /** The database exists only once `before` ran. */
   function scratchDb(): Pick<TestDb["db"], "query"> {
@@ -95,10 +100,10 @@ describe("the repositories an instance leaves in the queue", () => {
     const leases = ["1", "2"].map((id) => ({ repoId: `${HOST}#id:${id}`, instanceId: "one" }));
     const leaseKeyOf = ({ slug }: { readonly slug: string }): string | null =>
       slug === "octo-org/Widgets" ? `${HOST}#id:1` : null;
-    assert.deepEqual(foreignRepos({ config, instanceId: "one", leaseKeyOf }, leases, []), [
-      "octo-org/elsewhere",
-      "octo-org/tools",
-    ]);
+    assert.deepEqual(
+      foreignRepos({ config, instanceId: "one", leaseKeyOf, instanceOf }, leases, []),
+      ["octo-org/elsewhere", "octo-org/tools"],
+    );
   });
 
   it("keeps one it holds although another code host uses the same id", async () => {
@@ -107,5 +112,15 @@ describe("the repositories an instance leaves in the queue", () => {
     await named("1", "octo-org/widgets");
     await lease("1", "two", "1 hour", "https://other.example");
     assert.deepEqual(await read(), ["octo-org/elsewhere"]);
+  });
+
+  it("still claims for one that is switched off when the same id is held on another code host", async () => {
+    await lease("1", "one");
+    await lease("2", "one");
+    await named("3", "octo-org/off");
+    await lease("3", "two", "1 hour", "https://other.example");
+    assert.deepEqual(await read(), ["octo-org/elsewhere"]);
+    await lease("3", "two");
+    assert.deepEqual(await read(), ["octo-org/elsewhere", "octo-org/off"]);
   });
 });
