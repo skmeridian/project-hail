@@ -93,7 +93,7 @@ describe("run.merge handler: the merge executor", () => {
       "the changed files",
       (s: Scene) => s.h.host.setFiles(s.pr.ref, [{ path: "package.json", status: "modified" }]),
     ],
-    ["the scans", (s: Scene) => (s.h.world.secrets = "findings")],
+    ["the scans", (s: Scene) => (s.h.world.secrets = "blocked")],
   ] as const) {
     it(`goes back to the gate, which reads ${what} again, when the base changed since the plan`, async () => {
       const s = scene();
