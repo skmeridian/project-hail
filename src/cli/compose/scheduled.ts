@@ -28,6 +28,7 @@ import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { toQueueLimits, toRetentionDays } from "./host.js";
+import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { requestReserve } from "./requestReserve.js";
@@ -195,7 +196,7 @@ export async function runPollOnce(
   }
   const base = await composeBase(config, runtime, options);
   const polls = pollTasksOf(config, base).map(({ task }) => task);
-  return runTasks(config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
+  return runTasks("poll", config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
 }
 
 /**
@@ -214,7 +215,7 @@ export async function runScheduled(
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
-  return runTasks(config, base, runtime, [
+  return runTasks("tick", config, base, runtime, [
     ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
@@ -246,8 +247,9 @@ export function allDone(report: TickReport): boolean {
   return report.ok && report.tasks.every((task) => (task.counts?.["failed"] ?? 0) === 0);
 }
 
-/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
+/** Runs tasks once in order, sends the metrics and closes the database. A stop request ends the run before the next task or repository. */
 async function runTasks(
+  command: "poll" | "tick",
   config: HailConfig,
   base: ProcessBase,
   runtime: HostRuntime,
@@ -257,7 +259,12 @@ async function runTasks(
   const removeStop = runtime.onStop(() => {
     stop.abort();
   });
+  const reporting = composeMetrics({
+    ...{ config, command, staysUp: false, log: base.log },
+    ...{ fetch: runtime.fetch, clock: runtime.clock, secrets: { read: base.readSecret } },
+  });
   try {
+    reporting.start(base.db);
     // So that no worker begins the same work again right after a timer did it.
     await scheduleOf(config, base.db).record(tasks.map(({ id }) => id));
     return await runTick(tasks, {
@@ -268,6 +275,7 @@ async function runTasks(
     });
   } finally {
     removeStop();
+    await reporting.close();
     await base.db.close().catch(() => undefined);
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { holdWords } from "../../../src/util/holdTag.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World } from "./support.js";
@@ -139,7 +140,7 @@ test("the configured word and the default one in the description hold the fixer,
     const w = await ready();
     const { settings } = w.harness;
     assert.ok(settings !== null);
-    w.harness.settings = { ...settings, holdMarker: tag };
+    w.harness.settings = { ...settings, holdMarkers: holdWords(tag, true) };
     w.host.editPr(w.pr, { body: `Adds a widget.\r\n\r\n${line}\r\n` });
     const outcome = await run(w);
     assert.equal(w.agents.calls.length, 0);

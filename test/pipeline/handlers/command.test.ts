@@ -241,7 +241,7 @@ describe("command handler", () => {
     }
     const s = await setup();
     assert.ok(s.harness.settings !== null);
-    s.harness.settings = { ...s.harness.settings, holdMarker: "loop:wait" };
+    s.harness.settings = { ...s.harness.settings, holdMarkers: ["loop:wait", "bot:hold-merge"] };
     await s.say(MONA, "Loop:Wait");
     assert.equal((await s.harness.holds.active(s.threadKey)).length, 1);
   });
@@ -252,7 +252,7 @@ describe("command handler", () => {
     const { tags } = s.harness.settings;
     s.harness.settings = {
       ...s.harness.settings,
-      holdMarker: "own:wait",
+      holdMarkers: ["own:wait", "bot:hold-merge"],
       tags: { ...tags, unhold: "own:go" },
     };
     const holds = async () => (await s.harness.holds.active(s.threadKey)).length;
@@ -668,6 +668,15 @@ describe("command handler", () => {
       await s.handle(s.say("bot:off"));
       assert.deepEqual(kinds(await s.handle(s.say("thanks"))), []);
     });
+  });
+
+  it("under label consent, on starts nothing and records nothing", async () => {
+    const s = await setup();
+    const report = await s.say(MONA, "bot:on");
+    assert.equal(report.job.outcome?.reason, "not-a-command");
+    assert.deepEqual(report.queued, []);
+    const both = await s.say(MONA, "bot:on\nbot:fix");
+    assert.deepEqual(kinds(both), ["run.fixer"], "another command beside it still runs");
   });
 
   it("does nothing more when consent is withdrawn while the command job runs", async () => {

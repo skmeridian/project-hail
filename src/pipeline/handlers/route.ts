@@ -274,7 +274,7 @@ async function routeConsented(
     );
   }
   // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
-  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);
@@ -331,19 +331,9 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     await standDown(deps, threadKey, "pr-closed");
     await deps.threads.setClosed(threadKey, true);
     ctx.log.event("route.closed", { state: pr.state });
-    const cleanup: NewJob = {
-      kind: "run.cleanup-workspace",
-      threadKey,
-      dedupeKey: `${threadKey}:run.cleanup-workspace`,
-      payload: {},
-    };
-    const outcome: OutcomeWithFollowUps = {
-      kind: "done",
-      summary: `the pull request is ${pr.state}`,
-      reason: "pr-closed",
-      followUps: [cleanup],
-    };
-    return outcome;
+    // No job removes files: a job releases what it made when it ends, and what a crashed worker
+    // left can only be removed on its own host, by the cleaning pass there.
+    return { kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" };
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   return routeOpen(deps, ctx, scope, pr);
