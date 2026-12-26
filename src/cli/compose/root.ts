@@ -159,8 +159,8 @@ export async function composeWorker(
   }
   const served = requireServed(config);
   warnUncheckedFixes(config, options);
-  await assertRootIsolation(config, options);
   await assertGitVersion(runtime.env, options);
+  await assertRootIsolation(config, options);
 
   const base = await composeBase(config, runtime, options);
   const { log, forges, db, protect, secrets } = base;
