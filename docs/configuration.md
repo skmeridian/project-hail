@@ -563,7 +563,7 @@ bot:hold-merge waiting for the release
 - **A sentence that begins with the tag holds,** even if it only explains the tag. Hail reads a hold generously, because one it missed would let the pull request merge.
 - **Not a hold:** the tag in a fenced code block or a `>` quote, in the middle of a sentence, or as the beginning of a longer word (`bot:hold-merge-later`). An indented line does count, because it may be a nested list item.
 - In the description a hold counts whoever wrote it, because it only stops. Remove the line to lift it.
-- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it.
+- In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and `bot:unhold` lifts it. It counts from the moment Hail reads the comment, also when the pull request is opted in only later. So with polling, a comment takes up to one interval.
 - The notice says on which line of the description, or in which comment, the hold stands.
 
 ### `markers`
