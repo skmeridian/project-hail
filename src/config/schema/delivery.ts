@@ -98,7 +98,7 @@ export const checks = z
     /** The most time for running a failed command again, and once more for running it without the fix; each with its setup. */
     recheck_timeout: duration.default("30m"),
     /** What to do with a good fix when only tests fail that fail without it too: push it, or wait for a person. */
-    known_failures: z.enum(["push", "wait"]).default("push"),
+    known_failures: z.enum(["wait", "push"]).default("push"),
     /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
     claim_tests: z.array(claimTest).default([]),
   })

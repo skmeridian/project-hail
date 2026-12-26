@@ -1861,7 +1861,7 @@
           }
         },
         "recheck_timeout": { "default": "30m", "$ref": "#/$defs/__schema3" },
-        "known_failures": { "default": "push", "type": "string", "enum": ["push", "wait"] },
+        "known_failures": { "default": "push", "type": "string", "enum": ["wait", "push"] },
         "claim_tests": {
           "default": [],
           "type": "array",
