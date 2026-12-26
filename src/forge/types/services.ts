@@ -310,6 +310,16 @@ export type WebTarget =
   | { readonly kind: "commit"; readonly repo: RepoRef; readonly sha: Sha }
   | { readonly kind: "repo"; readonly repo: RepoRef };
 
+/**
+ * What stands at a path of a commit. `too-large`: above the caller's limit,
+ * so it was not read. `not-text`: a directory, a submodule or a file that is
+ * not UTF-8.
+ */
+export type RepoFile =
+  | { readonly kind: "text"; readonly text: string; readonly bytes: number }
+  | { readonly kind: "too-large"; readonly bytes: number }
+  | { readonly kind: "not-text" };
+
 /** Repository facts and URL building. */
 export interface RepoMeta {
   /**
@@ -321,6 +331,12 @@ export interface RepoMeta {
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
+  /**
+   * The file at `path` as it is at `commit`, a full commit id. Null only when
+   * that commit exists and has nothing there; a read that failed throws.
+   * Absent on an adapter that cannot read one.
+   */
+  fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
   /** Deletes a branch. The caller has already checked that no open pull request targets it. */
   deleteBranch(repo: RepoRef, branch: string): Promise<void>;
   /** HTTPS clone URL with no credentials in it. */

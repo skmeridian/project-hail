@@ -387,6 +387,8 @@ export type CheckConclusion =
 
 /** One named result at a commit: a check run, a commit status, a pipeline job, a build policy. */
 export interface CheckRun {
+  /** Why `sourceId` is missing, when the host knows the producer and does not vouch for it. */
+  readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
@@ -427,6 +429,27 @@ export interface CheckAnnotation {
 }
 
 /**
+ * A result that ran with another version of its workflow file than the default
+ * branch has now, or with one that branch does not have.
+ *
+ * Invariant: this explains why the result does not count. It is never a reason
+ * to count it, so nothing may use `withheldSourceId` as a producer.
+ */
+export interface OtherWorkflow {
+  /** The `sourceId` the result would have. */
+  readonly withheldSourceId: string;
+  /** The workflow file. Untrusted text; quote it. */
+  readonly path: string;
+  /** The branch whose version was compared: the default branch. Absent when a commit was given instead. */
+  readonly branch?: string;
+  /**
+   * Which side changed the file since the two parted. `head`: the commits that
+   * were checked, whatever the branch did. `branch`: only the branch. Absent: not known.
+   */
+  readonly changedBy?: "head" | "branch";
+}
+
+/**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
  * only the newest attempt, and only results that state they are for `head`.
  * A result that does not name its commit is NOT current: asking the forge
@@ -439,7 +462,8 @@ export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
     if (check.headSha === undefined || check.headSha !== head) continue;
-    const key = JSON.stringify([check.sourceId ?? null, check.name]);
+    const withheld = check.otherWorkflow?.withheldSourceId ?? null;
+    const key = JSON.stringify([check.sourceId ?? null, withheld, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }
