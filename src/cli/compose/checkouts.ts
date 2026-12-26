@@ -567,7 +567,8 @@ export interface ComposeCheckoutsInput {
   /** What the size limits of a repository leave out, from configuration only. */
   sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   readonly maxPatchBytes: number;
-  readonly lockfiles?: readonly LockfileRegeneration[];
+  /** The lockfiles of a repository, which no agent merges as text; see `toLockfileRules`. */
+  lockfilesFor(repo: RepoRef): readonly LockfileRegeneration[];
   /**
    * A lock other workers honour, with what needs one: the shared object
    * cache and kept checkouts. Absent: every checkout is ephemeral and fetched
@@ -643,7 +644,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     hostGitFor: (repo) =>
       new GitHost({
         ...{ git, log, identity: input.identity },
-        lockfiles: input.lockfiles ?? [],
+        lockfiles: input.lockfilesFor(repo),
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,

@@ -419,7 +419,7 @@ describe("the merge order", () => {
         await s.run(step, a);
         const notice = s.last().queued.find(({ kind }) => kind === "run.notice");
         assert.ok(notice !== undefined);
-        assert.equal(notice.payload["reason"], "update-conflict");
+        assert.equal(notice.payload["reason"], "not-configured", "no agent settles it here");
         const { payload } = notice;
         await s.h.store.supersedeQueued(s.h.threadKey(a.ref), "test", ["run.notice"]);
         await s.raw({ kind: "run.notice", threadKey: notice.threadKey, dedupeKey: "n", payload });

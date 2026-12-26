@@ -6,6 +6,7 @@ import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { assign, preferenceOrder } from "../../runners/assignment.js";
 import { barsFor } from "../../runners/independence.js";
 import type { Bar, RoleAssignment } from "../../runners/types.js";
+import { conflictRole } from "./conflictRole.js";
 import { toRoleAssignment } from "./agentSettings.js";
 import { EXTERNAL_AGENT_ROLE } from "./externalAgents.js";
 
@@ -111,9 +112,14 @@ export function staffingOf(config: HailConfig): AgentStaffing {
       const rule = apart ? `not the agent that raised the findings: ${answers}` : undefined;
       lines.push(describeRole(fix, roles.fix, rule));
     }
-    if (roles.resolve !== undefined) {
-      const resolve = toRoleAssignment("resolve", "workspace-write", roles.resolve);
-      lines.push(describeRole(resolve, roles.resolve));
+    const settles = conflictRole(repo);
+    if (settles === null) {
+      lines.push("resolve: nobody; a conflict with the base branch goes to a person");
+    } else {
+      // This role never rotates, whatever the role it borrows its agents from does.
+      const seat = { ...settles, rotate_every_rounds: 0 };
+      const rule = settles === roles.resolve ? undefined : "the agents of fix";
+      lines.push(describeRole(toRoleAssignment("resolve", "workspace-write", seat), seat, rule));
     }
     for (const id of agentReviewersOf(config, repo)) {
       const reviewer = config.reviewers[id];
