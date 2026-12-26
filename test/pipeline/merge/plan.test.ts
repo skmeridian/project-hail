@@ -119,9 +119,12 @@ describe("planMerge: the advice to try again", () => {
   const retryTag = "own:again";
   const cases: Readonly<Record<string, () => MergeDecision>> = {
     "queue-failed-at-head": () =>
-      plan({ queueFailure: ok({ head: HEAD }) }, { mode: "queue", retryTag }),
+      plan(
+        { queueFailure: ok({ head: HEAD, reason: "queue-evicted" }) },
+        { mode: "queue", retryTag },
+      ),
     "budget-exhausted": () => plan({ budget: { stopped: true } }, { retryTag }),
-    "pr-unreadable": () => plan({ pr: UNREADABLE }, { retryTag }),
+    "queue-unreadable": () => plan({ queueFailure: UNREADABLE }, { mode: "queue", retryTag }),
     "head-unknown": () => {
       const config = { ...CONFIG, retryTag };
       return planMerge({ ...factsFor(GOOD, config), expectedHead: "" }, config, CAPS, NOW);
