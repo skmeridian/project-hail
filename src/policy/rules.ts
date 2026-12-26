@@ -1,4 +1,4 @@
-import type { ChangedFile } from "../forge/types.js";
+import type { BotAccounts, ChangedFile } from "../forge/types.js";
 import type {
   AiDecision,
   Blocker,
@@ -155,12 +155,13 @@ export const RISKY_CHANGE_PREDICATE_ID = "risky-change-approved";
  * approval counts is decided by {@link humanApprovalsAtHead}, as for the
  * catalogue's rules. An unreadable approval state refuses; a role that could
  * not be read waits, and the gate looks again.
- * `botLogins` names Hail's own accounts, for forges that do not flag bots.
+ * `bots` names Hail's own accounts and the other listed bots, for bots the forge
+ * does not flag.
  * Re-checked at the merge point, because a push after the approval voids it.
  */
 export function riskyChangePredicate(
   hits: readonly RiskyChangeHit[],
-  botLogins: readonly string[],
+  bots: BotAccounts,
 ): GatePredicate {
   const rules = hits.filter((hit) => hit.requires === "human-approval").map((hit) => hit.rule);
   const block = (reason: string, message: string, stop: "refuse" | "wait"): Blocker => ({
@@ -178,7 +179,7 @@ export function riskyChangePredicate(
       const { pr, approval, approverRoles } = snapshot;
       const have =
         pr.ok && approval.ok && approverRoles.ok
-          ? humanApprovalsAtHead(pr.value, approval.value, approverRoles.value, botLogins)
+          ? humanApprovalsAtHead(pr.value, approval.value, approverRoles.value, bots)
           : { count: 0, unread: 0 };
       switch (approvalState(have, 1)) {
         case "met":

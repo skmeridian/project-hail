@@ -10,7 +10,7 @@ import { rowToClaimed, rowToJob, supersededOutcome, terminalState, twinOutcome }
 import type { JobRow } from "./jobRow.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
-import { deadHolder, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
+import { deadHolder, endRetired, recoverAbandoned, silentWork, staleOrIdle } from "./queueReap.js";
 import type { Abandoned } from "./queueReap.js";
 import { CLAIM_BY_TOKEN_SQL, CLAIMED_THREAD_INDEX, FENCE } from "./queueSql.js";
 import { QUEUED_DEDUPE_INDEX, countReleased, findEnqueued } from "./queueSql.js";
@@ -478,8 +478,10 @@ export class PgJobStore implements JobStoreExt {
     });
   }
 
-  reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
-    return this.recover(staleOrIdle(staleSeconds, idleSeconds));
+  async reap(staleSeconds: number, idleSeconds?: number): Promise<ReapResult> {
+    const result = await this.recover(staleOrIdle(staleSeconds, idleSeconds));
+    const retired = await this.db.retry("replay-safe", () => endRetired(this.db));
+    return retired.length === 0 ? result : { ...result, retired };
   }
 
   reapDeadHolders(

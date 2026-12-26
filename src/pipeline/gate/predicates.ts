@@ -1,19 +1,56 @@
 import type { JobKind } from "../../core/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import { isListedBot } from "../../forge/types.js";
+import type { Actor, EditState, ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
 import { decideThreadResolution } from "../protocol/claims.js";
 import type { ThreadResolutionInput } from "../protocol/claims.js";
 
+import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
-import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
-import { block, inlineName, need, unread } from "./predicateKit.js";
+import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** The reason of the wait for the pull request that this one is stacked on. */
+export const BASE_STACKED = "base-stacked";
+
+/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
+function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
+  return text.replace(set, "?").slice(0, 160);
+}
+
+/** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
+function unboundText(checks: readonly UnboundCheck[]): string {
+  const quoted = (text: string): string => `\`${plain(text, /[^A-Za-z0-9 ._/+:*-]/gu)}\``;
+  const some = (texts: readonly string[]): string => {
+    const more = texts.length - MAX_PLACES;
+    return [...texts.slice(0, MAX_PLACES), ...(more > 0 ? [`${String(more)} more`] : [])].join(
+      ", ",
+    );
+  };
+  const lines = checks
+    .slice(0, MAX_PLACES)
+    .map(({ name, reportedBy }) =>
+      reportedBy.length === 0
+        ? `${quoted(name)}: nothing with an id has reported it at this commit.`
+        : `${quoted(name)}: reported at this commit by ${some(reportedBy.map(quoted))}.`,
+    );
+  const more = checks.length - lines.length;
+  const known = checks.some(({ reportedBy }) => reportedBy.length > 0);
+  return [
+    ...lines,
+    ...(more > 0 ? [`${String(more)} more.`] : []),
+    ...(known
+      ? ["Anyone who can post a check can choose its name, so look at who that is first."]
+      : []),
+  ].join(" ");
+}
 
 /**
  * Where the threads are, as `file:line`, for a notice. Pure.
@@ -24,8 +61,7 @@ const MAX_PLACES = 5;
 function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
   const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
     if (path === null) return "one not tied to a file";
-    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
-    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
@@ -111,19 +147,19 @@ export const hold: Predicate = {
 };
 
 /**
- * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * No person's request for changes stands. It outranks every automated
+ * approval, and it stands across new commits (`standingReviews`). Bot
+ * accounts' reviews are judged by the review predicates, not here.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
-  inputs: ["approval"],
-  check: (snapshot) =>
-    need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    )
-      ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
-      : "pass",
+  inputs: ["changeRequests"],
+  check: (snapshot) => {
+    const requests = need(snapshot.changeRequests);
+    return requests.standing.length === 0
+      ? "pass"
+      : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -264,10 +300,8 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
+const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
-const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
-const DEFERRED = /^\s*deferred to\s+#\d+/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
 export function namedFix(body: string): string | null {
@@ -277,16 +311,18 @@ export function namedFix(body: string): string | null {
 /**
  * The claim a reply written by the bot rests on, for `decideThreadResolution`:
  * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
- * is one of `verifiedFixes` and `refuted` otherwise; `Declined ... Spec:
- * ...` and `Deferred to #<n>` are `accepted`; anything else rests on no
- * claim (`null`). Pure; accepts `\n` and `\r\n`.
+ * is one of `verifiedFixes` and `refuted` otherwise. Any other reply is
+ * `accepted` when the host has it on record as a decline or a deferral
+ * (`settled`), and rests on no claim (`null`) when it has not. Pure; accepts
+ * `\n` and `\r\n`.
  *
- * Invariant: "Fixed in" is verified only by the host's own record of the
- * commits whose fix claim it checked, never by what the reply says.
+ * Invariant: a claim stands by the host's own record, never by what the reply
+ * says. An account with write access can change the bot's reply.
  */
 export function replyClaim(
   body: string,
   verifiedFixes: readonly string[],
+  settled: boolean,
 ): ThreadResolutionInput["claim"] {
   const named = namedFix(body);
   if (named !== null) {
@@ -294,7 +330,7 @@ export function replyClaim(
       NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
     return verified ? "verified" : "refuted";
   }
-  return DECLINED.test(body) || DEFERRED.test(body) ? "accepted" : null;
+  return settled ? "accepted" : null;
 }
 
 /**
@@ -305,13 +341,31 @@ export function replyClaim(
 export function isCanonicalReply(
   body: string,
   verifiedFixes: readonly string[],
+  settled: boolean,
   published = true,
 ): boolean {
   return decideThreadResolution({
     requested: true,
-    claim: replyClaim(body, verifiedFixes),
+    claim: replyClaim(body, verifiedFixes, settled),
     replyPublished: published,
   }).resolve;
+}
+
+/**
+ * Whether a reply under a trusted person's name is still that person's word.
+ * An account with write access can change another account's comment, and it
+ * then still stands under the first name.
+ *
+ * Invariant: by account id. A hidden reply does not count, nor does one that
+ * was changed last by an account that is not trusted, or by one the code host
+ * cannot name any more (`lastEditor` null). A code host that never names an
+ * editor leaves `lastEditor` out: a changed reply cannot be recognised there
+ * and counts, which the page of each such code host says.
+ */
+function isStillTheirs(reply: EditState, trusted: (editor: Actor) => boolean): boolean {
+  if (reply.minimized === true) return false;
+  if (reply.lastEditor === undefined || reply.edited === false) return true;
+  return reply.lastEditor !== null && trusted(reply.lastEditor);
 }
 
 /**
@@ -321,8 +375,10 @@ export function isCanonicalReply(
  * trusted account, matched by the code host's account id and never by
  * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
  * an agent's "done" is a claim, and only a verified fix, a decline against a
- * `Spec:` line or a deferral to an issue answers a thread. A trusted
- * person's reply is that person's decision and needs no form. A reply from
+ * `Spec:` line or a deferral to an issue answers a thread, each by the host's
+ * own record of it. A trusted
+ * person's reply is that person's decision and needs no form, but it must still
+ * be theirs ({@link isStillTheirs}). A reply from
  * anyone else, the thread's opener included, answers nothing; nor does a
  * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
@@ -333,13 +389,35 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
+    const answers = (
+      thread: string,
+      reply: (typeof threads)[number]["replies"][number],
+    ): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      if (trustedIds.includes(id)) return true;
-      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
+      const trusted = (account: Actor): boolean =>
+        known(account.id) &&
+        trustedIds.includes(account.id) &&
+        !(bots !== undefined && isListedBot(account, bots));
+      if (reply.author !== null && trusted(reply.author)) return isStillTheirs(reply, trusted);
+      const settled = settledThreads?.includes(thread) === true;
+      const verified = (verifiedFixes ?? []).filter(
+        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+      );
+      return (
+        id === botId &&
+        isCanonicalReply(
+          reply.body,
+          verified.map(({ sha }) => sha),
+          settled,
+          reply.published,
+        )
+      );
     };
     const open = threads.filter((thread) => !thread.resolved);
     if (open.length > 0) {
@@ -351,14 +429,15 @@ export const threadsResolved: Predicate = {
       );
     }
     const silent = threads.filter(
-      (thread) => thread.outdated !== true && !thread.replies.some(answers),
+      (thread) =>
+        thread.outdated !== true && !thread.replies.some((reply) => answers(thread.id, reply)),
     ).length;
     return silent === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
+          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed.`,
           "refuse",
         );
   },
@@ -367,9 +446,13 @@ export const threadsResolved: Predicate = {
   recheckAtMerge: true,
 };
 
+const ROLE_UNREAD =
+  "The role of an account that wrote an `on` or `off` command could not be read on the code host. While that is so, its `off` counts and its `on` does not. A maintainer named in the configuration can decide with a newer `on` or `off` command.";
+
 /**
- * No trusted instruction is newer than the review, and no fix work is
- * queued. Merging past one would skip work a human asked for.
+ * No trusted instruction is newer than the review: no fix work is queued,
+ * and every comment that could change the decision was handled. Merging past
+ * one would skip work a human asked for, or a command to stop.
  */
 export const noPendingInstruction: Predicate = {
   id: "pending-instruction",
@@ -383,13 +466,24 @@ export const noPendingInstruction: Predicate = {
         "Could not determine whether an instruction is pending.",
       );
     }
-    return pending.value
-      ? route(
-          "pending-instruction",
-          "instruction-pending",
-          "A trusted instruction is newer than the review.",
-          "run.fixer",
-        )
+    if (pending.value) {
+      return route(
+        "pending-instruction",
+        "instruction-pending",
+        "A trusted instruction is newer than the review.",
+        "run.fixer",
+      );
+    }
+    const { newComments } = context.inputs;
+    if (!newComments.ok) {
+      const message = "Could not determine whether a comment holds a new command.";
+      return unread("pending-instruction", newComments, message);
+    }
+    if (newComments.value === "role-unread") {
+      return block("pending-instruction", "command-role-unread", ROLE_UNREAD, "wait");
+    }
+    return newComments.value
+      ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
       : "pass";
   },
   onUnreadable: "wait",
@@ -468,7 +562,10 @@ export const checksGreen: Predicate = {
           return block(
             id,
             "required-unbound",
-            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            [
+              "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              ...(checks.unbound === undefined ? [] : [unboundText(checks.unbound)]),
+            ].join(" "),
             "refuse",
           );
         }
@@ -667,6 +764,41 @@ export const mergeable: Predicate = {
   recheckAtMerge: true,
 };
 
+/**
+ * The pull request points at a branch Hail merges into: the default branch,
+ * or one the operator listed. Anything else is reviewed like every pull
+ * request and never merged.
+ *
+ * Invariant: it waits only for a pull request that is open now. When that one
+ * is merged or closed, the next look finds none and this refuses, so nothing
+ * waits for something that is gone.
+ */
+export const baseBranch: Predicate = {
+  id: "base-branch",
+  inputs: [],
+  check: (_snapshot, { inputs }) => {
+    if (!inputs.base.ok) {
+      return unread(
+        "base-branch",
+        inputs.base,
+        "Could not read whether Hail merges into the base branch of the pull request.",
+      );
+    }
+    const { branch, mergesInto, stackedOn } = inputs.base.value;
+    if (mergesInto) return "pass";
+    const base = { branch: cleanName(branch), stackedOn };
+    if (stackedOn !== null) {
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      return { ...block("base-branch", BASE_STACKED, message, "park"), base };
+    }
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
 /** No budget that covers this thread has stopped it. The budget module's exhaustion policy decides; the gate only obeys. */
 export const budgetAvailable: Predicate = {
   id: "budget",
@@ -711,6 +843,8 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  // Before what people are asked for: nobody is asked to approve what is not merged there.
+  baseBranch,
   hostRules,
   mergeable,
 ];

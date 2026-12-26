@@ -18,6 +18,8 @@ export interface GrowthLimit {
   readonly percent: number;
   /** Lines always allowed, so a small pull request is not held to a few lines. */
   readonly floorLines: number;
+  /** The most lines all fixes together may change, however large the pull request is. */
+  readonly maxLines: number;
   readonly action: LimitAction;
 }
 
@@ -113,6 +115,7 @@ export const DEFAULT_SIZE_LIMITS: SizeLimitsConfig = {
     maxGrowth: {
       percent: LIMIT_BOUNDS["fix.max_growth.percent"].default,
       floorLines: LIMIT_BOUNDS["fix.max_growth.floor_lines"].default,
+      maxLines: LIMIT_BOUNDS["fix.max_growth.max_lines"].default,
       action: "stop",
     },
   },
@@ -161,13 +164,16 @@ export interface SizeFacts {
   readonly pr: ChangeMeasure;
   /** What one fixer round changed, measured before the host pushes it. */
   readonly fixRound?: ChangeMeasure;
-  /** For `fix.max_growth`. Omitted: the limit is not judged (no fixer has pushed yet). */
-  readonly fixes?: {
-    /** Changed lines of the pull request when it was opted in. */
-    readonly changedLinesAtOptIn: number;
-    /** Changed lines of every fixer push so far, the round being judged included. */
-    readonly changedLinesByFixes: number;
-  };
+  /** For `fix.max_growth`. Omitted: the limit is not judged (the step is no fix). */
+  readonly fixes?: FixTotals;
+}
+
+/** What the fixer's pushes have changed together. */
+export interface FixTotals {
+  /** Changed lines of the pull request before the first fix. Null: not known, and then only the floor is allowed. */
+  readonly changedLinesBefore: number | null;
+  /** Changed lines of every fixer push so far; before a push, the round being judged included. */
+  readonly changedLinesByFixes: number;
 }
 
 /**
@@ -228,6 +234,8 @@ export interface SizeFinding {
   readonly path?: string;
   /** True when the file was already over the limit and the change did not make it longer: advice only. */
   readonly preexisting?: true;
+  /** For `fix.max_growth`: the size before the first fix is not known, so `max` is the floor alone. */
+  readonly beforeUnknown?: true;
 }
 
 /** The size limits applied to one change. `outcome` is the most severe action among the findings. */

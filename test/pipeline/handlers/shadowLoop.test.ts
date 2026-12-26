@@ -14,6 +14,7 @@ import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
 import {
   FIX_SHADOWED_EFFECT,
+  SHADOW_FIX_SUMMARY_EFFECT,
   unpushedFixJob,
   unpushedReviewJob,
 } from "../../../src/pipeline/handlers/shadowLoop.js";
@@ -75,6 +76,14 @@ async function shadowWorld(): Promise<World> {
   await w.harness.optIns.open(THREAD, w.clock.now().toISOString());
   return w;
 }
+
+/** What the fixer said in the round that started from the commit `sha`. */
+const summaryAt = async (w: World, sha: string): Promise<string> => {
+  const row = await w.effects.get(THREAD, SHADOW_FIX_SUMMARY_EFFECT, sha);
+  const text = row?.detail?.["text"];
+  if (row !== null) assert.equal(row.detail?.["shadow"], true);
+  return typeof text === "string" ? text : "";
+};
 
 /** Runs the jobs the handlers queue for each other, from the first review, until none of theirs is left. */
 async function loop(w: World, limits?: LoopLimitsConfig) {
@@ -161,6 +170,9 @@ test("the loop runs several rounds on stored commits and ends at the gate", asyn
   assert.ok(!w.fixCheckouts.calls.includes("push:send"));
   const spent = await w.steps.byHead(THREAD, ROUND_STEPS.fix);
   assert.deepEqual(spent, { [remote]: 1, [commit(1)]: 1 });
+  // What the fixer said is kept for a person, also about the round nothing can be posted about.
+  assert.match(await summaryAt(w, commit(1)), /What the host found:\n- /u);
+  assert.equal(await summaryAt(w, remote), "", "the first round's is the held-back post itself");
 
   // Every job may come again: the loop goes on from what is recorded, without a model or a second line.
   const again = await createFixHandler(w.deps)(w.context("run.fixer", { headSha: remote }));
@@ -300,6 +312,7 @@ test("findings that need no commit end the loop without a pass", async () => {
     assert.equal(notices(last).length, kind === "declined" ? 0 : 1);
     const passes = w.verdicts.rows.filter((row) => row.verdict === "pass");
     assert.deepEqual(passes, []);
+    assert.notEqual(await summaryAt(w, commit(1)), "");
     const accepted = await w.effects.has(THREAD, "shadow-accepted", commit(1));
     assert.equal(accepted, kind === "declined", "only a declined finding is settled");
     assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));

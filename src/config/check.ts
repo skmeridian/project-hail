@@ -1,14 +1,17 @@
 import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../secrets/index.js";
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
+import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
+import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
 import { ConfigError, formatPath, issueLines } from "./errors.js";
@@ -19,6 +22,11 @@ import { anyReviewRequired, reviewStagesOf } from "./reviewStages.js";
 import { formatStages, personMerges, stagesOf } from "./stages.js";
 import type { StageSummary } from "./stages.js";
 import type { HailConfig } from "./types.js";
+
+/** The warnings that the start of a worker prints as well: with each of them, Hail refuses what the operator expects. */
+export function startWarnings(config: HailConfig): ConfigIssue[] {
+  return [...unboundCheckWarnings(config), ...botsAsPeopleWarnings(config)];
+}
 
 /** One effective setting: its path and its value as text. */
 export interface EffectiveSetting {
@@ -283,7 +291,7 @@ export function checkConfig(source: unknown): ConfigCheck {
     ...selfReviewWarnings(config),
     ...noPassWarnings(config),
     ...checkFindings.warnings,
-    ...unboundCheckWarnings(config),
+    ...startWarnings(config),
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
   ];
@@ -314,6 +322,8 @@ export function checkConfig(source: unknown): ConfigCheck {
       ...claimTestNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
+      ...sharedWordNotes(config),
+      ...readTokenNotes(config),
     ],
     stages: Object.values(repos).map(stagesOf),
     installation: flattenSettings(installation),

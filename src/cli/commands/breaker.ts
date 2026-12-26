@@ -48,16 +48,20 @@ function endOf(breaker: BreakerRecord): string {
   return "until cleared";
 }
 
-/** Runs `work` on a connection of its own and reports a failure by its kind only. */
+/**
+ * Runs `work` on a connection of its own and reports a failure by its kind
+ * only. `reader` is used in place of the full database URL when it is given.
+ */
 export async function withDb(
   context: CliContext,
   args: ParsedArgs,
   name: string,
   work: (db: Db) => Promise<number>,
+  reader?: { readonly connectionString: string; readonly schema: string },
 ): Promise<number> {
-  const connectionString = databaseUrl(context);
+  const connectionString = reader?.connectionString ?? databaseUrl(context);
   if (connectionString === null) return EXIT_FAILURE;
-  const schema = args.flags["schema"];
+  const schema = args.flags["schema"] ?? reader?.schema;
   let db;
   try {
     db = context.connectDb({

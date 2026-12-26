@@ -2,7 +2,7 @@
 
 What Project Hail intends to build, in what order, and how far each part has got.
 
-**Status: pre-alpha. Nothing is usable yet.** There are no dates. Versions are scopes, not promises.
+**Status: pre-alpha. Only a [trial in shadow mode](try-shadow-mode.md) is possible.** There are no dates. Versions are scopes, not promises.
 
 ## How to read this page
 
@@ -39,7 +39,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | One job in flight per pull request, proven with concurrent workers against a real Postgres   | Not started |                                                                                                                                                                                                              |
 | Worker modes: loop, run-once, drain; workers claim only the kinds of job they can run        | In progress | The worker engine (claim loop, job runner, heartbeats, follow-up jobs, graceful shutdown), tested against the in-memory store. No command starts it and no handler is registered                             |
 | Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | `hail tick` polls, reaps expired leases and applies database retention. No sweep of the disk, no reconcile task                                                                                              |
-| Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. Nothing consumes it                                                                                                                      |
+| Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. `hail worker` uses it                                                                                                                    |
 | Small audited set of runtime settings (pauses, concurrency, kill switch, dry run)            | Not started | Contract only                                                                                                                                                                                                |
 | `hail` command line                                                                          | In progress | `--version` and `--help`, and pure mappers from configuration to module options that nothing calls                                                                                                           |
 
@@ -58,7 +58,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | In progress | The ingest function and an HTTP server, run by `hail serve`. No real delivery received yet                                                        |
 | Polling ingest for installations that cannot receive webhooks                 | In progress | The comparison, event keys and a tick task. No Postgres cursor store, and nothing schedules the task                                              |
 | Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader. No handler calls them                                                                                         |
-| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz` as a library. Nothing calls it                                                                                                        |
+| Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz`, used by the worker for every command                                                                                                 |
 
 ### Agents
 
@@ -83,7 +83,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | External review step                                                             | Not started | Chain evaluation exists; no handler                                                                    |
 | Merge gate as ordered predicates over a fresh snapshot; merge with expected head | In progress | Gate predicates and their evaluation, merge preconditions, plan and executor, as libraries. No handler |
 | Approval carry across a clean, disjoint base merge                               | Not started | The carry decision and the reader of its facts exist in `src/workspace`; no handler                    |
-| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started | Host-side base merge, merge prediction and lockfile regeneration exist in `src/workspace`; no handler  |
+| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started | Host-side base merge and lockfile regeneration exist in `src/workspace`; no handler                    |
 | Notices: exactly one per stop that needs a person                                | In progress | Notice building and keys. Nothing posts                                                                |
 | Reconcile after lost webhooks                                                    | In progress | The check that a thread is in a job, a wait or a notice. No reconcile job                              |
 | Outbound guard: secret redaction, length caps, defanging of model-written text   | In progress | Implemented. Nothing posts through it yet                                                              |
@@ -101,7 +101,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Budgets per run, pull request, repository, runner and installation               | In progress | Decisions and the reservation ledger                                                                                                                                |
 | Exhaustion policy: fail over, downgrade, pause, stop; interrupted work preserved | In progress | The policy, the preserved-work store and patch capture. No handler applies them                                                                                     |
 | Secrets: one resolver, self-redacting values, audit                              | In progress | `src/secrets`. Not wired into configuration or the command line                                                                                                     |
-| Metrics: registry, catalogue, exporters                                          | In progress | Registry, Prometheus, OTLP and StatsD exporters, log sinks, a tracer, status snapshot queries. Nothing records yet                                                  |
+| Metrics: registry, catalogue, exporters                                          | In progress | Registry, Prometheus, OTLP and StatsD exporters, log sinks, a tracer, status snapshot queries. `observability.metrics` selects the exporter; few modules record yet |
 | Worker replacement on long-lived hosts (`hail supervise`)                        | In progress | Generation state machine, stores, the supervisor shell, triggers and health probe. No `hail supervise` command, and the worker loop does not consult the claim gate |
 | Container image and documented topologies: VM, containers, serverless ingest     | In progress | Image, example manifests, Lambda and Functions wrappers. The commands they run do not exist yet                                                                     |
 | User documentation: installation, configuration, operations                      | In progress | Configuration and operations pages, written ahead of the code. No installation guide                                                                                |

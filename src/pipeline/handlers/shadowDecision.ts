@@ -44,8 +44,9 @@ export class UndecidedError extends TransientError {
     message: string,
     /** The condition whose fact is missing. */
     readonly missing: ShadowReason,
+    options: ConstructorParameters<typeof TransientError>[1] = {},
   ) {
-    super(message);
+    super(message, options);
     this.name = "UndecidedError";
   }
 }
@@ -67,7 +68,10 @@ export function judge(
   notice: Pick<Notice, "reason"> | null = null,
 ): Pick<ShadowDecision, "outcome" | "because" | "onlyIf"> {
   const quiet = ({ stop }: Blocker): boolean => stop === "park" || stop === "wait";
-  const code = ({ predicate, reason }: Blocker): ShadowReason => ({ condition: predicate, reason });
+  const code = ({ predicate, reason, base }: Blocker): ShadowReason => ({
+    ...{ condition: predicate, reason },
+    ...(base === undefined ? {} : { base }),
+  });
   const because = blockers.filter((blocker) => !quiet(blocker)).map(code);
   if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
@@ -122,8 +126,9 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
  * - Nothing is stored or logged unless the repository is in shadow mode now.
  * - One row per pull request and head; one log line per change of it, so a
  *   gate that waits and looks again says the same thing once.
- * - Only codes of the host, commits, reviewer names and the host's own notice
- *   text are kept. No text of the pull request.
+ * - Only codes of the host, commits, reviewer names, the cleaned name of a
+ *   base branch and the host's own notice text are kept. No other text of the
+ *   pull request.
  */
 export async function recordDecision(at: DecisionTarget, judged: Judgement): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = at;
@@ -134,6 +139,7 @@ export async function recordDecision(at: DecisionTarget, judged: Judgement): Pro
     because: judged.because ?? [],
     onlyIf: withReviewers(at, judged.onlyIf ?? []),
     ...{ review: judged.review ?? null, external: judged.external ?? null },
+    ...(judged.vulnerabilities === undefined ? {} : { vulnerabilities: judged.vulnerabilities }),
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
@@ -171,6 +177,8 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "job-failed": "undecided",
   "wait-expired": "would-not-merge",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The step stays queued and starts by itself, so nothing was decided or stopped.
+  "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
 };
@@ -187,7 +195,7 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
     notice.kind === "job-failed"
       ? `The job ${notice.step ?? "of a step"} failed: ${notice.reason}.`
       : guard(notice.why);
-  return { ...notice, why, actions: notice.actions.map(guard) };
+  return { ...notice, what: guard(notice.what), why, actions: notice.actions.map(guard) };
 }
 
 /**

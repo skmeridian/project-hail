@@ -1,14 +1,19 @@
 {
   "item": "OTLP over HTTP (JSON): metrics, logs and traces",
   "level": "docs",
-  "wired": "no",
-  "date": "2026-12-24",
-  "evidence": ["docs/observability.md", "test/observability/otlp.test.ts"],
-  "limits": "Written from OTLP specification 1.12.0. Never posted to a real collector. No gzip, no protobuf encoding, no delta temporality.",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "docs/observability.md",
+    "test/observability/otlp.test.ts",
+    "test/cli/compose/metrics.test.ts"
+  ],
+  "limits": "Written from OTLP specification 1.12.0. An OpenTelemetry Collector 0.167.0 received the metrics of `hail tick`; logs and traces were never sent to a real receiver. No gzip, no protobuf encoding, no delta temporality.",
   "covers": [
     "observability:otlp.ts",
     "observability:otlpMetrics.ts",
     "observability:otlpLogs.ts",
-    "observability:otlpTraces.ts"
+    "observability:otlpTraces.ts",
+    "observability:outage.ts"
   ]
 }
