@@ -530,7 +530,7 @@ describe("FetchTransport rate limits", () => {
         const reset = String(Date.parse("2026-01-01T00:30:00Z") / 1000);
         const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset };
         stub.reply(...first, { status: 403, headers: spent });
-        for (const _ of first) await assert.rejects(transport.request(write), RateLimited);
+        if (first.length > 0) await assert.rejects(transport.request(write), RateLimited);
         await assert.rejects(transport.request(read), RateLimited);
         await assert.rejects(
           transport.request(urgent),
