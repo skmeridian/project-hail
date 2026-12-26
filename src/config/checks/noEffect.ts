@@ -1,5 +1,6 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
 import type { HailConfig, RepoConfig } from "../types.js";
+import { hasForeignBots } from "./sharedWords.js";
 
 /** A setting the loader accepts and nothing acts on yet. */
 export interface SettingWithoutEffect {
@@ -172,11 +173,15 @@ export function unreadableRefusals(rules: Readonly<Record<string, string | undef
 /**
  * One warning per setting that somebody changed and nothing acts on, naming
  * the first place and how many more there are, and one per secret store,
- * because none is part of this build.
+ * because none is part of this build. Command words are left out beside
+ * another bot: there they should be renamed before they do anything.
  */
 export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
   const seen = served(config);
+  // The words mostly stand under `defaults`, which the repositories of every code host share.
+  const renamed = Object.values(seen.repos).some((repo) => hasForeignBots(seen, repo));
   const unread = SETTINGS_WITHOUT_EFFECT.flatMap(({ path, normal, blocks }) => {
+    if (renamed && path.startsWith("repos.*.commands.")) return [];
     const usual = JSON.stringify(normal);
     const [first, ...others] = valuesAt(seen, path.split(".")).filter(
       ({ value }) => JSON.stringify(value) !== usual,
