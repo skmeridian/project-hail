@@ -2,7 +2,7 @@ import type { Queryable, SqlParam } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, asJsonObject } from "./jobRow.js";
 import { TransientError, mergePayloadKeepingMissing } from "./types.js";
-import type { EnqueueResult, JobKind, NewJob, PayloadMergers, ThreadFact } from "./types.js";
+import type { EnqueueResult, NewJob, PayloadMergers, ThreadFact } from "./types.js";
 
 /** Name of the index that allows one queued row per dedupe key. */
 export const QUEUED_DEDUPE_INDEX = "job_queued_dedupe_key";
