@@ -98,6 +98,7 @@ describe("the run of a failed test with one pull request alone", () => {
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED },
       pushPolicyFor: () => TEST_POLICY,
+      sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
       maxPatchBytes: 100_000,
       claimTests: {
         processHost: {

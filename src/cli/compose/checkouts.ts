@@ -107,7 +107,6 @@ export interface CheckoutPortOptions {
   readonly runClaimedTest?: RunClaimedTest;
   /** Runs one test in the files of a commit; see `createTestRuns`. Absent: no `loneRuns`. */
   readonly testRuns?: LoneRunOptions["runsOf"];
-  readonly log: Pick<Logger, "event">;
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
 }
