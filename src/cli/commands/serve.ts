@@ -60,13 +60,13 @@ export const serveCommand: Command = {
       return EXIT_FAILURE;
     }
     try {
-      const { config } = await loadConfig({
+      const { config, origin } = await loadConfig({
         env: context.env,
         files: context.files,
         ...(typeof configPath === "string" ? { path: configPath } : {}),
       });
       await runServe(config, runtimeOf(context), {
-        ...{ port, host: typeof host === "string" ? host : DEFAULT_HOST },
+        ...{ origin, port, host: typeof host === "string" ? host : DEFAULT_HOST },
         ...(typeof schema === "string" ? { schema } : {}),
       });
       return EXIT_OK;

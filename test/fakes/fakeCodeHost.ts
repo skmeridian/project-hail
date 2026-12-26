@@ -274,6 +274,18 @@ export class FakeCodeHost implements CodeHost {
     reviewEdits.set(id, state);
   }
 
+  /** Dismisses a review, as `by` or, with `stale`, as the code host does it after a push. */
+  dismissReview(pr: PrRef, id: string, by: Actor | null, options: { stale?: boolean } = {}): void {
+    const record = this.world.pr(pr);
+    const index = record.reviews.findIndex((review) => review.id === id);
+    const review = record.reviews[index];
+    if (review === undefined) throw new Error(`no review ${id}`);
+    const previous =
+      review.state === "pending" || review.state === "dismissed" ? null : review.state;
+    record.reviews[index] = { ...review, state: "dismissed" };
+    record.dismissals.push({ reviewId: id, by, previous, stale: options.stale ?? false });
+  }
+
   /** Adds a review thread, unresolved and never edited unless stated. */
   addThread(
     pr: PrRef,
