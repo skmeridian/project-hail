@@ -107,6 +107,12 @@ describe("Transcript", () => {
     assert.equal(text.split("\n").length, 4, "header, text, end");
   });
 
+  it("names a tool that was reported only when it had ended", () => {
+    const { transcript, lines } = open();
+    transcript.event({ kind: "tool-result", id: "a", name: "view_image" });
+    assert.match(lines().at(-1) ?? "", /tool-result view_image ok=unknown$/u);
+  });
+
   it("says how the run ended although a key block never did", () => {
     const { transcript, lines } = open();
     transcript.line("stdout", KEY_BEGIN);

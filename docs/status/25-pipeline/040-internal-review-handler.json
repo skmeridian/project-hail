@@ -5,6 +5,7 @@
   "date": "2026-12-24",
   "evidence": [
     "test/pipeline/handlers/review.test.ts",
+    "test/pipeline/handlers/runWatch.test.ts",
     "test/pipeline/handlers/distinctReviewer.test.ts",
     "test/cli/compose/agentStep.dbtest.ts",
     "test/cli/compose/requiredChecks.test.ts",

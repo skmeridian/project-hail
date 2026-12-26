@@ -250,6 +250,19 @@ describe("the command that clears a review", () => {
     assert.ok((await s.gate()).blocked, "a new review stands on its own");
   });
 
+  it("goes by the configured word, which the notice names", async () => {
+    const s = scene();
+    const { settings } = s.h;
+    assert.ok(settings !== null);
+    s.h.settings = { ...settings, tags: { ...settings.tags, clearReview: "own:clear" } };
+    const { id } = s.ask(BOB);
+    assert.ok((await s.gate()).text.includes(`\`own:clear ${id}\``));
+    await s.say(MONA, `bot:clear-review ${id}`);
+    assert.ok((await s.gate()).blocked);
+    await s.say(MONA, `own:clear ${id}`);
+    assert.ok(!(await s.gate()).blocked);
+  });
+
   it("by account id clears what that account asked before the command, and nothing later", async () => {
     const s = scene();
     s.ask(BOB);
