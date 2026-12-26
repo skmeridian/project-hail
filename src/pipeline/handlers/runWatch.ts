@@ -10,12 +10,12 @@ import type { ConsentDecision, StandingOff } from "../consent/index.js";
 import { isOutcome, prOf, scopeOf } from "./common.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
 import { commentJob } from "./newComments.js";
-import { endAfterOff, noteOptedIn, recordOff } from "./offCommand.js";
+import { endAfterOff, noteOptedIn, recordOff, saidIn } from "./offCommand.js";
 import type { OffAct } from "./offCommand.js";
 import { ConsentWithdrawnError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { withoutConsent } from "./shared.js";
-import { offSaidAt, unansweredOffs } from "./stops.js";
+import { unansweredOffs } from "./stops.js";
 import type { DueStop } from "./stops.js";
 
 /** How often it is asked whether a run may go on. */
@@ -114,10 +114,10 @@ async function noteOff(
 ): Promise<OffAct | null> {
   const scope = await scopeOf(deps, ctx, "run.look");
   if (isOutcome(scope)) return null;
-  const act: OffAct = { deps, ctx, scope, threadKey, comment: off.comment, again };
+  const act: OffAct = { deps, ctx, scope, threadKey, off: saidIn(off.comment), again };
   if ("decision" in off) await recordOff(act, off);
   // Consent by command keeps its own record, which the look has written.
-  else await noteOptedIn(deps, threadKey, off.comment.id, offSaidAt(off.comment));
+  else await noteOptedIn(deps, threadKey, act.off.commentId, act.off.saidAt);
   return act;
 }
 

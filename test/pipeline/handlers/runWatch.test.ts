@@ -5,7 +5,7 @@ import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
 import { HostError } from "../../../src/forge/types.js";
-import type { Actor, Comment, ConsentPolicy } from "../../../src/forge/types.js";
+import type { Actor, Comment, ConsentPolicy, PrRef } from "../../../src/forge/types.js";
 import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
@@ -231,6 +231,49 @@ describe("a running agent", () => {
           const { granted, reason } = await harness.deps.readConsent(w.pr);
           assert.deepEqual([granted, reason], [false, "opted-out"]);
           assert.equal(await harness.optIns.get(harness.threadKey(w.pr)), null);
+          const [answer, ...more] = w.posted();
+          assert.match(answer ?? "", /^Hail is off on this pull request, stopped by `mona`/u);
+          assert.deepEqual(more, []);
+        });
+      }
+    }
+
+    for (const [mode, consent] of Object.entries(MODES)) {
+      for (const [how, gone] of Object.entries(GONE)) {
+        // There, taking the word out of the comment ends the `off` itself.
+        if (mode === "command" && how !== "deleted") continue;
+        it(`${mode}, ${how} after the end failed: the record is enough to go on`, async () => {
+          const w = await opted(consent);
+          const { harness } = w;
+          const key = harness.threadKey(w.pr);
+          const { readConsent } = harness.deps;
+          let [id, away] = ["", false];
+          Object.assign(harness.deps, {
+            readConsent: (pr: PrRef) =>
+              away ? Promise.reject(new Error("the code host is away")) : readConsent(pr),
+          });
+          script(w, async () => {
+            w.clock.advance(1_000);
+            ({ id } = w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off"));
+            await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+            await later(w, RUN_LOOK_MS);
+            away = true;
+          });
+          const outcome: OutcomeWithFollowUps = await review(w);
+          away = false;
+          assert.deepEqual(
+            outcome.followUps?.map(({ payload }) => payload["commentId"]),
+            [id],
+          );
+          assert.deepEqual(w.posted(), []);
+          assert.notEqual(await harness.optIns.get(key), null, "not stood down yet");
+
+          await gone(w, id);
+          const again = () => harness.run(harness.jobFor("comment", w.pr, { commentId: id }, id));
+          await again();
+          assert.equal(await harness.optIns.get(key), null);
+          await harness.store.supersedeQueued(key, "test");
+          await again();
           const [answer, ...more] = w.posted();
           assert.match(answer ?? "", /^Hail is off on this pull request, stopped by `mona`/u);
           assert.deepEqual(more, []);

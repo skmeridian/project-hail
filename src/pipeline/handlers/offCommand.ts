@@ -6,10 +6,11 @@ import type { Comment } from "../../forge/types.js";
 import { isStopOf } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
-import { accountOf } from "./common.js";
+import { accountOf, readPr } from "./common.js";
 import type { Scope } from "./common.js";
 import { refuse } from "./commandAct.js";
 import type { HandlerDeps } from "./deps.js";
+import { isDone } from "./effect.js";
 import { readConsentOrRetry } from "./post.js";
 import { standDown } from "./route.js";
 import { UNSURE_STOP, activeStops, offSaidAt, placeStop, stopsDue } from "./stops.js";
@@ -37,14 +38,25 @@ export async function noteOptedIn(
   await deps.effects.record(threadKey, OFF_ANSWER_DUE_EFFECT, answerKey(commentId, saidAt), {});
 }
 
-/** What is needed to end a pull request by the `off` in one comment. */
+/** One `off`: all that ending a pull request by it needs, so that its comment may be gone. */
+export interface SaidOff {
+  readonly commentId: string;
+  readonly login: string;
+  readonly saidAt: Date | null;
+}
+
+/** The `off` in a comment that says it. Pure. */
+export const saidIn = (comment: Comment): SaidOff => ({
+  ...{ commentId: comment.id, login: comment.author.login, saidAt: offSaidAt(comment) },
+});
+
+/** What is needed to end a pull request by one `off`. */
 export interface OffAct {
   readonly deps: HandlerDeps;
   readonly ctx: HandlerContext;
   readonly scope: Scope;
   readonly threadKey: string;
-  /** The comment as it was read when it said `off`. It may be gone since. */
-  readonly comment: Comment;
+  readonly off: SaidOff;
   /** The job that tries the answer again; without it, the one that runs. */
   readonly again?: NewJob;
 }
@@ -66,9 +78,9 @@ async function audit({ deps, ctx, scope, threadKey }: OffAct, stop: DueStop): Pr
 }
 
 /** The answer: it is off, by whom, and how to start again. */
-function answerText({ scope, comment }: OffAct, unsure: boolean): string {
+function answerText({ scope, off }: OffAct, unsure: boolean): string {
   const { settings } = scope;
-  const { login } = comment.author;
+  const { login } = off;
   const by = /^[\w.[\]-]{1,64}$/u.test(login) ? `\`${login}\`` : "a comment";
   const again =
     settings.consent.mode === "label"
@@ -82,8 +94,8 @@ function answerText({ scope, comment }: OffAct, unsure: boolean): string {
 
 /** Posts the answer when one is due. @returns the job that tries again when it could not be posted. */
 async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
-  const { deps, ctx, threadKey, comment } = act;
-  const key = answerKey(comment.id, offSaidAt(comment));
+  const { deps, ctx, threadKey, off } = act;
+  const key = answerKey(off.commentId, off.saidAt);
   if ((await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) === null) return [];
   try {
     await refuse(act, OFF_ANSWER_EFFECT, key, answerText(act, unsure), { afterOff: true });
@@ -107,15 +119,15 @@ async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
  * on, so nothing is written after it, and it stands without its comment.
  */
 export async function recordOff(act: OffAct, due: DueStop): Promise<void> {
-  const { deps, threadKey, comment } = act;
+  const { deps, threadKey } = act;
   await audit(act, due);
-  await noteOptedIn(deps, threadKey, comment.id, due.saidAt);
+  await noteOptedIn(deps, threadKey, due.comment.id, due.saidAt);
   await placeStop(deps, threadKey, due);
 }
 
 /**
- * Ends the work on a pull request after the `off` in `act.comment` is on
- * record, and answers it. Reads nothing of the comment again.
+ * Ends the work on a pull request after `act.off` is on record, and answers
+ * it. Does not read the comment.
  * `standing`: consent by command ended with it, so there may be no stop of its
  * own; `stoodDown`: the thread was stood down already.
  * Returns null when nothing ends: a later opt-in or `on` answered it.
@@ -124,8 +136,10 @@ export async function endAfterOff(
   act: OffAct,
   { standing, stoodDown }: { readonly standing: boolean; readonly stoodDown: boolean },
 ): Promise<OutcomeWithFollowUps | null> {
-  const { deps, ctx, scope, threadKey, comment } = act;
-  const stops = (await activeStops(deps, threadKey)).filter(({ id }) => isStopOf(id, comment.id));
+  const { deps, ctx, scope, threadKey, off } = act;
+  const stops = (await activeStops(deps, threadKey)).filter(({ id }) =>
+    isStopOf(id, off.commentId),
+  );
   if (stops.length === 0 && !standing) return null;
   const consent = await readConsentOrRetry(deps, scope.pr);
   if (consent.granted) {
@@ -160,9 +174,9 @@ export async function endByOff(
   act: OffAct,
   withdrawn: boolean,
 ): Promise<OutcomeWithFollowUps | null> {
-  const { deps, ctx, scope, threadKey, comment } = act;
+  const { deps, ctx, scope, threadKey, off } = act;
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
-  const [due] = await stopsDue(deps, scope, threadKey, comments, comment.id);
+  const [due] = await stopsDue(deps, scope, threadKey, comments, off.commentId);
   if (due !== undefined) {
     if (due.unsure && ctx.job.attempts < 2) {
       throw new TransientError("the role of the account that says off cannot be read");
@@ -170,4 +184,40 @@ export async function endByOff(
     await recordOff(act, due);
   }
   return endAfterOff(act, { standing: withdrawn, stoodDown: withdrawn });
+}
+
+/**
+ * Goes on with an `off` that is on record while its comment does not say so
+ * any more, because it was deleted or edited since. Returns null when there
+ * is no such record in force, or when its work is done and answered.
+ */
+export async function resumeOff(
+  { deps, ctx, scope, threadKey }: Omit<OffAct, "off">,
+  commentId: string,
+  withdrawn: boolean,
+): Promise<OutcomeWithFollowUps | null> {
+  const off = await recordedOff(deps, scope, threadKey, commentId);
+  if (off === null) return null;
+  const key = answerKey(commentId, off.saidAt);
+  const due = (await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) !== null;
+  const told = await isDone(deps, scope, { threadKey, kind: OFF_ANSWER_EFFECT, key });
+  if ((await deps.optIns.get(threadKey)) === null && (told || !due)) return null;
+  if ((await readPr(scope))?.state !== "open") return null;
+  const act: OffAct = { deps, ctx, scope, threadKey, off };
+  return endAfterOff(act, { standing: withdrawn, stoodDown: withdrawn });
+}
+
+/** The `off` of a comment as Hail recorded it: a stop in force, or the consent module's own record. */
+async function recordedOff(
+  deps: HandlerDeps,
+  { settings }: Scope,
+  threadKey: string,
+  commentId: string,
+): Promise<SaidOff | null> {
+  const stop = (await activeStops(deps, threadKey)).find(({ id }) => isStopOf(id, commentId));
+  if (stop !== undefined) return { commentId, login: stop.placedBy.login, saidAt: stop.saidAt };
+  if (settings.consent.mode !== "command") return null;
+  const { record } = await deps.commandConsent.get(threadKey);
+  if (record?.state !== "off" || record.commentId !== commentId) return null;
+  return { commentId, login: record.by, saidAt: new Date(record.at) };
 }
