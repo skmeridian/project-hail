@@ -2,7 +2,7 @@ import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
+import { awaitsScan, BASE_STACKED, lacksScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import {
@@ -24,6 +24,7 @@ import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
+import { scansFinished, scanStop } from "./scanNotice.js";
 import { postOnce } from "./post.js";
 import {
   judge,
@@ -278,9 +279,14 @@ async function evaluate(
     const reviewed = internal === "required" || external === "required";
     await reopenThreads(deps, ctx, target, threads, facts.inputs.replyAuthors, reviewed);
   }
+  // Before the stop itself: what was told about the scans, and whether it still holds.
+  const tell =
+    decision.kind === "skip" ? [] : await scansFinished(deps, target, threadKey, head, facts.scans);
+  const scanTold = await scanStop(deps, target, threadKey, head, decision);
+  decision = scanTold.decision;
   let said: Notice | null = null;
   const limits: Blocker[] = [];
-  const outcome = await act(deps, ctx, decision, {
+  const acted = await act(deps, ctx, decision, {
     threadKey,
     head,
     retryTag: target.settings.tags.retry,
@@ -288,6 +294,7 @@ async function evaluate(
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
     scans: facts.scans,
+    scanStopTold: scanTold.told,
     tellMissing: pushedBySelf(facts) || facts.snapshot.voided?.noted === true,
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
@@ -300,7 +307,8 @@ async function evaluate(
     },
   });
   // A pass that goes on is recorded by the merge, which decides the rest.
-  const goesOn = (outcome.followUps ?? []).length > 0 && said === null;
+  const goesOn = (acted.followUps ?? []).length > 0 && said === null;
+  const outcome = { ...acted, followUps: [...tell, ...(acted.followUps ?? [])] };
   const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "merge" && goesOn) return outcome;
   if (decision.kind === "refuse") {
@@ -372,6 +380,8 @@ interface ActOn {
   askForApproval(missing: readonly Blocker[]): Promise<void>;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
+  /** Whether the refusal is that a scan did not finish, and people know it for this head. */
+  readonly scanStopTold: boolean;
   readonly threadKey: string;
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
@@ -444,9 +454,7 @@ async function act(
       });
     case "refuse": {
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
-      for (const reason of unfinishedScan(blocker)) {
-        if (await on.noticeStands(reason)) return done(`stopped: ${blocker.reason}, already told`);
-      }
+      if (on.scanStopTold) return done(`stopped: ${blocker.reason}, already told`);
       if (
         blocker.reason === `${APPROVALS_MISSING}-expired` &&
         (await on.noticeStands(APPROVALS_MISSING))
