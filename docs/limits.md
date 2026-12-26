@@ -189,14 +189,20 @@ The other limits still hold for the review of an extended fix: a change that has
 
 **Without check commands no fix can be confirmed.** When a repository has no `checks.commands`, the host cannot test a claimed fix. If a finding then keeps coming back, the notice says that the checks are not configured (`checks-not-configured`), not that the loop fails to converge. Configure the commands, then extend.
 
-At a limit of the whole pull request (rounds, time, not converging) only the command resumes the loop. A new commit does not: these counts go on with the pull request, and the notice says so.
+Every notice about a limit names what lifts it:
+
+- **A limit per commit, or a size limit:** a push helps, of any commit or of a smaller change. So does the command.
+- **The fixes and the updates of the whole pull request, and the attempts at one file:** the command helps, and so does doing the work by hand. A fix that a person pushes is reviewed as long as a review round is left. Once the branch is up to date, no update is needed.
+- **Every other limit of the whole pull request** (reviews, external reviews, requests without an answer, time, not converging): only the command resumes the loop. A new commit does not, because these counts go on with the pull request.
+
+Time alone lifts no limit. When `park_timeout` has passed, the wait ends, and the limit is still reached.
 
 A command does **not** raise a limit to its ceiling, and it does not remove a limit. A second command is needed for a second step.
 
 - The command names no limit. It extends the limit that stopped the loop; when two unrelated limits are reached, it takes two commands.
 - It is given at one commit. It must be needed at that commit, within `park_timeout`, or it is void. Once used, it stays in force for what it bought; an extension of a per-commit limit applies to that commit only.
 - An extension that is not enough is not used up: it waits for a second one.
-- **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says the limit cannot be extended.
+- **No extension lifts a limit past its hard ceiling.** At the ceiling the notice says that the limit cannot be extended, and either that a push helps or that nothing resumes the loop on this pull request.
 
 ## Older keys
 

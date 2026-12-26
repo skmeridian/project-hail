@@ -1,0 +1,1 @@
+Added: `hail config check --here` looks whether this machine has what a worker with agents needs: its two directories, the program of every agent in use, and the variables with their sign-in or key. It starts nothing and exits 1 when something is missing.

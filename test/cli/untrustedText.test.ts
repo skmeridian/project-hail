@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { QUOTE, quoted, visible } from "../../src/cli/untrustedText.js";
+import { QUOTE, quoted, safeJson, visible } from "../../src/cli/untrustedText.js";
 
 const body = (lines: readonly string[]): string => lines.map((l) => l.slice(QUOTE.length)).join("");
 
 describe("text of others on a terminal", () => {
+  it("escapes in the JSON what a terminal would act on, and changes no value", () => {
+    const value = { a: "x\u2028y\u202ez\u009b\u{e0041}\u{1f600}\n", b: ["é"] };
+    const text = safeJson(value);
+    assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{C}\p{Zl}\p{Zp}]/u);
+    assert.match(text, /\\u2028y\\u202ez\\u009b\\udb40\\udc41\u{1f600}\\n/u);
+    assert.deepEqual(JSON.parse(text), value);
+  });
+
   it("shows what could steer the terminal, turn a line around or hide", () => {
     assert.equal(
       visible("a\u001b[2Jb\u202ec\u200bd\u2028e\u0007\u{e0041}é"),
