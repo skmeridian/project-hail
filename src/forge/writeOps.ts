@@ -78,6 +78,7 @@ export const FORGE_METHOD_ACCESS = {
   checks: { atCommit: "read", requiredFor: "read", annotations: "read" },
   repo: {
     stableId: "read",
+    isPublic: "read",
     defaultBranch: "read",
     branchHead: "read",
     fileAt: "read",

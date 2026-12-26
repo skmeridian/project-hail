@@ -46,9 +46,15 @@ export const codex: AdapterSpecInput = {
     ["-"],
   ],
   profiles: {
-    "read-only": { enforcement: "sandboxed", args: ["--sandbox", "read-only"] },
+    // The sandbox limits writing and the network, not reading: seen in both profiles.
+    "read-only": {
+      enforcement: "sandboxed",
+      reads_outside: "yes",
+      args: ["--sandbox", "read-only"],
+    },
     "workspace-write": {
       enforcement: "sandboxed",
+      reads_outside: "yes",
       args: [
         ...["--sandbox", "workspace-write"],
         // The sandbox opens the whole of /tmp by default; the run has directories of its own.

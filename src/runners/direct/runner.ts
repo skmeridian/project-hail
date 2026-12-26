@@ -68,6 +68,8 @@ export interface DirectRunnerOptions {
   readonly mode: "single-shot" | "tool-loop";
   /** Builds the tool host for a run. Required for `tool-loop`. */
   readonly toolHost?: ToolHostFactory;
+  /** Whether that tool host lets a run start commands. Absent: not known, so not said to be without. */
+  readonly runsCommands?: boolean;
   /** Bounds of the tool loop; defaults apply to whatever is left out. None can be turned off. */
   readonly toolLimits?: Partial<ToolLoopLimits>;
   /**
@@ -286,6 +288,11 @@ export function createDirectRunner(options: DirectRunnerOptions): InProcessRunne
     family: "in-process",
     id: options.id,
     profiles,
+    // The file tools check every path against the checkout, and only a run that writes gets commands.
+    readsOutside: {
+      "read-only": "no",
+      ...(options.runsCommands === false ? { "workspace-write": "no" as const } : {}),
+    },
     authModes: ["api-key"],
     defaults: {
       ...(options.model === undefined ? {} : { model: options.model }),

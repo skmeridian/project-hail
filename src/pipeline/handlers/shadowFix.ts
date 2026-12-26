@@ -122,6 +122,7 @@ export async function runShadowFix(
       ...(await fixTurn(deps, scene, fix, spent, entry.consent.authorTrusted, () =>
         reviewersAt([review], commit),
       )),
+      look: deps.readingLook(),
       ...waitNotices(deps.kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);

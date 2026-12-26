@@ -178,6 +178,7 @@ export function directRunnerFromSettings(
       repair,
       ...(settings.mode === "tool-loop"
         ? {
+            runsCommands: commands.length > 0,
             toolHost: workspaceToolHostFactory({
               commands,
               limits: defined({
