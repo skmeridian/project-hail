@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { HostError } from "../../../src/forge/types.js";
 import type { Actor, Comment } from "../../../src/forge/types.js";
 import type { Scope } from "../../../src/pipeline/handlers/common.js";
+import { holdWords } from "../../../src/util/holdTag.js";
 import {
   asksToHold,
   describeHolds,
@@ -180,7 +181,7 @@ describe("a hold in the description", () => {
       removersOf(
         { body: FREE.replaceAll("\n", "\r\n") },
         revisions,
-        "bot:hold-merge",
+        ["bot:hold-merge"],
         since === null ? null : new Date(since),
       );
     assert.deepEqual(by(all), [MONA]);
@@ -350,7 +351,9 @@ describe("holds after `commands.hold` was renamed", () => {
   const { settings } = createHarness();
   assert.ok(settings);
   const tags = { ...settings.tags, unhold: "own:go" };
-  const renamed: HarnessOptions = { settings: { holdMarker: "own:wait", tags } };
+  const renamed: HarnessOptions = {
+    settings: { holdMarkers: ["own:wait", "bot:hold-merge"], tags },
+  };
 
   for (const word of ["own:wait", "bot:hold-merge", "bot:hold"]) {
     it(`a look at the comments finds ${word}, and only the new word lifts it`, async () => {
@@ -391,10 +394,10 @@ describe("holds after `commands.hold` was renamed", () => {
   });
 
   it("names a line once when the default word is configured in capitals", () => {
-    const holdMarker = "Bot:Hold-Merge";
-    const inBody = bodyHolds("bot:hold-merge", holdMarker);
+    const holdMarkers = holdWords("Bot:Hold-Merge", true);
+    const inBody = bodyHolds("bot:hold-merge", holdMarkers);
     assert.equal(inBody.length, 1);
-    const [text] = describeHolds({ byCommand: [], inBody }, { ...settings, holdMarker });
+    const [text] = describeHolds({ byCommand: [], inBody }, { ...settings, holdMarkers });
     assert.match(text ?? "", /with `Bot:Hold-Merge` on line 1\./u);
   });
 });
@@ -434,7 +437,7 @@ describe("Hail's own words about a hold", () => {
       },
       { markerNamespace: null, commandTags: Object.values(settings.tags) },
     );
-    assert.ok(notice.includes(settings.holdMarker));
+    assert.ok(notice.includes(settings.holdMarkers[0] ?? "?"));
     for (const text of [...texts, notice]) {
       assert.equal(asksToHold(text, settings), false, text);
       s.comment(POSTS_AS, text);

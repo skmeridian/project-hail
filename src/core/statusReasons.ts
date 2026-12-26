@@ -39,6 +39,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ci-scripts-pending": "Hail waits for the scan of the scripts that CI runs.",
   clean: "The review found nothing.",
   "comment-gone": "The comment with the command was deleted.",
+  "command-role-unread":
+    "The role of an account that switched Hail on or off in a comment could not be read. Hail asks again.",
   "contains-base": "The branch already holds everything of its base branch.",
   "decline-rejected": "The fixer declined a finding without a reason that counts.",
   "drift-leave": "The rules of this repository leave the branch as it is.",
@@ -399,6 +401,7 @@ export const CONDITIONS: readonly string[] = [
   ...[
     "already-requested",
     "approval-at-head",
+    "base-branch",
     "budget",
     "checks-green",
     "consent",
