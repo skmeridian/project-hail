@@ -282,6 +282,47 @@ describe("a configuration file that changes while hail worker runs", () => {
       assert.deepEqual(modes(), ["live", "live"]);
     });
 
+    it("takes the strictest mode when a key is written twice, wherever it stands", async () => {
+      const text = (...widgets: string[]): string =>
+        `version: 1\nrepos:\n  octo-org/widgets:\n${widgets
+          .map((line) => `    ${line}\n`)
+          .join("")}  octo-org/gadgets: { mode: live }\n`;
+      for (const [lines, mode] of [
+        [["mode: live", "mode: off"], "dropped"],
+        [["mode: off", "mode: live"], "dropped"],
+        [["mode: shadow", "mode: live"], "shadow"],
+        [["mode: shadow", "mode: off", "mode: live"], "dropped"],
+        [["enabled: true", "enabled: false"], "dropped"],
+        [["mode: live", "mode: live"], "live"],
+      ] as const) {
+        const { file, decide } = deciding(LIVE);
+        file.text = text(...lines);
+        assert.deepEqual([await decide(), await decide(GADGETS)], [mode, "live"], lines.join());
+      }
+    });
+
+    it("counts two entries of one repository, and two lists of repositories, together", async () => {
+      const [widgets, gadgets] = ["octo-org/widgets", "octo-org/gadgets"];
+      for (const [text, seen] of [
+        [
+          `repos:\n  ${widgets}: { mode: live }\n  ${gadgets}: {}\n  ${widgets}: { mode: off }\n`,
+          ["dropped", "live"],
+        ],
+        [`repos:\n  ${widgets}: { mode: shadow }\nrepos:\n  ${gadgets}: {}\n`, ["shadow", "live"]],
+        [`repos:\n  ${gadgets}: {}\n  ${gadgets}: {}\n`, ["dropped", "live"]],
+      ] as const) {
+        const { file, decide } = deciding(LIVE);
+        file.text = text;
+        assert.deepEqual([await decide(), await decide(GADGETS)], seen, text);
+      }
+    });
+
+    it("stops nothing when a key is written twice and the text is broken in another way too", async () => {
+      const { file, decide } = deciding(LIVE);
+      file.text = 'repos:\n  octo-org/widgets:\n    mode: live\n    mode: off\n    label: "hail';
+      assert.equal(await decide(), "live");
+    });
+
     it("stops nothing when it is no YAML, has no list, or names a mode nobody knows", async () => {
       for (const text of [
         'repos:\n  octo-org/widgets: { mode: "off',

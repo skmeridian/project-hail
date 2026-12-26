@@ -1,5 +1,7 @@
+import { isAlias, isMap, isScalar, isSeq } from "yaml";
+import type { Document } from "yaml";
 import { isPlainObject } from "./merge.js";
-import { readYaml } from "./parse.js";
+import { parseYaml, readYaml } from "./parse.js";
 import type { HailConfig, RepoConfig } from "./types.js";
 
 /** The repositories that a text stops, by the names that the configuration in use has for them. */
@@ -22,6 +24,9 @@ export interface Stops {
  * - A text that is not YAML, or has no `repos`, stops nothing: it may be half
  *   written. A mode in another word than `shadow` or `off` is no stop either,
  *   nor is an `owned_repos` that is not a list of names.
+ * - A key that is written twice is a mistake of its own kind: a person who adds
+ *   `mode: off` and leaves the old `mode: live` means the new one, wherever it
+ *   stands. So the strictest of the values counts.
  */
 export function stopsIn(text: string, config: HailConfig): Stops {
   const off: string[] = [];
@@ -50,8 +55,55 @@ function rootOf(text: string): Readonly<Record<string, unknown>> {
     const raw = readYaml(text);
     return isPlainObject(raw) ? raw : {};
   } catch {
-    return {};
+    return withRepeatedKeys(text);
   }
+}
+
+type Pairs = readonly (readonly [string, unknown])[];
+
+/** The keys and values of a mapping as they are written, repeated ones too; null for anything else. */
+function pairsOf(node: unknown, document: Document.Parsed): Pairs | null {
+  const value: unknown = isAlias(node) ? node.resolve(document) : node;
+  if (!isMap(value)) return null;
+  return value.items.map(({ key, value: item }) => [
+    isScalar(key) ? String(key.value) : "",
+    isAlias(item) ? item.resolve(document) : item,
+  ]);
+}
+
+/**
+ * The top level of a text whose only fault as YAML is that keys are written
+ * twice, as far as {@link stopsIn} reads it; empty for any other text. All
+ * `repos` sections count together, and so do all entries of one repository:
+ * its mode is the strictest one written.
+ */
+function withRepeatedKeys(text: string): Readonly<Record<string, unknown>> {
+  const document = parseYaml(text, false);
+  if (document.errors.length > 0) return {};
+  const top = pairsOf(document.contents, document) ?? [];
+  const under = (pairs: Pairs, name: string): unknown[] =>
+    pairs.filter(([key]) => key === name).map(([, value]) => value);
+  const sections = under(top, "repos").map((section) =>
+    isScalar(section) && section.value === null ? [] : pairsOf(section, document),
+  );
+  if (sections.length === 0 || sections.includes(null)) return {};
+  const said = new Map<string, Record<string, unknown>>();
+  for (const [slug, entry] of sections.flatMap((section) => section ?? [])) {
+    const pairs = pairsOf(entry, document) ?? [];
+    const scalars = (name: string): unknown[] =>
+      under(pairs, name).map((value) => (isScalar(value) ? value.value : undefined));
+    const modes = scalars("mode");
+    const before = said.get(slug.toLowerCase())?.["mode"];
+    const isOff = before === "off" || modes.includes("off") || scalars("enabled").includes(false);
+    const isShadow = before === "shadow" || modes.includes("shadow");
+    said.set(slug.toLowerCase(), isOff ? { mode: "off" } : isShadow ? { mode: "shadow" } : {});
+  }
+  const routing = under(top, "routing");
+  const lists = routing.flatMap((one) => under(pairsOf(one, document) ?? [], "owned_repos"));
+  const [list] = lists;
+  // Which of two lists holds is not clear, so neither is taken.
+  const owned = lists.length === 1 && isSeq(list) ? (list.toJSON() as unknown) : undefined;
+  return { repos: Object.fromEntries(said), routing: { owned_repos: owned } };
 }
 
 /** The names in `routing.owned_repos`, in lower case, or null when the text has no such list. */
