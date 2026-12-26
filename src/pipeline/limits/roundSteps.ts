@@ -21,7 +21,8 @@ export const ROUND_STEPS = {
 
 /**
  * The step under which a request to an external reviewer is spent that ended
- * without a verdict: a refusal, silence, or the reviewer's own usage limit.
+ * without a verdict: a refusal, silence, the reviewer's own usage limit, or a
+ * change of the base branch before the answer came.
  * It is not a round, and it has a limit of its own.
  */
 export const UNANSWERED_STEP = "external-unanswered";
