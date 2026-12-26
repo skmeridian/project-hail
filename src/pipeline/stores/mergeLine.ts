@@ -29,17 +29,20 @@ export class PgMergeLineStore implements MergeLineStore {
       await tx.query(
         `INSERT INTO effect AS e (thread_key, kind, key, state, detail)
          SELECT $1, '${MERGE_LINE_EFFECT}', '${LINE_KEY}', 'confirmed', jsonb_build_object(
-           'base', $2::text, 'head', $3::text, 'paths', $4::jsonb, 'since', GREATEST(
+           'base', $2::text, 'head', $3::text, 'paths', $4::jsonb,
+           'turn', extract(epoch FROM clock_timestamp()), 'since', GREATEST(
              extract(epoch FROM clock_timestamp()), max((detail->>'since')::numeric) + 0.000001))
          FROM effect WHERE ${IN_REPO} AND detail->>'base' = $2
          ON CONFLICT (thread_key, kind, key) DO UPDATE SET updated_at = now(),
-           detail = EXCLUDED.detail || CASE WHEN e.detail->>'base' = $2
-             THEN jsonb_build_object('since', e.detail->'since') ELSE '{}' END`,
+           detail = EXCLUDED.detail || CASE WHEN e.detail->>'base' IS DISTINCT FROM $2 THEN '{}'
+             WHEN e.detail ? 'behind' THEN jsonb_build_object('since', e.detail->'since')
+             ELSE jsonb_build_object('since', e.detail->'since', 'turn', e.detail->'turn') END`,
         [threadKey, base, head, paths === null ? null : JSON.stringify(paths)],
       );
-      const { rows } = await tx.query<{ thread_key: string; paths: string[] | null; ms: number }>(
-        `SELECT thread_key, NULLIF(detail->'paths', 'null') AS paths,
-           ((extract(epoch FROM clock_timestamp()) - (detail->>'since')::numeric) * 1000)::float8 AS ms
+      const { rows } = await tx.query<LineEntry>(
+        `SELECT thread_key AS "threadKey", NULLIF(detail->'paths', 'null') AS paths,
+           detail->>'head' AS head, detail ? 'behind' AS waits, detail->>'turn' AS turn,
+           ((extract(epoch FROM clock_timestamp()) - (detail->>'turn')::numeric) * 1000)::float8 AS "heldForMs"
          FROM effect
          WHERE ${IN_REPO} AND thread_key <> $1 AND detail->>'base' = $2
            AND ((detail->>'since')::numeric, thread_key)
@@ -47,9 +50,7 @@ export class PgMergeLineStore implements MergeLineStore {
          ORDER BY (detail->>'since')::numeric, thread_key`,
         [threadKey, base],
       );
-      return rows.map((row) => ({
-        ...{ threadKey: row.thread_key, paths: row.paths, readyForMs: row.ms },
-      }));
+      return rows;
     });
   }
 
@@ -82,16 +83,43 @@ export class PgMergeLineStore implements MergeLineStore {
 
   leave(threadKey: string): Promise<boolean> {
     return this.locked(threadKey, async (tx) => {
-      const { rowCount } = await tx.query(`DELETE FROM effect WHERE ${OWN}`, [threadKey]);
+      const gone = await tx.query<{ placed: boolean }>(
+        `DELETE FROM effect WHERE ${OWN} RETURNING detail ? 'since' AS placed`,
+        [threadKey],
+      );
+      return gone.rows[0]?.placed === true;
+    });
+  }
+
+  drop(...[threadKey, seen, skipped]: Parameters<MergeLineStore["drop"]>): Promise<boolean> {
+    return this.locked(threadKey, async (tx) => {
+      const { rowCount } = await tx.query(
+        `UPDATE effect SET updated_at = now(), detail =
+           CASE WHEN $3 THEN jsonb_build_object('skipped', detail->'turn') ELSE '{}' END
+         WHERE ${OWN} AND detail->>'turn' = $2`,
+        [seen.threadKey, seen.turn, skipped],
+      );
       return rowCount > 0;
     });
+  }
+
+  async skipped(threadKey: string): Promise<string | null> {
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query<{ turn: string | null }>(
+        `SELECT detail->>'skipped' AS turn FROM effect WHERE ${OWN}`,
+        [threadKey],
+      ),
+    );
+    return rows[0]?.turn ?? null;
   }
 
   async behind(threadKey: string): ReturnType<MergeLineStore["behind"]> {
     const { rows } = await this.db.retry("replay-safe", () =>
       this.db.query<{ threadKey: string; head: string }>(
         `SELECT thread_key AS "threadKey", detail->>'head' AS head FROM effect
-         WHERE ${IN_REPO} AND detail->>'behind' = $1 ORDER BY thread_key`,
+         WHERE kind = '${MERGE_LINE_EFFECT}' AND (detail->>'behind' = $1 OR detail->>'behind' = ANY (
+           SELECT unnest(former_keys) FROM thread WHERE thread_key = $1))
+         ORDER BY thread_key`,
         [threadKey],
       ),
     );

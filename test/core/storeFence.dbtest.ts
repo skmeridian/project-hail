@@ -295,6 +295,15 @@ const CASES: Readonly<Record<string, Case>> = {
       s.mergeLine.wait(KEY, { threadKey: KEY, number: 1, shared: true, paths: ["a.ts"] }),
   },
   "mergeLine.forgetPaths": { seed: inLine, write: (s) => s.mergeLine.forgetPaths(KEY) },
+  "mergeLine.drop": {
+    seed: inLine,
+    write: async (s) => {
+      const { rows } = await testDb.db.query<{ turn: string }>(
+        "SELECT detail->>'turn' AS turn FROM effect WHERE kind = 'merge-line'",
+      );
+      return s.mergeLine.drop(KEY, { threadKey: KEY, turn: rows[0]?.turn ?? "" }, true);
+    },
+  },
   "mergeLine.leave": { seed: inLine, write: (s) => s.mergeLine.leave(KEY) },
   "limitGrants.grant": { write: granted },
   "limitGrants.use": {
