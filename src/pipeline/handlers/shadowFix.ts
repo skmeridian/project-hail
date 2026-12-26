@@ -59,7 +59,7 @@ export async function runShadowFix(
   const resumed = await resumeShadowedFix(deps, scene, pull, commit);
   if (resumed !== null) return resumed;
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit, pull.baseBranch);
   if (review === null) {
     return {
       kind: "ignored",
