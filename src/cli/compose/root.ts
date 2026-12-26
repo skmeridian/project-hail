@@ -175,7 +175,12 @@ export async function composeWorker(
     options,
     origin === undefined
       ? undefined
-      : (logger) => followStops(config, { origin, files: runtime.files }, { log: logger, warn }),
+      : (logger) =>
+          followStops(
+            config,
+            { origin, files: runtime.files, clock: runtime.clock },
+            { log: logger, warn },
+          ),
   );
   const { log, forges, modes, db, protect, secrets } = base;
   const metrics = new MetricRegistry({

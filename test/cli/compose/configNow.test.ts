@@ -10,6 +10,8 @@ import type { Queryable } from "../../../src/core/db.js";
 import { minimal } from "../../config/fixtures.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
+/** Nobody waits; what happens to the file meanwhile is the test's. */
+const clock = { sleep: () => Promise.resolve() };
 const FILE = { kind: "file", path: "hail.yaml", chosenBy: "option" } as const;
 const listing = (...slugs: string[]) =>
   minimal({ repos: Object.fromEntries(slugs.map((slug) => [slug, {}])) });
@@ -26,7 +28,7 @@ function followed(first: object) {
         : Promise.resolve(file.text);
     },
   };
-  const current = followConfig(parseConfig(first), { origin: FILE, files }, log);
+  const current = followConfig(parseConfig(first), { origin: FILE, files, clock }, log);
   return { file, current, said: () => log.events.map(({ name, fields }) => [name, fields]) };
 }
 
@@ -92,7 +94,7 @@ describe("a configuration file that changes while hail serve runs", () => {
     const files = { readText: () => assert.fail("no file is read") };
     const origin = { kind: "env", name: "HAIL_CONFIG", encoding: "yaml" } as const;
     assert.equal(
-      await followConfig(config, { origin, files }, new MemoryLogger()).reread(),
+      await followConfig(config, { origin, files, clock }, new MemoryLogger()).reread(),
       config,
     );
   });
@@ -102,13 +104,16 @@ describe("a configuration file that changes while hail worker runs", () => {
   const REPO = { forgeId: "main", slug: "octo-org/widgets" };
   /** The decision before a job, over a file a test changes; the lease is held throughout. */
   function deciding(first: object) {
-    const file: { text: string } = { text: JSON.stringify(first) };
+    const file = { text: JSON.stringify(first), whileWaiting: (): void => undefined };
     const warned: string[] = [];
     const config = parseConfig(first);
     const log = new MemoryLogger();
     const configNow = followStops(
       config,
-      { origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
+      {
+        ...{ origin: FILE, files: { readText: () => Promise.resolve(file.text) } },
+        clock: { sleep: () => Promise.resolve(file.whileWaiting()) },
+      },
       { log, warn: (text) => warned.push(text) },
     );
     const owner = {
@@ -125,7 +130,10 @@ describe("a configuration file that changes while hail worker runs", () => {
       const decision = await ownershipOf(input, repo);
       return decision.allowed ? decision.mode : decision.reason;
     };
-    return { file, warned, decide };
+    const said = () => log.events.map(({ name, fields }) => [name, fields]);
+    /** What the guard of the writes goes by, without reading the file again. */
+    const modes = () => Object.values(configNow.known().repos).map(({ mode }) => mode);
+    return { file, warned, said, decide, modes };
   }
   const shadow = (repos: object) => minimal({ repos });
 
@@ -159,18 +167,110 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.deepEqual(seen, ["live", "shadow", "off", "shadow", "live"]);
   });
 
-  it("goes on while the file cannot be used, and warns once that a removed repository is still served", async () => {
+  it("goes on while the file cannot be used, and warns once that every repository is still served", async () => {
     const { file, warned, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
     file.text = "version: 1\nno_such_section: invented-value";
     assert.equal(await decide(), "shadow");
     assert.equal(await decide(), "shadow");
     assert.equal(warned.length, 1);
-    assert.match(
-      warned[0] ?? "",
-      /took out of the file, or set to off or shadow, in the same edit is STILL SERVED/u,
-    );
+    assert.match(warned[0] ?? "", /every one is STILL SERVED as before, also one that you meant/u);
     assert.equal(warned[0]?.includes("invented-value"), false);
     file.text = JSON.stringify(shadow({ "octo-org/gadgets": {} }));
     assert.equal(await decide(), "not-listed", "a repaired file counts at once");
+  });
+
+  describe("and cannot be used", () => {
+    const LIVE = shadow({
+      "octo-org/widgets": { mode: "live" },
+      "octo-org/gadgets": { mode: "live" },
+    });
+    const GADGETS = { ...REPO, slug: "octo-org/gadgets" };
+    /** A file with a mistake in it. */
+    const broken = (repos: unknown) =>
+      JSON.stringify({ ...LIVE, repos, no_such_section: "invented-value" });
+
+    it("still stops what it says to stop, and keeps everything else", async () => {
+      for (const [entry, mode, field] of [
+        [{ mode: "off" }, "off", "off"],
+        [{ enabled: false }, "off", "off"],
+        [{ mode: "shadow" }, "shadow", "shadow"],
+        [undefined, "off", "off"],
+      ] as const) {
+        const { file, warned, said, decide } = deciding(LIVE);
+        file.text = broken({ "Octo-Org/Widgets": entry, "octo-org/gadgets": { mode: "live" } });
+        assert.deepEqual([await decide(), await decide(GADGETS)], [mode, "live"]);
+        const none = { off: [], shadow: [] };
+        assert.deepEqual(said(), [
+          [
+            "config.reread-failed.warn",
+            { reason: "invalid", ...none, [field]: ["octo-org/widgets"] },
+          ],
+        ]);
+        assert.equal(warned.length, 1);
+        assert.match(warned[0] ?? "", /except for what the file stops: octo-org\/widgets: s/u);
+        assert.match(warned[0] ?? "", /Every other repository is STILL SERVED as before/u);
+      }
+    });
+
+    it("stops the only repository when its entry was deleted, which no valid file can say", async () => {
+      for (const repos of [{}, null]) {
+        const { file, decide } = deciding(shadow({ "octo-org/widgets": {} }));
+        file.text = broken(repos);
+        assert.equal(await decide(), "off", JSON.stringify(repos));
+      }
+    });
+
+    it("takes the stops of a valid file too that needs a restart for its default forge", async () => {
+      const { file, said, decide, modes } = deciding(LIVE);
+      const { main } = LIVE["forges"] as { main: object };
+      file.text = JSON.stringify({
+        ...LIVE,
+        ...{ default_forge: "other", forges: { main, other: main } },
+        repos: { "octo-org/widgets": { mode: "shadow" }, "octo-org/gears": { mode: "live" } },
+      });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["shadow", "off"]);
+      assert.deepEqual(modes(), ["shadow", "off"], "and nothing new");
+      const taken = { off: ["octo-org/gadgets"], shadow: ["octo-org/widgets"] };
+      assert.deepEqual(said(), [
+        ["config.reread-failed.warn", { reason: "default-forge-changed", ...taken }],
+      ]);
+    });
+
+    it("never starts or loosens anything, and a second mistake takes no stop back", async () => {
+      const { file, decide, modes } = deciding(LIVE);
+      file.text = broken({
+        "octo-org/widgets": { mode: "off" },
+        "octo-org/gadgets": { mode: "shadow" },
+      });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["off", "shadow"]);
+      file.text = broken({ "octo-org/widgets": { mode: "live" }, "octo-org/gadgets": {} });
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["off", "shadow"]);
+      file.text = JSON.stringify(LIVE);
+      assert.deepEqual([await decide(), await decide(GADGETS)], ["live", "live"], "repaired");
+      assert.deepEqual(modes(), ["live", "live"]);
+    });
+
+    it("stops nothing when it is no YAML, has no list, or names a mode nobody knows", async () => {
+      for (const text of [
+        'repos:\n  octo-org/widgets: { mode: "off',
+        "",
+        "version: 1",
+        "repos: [octo-org/gadgets]",
+        broken({ "octo-org/widgets": { mode: "of" }, "octo-org/gadgets": 7 }),
+      ]) {
+        const { file, warned, decide } = deciding(LIVE);
+        file.text = text;
+        assert.deepEqual([await decide(), await decide(GADGETS)], ["live", "live"], text);
+        assert.match(warned[0] ?? "", /every one is STILL SERVED/u);
+      }
+    });
+
+    it("is read a second time first, because an editor may be writing it", async () => {
+      const { file, warned, decide } = deciding(LIVE);
+      file.text = "version: 1\nrepos: {}\n";
+      file.whileWaiting = () => void (file.text = JSON.stringify(LIVE));
+      assert.equal(await decide(), "live");
+      assert.deepEqual(warned, []);
+    });
   });
 });

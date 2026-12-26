@@ -65,7 +65,7 @@ function modesFrom(first: Mode) {
   const warn = (): void => undefined;
   const modes = new JobModes(
     config,
-    followStops(config, { origin, files: { readText } }, { log, warn }),
+    followStops(config, { origin, files: { readText }, clock: new FakeClock() }, { log, warn }),
     log,
   );
   const set = (mode: Mode): void => void (file.text = fileOf(mode));

@@ -185,7 +185,11 @@ export async function runServe(
   const sources = await composeWebhookSources(config, secrets);
   const db = await logging.openDb();
   try {
-    const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
+    const current = followConfig(
+      config,
+      { origin: options.origin, files: runtime.files, clock: runtime.clock },
+      log,
+    );
     await serveUntilStopped({ sources, db, log, current }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
