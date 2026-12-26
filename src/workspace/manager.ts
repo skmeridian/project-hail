@@ -77,13 +77,16 @@ export class GitWorkspaceManager implements WorkspaceManager {
 
   async withWorkspace<T>(
     request: WorkspaceRequest,
-    fn: (workspace: Workspace) => Promise<T>,
+    fn: (workspace: Workspace, leave: () => void) => Promise<T>,
   ): Promise<T> {
     const lease = await this.acquire(request);
+    let processLeft = false;
     try {
-      return await fn(lease.workspace);
+      return await fn(lease.workspace, () => {
+        processLeft = true;
+      });
     } finally {
-      await lease.release();
+      await lease.release({ processLeft });
     }
   }
 
