@@ -792,6 +792,9 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
+  const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
+  assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
+  for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
 
 test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
@@ -812,6 +815,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
+  assert.equal(await w.effects.has(THREAD, "thread-settled", thread.id), true, "the gate's record");
 });
 
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
