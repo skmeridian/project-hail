@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { exhaustedNotice } from "../../src/cli/compose/exhaustedNotice.js";
 import { composeWorker } from "../../src/cli/compose/root.js";
@@ -11,6 +14,7 @@ import { parseConfig } from "../../src/config/parse.js";
 import { connectDb } from "../../src/core/db.js";
 import { repoOwnershipId } from "../../src/core/ownership.js";
 import { OwnershipLostError, unfenced } from "../../src/core/ownershipFence.js";
+import { confirmRepoId } from "../../src/core/repoAgreements.js";
 import { PgHoldStore } from "../../src/core/holds.js";
 import { PgEffectLedger } from "../../src/core/effects.js";
 import { PgJobStore } from "../../src/core/queue.js";
@@ -30,6 +34,7 @@ import type { TestDb } from "../core/support/testDb.js";
 import { BASE, HEAD, pullJson } from "../forge/github/restFixtures.js";
 import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { memoryFetch, testRuntime } from "../cli/support.js";
+import { makeTempRoot } from "../workspace/support/harness.js";
 
 // The first end-to-end path: a migrated database, one event through webhook
 // ingest, and `worker --mode once` on the composed graph, with the real
@@ -130,8 +135,10 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
   /** One `worker --mode once`: composes a fresh process-worth of graph, runs it, and lets it close everything. */
   const once = async (
     capabilities: ComposeWorkerOptions["capabilities"] = new Set(),
+    settings = config,
   ): Promise<{ claimed: number; failed: number }> => {
-    const { claimed, failed } = await (await compose(scratch.schema, { capabilities })).run();
+    const worker = await compose(scratch.schema, { capabilities }, settings);
+    const { claimed, failed } = await worker.run();
     return { claimed, failed };
   };
   const jobs = async (): Promise<Job[]> => {
@@ -252,7 +259,21 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await worker.close();
     }
     const offered = new Set(["workspace"] as const);
-    assert.deepEqual(await once(offered), { claimed: 1, failed: 1 }, "it reports its failed job");
+    // A worker that offers a workspace does not start without its two directories.
+    const root = await makeTempRoot();
+    try {
+      const [work, host] = [path.join(root.dir, "work"), path.join(root.dir, "host")];
+      await mkdir(work);
+      await mkdir(host);
+      const settings = {
+        ...config,
+        workspace: { ...config.workspace, root: work, host_root: host },
+      };
+      const ended = await once(offered, settings);
+      assert.deepEqual(ended, { claimed: 1, failed: 1 }, "it reports its failed job");
+    } finally {
+      await root.dispose();
+    }
     const all = await jobs();
     const failed = only(all, "run.cleanup-workspace");
     assert.equal(failed.state, "failed");
@@ -446,6 +467,78 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         ["octo-org/widgets#10"],
       );
       assert.equal(spent.rows.length, 1);
+    },
+  );
+
+  it(
+    "holds a name that was given to another repository until it is confirmed, without a restart",
+    { timeout: 60_000 },
+    async () => {
+      await scratch.db.query("DELETE FROM job");
+      const NEW_ID = 22;
+      const repository = { id: REPO_ID, full_name: "octo-org/widgets", default_branch: "main" };
+      const taken = { ref: "main", sha: "b".repeat(40), repo: { ...repository, id: NEW_ID } };
+      const forge = memoryFetch({
+        [`GET ${REPO_URL}`]: repository,
+        [`GET ${REPO_URL}/pulls/20`]: pullJson({ number: 20, user: ALICE, base: taken }),
+        [`GET ${REPO_URL}/pulls/21`]: pullJson({ number: 21, user: ALICE, base: taken }),
+      });
+      let requestStop = (): void => assert.fail("the worker listens for no stop request");
+      const worker = await compose(
+        scratch.schema,
+        {
+          mode: "loop",
+          fetch: forge.fetch,
+          onStop: (listener) => {
+            requestStop = listener;
+            return () => undefined;
+          },
+        },
+        { ...config, routing: { ...config.routing, lease_ttl: "3s" } },
+      );
+      const running = worker.run();
+      const queue = async (number: number): Promise<string> => {
+        const threadKey = `octo-org/widgets#${String(number)}`;
+        const dedupeKey = `${threadKey}:pr.opened`;
+        const kind = "pr.opened";
+        return (await queueOf(worker).enqueue({ kind, threadKey, dedupeKey, payload: {} })).jobId;
+      };
+      const until = async (sql: string, params: string[]): Promise<void> => {
+        while ((await scratch.db.query(sql, params)).rows.length === 0) await sleep(100);
+      };
+      try {
+        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${REPO_ID}`]);
+        repository.id = NEW_ID;
+        // This job finds out: its write is refused, because the pull request is another repository's.
+        await queue(20);
+        await until("SELECT 1 FROM runtime_config WHERE value->>'seen' LIKE $1", [
+          `%#id:${NEW_ID}`,
+        ]);
+        const next = await queue(21);
+        await sleep(2_500);
+        const untouched = await scratch.db.query(
+          "SELECT state, attempts, (SELECT count(*)::int FROM repo_ownership WHERE repo_id LIKE $2) AS leases FROM job WHERE id = $1::bigint",
+          [next, `%#id:${NEW_ID}`],
+        );
+        assert.deepEqual(untouched.rows, [{ state: "queued", attempts: 0, leases: 0 }]);
+        const name = "main:octo-org/widgets";
+        assert.equal(
+          await confirmRepoId(scratch.db, name, String(NEW_ID), "cli:alice"),
+          "confirmed",
+        );
+        await until("SELECT 1 FROM repo_ownership WHERE repo_id LIKE $1", [`%#id:${NEW_ID}`]);
+        await until("SELECT 1 FROM job WHERE id = $1::bigint AND state = 'done'", [next]);
+      } finally {
+        requestStop();
+        await running;
+        await scratch.db.query("DELETE FROM runtime_config");
+      }
+      const threads = await scratch.db.query(
+        "SELECT thread_key, repo_id FROM thread WHERE pr IN (20, 21)",
+      );
+      assert.deepEqual(threads.rows, [
+        { thread_key: "octo-org/widgets#21", repo_id: String(NEW_ID) },
+      ]);
     },
   );
 

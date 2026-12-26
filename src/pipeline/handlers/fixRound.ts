@@ -21,6 +21,7 @@ import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
+import { openFixSize } from "./fixSize.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { governRound, refusalStop } from "./shared.js";
@@ -54,6 +55,14 @@ export interface FinishedRound extends Pushed {
   readonly unanswered: readonly string[];
 }
 
+/** What becomes of the checkout when the round ends. */
+interface Keep {
+  /** Whether the work in it is saved. */
+  work: boolean;
+  /** A process could not be ended and may still write to the checkout: nothing is taken from it and nobody gets it next. */
+  processLeft?: true;
+}
+
 /**
  * Runs the fixer in the checkout, asks once more for an answer that cannot be
  * read, and hands the tree to the host (`finishInCheckout`). When a configured
@@ -75,6 +84,8 @@ export interface FinishedRound extends Pushed {
  *   number.
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
+ * - Nothing is taken from a checkout while a process of the agent is known
+ *   to live: such a run has failed, and its work is not preserved either.
  */
 export async function runFixRound(
   deps: AgentStepDeps,
@@ -86,7 +97,7 @@ export async function runFixRound(
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
   try {
     checkout = await acquire();
@@ -96,7 +107,7 @@ export async function runFixRound(
     throw error;
   }
 
-  const keep = { work: true };
+  const keep: Keep = { work: true };
   const authors: string[] = [];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
   let number = 1;
@@ -112,9 +123,14 @@ export async function runFixRound(
       ...{ prompt: renderFixPrompt(prompted).text, nonce },
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        keep.work = false;
+        keep.processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
@@ -141,9 +157,11 @@ export async function runFixRound(
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
       number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      await openFixSize(deps, scope, { threadKey, startSha: headSha, round: number });
     }
     const { lineAllowance } = prompted;
-    return finishInCheckout(deps, { ...scene, lineAllowance }, checkout, parsed, keep, authors);
+    const answered = { ...scene, lineAllowance, round: number };
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;
@@ -184,7 +202,7 @@ export async function runFixRound(
         log.event("fix.preserve-failed", { head: headSha });
       }
     }
-    await checkout.release();
+    await checkout.release(keep);
   }
   if (!("newHead" in ended)) return ended;
 
