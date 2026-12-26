@@ -11,7 +11,7 @@ import { pullNode, pullVariables } from "./pulls.js";
 
 const WHAT = "GitHub response";
 
-const COMMENT = `id ${EDITED_TEXT} createdAt state
+const COMMENT = `id ${EDITED_TEXT} createdAt state url
   pullRequestReview { fullDatabaseId databaseId commit { oid } }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -84,6 +84,7 @@ export function mapThread(node: unknown, comments: readonly unknown[]): ReviewTh
     ...editState(first),
     reviewId: reviewIdOf(review),
     reviewCommit: optSha(review, "commit.oid", WHAT),
+    url: optString(first, "url", WHAT),
     replies: rest.map((reply) =>
       withoutUndefined<ThreadReply>({
         id: optString(reply, "id", WHAT),

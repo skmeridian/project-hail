@@ -32,7 +32,7 @@ import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shad
 import { stepJob } from "./stages.js";
 import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
-import { tellUncounted } from "./uncounted.js";
+import { passedOver, tellUncounted } from "./uncounted.js";
 
 const EVENT = "merge.skipped";
 /** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
@@ -212,14 +212,12 @@ const onlyIf = (condition: string, reason: string) => ({
 });
 
 /**
- * Tells people about the requests for changes that the merge passes over.
- * Asked after every read of the facts, because one may arrive at any time:
- * people are told before the merge, or nothing is merged.
+ * Tells people about the reviews that the merge passes over. Asked after every
+ * read of the facts, because one may arrive at any time: people are told
+ * before the merge, or nothing is merged.
  */
-async function tellPassedOver(run: MergeRun, { snapshot }: GateFacts): Promise<void> {
-  const { changeRequests } = snapshot;
-  if (!changeRequests.ok) return;
-  await tellUncounted(run.deps, run.ctx, run.scope, run.threadKey, changeRequests.value.uncounted);
+function tellPassedOver(run: MergeRun, facts: GateFacts): Promise<void> {
+  return tellUncounted(run.deps, run.ctx, run.scope, run.threadKey, passedOver(facts));
 }
 
 /** Plans the merge on `gateFacts`, or returns the outcome that ends the job because it may not be made. */

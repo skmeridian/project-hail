@@ -330,8 +330,12 @@ describe("the code host's rules about the merge itself", () => {
 
   it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
     assert.equal(pusher(await gate(ruled({})).read()), null);
-    const none = await gate(requires({ name: "build" })).read();
-    assert.deepEqual(none.hostRules, NO_HOST_RULES);
+    const none = requires({ name: "build" });
+    const answer = await gate({ ...none, conversations: false }).read();
+    assert.deepEqual(answer.hostRules, NO_HOST_RULES);
+    // Not known whether conversations must be resolved: that stays unknown, and is no "no".
+    const { hostRules: unknown } = await gate(none).read();
+    assert.equal("conversations" in unknown, false);
     assert.deepEqual((await gate(null).read()).hostRules, { state: "not-asked" });
   });
 

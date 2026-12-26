@@ -376,6 +376,8 @@ export interface ReviewThread extends EditState {
   readonly createdAt: IsoTime | null;
   readonly reviewId?: string;
   readonly reviewCommit?: Sha;
+  /** The address of the first comment, for people. Absent: the forge names none. */
+  readonly url?: string;
   /** Replies after the first comment, oldest first. */
   readonly replies: readonly ThreadReply[];
 }

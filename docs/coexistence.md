@@ -286,7 +286,7 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
   - **At the stored commit:** the internal review, and the secret scan of its whole change. The scan reads the change as one, not each commit of it. A credential found in the pushed commits counts as well.
   - **The vulnerability check** runs on Hail's own host, so it has a result for a stored commit too ([how](security-gate.md#a-fix-that-shadow-mode-stored)). `vulnerabilities` in the decision names the commit that was really checked and the result. When the check did not complete, `onlyIf` has it as `vulnerability-check-failed`.
   - **Read from the pull request at that time:** consent, holds, people's reviews, threads, budgets, an instruction that waits, the kill switch. Conflicts and a base that moved are those of the pushed head.
-  - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread does.
+  - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread that [counts](merging.md#whose-comment-thread-blocks) does.
   - A merge window or a merge queue is not looked at for a stored commit.
 - A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated. A finished round whose commit is not on record is `undecided` in the table above, too.
 

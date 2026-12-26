@@ -4,7 +4,6 @@ import { test } from "node:test";
 import type { Actor, Review, ReviewDismissal } from "../../../src/forge/types.js";
 import {
   describeChangeRequests,
-  describeUncounted,
   requestCounts,
   standingReviews,
 } from "../../../src/pipeline/gate/changeRequests.js";
@@ -154,16 +153,4 @@ test("the notice says when a request blocks only because an access could not be 
   });
   assert.match(text, /id 42, whose role or access Hail could not read, so its request counts,/u);
   assert.doesNotMatch(text, /cannot write/u);
-});
-
-test("what people are told about a request that does not block holds ids and commands only", () => {
-  const text = describeUncounted({
-    ...{ accountId: "42", reviewIds: ["7", "`@x`"], holdTag: "bot:hold" },
-  });
-  assert.match(text, /that request does NOT block the merge/u);
-  assert.match(text, /starts no merge while one is open/u);
-  assert.match(text, /account with id 42 .*Review: 7, /u);
-  assert.match(text, /comment `bot:hold`/u);
-  assert.match(text, /`approval\.change_requests` to `everyone`/u);
-  assert.doesNotMatch(text, /@x/u);
 });

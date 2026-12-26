@@ -12,7 +12,7 @@ import type {
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
-import { namedFix } from "../gate/threadAnswers.js";
+import { blockingThreads, namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
@@ -36,6 +36,7 @@ import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { mayPassThreads, strangersThreads } from "./threadAccess.js";
 import { openRemarksOf, readSettledReplies } from "./threadRecord.js";
 import { readObjections } from "./threadVoices.js";
 import { isFixVerified } from "./verifiedFix.js";
@@ -252,6 +253,20 @@ async function readVerifiedFixes(
     }
   }
   return verified;
+}
+
+/** The threads that would block the merge and that it passes over, or undefined when none may be passed over here. */
+async function readPassedThreads(
+  deps: GateDeps,
+  scope: Scope,
+  threads: Readable<readonly ReviewThread[]>,
+  { hostRules }: ChecksInput,
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): Promise<readonly ReviewThread[] | undefined> {
+  if (!threads.ok || !mayPassThreads(scope, hostRules)) return undefined;
+  const { open, silent } = blockingThreads(threads.value, by, reviewed);
+  return strangersThreads(deps, scope, [...open, ...silent]);
 }
 
 /** Everything one gate decision uses, read in one pass. */
@@ -483,6 +498,15 @@ export async function readGateFacts(
     ),
   ]);
 
+  const by: GateInputs["replyAuthors"] = {
+    ...replyAuthors,
+    settledReplies,
+    objections: talk.ok ? talk.value.objections : [],
+    openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
+    ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
+  };
+  const passed = await readPassedThreads(deps, scope, threads, checksInput, by, reviewed);
+
   return {
     snapshot: {
       ref: pull.ref,
@@ -511,13 +535,7 @@ export async function readGateFacts(
       ...{ base, pendingInstruction },
       newComments: news.ok ? readable(pendingOf(news.value)) : news,
       waitingSince: null,
-      replyAuthors: {
-        ...replyAuthors,
-        settledReplies,
-        objections: talk.ok ? talk.value.objections : [],
-        openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
-        ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
-      },
+      replyAuthors: { ...by, ...(passed === undefined ? {} : { passedThreads: passed }) },
       headSince: since,
     },
     rules,

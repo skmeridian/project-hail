@@ -39,7 +39,7 @@ import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK }
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 import { reopenThreads } from "./threadRecord.js";
-import { tellUncounted } from "./uncounted.js";
+import { passedOver, tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -268,11 +268,9 @@ async function evaluate(
     if (outcome !== undefined) ctx.log.event("gate.scan", { head, scan, outcome });
   }
   if (decision.kind !== "skip") {
-    if (facts.snapshot.changeRequests.ok) {
-      // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
-      const { uncounted } = facts.snapshot.changeRequests.value;
-      await tellUncounted(deps, ctx, target, threadKey, uncounted);
-    }
+    // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
+    const merging = decision.kind === "merge";
+    await tellUncounted(deps, ctx, target, threadKey, passedOver(facts), merging);
     await advise(deps, ctx, target, setup, facts.snapshot);
     const { internal, external } = deps.stages(target.repo);
     const threads = facts.snapshot.threads.ok ? facts.snapshot.threads.value : [];

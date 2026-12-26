@@ -1,5 +1,4 @@
 import type { Review, ReviewDismissal } from "../../forge/types.js";
-import { tagHint } from "../notices.js";
 
 /** What is known about the role of a reviewer. */
 export interface ReviewerRole {
@@ -179,27 +178,4 @@ export function describeChangeRequests({
       : []),
     "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, nor an approval that was dismissed, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");
-}
-
-/** The most review ids that {@link describeUncounted} names. */
-const MAX_REVIEWS_NAMED = 5;
-
-/**
- * What people are told about the requests of one account that do not block.
- * Pure. Holds no text of a review and no login.
- */
-export function describeUncounted(about: {
-  readonly accountId: string;
-  readonly reviewIds: readonly string[];
-  readonly holdTag: string;
-}): string {
-  const reviews = about.reviewIds.slice(0, MAX_REVIEWS_NAMED).map(plain).join(", ");
-  return [
-    "**A review requests changes, and that request does NOT block the merge.**",
-    `The account with id ${plain(about.accountId)} made it. That account cannot write to this repository and has no role in Hail. Review: ${reviews}. The same holds for later reviews by this account.`,
-    "Hail merges when everything else allows it, and does not give the text of the review to the fixer. Please read the review.",
-    "A comment thread is different: Hail starts no merge while one is open, whoever opened it. Somebody has to resolve it.",
-    `- To stop the merge, comment ${tagHint(about.holdTag)} or request changes yourself.`,
-    "- To let the request of every person block, set `approval.change_requests` to `everyone` for this repository.",
-  ].join("\n\n");
 }

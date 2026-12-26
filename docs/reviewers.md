@@ -272,7 +272,7 @@ Then decide who merges:
 
 ## Threads that an external reviewer opens
 
-The merge gate looks at every review thread, also when the review is `advisory`. A thread lets the merge through when both of these hold:
+The threads of a configured external reviewer always count for the merge gate, also when the review is `advisory`. [Whose other threads count](merging.md#whose-comment-thread-blocks) is described there. A thread that counts lets the merge through when both of these hold:
 
 1. **It is resolved.** Hail does not resolve threads that others opened. The reviewer does, or a person.
 2. **It has an answer.** An answer is a reply from a trusted account that is not hidden and that nobody but trusted accounts changed since ([not on every code host](#a-reply-that-somebody-changed)), or Hail's own reply to a fix it verified, to a decline on a maintainer's instruction, or to a deferral with an issue number. A thread that the code host marks as outdated needs no answer.

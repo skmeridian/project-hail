@@ -1,5 +1,4 @@
 import type { JobKind } from "../../core/types.js";
-import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
@@ -7,6 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import { placesOf, plain } from "./places.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 import { blockingThreads } from "./threadAnswers.js";
@@ -17,11 +17,6 @@ const MAX_PLACES = 5;
 
 /** The reason of the wait for the pull request that this one is stacked on. */
 export const BASE_STACKED = "base-stacked";
-
-/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
-function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
-  return text.replace(set, "?").slice(0, 160);
-}
 
 /** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
 function unboundText(checks: readonly UnboundCheck[]): string {
@@ -48,21 +43,6 @@ function unboundText(checks: readonly UnboundCheck[]): string {
       ? ["Anyone who can post a check can choose its name, so look at who that is first."]
       : []),
   ].join(" ");
-}
-
-/**
- * Where the threads are, as `file:line`, for a notice. Pure.
- *
- * Invariant: a path comes from the pull request, so every character outside a
- * plain set becomes `?`; no comment text and no author is named.
- */
-function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
-  const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
-    if (path === null) return "one not tied to a file";
-    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
-  });
-  const more = threads.length - places.length;
-  return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
 }
 
 function route(
@@ -319,7 +299,9 @@ const OPENED_AGAIN =
  * a comment after Hail's answer does. A thread somebody clicked "resolve" on
  * without a word is not answered. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
- * resolved. An unreadable thread list counts as unresolved.
+ * resolved. An unreadable thread list counts as unresolved. Only the threads
+ * in `passedThreads` are not asked for either: Hail knows of each that nobody
+ * who may write here opened it or replied.
  */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
@@ -328,9 +310,11 @@ export const threadsResolved: Predicate = {
     const threads = need(snapshot.threads);
     // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
-    const reviewed = internal === "required" || external === "required";
     const by = context.inputs.replyAuthors;
-    const { open, objected, orphaned, silent } = blockingThreads(threads, by, reviewed);
+    const passed = new Set((by.passedThreads ?? []).map(({ id }) => id));
+    const counting = threads.filter(({ id }) => !passed.has(id));
+    const reviewed = internal === "required" || external === "required";
+    const { open, objected, orphaned, silent } = blockingThreads(counting, by, reviewed);
     if (open.length > 0) {
       const how =
         "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";

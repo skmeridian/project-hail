@@ -316,6 +316,7 @@ export class FakeCodeHost implements CodeHost {
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
       ...(seed.resolvedBy === undefined ? {} : { resolvedBy: seed.resolvedBy }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
+      ...(seed.url === undefined ? {} : { url: seed.url }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
     };

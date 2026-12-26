@@ -270,6 +270,11 @@ export interface RequiredChecks {
   /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
   readonly leftToHost?: readonly RulesLeftToHost[];
   /**
+   * Whether the rules ask that every conversation on the changes is resolved.
+   * Absent: not known, which a caller must treat like true.
+   */
+  readonly conversations?: boolean;
+  /**
    * True when the host says that the account may not push to the branch and
    * nothing shows that its credential may write contents at all. That "no"
    * then says nothing about the rules of the branch, so nobody knows whether

@@ -289,6 +289,7 @@ describe("composed forges: whether an app may push to a protected branch", () =>
     const rule = (viewerCanPush: boolean) => ({
       ...{ requiredApprovingReviewCount: 0, requiresCodeOwnerReviews: false },
       ...{ requiresLinearHistory: false, requiresSignatures: false, viewerCanPush },
+      requiresConversationResolution: false,
     });
     const fetch: FetchFn = (url, init) => {
       const { pathname } = new URL(url);

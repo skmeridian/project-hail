@@ -4,7 +4,6 @@ import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
-import type { ChangeRequest } from "../gate/changeRequests.js";
 import { readBase } from "./baseFacts.js";
 import { readChangeRequests } from "./changeRequests.js";
 import { stopJob } from "./common.js";
@@ -22,6 +21,7 @@ import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./que
 import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
 import { tryTellUncounted } from "./uncounted.js";
+import type { PassedOver } from "./uncounted.js";
 
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
 export const HELD_BY_OTHER = "held-in-queue";
@@ -76,11 +76,6 @@ const HELD_TEXT: Readonly<Record<Held, { readonly why: string; readonly end: str
   },
 };
 
-/** Nothing holds the pull request, but there are requests for changes that do not block it. */
-interface Passed {
-  readonly uncounted: readonly ChangeRequest[];
-}
-
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
  * the description, an `off` that nobody handled yet, or a review by a person
@@ -89,11 +84,12 @@ interface Passed {
  * the entry was made for, or that Hail does not merge into, holds it as well:
  * nobody has shown that the code host always drops the entry then. `over` when the pull request is no
  * longer open at the tracked head, and the error when any of it cannot be read.
+ * {@link PassedOver}: nothing holds it, and these are the reviews that do not block it.
  */
 async function holdNow(
   run: MergeJob,
   enqueuedAt: string,
-): Promise<OnHold | Exclude<Held, "held"> | "free" | "over" | Passed | { error: unknown }> {
+): Promise<OnHold | Exclude<Held, "held"> | "over" | PassedOver | { error: unknown }> {
   const { deps, scope, threadKey, head } = run;
   try {
     const pull = await scope.host.prs.get(scope.pr);
@@ -112,13 +108,14 @@ async function holdNow(
     const kept = { threadKey, head, enqueuedAt };
     const { standing, uncounted } = await readChangeRequests(deps, scope, threadKey, kept);
     if (standing.length > 0) return "requested";
-    if (await threadsHoldNow(run, pull, comments, kept)) return "threads";
+    const threads = await threadsHoldNow(run, pull, comments, kept);
+    if (threads === "held") return "threads";
     const queued = await deps.effects.get(threadKey, QUEUED_BASE_EFFECT, head);
     const branch = queued?.detail?.["branch"];
     if (typeof branch === "string" && branch !== pull.baseBranch) return "rebased";
     const listed = deps.facts.baseBranches(scope.repo);
     if (!(await readBase(scope.host, pull, listed)).mergesInto) return "rebased";
-    return uncounted.length > 0 ? { uncounted } : "free";
+    return { requests: uncounted, threads };
   } catch (error) {
     return { error };
   }
@@ -189,7 +186,8 @@ function heldByOther(run: MergeJob, hold: Held, lost: readonly NewJob[]): StageO
  *   so does a standing request for changes that blocks (`readChangeRequests`).
  *   About one that does not block, people are told, and the entry stays.
  * - A review thread the gate would not pass takes the entry out as well, when
- *   somebody whose word counts takes part in it (`threadsHoldNow`).
+ *   somebody whose word counts takes part in it (`threadsHoldNow`). About a
+ *   stranger's open thread that does not, people are told, and the entry stays.
  * - An entry whose pull request points at another branch than it was queued
  *   for, or at one Hail does not merge into, comes out in the same way.
  * - Holds that cannot be read count as a hold: they are read again within
@@ -221,8 +219,8 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   const found = await holdNow(run, enqueuedAt);
   let hold: Held | "free" | "over" | { error: unknown };
   let lost: readonly NewJob[] = [];
-  if (typeof found === "object" && "uncounted" in found) {
-    await tryTellUncounted(deps, ctx, scope, threadKey, found.uncounted);
+  if (typeof found === "object" && "requests" in found) {
+    await tryTellUncounted(deps, ctx, scope, threadKey, found);
     hold = "free";
   } else if (typeof found === "object" && "lost" in found) {
     hold = "held";
