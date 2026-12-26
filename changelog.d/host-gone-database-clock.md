@@ -1,1 +1,1 @@
-Fixed: `hail gc --host-gone` measures how long a host was silent on the database's clock. A wrong clock on the host that runs the command could give up a host that was alive.
+Fixed: `hail gc` measures how long another host was silent on the database's clock, with `--host-gone` and when a cleaning pass gives up a host after a week. A wrong clock on the host that cleans could give up a host that was alive.

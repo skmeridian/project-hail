@@ -424,6 +424,13 @@ export class PgResourceStore implements ResourceStore {
     }));
   }
 
+  async hostClock(): Promise<Date> {
+    const { rows } = await this.db.query("SELECT clock_timestamp() AS now");
+    const [row] = rows;
+    if (row === undefined) throw new TypeError("the database's clock could not be read");
+    return date(row, "now");
+  }
+
   async setDiskBlocked(host: string, reason: string | null): Promise<boolean> {
     const now = this.now();
     // Make sure the row exists, then flip the flag in one conditional update:

@@ -380,6 +380,22 @@ describe("hail gc against Postgres and real directories", () => {
       });
     });
 
+    it("gives a silent host up by itself after a week on the database's clock", async () => {
+      await withRoots(async () => {
+        await left();
+        const seen = async (ago: string): Promise<number> => {
+          await scratch.db.query(
+            "UPDATE resource_host SET last_seen_at = now() - $1::interval WHERE host = 'host-b'",
+            [ago],
+          );
+          assert.equal((await gc(full(), [])).code, EXIT_OK);
+          return live();
+        };
+        assert.equal(await seen("6 days 23 hours"), 1, "a week only on this host's clock");
+        assert.equal(await seen("7 days 1 minute"), 0);
+      });
+    });
+
     const alive: Readonly<Record<string, readonly [string, RegExp]>> = {
       "a job it still holds, however silent": [
         `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_by, claimed_at, heartbeat_at)

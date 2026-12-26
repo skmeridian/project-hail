@@ -203,7 +203,7 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 
 ### A host that is gone
 
-The ledger names the host that made each directory. When a machine is gone, its rows are given up after a week. Until then Hail keeps what they name wherever it sees it, because a silent machine on a shared volume may still write there.
+The ledger names the host that made each directory. When a machine is gone, its rows are given up after a week, measured on the database's clock. Until then Hail keeps what they name wherever it sees it, because a silent machine on a shared volume may still write there.
 
 That is too long for **a container that comes back under another name on the same volume**: what the old container left takes up `workspace.max_disk`, and jobs that need a checkout may wait. So give such a container [a host name that stays](deployment.md#a-host-name-that-stays). When it has happened, the report says so (`silent-host`), and you can give the old name up yourself:
 
