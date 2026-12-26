@@ -66,10 +66,11 @@ export class MemoryEffectLedger implements EffectLedger {
     kind: string,
     where: { readonly threadKey: string } | { readonly keys: readonly string[] },
   ): Promise<EffectRecord[]> {
-    const wanted = (row: EffectRecord): boolean =>
+    const wanted = (row: Pick<EffectRecord, "threadKey" | "kind" | "key">): boolean =>
       row.kind === kind &&
       ("threadKey" in where ? row.threadKey === where.threadKey : where.keys.includes(row.key));
-    return Promise.resolve([...this.rows.values()].filter(wanted));
+    const rows = [...this.rows.values()].filter(wanted);
+    return Promise.resolve(rows.map((row) => ({ ...row, readAt: this.now() })));
   }
 
   async has(threadKey: string, kind: string, key: string): Promise<boolean> {

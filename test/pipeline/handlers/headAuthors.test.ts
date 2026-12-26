@@ -18,6 +18,7 @@ const commit = (sha: string, parents: string[], ...accountIds: string[]): PrComm
 const row = (key: string, detail: JsonObject): EffectRecord => ({
   ...{ threadKey: THREAD, kind: FIX_AUTHOR_EFFECT, key, state: "confirmed", head: key, detail },
   updatedAt: new Date(0),
+  readAt: new Date(0),
 });
 const by = (key: string, runner: string, startHead = "p1"): EffectRecord =>
   row(key, { runners: [runner], startHead });
