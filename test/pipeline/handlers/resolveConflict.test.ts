@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { TransientError } from "../../../src/core/types.js";
+import { NAMING_MS } from "../../../src/pipeline/handlers/conflictNames.js";
 import {
   authorsOf,
   FIX_AUTHOR_EFFECT,
@@ -565,4 +566,74 @@ test("consent, the head and holds are read before the checks and after them", as
       assert.equal(w.sync.calls.at(-1), "conclude");
     });
   }
+});
+
+test("the pull request on the other side is counted with the file and named by its number", async () => {
+  const s = conflicting();
+  const { w } = s;
+  const other = w.host.addPr({ state: "merged", title: "TITLE-MARK" });
+  const merge = other.mergeCommit ?? "";
+  const text = "ours or theirs\n";
+  s.ports.conflict = {
+    ...s.ports.conflict,
+    files: [
+      { path: "src/new.ts", text, renamedFrom: "src/old.ts", broughtBy: merge },
+      { path: "src/b.ts", text, broughtBy: merge },
+      { path: "src/c.ts", text, broughtBy: "8".repeat(40) },
+      { path: "src/d.ts", text },
+    ],
+  };
+  w.agents.script(answer(() => ({ resolved: false, summary: "no", reason: "unclear", files: [] })));
+  const outcome = await s.run();
+  const otherPr = other.ref.number;
+  assert.deepEqual(w.governor.questions[0]?.conflictFiles, [
+    { path: "src/new.ts", renamedFrom: "src/old.ts", otherPr },
+    { path: "src/b.ts", otherPr },
+    { path: "src/c.ts" },
+    { path: "src/d.ts" },
+  ]);
+  // One read for each commit, not for each file.
+  assert.equal(w.host.callsTo("prs.mergedWith").length, 2);
+  const said = new RegExp(`came in with pull request ${String(otherPr)}\\.`, "u");
+  assert.match(s.reasons(outcome).join(), said);
+  assert.ok(!s.reasons(outcome).join().includes("TITLE-MARK"), "a title is somebody's text");
+  // The same notice again names it too.
+  assert.match(s.reasons(await s.run()).join(), said);
+});
+
+test("a code host that cannot name the pull request holds nothing up", async (t) => {
+  const scene = (): Scene => {
+    const s = conflicting();
+    const file = { ...FILE, text: "x\n", broughtBy: "7".repeat(40) };
+    s.ports.conflict = { ...s.ports.conflict, files: [file] };
+    s.w.agents.script(settled);
+    return s;
+  };
+  await t.test("the read fails", async () => {
+    const s = scene();
+    s.w.host.fail("prs.mergedWith", "transient");
+    assert.equal((await s.run()).reason, "branch-updated");
+    assert.deepEqual(s.w.governor.questions[0]?.conflictFiles, [FILE]);
+    assert.ok(s.w.log.events.some(({ name }) => name === "resolve.other-pull-unknown"));
+  });
+  await t.test("it has no such read", async () => {
+    const s = scene();
+    Object.assign(s.w.host.prs, { mergedWith: undefined });
+    assert.equal((await s.run()).reason, "branch-updated");
+    assert.deepEqual(s.w.governor.questions[0]?.conflictFiles, [FILE]);
+  });
+  await t.test("it does not answer", async () => {
+    const s = scene();
+    Object.assign(s.w.host.prs, {
+      mergedWith: () => {
+        // Everything that waits for the answer is set up by the next turn.
+        setImmediate(() => {
+          s.w.clock.advance(NAMING_MS);
+        });
+        return new Promise<never>(() => undefined);
+      },
+    });
+    assert.equal((await s.run()).reason, "branch-updated");
+    assert.deepEqual(s.w.governor.questions[0]?.conflictFiles, [FILE]);
+  });
 });

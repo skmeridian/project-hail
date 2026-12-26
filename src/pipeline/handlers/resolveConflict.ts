@@ -10,6 +10,7 @@ import { parseResult } from "../protocol/parse.js";
 import type { ResolveResult } from "../types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput, TurnOutcome, TurnRun } from "./agentTurn.js";
+import { nameFiles, otherSideText } from "./conflictNames.js";
 import { beyondAnAgent, judgeSettled, UNDECIDED } from "./conflictJudgement.js";
 import type { Unsettled } from "./conflictJudgement.js";
 import type { ConflictTry, HandlerDeps } from "./deps.js";
@@ -149,11 +150,15 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         });
       }
       const conflict = await checkout.openConflict();
+      const conflictFiles = await nameFiles(update, conflict);
+      const other = otherSideText(conflictFiles);
+      /** The reason, with who is on the other side: a person has to talk to somebody. */
+      const named = (left: Unsettled): Unsettled =>
+        other === null ? left : { ...left, why: `${left.why} ${other}` };
       const impossible = beyondAnAgent(conflict, {
         isProtected: (path) => resolver.isProtected(path),
       });
-      if (impossible !== null) return unsettled(update, impossible);
-      const conflictFiles = conflict.files.map(({ path }) => ({ path }));
+      if (impossible !== null) return unsettled(update, named(impossible));
       const asking = { ...question, conflict: true, conflictFiles };
       const governed = await governRound(deps, asking, ctx.log);
       if (governed.stopped !== null) return governed.stopped;
@@ -182,7 +187,7 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
       }
       ctx.log.event("resolve.failed", { head: headSha, base: baseSha, reason: done.reason });
       const again = repeatedConflictText(repeated);
-      const failure = { ...done, why: again === null ? done.why : `${done.why} ${again}` };
+      const failure = named({ ...done, why: again === null ? done.why : `${done.why} ${again}` });
       await markDone(kit, target, ended, failure);
       return unsettled(update, failure);
     } finally {

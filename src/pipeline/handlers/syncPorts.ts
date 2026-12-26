@@ -31,7 +31,14 @@ export type BaseMergeOutcome =
 /** A conflicted merge, laid out in the checkout. Paths, texts and messages are untrusted. */
 export interface LaidOutConflict {
   /** `text` is what git left: both sides between its markers, or a file without any; null when it is not text. */
-  readonly files: readonly { readonly path: string; readonly text: string | null }[];
+  readonly files: readonly {
+    readonly path: string;
+    readonly text: string | null;
+    /** The name where the two sides parted, when git finds that a side renamed the file. */
+    readonly renamedFrom?: string;
+    /** The commit that brought the base's side in, when it was found in time. */
+    readonly broughtBy?: string;
+  }[];
   /** Lockfiles the host regenerates with a command: nobody merges them by hand. */
   readonly lockfiles: readonly string[];
   /** Those of them that no command rebuilds. */

@@ -1,0 +1,1 @@
+Added: When a conflict with the base branch stays open, the notice names the merged pull request that brought in the other side, by its number. The number comes from the code host's own record; when that cannot be read, it is left out.
