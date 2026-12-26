@@ -19,14 +19,13 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
-import { recordSettledReply } from "./threadRecord.js";
+import { THREAD_RESOLVE_EFFECT, recordSettledReply } from "./threadRecord.js";
 import { newestShown, saysMoreThanShown } from "./threadVoices.js";
 import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
 export const FIX_POST_EFFECT = "fix-post";
 export const THREAD_REPLY_EFFECT = "thread-reply";
-export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 /** The host's judgement of one disposition. */

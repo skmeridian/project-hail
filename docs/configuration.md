@@ -775,11 +775,11 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default   | Meaning                                                                                                                                                                                                               |
-| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                       |
-| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
+| Key                   | Default   | Meaning                                                                                                                                                                                                                                                                          |
+| --------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). The same as the rule [`human-approvals`](rules.md) in mode `required` with this count. Hail waits for them for up to 14 days, then stops with one notice. |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                                                                                  |
+| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                                                                                       |
 
 ### `gate`
 
@@ -797,7 +797,7 @@ The optional rules of the repository: host-computed conditions that need no mode
 
 Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
 
-`hail worker` does not check these rules yet. While one is `required` it refuses every merge, and an `advisory` one reports nothing. `hail config check` warns about both.
+`hail worker` checks all of them except `commit-signoff`: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
 
 | Key                               | Parameters                         |
 | --------------------------------- | ---------------------------------- |
@@ -1021,7 +1021,7 @@ repos:
 
 **Why it is needed.** Hail does not let an agent program load such a file from the checkout by itself where the program can be told so, because the pull request may have changed it.
 
-**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
+**What the rules can do.** They guide how an agent judges and writes code. Rules in the same file about the way of working (tags, comments, when to push, releases, other bots) are not for these agents: the prompt says to neither follow them nor report a finding about them. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
 
 **Symbolic links.** The code host may follow a symbolic link inside the repository and return the text of its target. That is still text of the maintainers, because Hail reads it from a branch it merges into or from the default branch.
 

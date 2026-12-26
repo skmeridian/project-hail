@@ -1,5 +1,4 @@
 import { selfEventPreflight } from "../../core/selfEvents.js";
-import { TransientError } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, WaitTrigger } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
@@ -13,7 +12,7 @@ import { coverageOf, WORK_KINDS } from "./carried.js";
 import type { HandlerDeps } from "./deps.js";
 import { ConsentWithdrawnError, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
-import { forgetHead, noteHead } from "./commandTime.js";
+import { arriveAtHead } from "./commandTime.js";
 import { descriptionHold } from "./holds.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
@@ -179,12 +178,14 @@ export async function planStep(
 /**
  * Routes one open pull request: the next step, unless something carries it
  * already or consent is gone. The invariants are those of {@link routeHandler}.
+ * `reopened`: the caller's own job opened the opt-in, so it is a new one.
  */
 export async function routeOpen(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
   pr: PullRequest,
+  reopened = false,
 ): Promise<OutcomeWithFollowUps> {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
 
@@ -192,7 +193,7 @@ export async function routeOpen(
   // label removed while this job runs stops it at the next step, with the thread stood down.
   const allowed = (): Promise<void> => requireConsent(deps, scope.pr);
   try {
-    return await routeConsented(deps, ctx, scope, pr, threadKey, allowed);
+    return await routeConsented(deps, ctx, scope, pr, { threadKey, reopened }, allowed);
   } catch (error) {
     if (!(error instanceof ConsentWithdrawnError)) throw error;
     const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
@@ -212,7 +213,7 @@ async function routeConsented(
   ctx: HandlerContext,
   scope: Scope,
   pr: PullRequest,
-  threadKey: string,
+  { threadKey, reopened }: { readonly threadKey: string; readonly reopened: boolean },
   allowed: () => Promise<void>,
 ): Promise<OutcomeWithFollowUps> {
   const head = pr.headSha;
@@ -223,24 +224,16 @@ async function routeConsented(
     scope.pr.number,
     pr.ref.repo.id,
   );
-  const fresh = (await deps.optIns.get(threadKey)) === null;
-  if (fresh) {
+  const closed = (await deps.optIns.get(threadKey)) === null;
+  const fresh = closed || reopened;
+  if (closed) {
     const { at, byId } = await optInFacts(deps, scope, threadKey);
     await allowed();
     await deps.optIns.open(threadKey, at, byId);
     // Whoever opts in starts paid work, so the log names the account, by its id.
     ctx.log.event("consent.opted-in", { by: byId ?? "unknown" });
   }
-  const moved = thread.headSha !== head;
-  if (moved) {
-    await allowed();
-    await forgetHead(deps, threadKey, head);
-    if (!(await deps.threads.setHead(threadKey, head, thread.headSha))) {
-      throw new TransientError("the recorded head changed while routing");
-    }
-  }
-  // A command given later can then be placed after this head.
-  await noteHead(deps, scope, threadKey, pr, allowed);
+  const moved = await arriveAtHead(deps, scope, threadKey, thread.headSha, pr, allowed);
   // Recorded at the first sight, so that it outlives its line. A hold only stops.
   await descriptionHold(deps, scope, threadKey, pr);
 

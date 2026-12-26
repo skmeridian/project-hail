@@ -125,11 +125,12 @@ describe("the record of a shadow decision", () => {
       };
     });
     await s.run();
-    const open = [{ condition: "host-rules", reason: "approvals-missing" }];
     const seen = async (when: string): Promise<void> => {
       const row = await s.row();
-      const found = [row?.outcome, row?.because, row?.onlyIf];
-      assert.deepEqual(found, ["would-merge-if", [], open], when);
+      const open = row?.onlyIf.map(({ condition, reason }) => `${condition}:${reason}`);
+      const found = [row?.outcome, row?.because, open];
+      assert.deepEqual(found, ["would-merge-if", [], ["host-rules:approvals-missing"]], when);
+      assert.match(row?.onlyIf[0]?.missing ?? "", /requires an approval that commit/u);
     };
     await seen("told once, as a live run would after Hail's own push");
     assert.equal((await s.row())?.notice?.reason, "approvals-missing");
@@ -537,5 +538,14 @@ describe("judge", () => {
     assert.equal(mixed.outcome, "would-not-merge");
     assert.deepEqual(mixed.onlyIf, [{ condition: "p-a", reason: "a" }]);
     assert.equal(mixed.because.length, 2);
+  });
+
+  it("says of a wait for approvals what is missing, and of no other wait", () => {
+    const wait = blocker("rule-human-approvals", "park");
+    const { onlyIf } = judge([{ ...wait, message: "0 of 2 approvals." }, blocker("a", "park")]);
+    assert.deepEqual(
+      onlyIf.map(({ missing }) => missing),
+      ["0 of 2 approvals.", undefined],
+    );
   });
 });
