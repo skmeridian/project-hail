@@ -128,7 +128,7 @@ describe("checkConfig", () => {
     const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
     const warned = (defaults: Record<string, unknown>): boolean => {
       const base = minimal();
-      const agents = { helper: one, second: one };
+      const agents = { helper: one, second: { ...one, adapter: "other-cli" } };
       const all = { ...(base["defaults"] as Record<string, unknown>), ...defaults };
       const check = checkConfig({ ...base, agents, defaults: all });
       assert.equal(check.ok, true);
@@ -220,7 +220,8 @@ describe("checkConfig", () => {
         roles: { review, fix },
         ...(apart === undefined ? {} : { fix: { distinct_from_reviewer: apart } }),
       };
-      const check = checkConfig({ ...base, agents: { a: one, b: one, c: one }, defaults });
+      const [b, c] = ["second-cli", "third-cli"].map((adapter) => ({ ...one, adapter }));
+      const check = checkConfig({ ...base, agents: { a: one, b, c }, defaults });
       assert.deepEqual(check.problems, []);
       const at = (issues: typeof check.notes) =>
         issues

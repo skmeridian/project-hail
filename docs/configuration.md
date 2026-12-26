@@ -706,6 +706,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 
 `hail config check` lists the agents of every repository and role, whether they rotate, and what keeps them apart. It warns when a `require` can leave a round with nobody, and notes when a `prefer` has no other agent to prefer or a rotation never reaches one of its agents. It assumes that every listed agent can take the role; what an adapter really enforces is checked when a worker starts.
 
+**Two names for one tool.** The rules compare the names under `agents`, not what is behind them. Two agents with the same `adapter` therefore count as different, although the same program then judges its own work. `hail config check` and a starting worker warn about it and name the agents. Two models of one tool count as different only when both agents name one.
+
 ### `review`
 
 Which review stages run, and the settings of the review by an agent.

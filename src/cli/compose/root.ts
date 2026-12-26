@@ -66,6 +66,7 @@ import {
   assertGitVersion,
   assertRootIsolation,
   servedRepos,
+  warnSameTool,
   warnUncheckedFixes,
 } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
@@ -191,6 +192,7 @@ export async function composeWorker(
       ? undefined
       : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
+  warnSameTool(config, options);
   await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
 

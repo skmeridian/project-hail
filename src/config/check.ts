@@ -2,6 +2,7 @@ import { auditSecrets, collectConfigStrings, collectSecretReferences } from "../
 import { canMention } from "../util/mentions.js";
 import { looksLikeSecret } from "../util/redact.js";
 import { able, familyNotes } from "./checks/families.js";
+import { sameToolWarnings } from "./checks/sameTool.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
@@ -327,6 +328,7 @@ export function checkConfig(
     ...stageFindings.warnings,
     ...staff.warnings,
     ...agentReviewerWarnings(config),
+    ...sameToolWarnings(config),
     ...noPassWarnings(config),
     ...checkFindings.warnings,
     ...startWarnings(config),
