@@ -44,8 +44,9 @@ export class UndecidedError extends TransientError {
     message: string,
     /** The condition whose fact is missing. */
     readonly missing: ShadowReason,
+    options: ConstructorParameters<typeof TransientError>[1] = {},
   ) {
-    super(message);
+    super(message, options);
     this.name = "UndecidedError";
   }
 }
