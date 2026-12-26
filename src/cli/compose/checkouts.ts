@@ -10,6 +10,7 @@ import type {
   FixCheckoutPort,
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
+import type { LoneRunPort } from "../../pipeline/handlers/loneRun.js";
 import type {
   Checkout,
   CheckoutPort,
@@ -50,12 +51,15 @@ import type {
   WorkspaceManager,
   WorkspacePolicy,
 } from "../../workspace/types.js";
-import { createClaimTestRunner } from "./claimTests.js";
+import { createClaimTestRunner, createTestRuns } from "./claimTests.js";
 import type { ClaimTestOptions } from "./claimTests.js";
 import { createFixChecks } from "./fixChecks.js";
 import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
 import { createFixSetup } from "./fixSetup.js";
 import type { RunFixSetup } from "./fixSetup.js";
+import { createLoneRuns } from "./loneRuns.js";
+import type { LoneRunOptions } from "./loneRuns.js";
+import { isRepoPath } from "./repoPath.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -103,6 +107,8 @@ export interface CheckoutPortOptions {
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Runs one test in the files of a commit; see `createTestRuns`. Absent: no `loneRuns`. */
+  readonly testRuns?: LoneRunOptions["runsOf"];
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
   /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
@@ -114,6 +120,8 @@ export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
   readonly unpushedCheckouts: UnpushedCheckoutPort;
+  /** Null when no way to run tests is composed. */
+  readonly loneRuns: LoneRunPort | null;
 }
 
 /** The host's answer to a push in the handler's words. A changed git directory is not an ordinary refusal. */
@@ -148,13 +156,6 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
   }
 }
 
-/** A repository path a claim may name as its test. Anything else cannot be looked up. */
-function isRepoPath(text: string): boolean {
-  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
-  if (text === "" || /[\u0000-\u001f\u007f\\:]/u.test(text)) return false;
-  return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
-}
-
 /**
  * Builds the review and fix handlers' checkouts over the workspace module.
  *
@@ -176,7 +177,7 @@ function isRepoPath(text: string): boolean {
 export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts {
   const { forges, workspaces, git, artifacts, clock } = options;
 
-  const acquire = async (request: CheckoutRequest): Promise<WorkspaceLease> => {
+  const acquire = async (request: Omit<CheckoutRequest, "profile">): Promise<WorkspaceLease> => {
     const { pull } = request;
     const { repo } = pull.ref;
     const host = forges.get(repo.forgeId);
@@ -422,8 +423,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       openStored(request, (lease, placed) => fixCheckout(request, lease, placed)),
   };
 
+  const { testRuns: runsOf, log } = options;
   return {
     unpushedCheckouts,
+    loneRuns:
+      runsOf === undefined
+        ? null
+        : createLoneRuns({
+            ...{ acquire, forges, runsOf, log },
+            hostGitFor: (repo) => options.hostGitFor(repo),
+          }),
     checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     fixCheckouts: {
       acquire: async (request) => {
@@ -518,6 +527,13 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
+  const testRuns =
+    input.claimTests === undefined
+      ? undefined
+      : createTestRuns({
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
+          ...input.claimTests,
+        });
   const forChecks =
     input.fixChecks === undefined
       ? undefined
@@ -536,8 +552,10 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
       }),
     shadowCommits: input.shadowCommits,
     sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
-    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    log,
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+    ...(testRuns === undefined ? {} : { testRuns }),
     ...(forChecks === undefined
       ? {}
       : { runFixChecks: createFixChecks(forChecks), runFixSetup: createFixSetup(forChecks) }),

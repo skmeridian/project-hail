@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { argv, count, duration, glob, globs, namedCommand, size, text } from "./primitives.js";
+import {
+  argv,
+  count,
+  duration,
+  glob,
+  globs,
+  namedCommand,
+  positiveInt,
+  size,
+  text,
+} from "./primitives.js";
 
 /** Check names Hail publishes on a pull request, so branch protection can require them. */
 const publish = z
@@ -177,8 +187,10 @@ export const merge = z
     co_author_trailers: z.boolean().default(true),
     /** Branches Hail merges into besides the default branch, by exact name. A pull request on any other one is reviewed and not merged. */
     base_branches: z.array(text).default([]),
-    /** Delete the head branch after the merge. Never a branch another open pull request targets. */
+    /** Delete the head branch after the merge. Never the default branch, nor one that another open pull request uses. */
     delete_branch: z.boolean().default(false),
+    /** Names or globs of branches `delete_branch` never deletes. */
+    protected_branches: globs.default([]),
     /** Label that marks a pull request ready in `manual` mode. */
     ready_label: text.optional(),
     /** When merging is allowed. Empty: always. */
@@ -215,5 +227,19 @@ export const sync = z
     max_attempts: count.default(3),
     backoff: duration.default("10m"),
     lockfiles: z.array(lockfile).default([]),
+  })
+  .prefault({});
+
+/** How much of one repository's queue may run at a time, over all workers. */
+export const queue = z
+  .strictObject({
+    /**
+     * Pull requests with heavy work under way at the same time: an agent run,
+     * a security scan or measuring. Open pull requests that wait for something
+     * do not count.
+     */
+    max_working: positiveInt.default(4),
+    /** Background jobs (bringing branches up to date, reconciling) at the same time. */
+    max_sync: positiveInt.default(1),
   })
   .prefault({});

@@ -89,9 +89,10 @@ export interface BudgetLedgerOptions {
   readonly log?: Logger;
 }
 
-function estimateOf(
+/** What a run is checked with against the rules. A run without a price counts as the unpriced ceiling. */
+export function estimateOf(
   amount: UsageAmount,
-  subject: RunSubject,
+  subject: Pick<RunSubject, "startsRound">,
   unpricedCostUsd: number | null,
 ): RunEstimate {
   // No usable price on the estimate: hold the unpriced ceiling instead of nothing.
@@ -153,7 +154,10 @@ export function createBudgetLedger(options: BudgetLedgerOptions): HailBudgetLedg
         const run = estimateOf(estimate, subject, unpricedCostUsd);
         const cost = reservedCost(run.costUsd);
         const decision = await createBudgetPolicy(rules, locked).check(target, run, at);
-        const refused = decision.kind === "stop" ? decision.exhausted[0] : undefined;
+        // A limit that is reached stands for every run, so it is named before one that only
+        // this run is too large for.
+        const exhausted = decision.kind === "stop" ? decision.exhausted : [];
+        const refused = exhausted.find(({ used, limit }) => used >= limit.limit) ?? exhausted[0];
         if (refused !== undefined) return { ok: false, status: refused };
         const expiresAt = new Date(at.getTime() + ttl);
         await locked.reserve({

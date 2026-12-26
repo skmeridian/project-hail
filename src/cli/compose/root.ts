@@ -49,7 +49,8 @@ import { expiredWaitsSweep } from "./expiredWaits.js";
 import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { composeMetrics } from "./metrics.js";
-import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
+import { foreignReposReader } from "./foreignRepos.js";
+import { toClaimLimits, toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { followStops } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
@@ -57,7 +58,7 @@ import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
-import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
+import { assertGitVersion, assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
@@ -88,6 +89,8 @@ export interface ComposeWorkerOptions {
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
   readonly rootProbe?: RootProbe;
+  /** Replaces the call of `git --version` at start. Tests only need this seam; the default is the real one. */
+  readonly gitVersion?: () => Promise<string>;
   /** Replaces `observability.metrics.port`, for a second process on the same host. */
   readonly metricsPort?: number;
 }
@@ -149,7 +152,7 @@ function jobRegistry(around: (handler: Handler) => Handler): HandlerRegistry {
  *   redaction before the first log line that could carry it is written.
  * - It refuses rather than degrade: no instance id, no database URL, a state
  *   store that does not exist in this build, in-memory state for a live
- *   repository, a failed isolation check and an uncomposed forge kind are
+ *   repository, a failed isolation check, a git that is too old and an uncomposed forge kind are
  *   all {@link ComposeError}s, raised before anything is claimed.
  * - No handler is replaced here: kinds without an implementation keep the
  *   registry's default, which fails with a notice (`run.*`) or ignores.
@@ -174,6 +177,7 @@ export async function composeWorker(
       ? undefined
       : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
+  await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
 
   const { configOrigin: origin, warn } = options;
@@ -202,7 +206,9 @@ export async function composeWorker(
     onExhausted: jobCounters.onExhausted(lostNotices.onExhausted(exhaustedNotice)),
     ...toQueueLimits(config),
   });
-  const ownership = createRepoOwnershipStore(db);
+  // One name for this process in the job queue and in the ownership lease.
+  const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+  const ownership = createRepoOwnershipStore(db, workerId);
   const repos = served.map((slug) => ({
     forgeId: config.repos[slug]?.forge ?? config.default_forge,
     slug,
@@ -230,6 +236,7 @@ export async function composeWorker(
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    ...(window === undefined ? {} : { anotherFixRoundFits: () => window.fits("run.fixer", now()) }),
   }).catch(closeAndThrow);
   if (options.capabilities.has("workspace")) {
     await claimRoots(config, db, log).catch(closeAndThrow);
@@ -364,7 +371,6 @@ export async function composeWorker(
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
         const outOfTime = window === undefined ? undefined : closing(window);
-        const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
           ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
@@ -380,16 +386,24 @@ export async function composeWorker(
             retryBudget: new PgRetryBudgetStore(db, { fence }),
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
+            claimLimits: { configured: toClaimLimits(config), store: runtimeConfig },
+            excludeRepos: foreignReposReader(db, {
+              ...{ config, instanceId },
+              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+            }),
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             // A full disk and the end of the time are asked together: either leaves a kind in the queue.
             excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
-              onOwned: async ({ job }, repo, epoch) => {
+              onOwned: async ({ job }, repo, { epoch, share }) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;
-                decisions.bind({ repoId, instanceId, epoch }, (key) => key === job.threadKey);
+                decisions.bind(
+                  { repoId, instanceId, epoch, share },
+                  (key) => key === job.threadKey,
+                );
                 const pr = prRefFromThreadKey(job.threadKey, forges.defaultForgeId);
                 if (pr === null) return;
                 const id = repoIdOfLease(repoId);
