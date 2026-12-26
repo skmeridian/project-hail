@@ -117,36 +117,47 @@ const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 const plain = (id: string | null): string =>
   id !== null && PLAIN_ID.test(id) ? id : "(not readable)";
 
+/** The requests of each account, oldest first. One without an account id is an account of its own. Pure. */
+function byAccount(standing: readonly ChangeRequest[]): (readonly [ChangeRequest, ...string[]])[] {
+  const accounts = new Map<string, [ChangeRequest, ...string[]]>();
+  for (const request of standing) {
+    const id = request.accountId ?? "";
+    const key = id === "" ? `review:${request.reviewId}` : `account:${id}`;
+    const [, ...earlier] = accounts.get(key) ?? [request];
+    accounts.set(key, [request, ...earlier, request.reviewId]);
+  }
+  return [...accounts.values()];
+}
+
 /**
  * What the notice says about the requests that stand: who by account id, and
- * the command that clears each, ready to copy. Pure. Holds no text of a review
- * and no login.
+ * the command that clears them, ready to copy. An account counts once, by its
+ * id, however many of its reviews stand, and as its latest one describes it.
+ * Pure. Holds no text of a review and no login.
  */
 export function describeChangeRequests({
   standing,
   clearTag,
 }: Omit<ChangeRequests, "uncounted">): string {
-  const named = standing.slice(0, MAX_NAMED).map((request) => {
-    const known = request.trusted
+  const accounts = byAccount(standing);
+  const named = accounts.slice(0, MAX_NAMED).map(([latest, ...reviewIds]) => {
+    const known = latest.trusted
       ? ""
-      : request.unread || request.writes === "unread"
+      : latest.unread || latest.writes === "unread"
         ? ", whose role or access Hail could not read, so its request counts,"
-        : `, which is not on the list of trusted accounts${request.writes === "no" ? " and cannot write to this repository" : ""},`;
-    return `The account with id ${plain(request.accountId)}${known} requested changes. To clear only that review: \`${clearTag} ${plain(request.reviewId)}\`.`;
+        : `, which is not on the list of trusted accounts${latest.writes === "no" ? " and cannot write to this repository" : ""},`;
+    const id = plain(latest.accountId);
+    const many = reviewIds.length > 1;
+    const what =
+      many && id === latest.accountId ? [`${ACCOUNT_PREFIX}${id}`] : reviewIds.map(plain);
+    const commands = what.slice(0, MAX_NAMED).map((name) => `\`${clearTag} ${name}\``);
+    return `The account with id ${id}${known} requested changes${many ? ` in ${String(reviewIds.length)} reviews` : ""}. To clear ${many ? "them all" : "that review"}: ${commands.join(", ")}.`;
   });
-  const more = standing.length - named.length;
-  const ids = standing.flatMap(({ accountId: id }) =>
-    id !== null && PLAIN_ID.test(id) ? [id] : [],
-  );
-  const repeated = [...new Set(ids.filter((id, at) => ids.indexOf(id) !== at))];
-  const all = repeated
-    .slice(0, MAX_NAMED)
-    .map((id) => `To clear all by ${id} so far: \`${clearTag} ${ACCOUNT_PREFIX}${id}\`.`);
+  const more = accounts.length - named.length;
   return [
-    `${String(standing.length)} review(s) by people request changes.`,
+    `${String(accounts.length)} account(s) request changes.`,
     ...named,
-    ...(more > 0 ? [`${String(more)} more stand.`] : []),
-    ...all,
+    ...(more > 0 ? [`${String(more)} more do.`] : []),
     "A request stands until the same reviewer approves, or somebody who may lift a hold clears it with that command or dismisses the review. New commits do not lift it, nor an approval that was dismissed, and neither does the code host when it dismisses a review as stale.",
   ].join(" ");
 }
