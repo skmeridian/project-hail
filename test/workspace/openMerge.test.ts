@@ -145,6 +145,20 @@ describe("GitHost and a conflicted merge", () => {
     assert.equal(outcome.kind, "shadowed");
     return [];
   };
+  /** Makes the merge commit again in the agent's repository, with an edit in it. */
+  const editMerge = async (
+    { ws, ours, theirs }: Pick<Scene, "ws" | "ours" | "theirs">,
+    edit: () => Promise<void>,
+  ): Promise<void> => {
+    const inTree = { cwd: ws.path, identity: TEST_IDENTITY };
+    await root.git.run(["reset", "--quiet", "--soft", ours], inTree);
+    await edit();
+    await root.git.run(["add", "--all"], inTree);
+    const tree = await root.git.text(["write-tree"], inTree);
+    const parents = ["-p", ours, "-p", theirs];
+    const edited = await root.git.text(["commit-tree", ...parents, "-m", "edited", tree], inTree);
+    await root.git.run(["reset", "--quiet", "--hard", edited], inTree);
+  };
   const unresolved = (...reasons: string[]) => ({ kind: "unresolved", reasons });
   const both = (seed: Files = {}, ours: Files = {}, theirs: Files = {}) => ({
     seed: { "src/a.txt": "one\n", ...seed },
@@ -247,15 +261,7 @@ describe("GitHost and a conflicted merge", () => {
 
       assert.deepEqual(await broken(s), []);
       // Only the very content the host's rebuild left goes through, not the path.
-      await root.git.run(["reset", "--quiet", "--soft", s.ours], { cwd: s.ws.path });
-      await s.write("deps.lock", "edited afterwards\n");
-      const inTree = { cwd: s.ws.path, identity: TEST_IDENTITY };
-      await root.git.run(["add", "--all"], inTree);
-      const tree = await root.git.text(["write-tree"], inTree);
-      const parents = ["-p", s.ours, "-p", s.theirs];
-      const args = ["commit-tree", ...parents, "-m", "edited", tree];
-      const edited = await root.git.text(args, inTree);
-      await root.git.run(["reset", "--quiet", "--hard", edited], inTree);
+      await editMerge(s, () => s.write("deps.lock", "edited afterwards\n"));
       assert.deepEqual(await broken(s), ["lockfile-without-manifest"]);
     });
   });
@@ -296,8 +302,11 @@ describe("GitHost and a conflicted merge", () => {
     };
     const all = "expect 1\nexpect 2\nexpect 3\n";
     assert.deepEqual(await settle(all, "both\n"), []);
-    // Dropping what one side expected needs a person.
-    assert.deepEqual(await settle("expect 1\nexpect 2\n", "both\n"), ["test-expectation-changed"]);
+    // Dropping what the base expected needs a person, for two reasons.
+    assert.deepEqual(await settle("expect 1\nexpect 2\n", "both\n"), [
+      "base-change-lost",
+      "test-expectation-changed",
+    ]);
     const secret = `pass${"word"} = "${"a1".repeat(12)}"\n`;
     assert.deepEqual(await settle(all, secret), ["secret-literal"]);
   });
@@ -320,6 +329,40 @@ describe("GitHost and a conflicted merge", () => {
       assert.deepEqual(await broken({ ws, theirs }), []);
       // The same commit in a checkout that rebuilt nothing is somebody else's lockfile.
       assert.deepEqual(await broken({ ws: { ...ws }, theirs }), ["lockfile-without-manifest"]);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("does not miss the base's lines in a lockfile the host rebuilt, only in one edited later", async () => {
+    const text = (first: string, last: string): string =>
+      [first, ...Array.from({ length: 12 }, () => "same"), last, ""].join("\n");
+    const lock = (first: string, last: string): Files => ({ "deps.lock": text(first, last) });
+    await origin.branch("relock", "main");
+    await origin.commit("relock", lock("a1", "z1"), "seed");
+    await origin.branch("relock-topic", "relock");
+    const ours = await origin.commit("relock-topic", lock("a2", "z1"), "our side");
+    const theirs = await origin.commit("relock", lock("a1", "z2"), "their side");
+    const lease = await rig.checkout("relock-topic", ours);
+    try {
+      const ws = lease.workspace;
+      const auth = { url: origin.url };
+      const write = (lines: string) => writeFile(path.join(ws.path, "deps.lock"), lines, "utf8");
+      const regenerate = async (): Promise<boolean> => {
+        // The base's own line is not in what the command wrote.
+        await write(text("rebuilt", "z1"));
+        return true;
+      };
+      const merged = await rig.host.mergeBase(ws, "relock", auth, { regenerate });
+      assert.ok(merged.kind === "merged");
+      assert.deepEqual(merged.regenerated, ["deps.lock"]);
+      assert.deepEqual(await broken({ ws, theirs }), []);
+
+      await editMerge({ ws, ours, theirs }, () => write(text("edited", "z1")));
+      assert.deepEqual(await broken({ ws, theirs }), [
+        "base-change-lost",
+        "lockfile-without-manifest",
+      ]);
     } finally {
       await lease.release();
     }

@@ -746,6 +746,8 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 **When the fixer merges the base branch.** Before the push Hail merges the base's changes into the new commit once more. A file in which that adds something lacks a change of the base, and nothing is pushed (`base-change-lost`): one notice names the files, and a person decides. This holds for every merge of the base branch in what is pushed.
 
 - A file in which both sides changed the same place was settled by hand. It is refused only when it still has exactly the content the branch had before. When only a part of the base's change is missing there, this check does not see it. The missing part then shows up as a removal in the pull request's own diff, which is reviewed again after the push. The log event `workspace.pushed.settled-by-hand` counts such files (`files`).
+- A file the base changed and the fixer deleted is refused. One that the pull request had deleted before stays deleted; it is counted as settled by hand.
+- A lockfile that Hail itself regenerated is not compared, as long as it holds exactly what the regeneration left.
 - A file that the fixer moved or reordered can be named although nothing is missing. The same goes for a change of the base that was taken back on purpose.
 
 **How the fixer is kept away from the tests that judge it.** Only the fixer's own changes count; what it merged in from the base branch does not.

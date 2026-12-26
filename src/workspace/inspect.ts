@@ -135,6 +135,9 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     isTest: (file) => input.isTest(file),
     support: input.support,
   });
+  const rebuiltByHost = pending.flatMap(({ file, blob }) =>
+    blob !== null && input.rebuilt?.get(file.path) === blob ? [file.path] : [],
+  );
   return {
     startHead: input.startHead,
     remoteHead: input.remoteHead,
@@ -154,14 +157,12 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
       bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
       ...(tests.onlyNewTests.has(file.path) ? { onlyNewTests: true } : {}),
     })),
-    rebuiltByHost: pending.flatMap(({ file, blob }) =>
-      blob !== null && input.rebuilt?.get(file.path) === blob ? [file.path] : [],
-    ),
+    rebuiltByHost,
     secrets: scanned.secrets,
     disableMarkers: scanned.disableMarkers,
     testScripts: tests.testScripts,
     testHelpers: tests.testHelpers,
-    mergedBase: await readMergedBase(git, local, input, input.baseTip),
+    mergedBase: await readMergedBase(git, local, input, input.baseTip, rebuiltByHost),
   };
 }
 
