@@ -1,6 +1,7 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
 import { workerStartProblems } from "../../config/checks/workerStart.js";
 import { issueLines } from "../../config/errors.js";
+import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -42,6 +43,7 @@ import { composeMetrics } from "./metrics.js";
 import { foreignReposReader } from "./foreignRepos.js";
 import { toClaimLimits, toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
+import { followRemovals } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
 import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -64,6 +66,8 @@ export interface ComposeWorkerOptions {
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
+  /** Where the configuration was read from. A repository taken out of that file is no longer served. Absent: not followed. */
+  readonly configOrigin?: ConfigOrigin;
   /** The version of this build, as this process states it to the others. Default: `unknown`. */
   readonly version?: string;
   /** Postgres schema. Omitted: the role's default. */
@@ -180,8 +184,13 @@ export async function composeWorker(
   const noteHeld = (): void => {
     metrics.set("hail_repositories_held", identities.held());
   };
+  const { configOrigin: origin, warn } = options;
+  const following =
+    origin === undefined
+      ? {}
+      : { configNow: followRemovals(config, { origin, files: runtime.files }, { log, warn }) };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
-    ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
+    ownershipOf({ config, ...following, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
@@ -215,6 +224,7 @@ export async function composeWorker(
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
+    ...following,
     forges,
     stores: {
       jobs,
@@ -362,6 +372,7 @@ export async function composeWorker(
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
+              now,
               beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),

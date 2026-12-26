@@ -14,6 +14,7 @@ import {
   externalReview,
   fix,
   gate,
+  instructions,
   markers,
   mentions,
   review,
@@ -49,6 +50,7 @@ const repoSettingsShape = {
   merge,
   sync,
   queue,
+  instructions,
 };
 
 /** Names of the per-repository sections, in documentation order. */

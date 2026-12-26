@@ -2,8 +2,9 @@
 // It calls no model. It reads the prompt from stdin, records what it could see
 // in a file, and answers in the result protocol.
 //
-//   node fakeAgent.mjs <mode> <record file>
+//   node fakeAgent.mjs <mode> <record file> [<file> <its new content>]
 //
+// With the last two it plays a person who edits a file while the agent runs.
 // Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed; `fix` closes the widget in a
 // commit and says so, with another value each round; `fix-tested` also adds a test that it names;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
@@ -12,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 
-const [mode, record] = process.argv.slice(2);
+const [mode, record, edited, content] = process.argv.slice(2);
 let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 
@@ -26,6 +27,7 @@ const seen = {
   spec: prompt.includes("Keep the widget small"),
 };
 appendFileSync(record, `${JSON.stringify(seen)}\n`);
+if (edited !== undefined) writeFileSync(edited, readFileSync(content));
 
 if (mode === "hang") {
   // A child that never answers: something must keep its event loop alive.

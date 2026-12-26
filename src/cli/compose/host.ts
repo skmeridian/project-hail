@@ -63,6 +63,8 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     audit: days(retention.audit),
     shadowCommit: days(retention.shadow_commits),
     shadowPatch: days(retention.shadow_patches),
+    usage: days(retention.usage),
+    preservedWork: days(retention.preserved_work),
   };
 }
 

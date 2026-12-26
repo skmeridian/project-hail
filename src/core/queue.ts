@@ -381,18 +381,21 @@ export class PgJobStore implements JobStoreExt {
         countReleased(
           this.db,
           releasing(`UPDATE job
-           SET state = 'queued', attempts = GREATEST(attempts - 1, 0), requeues = requeues + 1,
+           SET state = 'queued', attempts = GREATEST(attempts - 1, 0),
+               requeues = requeues + CASE WHEN $7::boolean THEN 0 ELSE 1 END,
                error = $4, wait_reason = $4, available_at = $5::timestamptz,
                updated_at = now()
-           WHERE ${FENCE} AND requeues < $6`),
-          [...fence, reason, options.availableAt, this.maxRequeues],
+           WHERE ${FENCE} AND ($7::boolean OR requeues < $6)`),
+          [...fence, reason, options.availableAt, this.maxRequeues, options.uncounted === true],
         ),
       );
       if (requeued === true) return "requeued";
       if (requeued === "twin") return "superseded";
       // Either the lease is gone or the bound is reached; only the second
       // still matches the fence, and then the job stops here.
-      if (await this.stopDeferred(fence, options.reason)) return "exhausted";
+      if (options.uncounted !== true && (await this.stopDeferred(fence, options.reason))) {
+        return "exhausted";
+      }
       if (attempt === 1) return "lease-lost";
       const released = await this.releasedBy(fence);
       if (released === null) return "lease-lost";

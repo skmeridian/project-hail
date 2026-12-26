@@ -341,6 +341,7 @@ describe("host mappers", () => {
     const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
     assert.deepEqual([retention.shadowCommit, retention.shadowPatch], [7, 14]);
+    assert.deepEqual([retention.audit, retention.usage, retention.preservedWork], [365, 400, 30]);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [

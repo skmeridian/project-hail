@@ -402,13 +402,14 @@ How long finished rows are kept in the database. All are durations.
 | Key              | Default | Rows                                                                                                          |
 | ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
 | `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
-| `jobs`           | `30d`   | Finished jobs.                                                                                                |
+| `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                     |
 | `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed.                                                                    |
+| `effects`        | `90d`   | Records of side effects already performed. One whose outcome is not known stays.                              |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
 | `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |
-| `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
+| `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.           |
+| `preserved_work` | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                     |
 
 ## `jobs`
 
@@ -504,7 +505,7 @@ The lease belongs to the repository's immutable id on the code host, not to its 
 
 #### When a repository name changes hands
 
-Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too. Polling reads the new repository once and then leaves it alone (`poll.repo.held`), so no jobs pile up; the first poll after the confirmation finds what happened meanwhile. An event that arrives by webhook does no harm either: the worker puts it back without doing anything. After `jobs.max_deferrals` tries, about six hours with the defaults, it is dropped. If you do not poll, a label set in that time has to be set again.
+Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too. Polling reads the new repository once and then leaves it alone (`poll.repo.held`), so no jobs pile up; the first poll after the confirmation finds what happened meanwhile. An event that arrives by webhook does no harm either: its job stays in the queue, and no worker takes it. After the confirmation such jobs run, and each checks the opt-in label again before it does anything.
 
 - **How you learn it:** the log says `ownership.identity-held` once per process, the gauge `hail_repositories_held` is above zero (where metrics are exported), and `hail repo list` shows the name with both ids.
 - **To serve the new repository,** run `hail repo confirm <forge>:<name> <id>` with the id from the list. A running worker takes it up at its next lease renewal, and what waited in the queue goes on. The audit table records who confirmed it.
@@ -531,7 +532,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync` and `queue`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync`, `queue` and `instructions`.
 
 ### `trust`
 
@@ -1010,3 +1011,35 @@ How much of one repository's work may run at the same time, counted over all wor
 | ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `max_working` | `4`     | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count. |
 | `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                  |
+
+### `instructions`
+
+The repository's own rules for changes, given to the agents that review and fix. Off unless `file` is set.
+
+| Key        | Default | Meaning                                                                                                                                                                                                                                                    |
+| ---------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`     | none    | One text file of the repository, such as `AGENTS.md`, as a path from its root with `/`. Hail reads it from the base branch of the pull request if it merges into that one, otherwise from the default branch, and never from the head. GitHub only so far. |
+| `max_size` | `32KB`  | The largest file that is used; at most `256KB`. A larger one is not used at all, and never cut.                                                                                                                                                            |
+
+```yaml
+repos:
+  octo-org/widgets:
+    instructions:
+      file: AGENTS.md
+```
+
+**Why it is needed.** Hail does not let an agent program load such a file from the checkout by itself where the program can be told so, because the pull request may have changed it.
+
+**What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
+
+**Symbolic links.** The code host may follow a symbolic link inside the repository and return the text of its target. That is still text of the maintainers, because Hail reads it from a branch it merges into or from the default branch.
+
+**When they are not used.** A file that is missing, empty, larger than `max_size` or no text does not stop the review: it goes on without the rules, and its summary says so. When the code host fails to answer, the job tries again. The log event `instructions.file` names the state, the size, the branch and the commit of every run.
+
+**A pull request that changes the file** is reviewed under the version on the branch that was read, and the summary says so. The new rules count for runs after the merge. They do not repeat a review that exists for a commit.
+
+**Cost.** The text is sent with every run of the review and the fix. 32 KB are roughly 8,000 tokens each time, so keep the file short. The budget check before a run counts `max_size`, not the real size.
+
+`hail config check --online` says whether the file is on the default branch. A pull request against a branch that Hail does not merge into (neither the default branch nor in `merge.base_branches`) gets the file of the default branch, because its author may be the only one who writes to that other branch; the summary says so.
+
+The file named here is one file. Hail does not follow references in it, such as a line `@OTHER.md`. A `CLAUDE.md` that holds only such a line gives the agents that line and nothing else: name the other file here instead.

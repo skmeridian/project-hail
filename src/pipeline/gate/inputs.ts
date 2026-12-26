@@ -144,6 +144,14 @@ export interface VerifiedFixInput {
   readonly at: "measured" | "contained";
 }
 
+/** A reply in which the bot declined or deferred the finding of a review thread. */
+export interface SettledReplyInput {
+  readonly thread: string;
+  readonly reply: string;
+  /** As in {@link VerifiedFixInput}: written at this very head, or at one that this head contains. */
+  readonly at: VerifiedFixInput["at"];
+}
+
 /** The base branch of the pull request, read just now. */
 export interface BaseInput {
   /** Its name. Untrusted text. */
@@ -198,12 +206,25 @@ export interface GateInputs {
      */
     readonly verifiedFixes?: readonly VerifiedFixInput[];
     /**
-     * The threads for which the host recorded that the bot's reply declines or
-     * defers the finding in the canonical form. Such a reply answers only
-     * these, whatever its text says now: an account with write access can
+     * The replies of the bot's that the host recorded as a decline or a
+     * deferral in the canonical form. Only these very replies answer their
+     * threads, whatever their text says now: an account with write access can
      * change it. Absent: none.
      */
-    readonly settledThreads?: readonly string[];
+    readonly settledReplies?: readonly SettledReplyInput[];
+    /**
+     * The ids of the replies in review threads by a configured external
+     * reviewer that no passing verdict of the same reviewer on this head
+     * followed. Such a reply ends an earlier answer of the bot's. Absent: none.
+     */
+    readonly openRemarks?: readonly string[];
+    /**
+     * The ids of the replies in review threads by a person who is not in
+     * `trustedIds` but can write to the repository or holds a role, or whose
+     * access could not be read. After an answer of the bot's such a reply
+     * objects like a trusted person's. It never answers a thread. Absent: none.
+     */
+    readonly objections?: readonly string[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
     /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */
