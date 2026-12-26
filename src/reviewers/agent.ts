@@ -48,6 +48,8 @@ export interface AgentReviewLauncher {
 }
 
 const UNAVAILABLE = "the host could not run this review as configured";
+/** The stored reason can be the model's own words, and this one goes into notices. */
+const NO_RESULT = "the agent's review ended without a usable result";
 const SAME_RUNNER =
   "the review was run by the runner that wrote the change, and this reviewer requires a different one";
 const UNKNOWN_RUNNER = "the review does not say which runner performed it";
@@ -107,7 +109,7 @@ export function createAgentReviewer(
     if (newest === undefined) return { kind: "none" };
     const result = newest.result;
     if (result.kind === "declined") {
-      return { kind: "declined", reason: result.reason, retryable: result.retryable };
+      return { kind: "declined", reason: NO_RESULT, retryable: result.retryable };
     }
     const record: IndependenceRecord = {
       policy: independence,

@@ -17,6 +17,10 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
   "approval-at-head": {
     ...{ holds: "enough people approve this commit", broken: "This commit lacks an approval." },
   },
+  "base-branch": {
+    holds: "it points at a branch Hail merges into",
+    broken: "Hail does not merge into its base branch.",
+  },
   budget: {
     ...{ holds: "the budget is not used up", broken: "The budget for this work is used up." },
   },
@@ -116,11 +120,20 @@ function codes({ condition, reason }: ShadowReason): string {
   return `[${visible(plain)}]`;
 }
 
+/** Which branch the pull request points at, and what it is stacked on. Pure. */
+function baseWords({ branch, stackedOn }: NonNullable<ShadowReason["base"]>): string {
+  const now = `its base is now ${visible(branch)}`;
+  return stackedOn === null
+    ? `${now}, which is no branch of an open pull request`
+    : `${now}, the branch of pull request #${String(stackedOn)}, which has to be merged first`;
+}
+
 /** One open condition: what has to become true, and why it is open. Pure. */
 export function openLine(open: ShadowReason): string {
   const holds = CONDITIONS[open.condition]?.holds ?? "one more condition of this repository holds";
   const why = [
     ...(WHY[open.reason] === undefined ? [] : [WHY[open.reason]]),
+    ...(open.base === undefined ? [] : [baseWords(open.base)]),
     ...(open.names === undefined || open.names.length === 0
       ? []
       : [`Hail would ask ${open.names.map(visible).join(", ")}`]),
@@ -132,7 +145,8 @@ export function openLine(open: ShadowReason): string {
 export function againstLine(against: ShadowReason): string {
   const known = CONDITIONS[against.condition]?.broken;
   const sentence = known ?? "Hail stopped before it could merge.";
-  return `- ${sentence} ${codes(against)}`;
+  const base = against.base === undefined ? "" : ` (${baseWords(against.base)})`;
+  return `- ${sentence}${base} ${codes(against)}`;
 }
 
 /** What a decision means, as the first words a person reads. The code of the outcome follows. */

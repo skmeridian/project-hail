@@ -67,7 +67,7 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
   ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
   ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
-  "host-rules",
+  ...["host-rules", "base-branch"],
 ]);
 /** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
 const CHECKS_BY_RULE: readonly string[] = [
@@ -93,13 +93,14 @@ interface UnpushedFacts {
  */
 function requireFacts({ snapshot, inputs }: GateFacts): void {
   const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
-  const { newComments, pendingInstruction } = inputs;
+  const { base, newComments, pendingInstruction } = inputs;
   const instruction = pendingInstruction.ok ? newComments : pendingInstruction;
   const { hostRules } = inputs.checks;
   const reads: Readonly<Record<string, Readable<unknown>>> = {
     ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
     ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": instruction },
     "host-rules": hostRules.state === "unread" ? hostRules.cause : readable(null),
+    "base-branch": base,
   };
   const failed = Object.entries(reads).find(([, read]) => !read.ok);
   if (failed === undefined) return;
