@@ -141,9 +141,14 @@ export interface EditHistory {
    * does not say (`PullRequest.bodyLastEditor`), with the same meaning: null
    * when nobody edited it, undefined when that is not certain. The answer
    * belongs to exactly the text in `pull.body`. It may cost a request, so ask
-   * once per job. Throws when asking again later can help.
+   * once per job. An adapter may answer undefined at no cost for a body
+   * without a line that could instruct; `anyText` asks about every body.
+   * Throws when asking again later can help.
    */
-  bodyEditor?(pull: PullRequest): Promise<Actor | null | undefined>;
+  bodyEditor?(
+    pull: PullRequest,
+    options?: { readonly anyText?: boolean },
+  ): Promise<Actor | null | undefined>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
   /**
@@ -154,4 +159,35 @@ export interface EditHistory {
    * it (see {@link ConsentGrant}); without it that mode grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+}
+
+/**
+ * The forge's own permission level for an account on a repository,
+ * normalised. Adapters map their native levels onto these; an account with
+ * no access is `none`.
+ */
+export type ForgePermission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
+
+/**
+ * Live reads of what the forge itself says about an account. Absent: the
+ * forge-permission and team sources of roles are unreadable and grant nothing.
+ *
+ * Implementations answer for the account with the given `id`. Where the
+ * forge's API is addressed by login, the adapter must confirm that the login
+ * still belongs to that id and throw when it does not; it never answers from
+ * a display name, an e-mail address or an "author association" string. "No
+ * access" is an answer; a read that failed throws, and is never `none`.
+ */
+export interface PermissionLookup {
+  /** The account's permission on the repository, read live. Throws when it cannot be read. */
+  permissionOf(
+    repo: RepoRef,
+    account: { readonly id: string; readonly login: string },
+  ): Promise<ForgePermission>;
+  /** Whether the account is a member of the team or group, read live. Throws when it cannot be read. */
+  isTeamMember?(
+    repo: RepoRef,
+    team: string,
+    account: { readonly id: string; readonly login: string },
+  ): Promise<boolean>;
 }

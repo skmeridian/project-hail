@@ -1,7 +1,9 @@
 # Project Hail worker on a VM. The instance name is the capability:
 #   systemctl enable --now hail-worker@short
 #   systemctl enable --now hail-worker@agent
-# STATUS: target shape. `hail worker` is not implemented yet; names and flags may change.
+# One instance is enough: `agent` takes short jobs as well. A worker also polls
+# and cleans the database by itself, so there is no timer unit.
+# STATUS: never installed on a host. `hail worker` runs in shadow mode only.
 #
 # The agent worker needs git and the agent CLIs you configured on PATH. For a
 # runner that uses a signed-in CLI session, that session's configuration
@@ -18,7 +20,7 @@ Type=simple
 User=hail
 Group=hail
 EnvironmentFile=/etc/hail/hail.env
-ExecStart=/usr/local/bin/hail worker --loop --capabilities %i
+ExecStart=/usr/local/bin/hail worker --mode loop --capabilities %i
 Restart=always
 RestartSec=5
 # Let a running job finish before the unit is stopped or restarted: longer than
@@ -29,7 +31,6 @@ KillMode=control-group
 
 # /var/lib/hail is cache and scratch only: it can be wiped at any time.
 StateDirectory=hail
-Environment=HAIL_WORK_ROOT=/var/lib/hail
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

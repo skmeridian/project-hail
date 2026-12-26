@@ -6,6 +6,7 @@
  * identity is confirmed: its generation (start time) matches the one that
  * was recorded, or it carries the marker its creator stamped on it.
  */
+import type { ResourceRecord } from "./resources.js";
 import type { RemoveOutcome, ResourceRemover } from "./resourceTracking.js";
 
 /** A live process as the operating system reports it. */
@@ -26,6 +27,36 @@ export interface ProcessControl {
   findByMarker(marker: string): Promise<readonly ProcessIdentity[]>;
   /** Kills the process and everything it started. Resolves in a bounded time, also when it fails. */
   killTree(pid: number): Promise<void>;
+}
+
+/** The note of a ledger row that names the process that started this one: the worker. */
+export function starterNote({ pid, generation }: ProcessIdentity): Record<string, unknown> {
+  return { starter: { pid, generation } };
+}
+
+/**
+ * True when the worker that started this process still runs on this host. Its
+ * claim may be over all the same: a database that did not answer for a while
+ * ends a claim and no worker. Such a worker notices at its next heartbeat and
+ * stops its agent itself, so nobody else has to.
+ *
+ * A row without the note proves nothing: false. Past its expiry a row has no
+ * protection either: a worker that hangs must not keep its agent for ever.
+ *
+ * @throws when the process list cannot be read.
+ */
+export async function starterLives(
+  control: Pick<ProcessControl, "inspect">,
+  { meta, expiresAt }: Pick<ResourceRecord, "meta" | "expiresAt">,
+  now: Date,
+): Promise<boolean> {
+  const starter = meta["starter"];
+  if (typeof starter !== "object" || starter === null) return false;
+  if (expiresAt.getTime() <= now.getTime()) return false;
+  if (!("pid" in starter) || !("generation" in starter)) return false;
+  const { pid, generation } = starter;
+  if (typeof pid !== "number" || typeof generation !== "string") return false;
+  return (await control.inspect(pid))?.generation === generation;
 }
 
 const STILL_RUNNING = "the process is still running after it was killed";

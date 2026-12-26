@@ -1,4 +1,5 @@
 import type { JobKind } from "../../core/types.js";
+import { isListedBot } from "../../forge/types.js";
 import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
@@ -112,15 +113,19 @@ export const hold: Predicate = {
 
 /**
  * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * automated approval. The reviews of bots are judged by the review
+ * predicates, not here: an account the host flags as a bot, Hail's own and
+ * every other bot the installation lists.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
   inputs: ["approval"],
-  check: (snapshot) =>
+  check: (snapshot, { inputs }) =>
     need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
+      ({ state, approver }) =>
+        state === "changes_requested" &&
+        approver.isBot !== true &&
+        !isListedBot(approver, inputs.replyAuthors.bots ?? { ids: [], logins: [] }),
     )
       ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
       : "pass",
@@ -266,8 +271,6 @@ export const externalReview: Predicate = {
 
 const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
-const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
-const DEFERRED = /^\s*deferred to\s+#\d+/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
 export function namedFix(body: string): string | null {
@@ -277,16 +280,18 @@ export function namedFix(body: string): string | null {
 /**
  * The claim a reply written by the bot rests on, for `decideThreadResolution`:
  * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
- * is one of `verifiedFixes` and `refuted` otherwise; `Declined ... Spec:
- * ...` and `Deferred to #<n>` are `accepted`; anything else rests on no
- * claim (`null`). Pure; accepts `\n` and `\r\n`.
+ * is one of `verifiedFixes` and `refuted` otherwise. Any other reply is
+ * `accepted` when the host has it on record as a decline or a deferral
+ * (`settled`), and rests on no claim (`null`) when it has not. Pure; accepts
+ * `\n` and `\r\n`.
  *
- * Invariant: "Fixed in" is verified only by the host's own record of the
- * commits whose fix claim it checked, never by what the reply says.
+ * Invariant: a claim stands by the host's own record, never by what the reply
+ * says. An account with write access can change the bot's reply.
  */
 export function replyClaim(
   body: string,
   verifiedFixes: readonly string[],
+  settled: boolean,
 ): ThreadResolutionInput["claim"] {
   const named = namedFix(body);
   if (named !== null) {
@@ -294,7 +299,7 @@ export function replyClaim(
       NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
     return verified ? "verified" : "refuted";
   }
-  return DECLINED.test(body) || DEFERRED.test(body) ? "accepted" : null;
+  return settled ? "accepted" : null;
 }
 
 /**
@@ -305,11 +310,12 @@ export function replyClaim(
 export function isCanonicalReply(
   body: string,
   verifiedFixes: readonly string[],
+  settled: boolean,
   published = true,
 ): boolean {
   return decideThreadResolution({
     requested: true,
-    claim: replyClaim(body, verifiedFixes),
+    claim: replyClaim(body, verifiedFixes, settled),
     replyPublished: published,
   }).resolve;
 }
@@ -321,7 +327,8 @@ export function isCanonicalReply(
  * trusted account, matched by the code host's account id and never by
  * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
  * an agent's "done" is a claim, and only a verified fix, a decline against a
- * `Spec:` line or a deferral to an issue answers a thread. A trusted
+ * `Spec:` line or a deferral to an issue answers a thread, each by the host's
+ * own record of it. A trusted
  * person's reply is that person's decision and needs no form. A reply from
  * anyone else, the thread's opener included, answers nothing; nor does a
  * thread somebody clicked "resolve" on without a word. A thread the forge
@@ -333,13 +340,21 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
+    const answers = (
+      thread: string,
+      reply: (typeof threads)[number]["replies"][number],
+    ): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      if (trustedIds.includes(id)) return true;
-      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
+      const listedBot =
+        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
+      if (trustedIds.includes(id) && !listedBot) return true;
+      const settled = settledThreads?.includes(thread) === true;
+      return (
+        id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], settled, reply.published)
+      );
     };
     const open = threads.filter((thread) => !thread.resolved);
     if (open.length > 0) {
@@ -351,7 +366,8 @@ export const threadsResolved: Predicate = {
       );
     }
     const silent = threads.filter(
-      (thread) => thread.outdated !== true && !thread.replies.some(answers),
+      (thread) =>
+        thread.outdated !== true && !thread.replies.some((reply) => answers(thread.id, reply)),
     ).length;
     return silent === 0
       ? "pass"
@@ -478,7 +494,14 @@ export const checksGreen: Predicate = {
         if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
           return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
         }
-        return block(id, "checks-missing", "A required check has not reported.", "park");
+        return block(
+          id,
+          "checks-missing",
+          checks.reason === "no-checks-configured"
+            ? "No check is required, here or on the code host, so nothing shows that this commit was tested. Name one in checks.required, or set checks.allow_no_checks."
+            : "A required check has not reported.",
+          "park",
+        );
       case "red":
         return context.config.fixOnRedChecks
           ? route(id, "checks-red", "A required check failed.", "run.fixer")
@@ -559,9 +582,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",

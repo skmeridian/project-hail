@@ -1,14 +1,14 @@
 {
   "item": "`claude-code` adapter (Claude Code)",
-  "level": "docs",
+  "level": "live",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "docs/runners.md",
     "test/runners/adapters/bundled.test.ts",
     "test/runners/adapters/streams.test.ts",
     "test/cli/compose/agentStep.test.ts"
   ],
-  "limits": "Flags were read from the installed CLI's `--help` (version 2.1.358); no session was started. The event shapes are assumed. The `workspace-write` profile is declared prompt-only because the permission-rule semantics are unverified.",
+  "limits": "Run with version 2.1.358 on Linux, signed in with a subscription: reviews and fixes, on an invented repository, with `hail worker` in shadow mode against a fake code host. Not tried: an API key, another version, macOS, Windows, a used-up allowance. The `workspace-write` profile is prompt-only: the CLI also runs commands it takes for read-only, without a rule.",
   "covers": ["adapter:claude-code"]
 }

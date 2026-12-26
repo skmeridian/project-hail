@@ -1,5 +1,6 @@
 // Checks for GitHub Actions workflows and container images. Pure: no IO.
 import {
+  ACTION_ALLOW_LIST,
   DIGEST,
   PINNED_ACTION,
   finding,
@@ -27,8 +28,47 @@ function imageFinding(file, line) {
   ];
 }
 
+/** Whether an action, named as in `uses:`, is on the allow-list. An action in a subdirectory counts as its repository. */
+function isAllowedAction(target) {
+  const [owner = "", name = ""] = target.replace(/@.*$/, "").split("/");
+  return ACTION_ALLOW_LIST.some((one) => one === `${owner}/*` || one === `${owner}/${name}`);
+}
+
+/** What is wrong with the action a line uses. One of this repository (`./`) is checked in its own file. */
+function usesFindings(file, line) {
+  // Also with the key in quotes, inside braces, or with its value on the next line, which is refused.
+  const uses = /(?:^\s*(?:-\s+)?|[{,]\s*)["']?uses["']?\s*:(?:\s+([^\s,}]*)|$)/.exec(line.code);
+  const target = unquote(uses?.[1] ?? "");
+  if (!uses || target.startsWith("./")) return [];
+  const out = [];
+  const report = (rule, message) =>
+    out.push(finding(file, line.n, rule, `${target || "an action"} ${message}`));
+  if (target.startsWith("docker://")) {
+    if (!DIGEST.test(target)) report("action-pin", "is not pinned by digest");
+  } else if (!PINNED_ACTION.test(target)) {
+    report("action-pin", "is not pinned to a full 40-character commit SHA");
+  } else if (!/#\s*v?\d/.test(line.raw.slice(line.code.length))) {
+    report(
+      "action-version-comment",
+      "needs a trailing comment naming the version (for example `# v1.2.3`)",
+    );
+  }
+  if (!isAllowedAction(target)) {
+    report(
+      "action-allow-list",
+      `is not on the list of allowed actions (${ACTION_ALLOW_LIST.join(", ")})`,
+    );
+  }
+  return out;
+}
+
+/** Checks the file of an action in this repository: the actions it uses follow the rules of a workflow. */
+export function checkAction(file, text) {
+  return yamlLines(text).flatMap((line) => usesFindings(file, line));
+}
+
 /**
- * Checks one GitHub Actions workflow: actions pinned to a commit SHA with a
+ * Checks one GitHub Actions workflow: only allowed actions, pinned to a commit SHA with a
  * version comment, read-only top-level permissions, explicit per-job
  * permissions, no `pull_request_target`, no secrets in pull-request-triggered
  * workflows, images by digest, and frozen-lockfile installs.
@@ -89,34 +129,7 @@ export function checkWorkflow(file, text) {
   const prTriggered = /\bpull_request\b/.test(triggers);
 
   for (const line of lines) {
-    const uses = /^\s*(?:-\s+)?uses:\s*(\S.*)$/.exec(line.code);
-    if (uses) {
-      const target = unquote(uses[1] ?? "");
-      if (target.startsWith("docker://")) {
-        if (!DIGEST.test(target))
-          out.push(finding(file, line.n, "action-pin", `${target} is not pinned by digest`));
-      } else if (!target.startsWith("./")) {
-        if (!PINNED_ACTION.test(target)) {
-          out.push(
-            finding(
-              file,
-              line.n,
-              "action-pin",
-              `${target} is not pinned to a full 40-character commit SHA`,
-            ),
-          );
-        } else if (!/#\s*v?\d/.test(line.raw.slice(line.code.length))) {
-          out.push(
-            finding(
-              file,
-              line.n,
-              "action-version-comment",
-              `${target} needs a trailing comment naming the version (for example \`# v1.2.3\`)`,
-            ),
-          );
-        }
-      }
-    }
+    out.push(...usesFindings(file, line));
     out.push(...imageFinding(file, line));
     if (/\bpull_request_target\b/.test(line.code)) {
       out.push(

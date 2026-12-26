@@ -235,6 +235,16 @@ describe("decideLoop", () => {
       assert.equal(ask(LIMIT, { step: "review" }).kind, "continue");
     });
 
+    it("a pull request that starts at 550 lines has 50 lines for its fixes, by default", () => {
+      assert.equal(room(550), 50);
+      assert.equal(ask(600, { step: "review" }).kind, "continue");
+      // A fix that took more than it was told is not reviewed: a person decides.
+      const over = ask(601, { step: "review" });
+      assert.equal(over.kind, "stop");
+      assert.equal(over.limit, "pr.max_changed_lines");
+      assert.match(over.notice.actions.join(" "), /bot:extend/u);
+    });
+
     it("a fix is told the smallest of what the limits leave", () => {
       assert.equal(room(10), PER_ROUND);
       assert.equal(room(LIMIT - 20), 20);
@@ -469,13 +479,12 @@ describe("decideLoop", () => {
 
     it("a size grant is used whole, and a time grant is in minutes", () => {
       const size = grant({ limit: "pr.max_changed_lines", amount: 500 });
-      const decision = decideLoop(state({ size: { pr: lines(1400) }, grants: [size] }), CONFIG);
+      const limit = CONFIG.size.pr.maxChangedLines.max;
+      const at = (changed: number) =>
+        decideLoop(state({ size: { pr: lines(changed) }, grants: [size] }), CONFIG);
       const consume = [{ grantId: "g1", units: 500 }];
-      assert.deepEqual(decision, { ...CONTINUE, lineAllowance: 100, consume });
-      assert.equal(
-        decideLoop(state({ size: { pr: lines(1501) }, grants: [size] }), CONFIG).kind,
-        "stop",
-      );
+      assert.deepEqual(at(limit + 400), { ...CONTINUE, lineAllowance: 100, consume });
+      assert.equal(at(limit + 501).kind, "stop");
     });
 
     it("a time extension counts working time from when it was given", () => {

@@ -183,7 +183,7 @@ describe("limits configuration", () => {
     assert.deepEqual(fix.max_rounds_per_pr, { max: 8, action: "park" });
     assert.deepEqual(review.max_rounds_per_pr, { max: 10, action: "park" });
     assert.deepEqual(external.max_rounds_per_pr, { max: 8, action: "park" });
-    assert.deepEqual(pr.max_changed_lines, { max: 1000, action: "stop" });
+    assert.deepEqual(pr.max_changed_lines, { max: 600, action: "stop" });
     // The first review finds the problems, and each fix is reviewed once.
     assert.ok(review.max_rounds_per_pr.max >= fix.max_rounds_per_pr.max + 1);
   });

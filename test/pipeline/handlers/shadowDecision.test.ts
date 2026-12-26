@@ -164,19 +164,48 @@ describe("the record of a shadow decision", () => {
     assert.equal(row.notice?.reason, "limit-review");
   });
 
-  it("a limit that parks the loop has its row, which names the limit and what is missing", async () => {
-    const s = scene((h) => {
-      h.stages = { internal: "required", external: "off" };
-      h.gateConfig = { ...h.gateConfig, internalReview: "required" };
-      const until = new Date(h.clock.now().getTime() + 60_000);
-      h.governor = () => ({ action: "park", reason: "limit-review", detail: "Enough.", until });
-    });
-    await s.run();
-    const row = await s.row();
-    assert.equal(row?.outcome, "would-not-merge");
-    assert.deepEqual(row.because, [{ condition: "approval-at-head", reason: "no-review-at-head" }]);
-    assert.deepEqual(row.onlyIf, [{ condition: "stop", reason: "limit-review" }]);
-    assert.equal(row.notice, null, "a live run waits here and says nothing");
+  it("a limit has one row with the limit and its notice, whether the loop waits there or stops", async () => {
+    for (const action of ["park", "stop"] as const) {
+      const s = scene((h) => {
+        h.stages = { internal: "required", external: "off" };
+        h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+        const until = new Date(h.clock.now().getTime() + 60_000);
+        const limit = { reason: "limit-review", detail: "Enough." };
+        h.governor = () => (action === "park" ? { action, until, ...limit } : { action, ...limit });
+      });
+      const key = s.h.threadKey(s.pr.ref);
+      /** Runs the one notice job that is queued and says how it ended. */
+      const tell = async (): Promise<string | undefined> => {
+        const [queued, ...more] = await s.h.store.list({ states: ["queued"] });
+        assert.deepEqual([queued?.kind, more.length], ["run.notice", 0]);
+        assert.ok(queued);
+        const { kind, dedupeKey, payload } = queued;
+        const told = await s.h.run({ kind, threadKey: key, dedupeKey, payload });
+        return told.job.outcome?.reason;
+      };
+      await s.run();
+      const row = await s.row();
+      assert.equal(row?.outcome, "would-not-merge");
+      assert.deepEqual(row.because, [
+        { condition: "approval-at-head", reason: "no-review-at-head" },
+        { condition: "stop", reason: "limit-review" },
+      ]);
+      assert.deepEqual(row.onlyIf, [], "the limit is named once, and no wait ends it");
+      const kind = action === "park" ? "limit-parked" : "limit-reached";
+      assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "limit-review"]);
+      assert.match(row.notice?.why ?? "", /Enough\./u);
+      assert.equal(await tell(), "shadowed");
+
+      s.h.clock.advance(61_000);
+      const expired = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+      assert.equal(expired.length, action === "park" ? 1 : 0);
+      if (action === "park")
+        assert.equal(await tell(), "already", "the end of the wait is no news");
+      assert.deepEqual(await s.row(), row, "neither the notice nor the expiry replaces the row");
+      assert.equal(s.logged().length, 1);
+      assert.equal(s.h.events().filter((name) => name === "notice.shadowed").length, 1);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
   });
 
   it("an older answer does not stand when the gate sends the pull request back to a step", async () => {
@@ -334,8 +363,9 @@ describe("a stop before the gate", () => {
       const s = scene();
       await stop(s, kind, "some-reason");
       const row = await s.row();
-      const informs = INFORMATIONAL_NOTICES.includes(kind);
-      assert.equal(row === null, informs, kind);
+      // While its agents are paused the pull request waits: no stop, though a person has to act.
+      const noStop = INFORMATIONAL_NOTICES.includes(kind) || kind === "runner-paused";
+      assert.equal(row === null, noStop, kind);
       if (row === null) continue;
       assert.equal(row.outcome, STOP_OUTCOME[kind]);
       assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "some-reason"]);
@@ -349,8 +379,8 @@ describe("a stop before the gate", () => {
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    // The recovery of a lost answer tells about it and the pull request goes on: that is no stop.
-    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts"]);
+    // The recovery of a lost answer and a paused agent are told, and the pull request goes on: no stop.
+    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts", "pausedNotice.ts"]);
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {
