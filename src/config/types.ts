@@ -120,4 +120,10 @@ export type HailConfig = DeepReadonly<Omit<Root, "defaults" | "repos" | "default
   /** The forge whose thread keys carry no suffix; always a key of `forges`. */
   readonly default_forge: string;
   readonly repos: Readonly<Record<string, RepoConfig>>;
+  /**
+   * What holds for a repository that is not listed: `defaults` alone, and
+   * `off`. Only for ending what Hail started there before it was taken out
+   * (ADR 0012); it never makes a repository served.
+   */
+  readonly unlisted: Omit<RepoConfig, "slug" | "forge">;
 };

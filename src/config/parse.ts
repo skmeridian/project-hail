@@ -1,4 +1,5 @@
 import { parseDocument } from "yaml";
+import type { Document } from "yaml";
 import type { z } from "zod";
 import { findSecrets, looksLikeSecret } from "../util/redact.js";
 import { ConfigError } from "./errors.js";
@@ -16,6 +17,18 @@ function position(text: string, offset: number): string {
   return `line ${String(before.length)}, column ${String(last.length + 1)}`;
 }
 
+/** The one way YAML is read here, as {@link readYaml} describes. `uniqueKeys` false: only to look into a broken text. */
+export function parseYaml(text: string, uniqueKeys: boolean): Document.Parsed {
+  return parseDocument(text.startsWith("\uFEFF") ? text.slice(1) : text, {
+    version: "1.2",
+    schema: "core",
+    merge: false,
+    uniqueKeys,
+    prettyErrors: false,
+    strict: true,
+  });
+}
+
 /**
  * Reads YAML text into plain data. YAML features that make a file hard to
  * review are off: no merge keys, no custom tags, duplicate keys are errors,
@@ -26,14 +39,7 @@ function position(text: string, offset: number): string {
  */
 export function readYaml(text: string): unknown {
   const source = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  const document = parseDocument(source, {
-    version: "1.2",
-    schema: "core",
-    merge: false,
-    uniqueKeys: true,
-    prettyErrors: false,
-    strict: true,
-  });
+  const document = parseYaml(text, true);
   if (document.errors.length > 0) {
     const issues = new IssueList();
     for (const error of document.errors) {

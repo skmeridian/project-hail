@@ -66,7 +66,11 @@ function modesFrom(first: Mode) {
   const warn = (): void => undefined;
   const modes = new JobModes(
     config,
-    followStops(config, { origin, files: { readText } }, { log, warn }),
+    followStops(
+      config,
+      { origin, files: { readText }, clock: { sleep: () => Promise.resolve() } },
+      { log, warn },
+    ),
     log,
   );
   const set = (mode: Mode): void => void (file.text = fileOf(mode));
@@ -473,12 +477,12 @@ describe("Hail's own entry in the merge queue when the file stops the repository
       assert.equal(await s.taken("run.merge", { headSha: "d".repeat(40) }), false, "other commit");
       assert.equal(await s.taken("run.notice", { reason: "checks-failed" }), false);
       const review = await s.run("run.internal-review");
-      assert.equal(review.job.outcome?.reason, "not-owned");
+      assert.equal(review.result, "requeued", "it waits: the repository may come back");
       assert.deepEqual(s.sent(), []);
 
       await s.look();
       assert.equal(await s.taken("run.merge"), false, "dropped");
-      assert.equal((await s.look()).job.outcome?.reason, "not-owned");
+      assert.equal((await s.look()).result, "requeued");
       assert.deepEqual(s.sent(), ["mergeQueue.dequeue"]);
     });
 

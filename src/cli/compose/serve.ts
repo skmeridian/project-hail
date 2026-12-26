@@ -182,7 +182,8 @@ export async function runServe(
   });
   const db = await logging.openDb();
   try {
-    const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
+    const { files, clock } = runtime;
+    const current = followConfig(config, { origin: options.origin, files, clock }, log);
     await serveUntilStopped({ sources, db, log, current, reporting }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
