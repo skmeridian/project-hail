@@ -258,6 +258,8 @@ export class FakeCheckouts {
   /** For each release: whether a process was left in the checkout. */
   readonly left: boolean[] = [];
   failWith: Error | null = null;
+  /** The commits in the history of every checked out head. */
+  history: readonly string[] = [];
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
     if (this.failWith !== null) return Promise.reject(this.failWith);
@@ -265,6 +267,7 @@ export class FakeCheckouts {
     return Promise.resolve({
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
+      contains: (sha) => Promise.resolve(this.history.includes(sha)),
       workspaceId: `res-${String(this.acquired.length)}`,
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -307,6 +310,7 @@ export class FakeUnpushedCheckouts {
       found === undefined
         ? null
         : {
+            contains: () => Promise.resolve(false),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -368,6 +372,7 @@ export class FakeFixCheckouts {
     return Promise.resolve({
       cwd: "checkout",
       scratchDir: "scratch",
+      contains: () => Promise.resolve(false),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;

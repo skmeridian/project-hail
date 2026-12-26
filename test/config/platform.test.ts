@@ -164,6 +164,18 @@ describe("authz", () => {
     assert.deepEqual(buildPermissionMatrix(authz.permissions).problems, []);
   });
 
+  it("refuses a role for read access, which everybody has on a public repository", () => {
+    for (const read of ["contributor", "maintainer"]) {
+      assertIssue(
+        withDefaults({ authz: { forge_permission: { enabled: true, read } } }),
+        "defaults.authz.forge_permission.read",
+        /must be none.*List the accounts.*triage or write role/u,
+      );
+    }
+    const { authz } = widgets(withDefaults({ authz: { forge_permission: { read: "none" } } }));
+    assert.equal(authz.forge_permission.read, "none");
+  });
+
   it("maps trust.command_authors onto contributors who may only review and fix", () => {
     const { authz } = widgets(
       withDefaults({ trust: { maintainers: ["1001"], command_authors: ["1002"] } }),

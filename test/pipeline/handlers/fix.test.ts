@@ -797,7 +797,13 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
-  assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
+  const verified = w.effects.all().filter(({ kind }) => kind === "fix-verified");
+  assert.deepEqual(
+    verified.map(({ key }) => key).sort(),
+    [farAway.id, named.id].map((id) => `${id}:${COMMIT}`).sort(),
+    "the gate's record, one for each thread whose own claim was proven",
+  );
+  assert.equal(verified[0]?.detail?.["test"], "test/widget.test.ts");
   const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
   assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
   for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);

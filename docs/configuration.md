@@ -483,6 +483,17 @@ Hot reload for long-lived hosts. Opt-in, and not for serverless functions or con
 
 An event for a repository that is not listed under `repos`, or is listed but not in `owned_repos`, is dropped before any work. This is how two instances, or Hail and another bot, share a forge without both acting on the same repository.
 
+The lease belongs to the repository's immutable id on the code host, not to its name. A worker reads the id at start and again every ten minutes, or at the next lease renewal when a pull request shows another id. An id that was contradicted and cannot be read again is not used: jobs for that repository wait in the queue until it can.
+
+#### When a repository name changes hands
+
+Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too.
+
+- **How you learn it:** the log says `ownership.identity-held` once per process, the gauge `hail_repositories_held` is above zero (where metrics are exported), and `hail repo list` shows the name with both ids.
+- **To serve the new repository,** run `hail repo confirm <forge>:<name> <id>` with the id from the list. A running worker takes it up at its next lease renewal, and what waited in the queue goes on. The audit table records who confirmed it.
+- **To stop serving it,** remove the name from `repos`.
+- A renamed or transferred repository keeps its id, so nothing is held as long as its old name still leads to it, or you list the new one.
+
 ## `repos`
 
 A map from a repository's path on its forge (`owner/name`, a nested `group/sub/project`, `org/project/repo`) to its entry. At least one is required. **Hail acts only on repositories listed here.**
@@ -524,10 +535,10 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 | Key                        | Default    | Meaning                                                                                                                                                                                                                              |
 | -------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `roles.<role>.users`       | `[]`       | Accounts that hold the role (`roles.contributor`, `roles.maintainer`, `roles.operator`), each by its stable id. See [Accounts](#accounts). Each entry is an id, or a mapping with `id` and an optional `login` that is display only. |
-| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live.                                                                                                                                                                        |
+| `roles.<role>.teams`       | `[]`       | Forge teams or groups whose members hold the role, read live. Not read on GitHub: give the team a role in the repository and use `forge_permission`, or list the accounts.                                                           |
 | `blocked`                  | `[]`       | Accounts, by stable id, that never hold a role, whatever another source says.                                                                                                                                                        |
 | `forge_permission.enabled` | `false`    | Use the forge's own permission level as a source, read live.                                                                                                                                                                         |
-| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` and `read` (`none`). No level makes an operator.                                                                                       |
+| `forge_permission.<level>` | see text   | The role for `admin` and `maintain` (default `maintainer`), `write` (`contributor`), `triage` (`none`). `read` accepts only `none`: on a public repository everybody has it. No level makes an operator.                             |
 | `permissions`              | see text   | The minimum role per action.                                                                                                                                                                                                         |
 | `edited_commands`          | `ignore`   | `ignore`: an edited comment is never a command. `trusted-editor`: it is when its last editor also holds the role.                                                                                                                    |
 | `fork_policy`              | `ignore`   | Pull requests from forks and from authors without a role: `ignore` or `review-only-after-maintainer-opt-in`.                                                                                                                         |

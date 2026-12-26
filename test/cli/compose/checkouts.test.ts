@@ -233,6 +233,7 @@ describe("composeCheckouts", () => {
     const at = { cwd: opened.cwd };
     assert.equal(await root.git.text(["rev-parse", "HEAD"], at), fixed);
     assert.equal(await root.git.text(["status", "--porcelain"], at), "");
+    assert.equal(await opened.contains(fixed), true, "its own head, not the remote one");
     assert.deepEqual(
       opened.files.map((file) => [file.path, file.status]),
       [
@@ -265,6 +266,11 @@ describe("composeCheckouts", () => {
       request.headSha,
     );
     assert.equal(tracker.active()[0]?.owner.id, "job-1");
+    const tip = await root.git.text(["rev-parse", "main"], { cwd: origin.url });
+    assert.equal(await checkout.contains(tip), true, "the branch starts at main");
+    const other = await requestFor();
+    assert.equal(await checkout.contains(other.headSha), false, "a commit of another branch");
+    assert.equal(await checkout.contains("--all"), false, "not a commit id");
     await checkout.release();
     await checkout.release();
     assert.deepEqual(tracker.active(), []);

@@ -863,7 +863,7 @@
             "maintain": { "default": "maintainer", "$ref": "#/$defs/__schema39" },
             "write": { "default": "contributor", "$ref": "#/$defs/__schema39" },
             "triage": { "default": "none", "$ref": "#/$defs/__schema39" },
-            "read": { "default": "none", "$ref": "#/$defs/__schema39" }
+            "read": { "default": "none", "type": "string", "const": "none" }
           },
           "additionalProperties": false
         },

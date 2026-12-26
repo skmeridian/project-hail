@@ -235,8 +235,7 @@ export async function finishInCheckout(
   const { host, pr } = scope;
   const headSha = scene.startSha;
   const unpushed = headSha !== pull.headSha;
-  const at = { threadKey, head: pull.headSha };
-  const context = { ...at, retryTag: settings.retryTag };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   const usable = parsed.ok && parsed.value.startHead === headSha;
   if (!parsed.ok || !usable) {
     const key = { threadKey, headSha, step: FIX_STEP };
@@ -429,7 +428,7 @@ export async function finishInCheckout(
       keep.work = !rules.includes("secret-literal");
       const cleanRules = rules.map((rule) => rule.replace(/[^a-z-]/gu, "")).join(", ");
       const notice = fixRejectedNotice(
-        context,
+        at,
         "push-refused",
         `The host's push policy refused the change (${cleanRules}).` +
           (rules.some((rule) => JUDGED_BY.has(rule))
@@ -447,7 +446,7 @@ export async function finishInCheckout(
     case "tampered": {
       keep.work = false; // Nothing in an untrusted git directory is read again.
       const notice = fixRejectedNotice(
-        context,
+        at,
         "workspace-tampered",
         "The host's git directory changed during the run, so nothing in it was used or pushed.",
       );
