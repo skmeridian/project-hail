@@ -1,6 +1,7 @@
 import { findSecrets } from "../util/redact.js";
 import type { GitRunner } from "./git.js";
 import { splitOutput } from "./git.js";
+import { readMergedBase } from "./lostBase.js";
 import { comparisonTree, readTestFacts } from "./ownChange.js";
 import type { LineRef, PushedFile, PushFacts, SecretHit } from "./policy.js";
 import type { Insertion } from "./testChanges.js";
@@ -136,6 +137,7 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     disableMarkers: scanned.disableMarkers,
     testScripts: tests.testScripts,
     testHelpers: tests.testHelpers,
+    mergedBase: await readMergedBase(git, local, input, input.baseTip),
   };
 }
 

@@ -107,6 +107,8 @@ describe("live check: the writes the gate lets out", () => {
     ["DELETE", `/git/refs/heads/${own}`],
     ["POST", "/pulls", pull],
     ["PATCH", "/pulls/1", { title: "x" }],
+    ["PUT", "/pulls/1/merge", { sha: "a".repeat(40) }],
+    ["PUT", "/pulls/1/update-branch", { expected_head_sha: "a".repeat(40) }],
     ["POST", "/pulls/1/comments", {}],
     ["POST", "/pulls/1/reviews", {}],
     ["POST", "/issues/1/comments", {}],
@@ -141,7 +143,8 @@ describe("live check: the writes the gate lets out", () => {
     ["the deletion of a foreign label", "DELETE", "/labels/bug"],
     ["the deletion of the repository", "DELETE", ""],
     ["a change of its settings", "PATCH", "", { private: false }],
-    ["a merge, which no step makes yet", "PUT", "/pulls/1/merge", {}],
+    ["a merge that names no commit", "PUT", "/pulls/1/merge", {}],
+    ["an update that names no commit", "PUT", "/pulls/1/update-branch", {}],
   ];
   for (const [what, method, path, body] of others) {
     it(`are not ${what}`, async () => {
@@ -173,10 +176,31 @@ describe("live check: the mutations of the adapter", () => {
     for (const file of ["pullWrites", "threads", "mergeQueue"]) {
       const source = await readFile(`src/forge/github/${file}.ts`, "utf8");
       for (const [, query = ""] of source.matchAll(/`(mutation[^`]*)`/gu)) {
-        if (isListedMutation(query)) passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
+        if (isListedMutation(query, {})) passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
         else assert.equal(file, "mergeQueue", query);
       }
     }
     assert.equal(passed.length, 6, passed.join(", "));
+  });
+
+  it("delete a branch only under the prefix, at a commit that is named", async () => {
+    const source = await readFile("src/forge/github/repo.ts", "utf8");
+    const query = /`(mutation[^`]*updateRefs[^`]*)`/u.exec(source)?.[1] ?? "";
+    const good = {
+      ...{ repo: "R_1", name: "refs/heads/live-check/r1/head" },
+      ...{ expected: "a".repeat(40), zero: "0".repeat(40) },
+    };
+    assert.equal(isListedMutation(query, good), true);
+    for (const change of [
+      { name: "refs/heads/main" },
+      { name: "refs/heads/live-check-rules" },
+      { name: "refs/tags/live-check/r1" },
+      { expected: undefined },
+      { zero: "b".repeat(40) },
+    ]) {
+      assert.equal(isListedMutation(query, { ...good, ...change }), false, JSON.stringify(change));
+    }
+    const two = query.replace("}]", "}, { name: $other, afterOid: $zero }]");
+    assert.equal(isListedMutation(two, good), false);
   });
 });

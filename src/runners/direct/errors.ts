@@ -166,12 +166,14 @@ export function classifyDirectError(
   if (error instanceof ProviderApiError) {
     let failure = classifyApiError(error);
     if (failure === "usage-exhausted" && options.local) failure = "capacity";
-    return error.retryAt === undefined
-      ? { class: failure, detail: error.message }
-      : { class: failure, detail: error.message, resetAt: error.retryAt };
+    return {
+      ...{ class: failure, detail: error.message },
+      ...(error.retryAt === undefined ? {} : { resetAt: error.retryAt }),
+      ...(refusedAtOnce(error.status) ? {} : { replyLost: true }),
+    };
   }
   if (error instanceof ProviderConnectionError) {
-    return { class: "capacity", detail: error.message };
+    return { class: "capacity", detail: error.message, replyLost: true };
   }
   if (error instanceof MissingCredentialError) {
     return { class: "auth", detail: error.message };
@@ -182,6 +184,16 @@ export function classifyDirectError(
   if (isAbort(error)) return { class: "failed", detail: "aborted" };
   const detail = error instanceof Error ? redact(error.message).slice(0, MAX_MESSAGE_CHARS) : "";
   return detail === "" ? { class: "failed" } : { class: "failed", detail };
+}
+
+/**
+ * Whether a status says that the provider turned the request away. An error
+ * inside a stream that had begun has none, and a 408 or an ordinary 5xx may
+ * come from a server between the two while the model was at work.
+ */
+function refusedAtOnce(status: number | null): boolean {
+  if (status === null || status === 408) return false;
+  return status < 500 || status === 503 || status === 529;
 }
 
 /** True for the error a cancelled `fetch` or stream read rejects with. */

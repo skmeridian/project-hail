@@ -729,6 +729,13 @@ export class GitHost implements HostGit {
     const confirmed = await this.remoteHead(workspace, request.auth);
     if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
     log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
+    // How often this happens says whether the check for lost base changes misses too much.
+    const { settledByHand } = facts.mergedBase;
+    if (settledByHand > 0) {
+      log.event("workspace.pushed.settled-by-hand", {
+        ...{ thread: workspace.threadKey, head: facts.newHead, files: settledByHand },
+      });
+    }
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };
   }
 }

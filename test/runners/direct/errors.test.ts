@@ -87,6 +87,15 @@ describe("classifyDirectError", () => {
 });
 
 describe("ProviderApiError", () => {
+  it("says that the reply was lost unless the provider turned the request away", () => {
+    for (const status of [401, 402, 429, 503, 529]) {
+      assert.equal(classifyDirectError(api(status), remote).replyLost, undefined, String(status));
+    }
+    for (const status of [408, 500, 502, 504]) {
+      assert.equal(classifyDirectError(api(status), remote).replyLost, true, String(status));
+    }
+  });
+
   it("tells the worker how to retry through its structural class", () => {
     const at = new Date("2026-03-01T00:00:30.000Z");
     assert.deepEqual(classifyError(api(429, {}, at)), { retryClass: "rate-limited", retryAt: at });

@@ -12,6 +12,7 @@ import {
   stopNotice,
   stopWith,
 } from "../../../src/pipeline/handlers/shared.js";
+import type { RunResult } from "../../../src/runners/types.js";
 import { answer, fails, fakeRunner, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
 
@@ -153,6 +154,34 @@ test("failover is bounded: when every runner is exhausted the role pauses", asyn
   await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), RUN), RunnersPausedError);
   assert.deepEqual(w.exhaustions, ["alpha:usage-exhausted", "beta:auth"]);
   assert.equal(w.budget.settled.length, 2, "every run that started is settled");
+});
+
+test("a turn tells whether a model may have started, over every run of it", async () => {
+  const refused = { ok: false, failure: { class: "auth" }, neverStarted: true } as const;
+  const after = async (...results: Partial<RunResult>[]): Promise<boolean> => {
+    const w = world({
+      runners: [fakeRunner("alpha"), fakeRunner("beta")],
+      roleRunners: ["alpha"],
+      failover: ["beta"],
+    });
+    w.agents.script(...results.map((result) => () => result));
+    const evidence = { mayHaveStarted: false };
+    await runTurn(agentStepDeps(w.deps), turn(w), { ...RUN, evidence }).catch(() => undefined);
+    return evidence.mayHaveStarted;
+  };
+  const failed = { ok: false, failure: { class: "auth" } } as const;
+  assert.equal(await after(refused, refused), false);
+  assert.equal(await after(refused, { finalMessage: "answer" }), true);
+  assert.equal(
+    await after(failed, refused),
+    true,
+    "a later refusal proves nothing about the first",
+  );
+  const w = world();
+  w.agents.script(() => Promise.reject(new Error("host failure")));
+  const evidence = { mayHaveStarted: false };
+  await assert.rejects(runTurn(agentStepDeps(w.deps), turn(w), { ...RUN, evidence }));
+  assert.equal(evidence.mayHaveStarted, true);
 });
 
 test("a run that was interrupted from outside is no answer of the agent", async () => {
