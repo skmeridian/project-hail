@@ -188,6 +188,7 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
+  "approval-needed": null,
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */
