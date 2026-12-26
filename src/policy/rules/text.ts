@@ -1,4 +1,4 @@
-import { isListedBot, sameAccount } from "../../forge/types.js";
+import { isListedBot, maybeSameAccount } from "../../forge/types.js";
 import type {
   ApprovalRecord,
   ApprovalSummary,
@@ -81,7 +81,7 @@ export function humanApprovalsAtHead(
   for (const [id, { approver, state, commit }] of latest) {
     if (state !== "approved" || commit !== pr.headSha) continue;
     if (approver.isBot === true || isListedBot(approver, bots)) continue;
-    if (sameAccount(approver, pr.author)) continue;
+    if (maybeSameAccount(approver, pr.author)) continue;
     const may = roles.find(({ accountId }) => accountId === id)?.mayApprove ?? "unread";
     if (may === "yes") count += 1;
     else if (may === "unread") unread += 1;

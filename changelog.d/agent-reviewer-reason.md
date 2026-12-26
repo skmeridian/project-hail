@@ -1,0 +1,1 @@
+Security: the reason that an agent, used as an external reviewer, gave for not reviewing is no longer passed on, because it can hold the model's own words. Hail writes a fixed text instead. No command starts such a reviewer yet.

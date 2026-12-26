@@ -2,14 +2,15 @@
 
 Manifests and instructions for running Project Hail as a VM service, as containers, or with serverless webhook ingest. The topologies, and which worker capability runs where, are explained in [`docs/deployment.md`](../docs/deployment.md).
 
-| Path                                            | What it is                                                             |
-| ----------------------------------------------- | ---------------------------------------------------------------------- |
-| [`../Dockerfile`](../Dockerfile)                | One image for every role; non-root, `tini`, health check               |
-| [`compose/`](compose/docker-compose.yml)        | Docker Compose: Postgres, migrate, ingest, short worker, agent worker  |
-| [`systemd/`](systemd/)                          | Units for a VM: ingest, worker template                                |
-| [`kubernetes/`](kubernetes/)                    | Deployment, Job and CronJob manifests                                  |
-| [`aws-lambda/`](aws-lambda/README.md)           | Webhook ingest behind a Lambda function URL or an API Gateway HTTP API |
-| [`azure-functions/`](azure-functions/README.md) | Webhook ingest as an Azure Functions (Node.js v4 model) HTTP trigger   |
+| Path                                            | What it is                                                                               |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`../Dockerfile`](../Dockerfile)                | One image for every role; non-root, `tini`, health check                                 |
+| [`compose/`](compose/docker-compose.yml)        | Docker Compose: Postgres, migrate, ingest, short worker, agent worker                    |
+| [`systemd/`](systemd/)                          | Units for a VM: ingest, worker template                                                  |
+| [`postgres/`](postgres/reader.sql)              | The account that only reads, for `hail status` ([docs/ask-hail.md](../docs/ask-hail.md)) |
+| [`kubernetes/`](kubernetes/)                    | Deployment, Job and CronJob manifests                                                    |
+| [`aws-lambda/`](aws-lambda/README.md)           | Webhook ingest behind a Lambda function URL or an API Gateway HTTP API                   |
+| [`azure-functions/`](azure-functions/README.md) | Webhook ingest as an Azure Functions (Node.js v4 model) HTTP trigger                     |
 
 ## Status: read this first
 
