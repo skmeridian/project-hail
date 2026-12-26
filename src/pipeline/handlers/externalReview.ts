@@ -84,9 +84,9 @@ async function recordVerdicts(
   log: Logger,
 ): Promise<void> {
   // Read only when there is something new to record, and once for all of it.
-  let reading: Promise<ReviewedBase | null> | undefined;
-  const base = (): Promise<ReviewedBase | null> =>
-    (reading ??= readReviewedBase(target, target.pull, log));
+  let reading: Promise<ReviewedBase> | undefined;
+  const base = (): Promise<ReviewedBase> =>
+    (reading ??= readReviewedBase(target, target.pull, null, log));
   const known = await deps.verdicts.atHead(threadKey, head);
   for (const { id, verdict } of members) {
     // Only a verdict that names this head is recorded for it.

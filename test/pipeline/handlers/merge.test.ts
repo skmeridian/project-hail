@@ -762,6 +762,26 @@ describe("run.merge handler: the merge executor", () => {
         assert.match(await told(await dropped(-1)), unread);
       });
 
+      it("adds the place the check names, and does without when it cannot be read", async () => {
+        const withRemarks = async (): Promise<Scene> => {
+          const s = await dropped();
+          Object.assign(s.h.stage.facts, {
+            queueChecks: () =>
+              Promise.resolve([{ name: "unit", pipelineId: "77", annotationsId: "5" }]),
+          });
+          const path = "test/cart.test.ts";
+          s.h.host.setAnnotations(s.pr.ref.repo, "5", [
+            { path: ".github", line: 1, level: "failure", message: "exit code 1" },
+            { path, line: 9, level: "failure", title: "adds the total" },
+          ]);
+          return s;
+        };
+        assert.match(await told(await withRemarks()), /4` at `test\/cart\.test\.ts:9`\)/u);
+        const refused = await withRemarks();
+        refused.h.host.fail("checks.annotations", "forbidden");
+        assert.match(await told(refused), /`unit` \(`adds the total`: `[^`]+4`\)/u);
+      });
+
       it("names the check alone when its log cannot be read", async () => {
         const s = await dropped();
         s.h.host.fail("ci.failedLog", "forbidden");
