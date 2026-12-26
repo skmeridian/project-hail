@@ -23,6 +23,25 @@ function markerSize(merged: string, { theirs }: MergedPair): number | null {
 }
 
 /**
+ * How many of git's marker lines are in `merged` and no longer in `result`.
+ * They were never a line of either side, so their removal removes nothing.
+ * The line between the sides names no commit; no more of them are counted
+ * than there were conflicts, so a line that only looks like one still counts.
+ */
+export function countRemovedMarkers(merged: string, result: string, pair: MergedPair): number {
+  const size = markerSize(merged, pair);
+  if (size === null) return 0;
+  const [before, after] = [lines(merged), lines(result)];
+  const gone = (sign: string, commit: string): number => {
+    const marker = commit === "" ? sign.repeat(size) : `${sign.repeat(size)} ${commit}`;
+    const count = (text: readonly string[]) => text.filter((line) => line === marker).length;
+    return Math.max(0, count(before) - count(after));
+  };
+  const [opening, closing] = [gone("<", pair.ours), gone(">", pair.theirs)];
+  return opening + closing + Math.min(gone("=", ""), opening, closing);
+}
+
+/**
  * Whether a resolved file still holds a conflict marker.
  *
  * Invariant: a line that names one of the merged commits after a marker is

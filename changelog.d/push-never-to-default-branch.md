@@ -1,0 +1,1 @@
+Added: right before every push of a fix or a branch update Hail asks the code host which branch is the default one, and pushes nothing to it, also when it became the default branch after the run began. When the code host does not say, nothing is pushed either. One notice says why. It is a second check behind the one that is made before the work starts.
