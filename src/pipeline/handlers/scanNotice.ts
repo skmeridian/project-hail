@@ -2,10 +2,10 @@ import type { NewJob } from "../../core/types.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import type { ScanInput } from "../gate/index.js";
 import { unfinishedScans } from "../gate/predicates.js";
-import { noticeKey } from "../notices.js";
+import { buildNotice, noticeKey } from "../notices.js";
 import type { NoticeKind } from "../types.js";
 
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT, noticeJob } from "./common.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { isDone, standingRow } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
@@ -102,7 +102,8 @@ export async function scansFinished(
     await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   }
   const what = "The stop because of the security scans is over.";
-  const detail =
+  const why =
     "The security scans of this commit have finished and found no secret and no vulnerability that blocks. The earlier notice that they did not finish no longer applies.";
-  return [noticeJob(threadKey, { kind: "resumed", reason: SCANS_FINISHED, head, detail, what })];
+  const about = { kind: "resumed", reason: SCANS_FINISHED, threadKey, head } as const;
+  return [stopJob(buildNotice({ ...about, what, why, actions: [] }))];
 }
