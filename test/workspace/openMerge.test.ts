@@ -3,9 +3,12 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { guardWrites } from "../../src/forge/writeGuard.js";
 import { conflictOrigins, ORIGIN_LIMITS } from "../../src/workspace/conflictOrigins.js";
-import { holdsMarkers } from "../../src/workspace/conflict.js";
+import { countRemovedMarkers, holdsMarkers } from "../../src/workspace/conflict.js";
 import type { MergeOptions, OpenConflict, Workspace } from "../../src/workspace/types.js";
+import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import type { Origin, TempRoot } from "./support/harness.js";
 import { commitFiles, makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
@@ -50,6 +53,29 @@ describe("conflict markers", () => {
     const heading = "Title\n=======\n<<<<<<< example\n";
     assert.equal(holds(heading, conflicted(), [heading, "Title\n"]), false);
     assert.equal(holds(`${heading}=======\n`, conflicted(), [heading, "Title\n"]), true);
+  });
+});
+
+describe("counting removed markers", () => {
+  const count = (result: string, merged = conflicted()) =>
+    countRemovedMarkers(merged, result, PAIR);
+  const without = (sign: string) =>
+    conflicted()
+      .split("\n")
+      .filter((line) => !line.startsWith(sign))
+      .join("\n");
+
+  it("counts each marker that is gone, and none that is still there", () => {
+    assert.equal(count("first\nour line\ntheir line\nlast\n"), 3);
+    assert.equal(count("first\r\nlast\r\n", conflicted(12, "\r\n")), 3);
+    assert.equal(count(conflicted()), 0);
+    assert.equal(count(without("<")), 1);
+    assert.equal(count("", "no conflict\n=======\n"), 0);
+  });
+
+  it("does not take a line of a side for the line between the sides", () => {
+    assert.equal(count("", `=======\n${conflicted()}`), 3);
+    assert.equal(count(without("=")), 0);
   });
 });
 
@@ -108,6 +134,31 @@ describe("GitHost and a conflicted merge", () => {
     } finally {
       await lease.release();
     }
+  };
+  const fakeHost = new FakeCodeHost();
+  fakeHost.addRepo("octo-org/widgets");
+  const host = guardWrites(fakeHost, () => "live", { log: new MemoryLogger() });
+  /** The rules a push of the concluded merge breaks. */
+  const broken = async ({ ws, theirs }: Pick<Scene, "ws" | "theirs">): Promise<string[]> => {
+    const at = { host, remoteUrl: origin.url, mergedBase: theirs };
+    const outcome = await rig.host.checkPush(ws, at);
+    if (outcome.kind === "refused") return outcome.violations.map(({ rule }) => rule);
+    assert.equal(outcome.kind, "shadowed");
+    return [];
+  };
+  /** Makes the merge commit again in the agent's repository, with an edit in it. */
+  const editMerge = async (
+    { ws, ours, theirs }: Pick<Scene, "ws" | "ours" | "theirs">,
+    edit: () => Promise<void>,
+  ): Promise<void> => {
+    const inTree = { cwd: ws.path, identity: TEST_IDENTITY };
+    await root.git.run(["reset", "--quiet", "--soft", ours], inTree);
+    await edit();
+    await root.git.run(["add", "--all"], inTree);
+    const tree = await root.git.text(["write-tree"], inTree);
+    const parents = ["-p", ours, "-p", theirs];
+    const edited = await root.git.text(["commit-tree", ...parents, "-m", "edited", tree], inTree);
+    await root.git.run(["reset", "--quiet", "--hard", edited], inTree);
   };
   const unresolved = (...reasons: string[]) => ({ kind: "unresolved", reasons });
   const both = (seed: Files = {}, ours: Files = {}, theirs: Files = {}) => ({
@@ -208,6 +259,11 @@ describe("GitHost and a conflicted merge", () => {
       assert.ok(done.kind === "merged");
       assert.deepEqual([done.regenerated, runs], [["deps.lock"], 1]);
       assert.match(done.diff, /^\+rebuilt$/mu);
+
+      assert.deepEqual(await broken(s), []);
+      // Only the very content the host's rebuild left goes through, not the path.
+      await editMerge(s, () => s.write("deps.lock", "edited afterwards\n"));
+      assert.deepEqual(await broken(s), ["lockfile-without-manifest"]);
     });
   });
 
@@ -227,6 +283,90 @@ describe("GitHost and a conflicted merge", () => {
       };
       assert.equal((await s.conclude({ regenerate })).kind, "merged");
     });
+  });
+
+  it("judges a settled conflict like a fix, and lets a test keep both sides", async () => {
+    const sides = both(
+      { "test/w.txt": "expect 1\n" },
+      { "test/w.txt": "expect 1\nexpect 2\n" },
+      { "test/w.txt": "expect 1\nexpect 3\n" },
+    );
+    const settle = async (test: string, source: string): Promise<string[]> => {
+      let rules: string[] = [];
+      await scene(sides, async (s) => {
+        await s.write("test/w.txt", test);
+        await s.write("src/a.txt", source);
+        assert.equal((await s.conclude()).kind, "merged");
+        rules = await broken(s);
+      });
+      return rules;
+    };
+    const all = "expect 1\nexpect 2\nexpect 3\n";
+    assert.deepEqual(await settle(all, "both\n"), []);
+    // Dropping what the base expected needs a person, for two reasons.
+    assert.deepEqual(await settle("expect 1\nexpect 2\n", "both\n"), [
+      "base-change-lost",
+      "test-expectation-changed",
+    ]);
+    const secret = `pass${"word"} = "${"a1".repeat(12)}"\n`;
+    assert.deepEqual(await settle(all, secret), ["secret-literal"]);
+  });
+
+  it("lets the lockfile of a merge through that only a lockfile stopped", async () => {
+    await origin.branch("locks", "main");
+    await origin.commit("locks", { "deps.lock": "seed\n" }, "seed");
+    await origin.branch("locks-topic", "locks");
+    const ours = await origin.commit("locks-topic", { "deps.lock": "ours\n" }, "our side");
+    const theirs = await origin.commit("locks", { "deps.lock": "theirs\n" }, "their side");
+    const lease = await rig.checkout("locks-topic", ours);
+    try {
+      const ws = lease.workspace;
+      const regenerate = async (): Promise<boolean> => {
+        await writeFile(path.join(ws.path, "deps.lock"), "rebuilt\n", "utf8");
+        return true;
+      };
+      const merged = await rig.host.mergeBase(ws, "locks", { url: origin.url }, { regenerate });
+      assert.equal(merged.kind, "merged");
+      assert.deepEqual(await broken({ ws, theirs }), []);
+      // The same commit in a checkout that rebuilt nothing is somebody else's lockfile.
+      assert.deepEqual(await broken({ ws: { ...ws }, theirs }), ["lockfile-without-manifest"]);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("does not miss the base's lines in a lockfile the host rebuilt, only in one edited later", async () => {
+    const text = (first: string, last: string): string =>
+      [first, ...Array.from({ length: 12 }, () => "same"), last, ""].join("\n");
+    const lock = (first: string, last: string): Files => ({ "deps.lock": text(first, last) });
+    await origin.branch("relock", "main");
+    await origin.commit("relock", lock("a1", "z1"), "seed");
+    await origin.branch("relock-topic", "relock");
+    const ours = await origin.commit("relock-topic", lock("a2", "z1"), "our side");
+    const theirs = await origin.commit("relock", lock("a1", "z2"), "their side");
+    const lease = await rig.checkout("relock-topic", ours);
+    try {
+      const ws = lease.workspace;
+      const auth = { url: origin.url };
+      const write = (lines: string) => writeFile(path.join(ws.path, "deps.lock"), lines, "utf8");
+      const regenerate = async (): Promise<boolean> => {
+        // The base's own line is not in what the command wrote.
+        await write(text("rebuilt", "z1"));
+        return true;
+      };
+      const merged = await rig.host.mergeBase(ws, "relock", auth, { regenerate });
+      assert.ok(merged.kind === "merged");
+      assert.deepEqual(merged.regenerated, ["deps.lock"]);
+      assert.deepEqual(await broken({ ws, theirs }), []);
+
+      await editMerge({ ws, ours, theirs }, () => write(text("edited", "z1")));
+      assert.deepEqual(await broken({ ws, theirs }), [
+        "base-change-lost",
+        "lockfile-without-manifest",
+      ]);
+    } finally {
+      await lease.release();
+    }
   });
 
   it("names a file one side deleted when nobody chose, and not when somebody did", async () => {

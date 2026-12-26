@@ -11,6 +11,7 @@ import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { CLEAN_UPDATE_STEP } from "../limits/roundSteps.js";
 import { beforePush } from "../merge/queue.js";
 import { ownership, ownershipLost, TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { defaultBranchText } from "./defaultBranchText.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
 import { authorsOf, recordAuthors, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
@@ -322,7 +323,11 @@ export async function pushMerge(
     case "refused": {
       const rules = [...new Set(push.violations.map((violation) => violation.rule))];
       const named = rules.map((rule) => rule.replace(/[^a-z-]/gu, "")).join(", ");
-      return stop(update, "update-refused", `Hail's push policy refused the update (${named}).`);
+      return stop(
+        update,
+        "update-refused",
+        `Hail's push policy refused the update (${named}).${defaultBranchText(rules)}`,
+      );
     }
     case "tampered":
       return stop(
