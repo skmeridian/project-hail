@@ -11,14 +11,11 @@ import { STATUS_CODES } from "../src/core/statusReasons.js";
 
 export const READER_SQL = fileURLToPath(new URL("../deploy/postgres/reader.sql", import.meta.url));
 
-/** The file with the list in its place: one line for each first letter, so that two changes seldom meet. Pure. */
+/** The file with the list in its place: sorted, one code on a line, so that two changes seldom meet. Pure. */
 export function withCodes(sql: string, codes: readonly string[]): string {
-  const lines = [...new Set(codes.map((code) => code.charAt(0)))]
-    .sort()
-    .map((letter) => codes.filter((code) => code.startsWith(letter)).join(","));
   return sql.replace(
     /(\$\$ SELECT value = ANY \('\{\r?\n)[^}]*(\r?\n {2}\}'::text\[\]\))/u,
-    (_all, before: string, end: string) => `${before}${lines.join(",\n")}${end}`,
+    (_all, before: string, end: string) => `${before}${[...codes].sort().join(",\n")}${end}`,
   );
 }
 
