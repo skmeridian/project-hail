@@ -366,6 +366,18 @@ test("a finding about size alone goes to a person", async () => {
   assert.equal(notices(last)[0]?.["reason"], "size-limit");
 });
 
+test("a stored fix that the base has overtaken goes to a person too, and to no fixer", async () => {
+  const w = await shadowWorld();
+  const file = { path: "src/widget.ts", blob: null, diff: "+done on the base\n", partial: false };
+  w.unpushedCheckouts.baseChanges = {
+    ...{ mergeBase: "a".repeat(40), baseTip: "b".repeat(40), files: [file] },
+  };
+  w.agents.script(review("changes"), fixes(), review("changes", "superseded"));
+  const { last } = await loop(w);
+  assert.equal(notices(last)[0]?.["reason"], "change-superseded");
+  assert.equal(w.agents.calls.length, 3);
+});
+
 test("a repository that goes live during a round sends nothing and is reviewed as it is", async () => {
   const w = await shadowWorld();
   const remote = w.head();

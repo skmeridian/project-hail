@@ -26,6 +26,7 @@ import {
 } from "../../../src/pipeline/merge/index.js";
 import type { GateConfig } from "../../../src/pipeline/gate/inputs.js";
 import { refusal } from "../../../src/pipeline/merge/refusal.js";
+import { mentionsRetry, withoutRetry } from "../../../src/pipeline/notices.js";
 import * as contract from "../../../src/pipeline/types.js";
 import type { StopKind } from "../../../src/pipeline/types.js";
 import {
@@ -113,6 +114,34 @@ function refused(decision: MergeDecision): MergeRefusal {
   }
   return decision;
 }
+
+describe("planMerge: the advice to try again", () => {
+  const retryTag = "own:again";
+  const cases: Readonly<Record<string, () => MergeDecision>> = {
+    "queue-failed-at-head": () =>
+      plan(
+        { queueFailure: ok({ head: HEAD, reason: "queue-evicted" }) },
+        { mode: "queue", retryTag },
+      ),
+    "budget-exhausted": () => plan({ budget: { stopped: true } }, { retryTag }),
+    "queue-unreadable": () => plan({ queueFailure: UNREADABLE }, { mode: "queue", retryTag }),
+    "head-unknown": () => {
+      const config = { ...CONFIG, retryTag };
+      return planMerge({ ...factsFor(GOOD, config), expectedHead: "" }, config, CAPS, NOW);
+    },
+  };
+  for (const [name, decide] of Object.entries(cases)) {
+    it(`names the configured word, in a sentence of its own: ${name}`, () => {
+      const { notice } = refused(decide());
+      assert.ok(notice);
+      assert.ok(mentionsRetry(notice.actions, retryTag), notice.actions.join(" "));
+      const kept = withoutRetry(notice.actions, retryTag, "A limit was reached.");
+      assert.equal(mentionsRetry(kept, retryTag), false);
+      assert.doesNotMatch(kept.join(" "), /retry|comment|again from/iu);
+      if (name !== "head-unknown") assert.ok(kept.length > 1, "the other advice stays");
+    });
+  }
+});
 
 describe("planMerge: the happy path", () => {
   it("plans a direct squash merge for the expected head", () => {

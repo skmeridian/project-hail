@@ -94,6 +94,8 @@ export interface MergeConfig {
    * merge by itself. Default false; without it such a merge is refused.
    */
   readonly allowUnreviewed?: boolean;
+  /** The configured word of the retry command, for the advice in a notice. */
+  readonly retryTag: string;
 }
 
 /** What the forge and the repository allow. */

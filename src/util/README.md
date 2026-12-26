@@ -11,6 +11,7 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `threadKey.ts`       | Thread keys (`<slug>#<n>`, `<slug>#<n>@<forgeId>`) and dedupe keys                          |
 | `markers.ts`         | Hidden markers (`<!-- ns: kind k=v -->`): format, strict parse, defang                      |
 | `tags.ts`            | The one prose scanner; command tags at a line start: detect, defang                         |
+| `commitId.ts`        | What a commit id looks like, full or shortened, for SHA-1 and SHA-256                       |
 | `mentions.ts`        | How each code host writes a mention of a person or a team, and which names fit              |
 | `quote.ts`           | Wrapping untrusted text in a fenced block it cannot break out of                            |
 | `redact.ts`          | Detecting and redacting secret-shaped text                                                  |

@@ -193,6 +193,7 @@ export const CONFIG: MergeConfig = {
   checksWaitMs: 30 * 60_000,
   externalWaitMs: 2 * 60 * 60_000,
   externalReviewRequired: false,
+  retryTag: "bot:retry",
 };
 
 /** {@link CONFIG} for a repository with an external reviewer chain. */

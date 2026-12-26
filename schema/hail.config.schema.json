@@ -1107,7 +1107,17 @@
             { "type": "boolean" }
           ]
         },
-        "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" }
+        "max_diff_size": { "default": "256KB", "$ref": "#/$defs/__schema33" },
+        "base_changes": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": { "default": true, "type": "boolean" },
+            "max_files": { "default": 20, "$ref": "#/$defs/__schema12" },
+            "max_lines": { "default": 200, "$ref": "#/$defs/__schema12" }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },
