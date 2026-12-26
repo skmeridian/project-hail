@@ -21,6 +21,8 @@ export interface EffectRecord {
   readonly head: string | null;
   readonly detail: JsonObject | null;
   readonly updatedAt: Date;
+  /** When this was read, by the same clock as `updatedAt`: the difference is the age of the row. */
+  readonly readAt: Date;
 }
 
 /** What a read of the source of truth says about an effect whose outcome is unknown. */

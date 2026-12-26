@@ -13,10 +13,30 @@ import {
   parseDiffFiles,
   stageTree,
 } from "../../src/workspace/stage.js";
+import { countMovedSubmodules } from "../../src/workspace/submodules.js";
 import type { TempRoot } from "./support/harness.js";
 import { commitFiles, makeTempRoot } from "./support/harness.js";
 
 const windows = process.platform === "win32";
+
+/** Lets the first commands that have the given argument fail, as when a file is held. */
+class FailFirst implements Exec {
+  private readonly inner = new NodeExec();
+  calls = 0;
+  constructor(
+    private readonly arg: string,
+    private readonly times: number,
+  ) {}
+  run(spec: ExecSpec): Promise<ExecResult> {
+    if (!spec.args.includes(this.arg)) return this.inner.run(spec);
+    this.calls += 1;
+    if (this.calls > this.times) return this.inner.run(spec);
+    return Promise.resolve({
+      ...{ exitCode: 128, stdout: Buffer.alloc(0), stderr: Buffer.from("fatal: cannot read") },
+      ...{ timedOut: false, aborted: false, truncated: false },
+    });
+  }
+}
 
 /** Runs something right before the first command that has all the given arguments. */
 class ActBefore implements Exec {
@@ -239,5 +259,44 @@ describe("stageTree", () => {
     }
     // Three files, and a whole directory that counts once.
     assert.equal(await countNewlyIgnored(root.git, target, commit), 4);
+  });
+
+  it("tries again while a file is held, and then says that it can pass", async () => {
+    await write("a.txt", "changed\n");
+    const short = new FailFirst("--add", 2);
+    const git = new GitRunner({ exec: short, hostEnv: process.env });
+    const files = await staged((await stageTree(git, target)).after);
+    assert.equal(files["a.txt"], "100644 changed\n");
+    assert.equal(short.calls, 3);
+
+    await write("a.txt", "changed again\n");
+    const long = new GitRunner({ exec: new FailFirst("--add", 100), hostEnv: process.env });
+    await assert.rejects(stageTree(long, target), { name: "TransientError" });
+  });
+
+  it("counts the submodules that are at another commit", async () => {
+    const heads: Record<string, string> = {
+      same: "a".repeat(40),
+      moved: "b".repeat(40),
+      pointer: "c".repeat(40),
+      outside: "d".repeat(40),
+      absent: "e".repeat(40),
+    };
+    for (const [name, sha] of Object.entries(heads)) {
+      await mkdir(path.join(repo, name));
+      const entry = `160000,${sha},${name}`;
+      await root.git.run(["update-index", "--add", "--cacheinfo", entry], at());
+    }
+    await write("same/.git/HEAD", `${heads["same"] ?? ""}\n`);
+    await write("moved/.git/HEAD", "ref: refs/heads/main\n");
+    await write("moved/.git/refs/heads/main", `${"f".repeat(40)}\n`);
+    await write(".git/modules/pointer/HEAD", `${heads["pointer"] ?? ""}\n`);
+    await write("pointer/.git", "gitdir: ../.git/modules/pointer\n");
+    // Not followed, so it cannot be told.
+    await write("outside/.git", "gitdir: ../../elsewhere\n");
+    const count = (): Promise<number> => countMovedSubmodules(root.git, target, repo);
+    assert.equal(await count(), 2);
+    await write(".git/modules/pointer/HEAD", `${"f".repeat(40)}\n`);
+    assert.equal(await count(), 3);
   });
 });

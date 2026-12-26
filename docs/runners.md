@@ -412,4 +412,4 @@ When another runner stands in, the role's model override is dropped, since a mod
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 
-Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`, `assignment.checkouts-left`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

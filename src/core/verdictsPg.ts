@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { storable } from "../util/storable.js";
 import type { Db } from "./db.js";
 import { asJsonObject, isRecord } from "./jobRow.js";
 import { writeState } from "./stateRows.js";
@@ -59,11 +60,6 @@ function toRecord(row: VerdictRow): VerdictRecord {
     ...(row.spec_lines === null ? {} : { specLines: row.spec_lines }),
     ...(coverage === undefined ? {} : { coverage }),
   };
-}
-
-/** Postgres stores neither NUL nor half a surrogate pair; findings quote model output, which may hold either. */
-function storable(text: string): string {
-  return text.replace(/\0|\p{Surrogate}/gu, "\uFFFD");
 }
 
 function storableJson(value: object): string {
