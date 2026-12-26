@@ -323,7 +323,7 @@ test("the agents that wrote the old head are the authors of the updated one", as
   assert.ok(settings !== null);
   const scope = {
     ...{ host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo, pr: w.pr, settings },
-    ...{ epoch: w.harness.epoch, permissions: w.deps.permissions(w.pr.repo.forgeId) },
+    ...{ epoch: w.harness.epoch, permissions: undefined, roles: new Map() },
   };
   const from = w.head();
   await recordAuthors(deps, scope, THREAD, from, ["alpha", "beta"], "c".repeat(40));
