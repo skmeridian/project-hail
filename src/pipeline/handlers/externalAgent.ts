@@ -24,6 +24,7 @@ import { postOnce, readConsentOrRetry } from "./post.js";
 import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { renderReview, reviewNeedle } from "./reviewPost.js";
 import type { ReviewPosting } from "./reviewPost.js";
+import { baseLeft, diffHash } from "./reviewedBase.js";
 import { renderReviewPrompt } from "./reviewPrompt.js";
 import { runReview } from "./reviewRun.js";
 import type { ReviewRan } from "./reviewRun.js";
@@ -227,13 +228,16 @@ export function externalAgentHandler(deps: StageDeps): Handler {
                   }),
               }),
             );
+      // Before the read below: a change of the base after it is newer than the result, so the stage drops it.
+      const at = clock.now().toISOString();
       // A review binds to a commit: the head is read again before the result may count.
       const fresh = await host.prs.get(pr);
       if (fresh.state !== "open") {
         return ignore(ctx, EVENT, "not-open", "the pull request was closed during the review");
       }
       if (fresh.headSha !== head) return moved(fresh.headSha);
-      if (fresh.baseBranch !== pull.baseBranch) {
+      const base = { branch: pull.baseBranch, diff: diffHash(diff), tip: null };
+      if (await baseLeft(target, pull, fresh, base)) {
         log.event("external-agent.discarded", { reason: "base-changed", head });
         return {
           kind: "superseded",
@@ -243,7 +247,6 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         };
       }
 
-      const at = clock.now().toISOString();
       const runner = "kind" in ran ? "" : ran.ticket.runner.id;
       // Of several authors the reviewing one is named, so that the verdict's own check sees it.
       if (authors.includes(runner)) author = { kind: "runner", runner };

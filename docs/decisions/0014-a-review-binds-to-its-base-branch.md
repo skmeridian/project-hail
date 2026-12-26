@@ -12,10 +12,10 @@ A pull request can be pointed at another base branch without a new commit. The c
 A review counts for the head commit it names **and** for the base it was made on.
 
 - Every review of Hail's own records the base branch by name and a hash of the exact diff that was reviewed, next to the branch's newest commit where that could be read (`detail.base`: `branch`, `diff`, `tip`). A pass from declined findings takes over the record of the review it rests on.
-- It counts while the pull request points at that branch. On another branch it counts only when the diff read there now has the same hash.
+- It counts while the pull request points at that branch. On another branch it counts only when the diff read there now has the same hash. A review that found the change superseded, because its base branch already does the work, counts on that branch only: the finding is about what the branch holds, not about the diff.
 - A record without a base does not count.
 - When Hail sees another base at a known head, it treats that head as new, unless the diff is the same: earlier notices no longer stand for it, the external reviewers are asked again, and the loop starts with a review. An answer of an external reviewer that is not newer than that moment does not count, because nobody tells Hail which base the reviewer looked at.
-- A base that changes while a review runs does not stop the review. Its result is kept for the diff it began with, without a branch name, and the pull request is reviewed again for the new base.
+- A base that changes while a review runs does not stop the review. Its result is kept for the diff it began with, without a branch name, and the pull request is reviewed again for the new base. The same holds when it was pointed at another branch and back again meanwhile: when somebody touched the pull request during the review, Hail reads the diff once more at the end, and one that differs from the reviewed diff, or cannot be read, counts as a change.
 - Requests for changes follow the same rule. They are not carried to a base they were not made on; the new review decides. Open review threads and a person's request for changes stay in force as before.
 
 ## Approvals by people
@@ -52,4 +52,6 @@ The hash is stricter than git's patch id, which ignores line numbers and white s
 - Pull requests that were reviewed before this change are reviewed once more.
 - Keeping an approval when the base branch was merged into the pull request (`approval.carry_on_base_merge`) is a separate rule for a new head. It uses the same record, `detail.base`, and asks for the same branch name.
 - A diff that cannot be read proves nothing: nothing merges on it, and the read is tried again. It is needed only when a review of the same commit names another branch.
+- Hail knows only the base branches it saw. A change from before it first looked at a commit leaves no trace, and the external answers of that time count.
+- An external answer that was begun before the change and posted after it counts. Nothing on the code host tells the two apart.
 - Built in three parts: Hail's own reviews first, then the answers of external reviewers and the fresh start after a change of the base, then the approvals by people. Until the last part is in, an approval by a person still counts after a change of the base.

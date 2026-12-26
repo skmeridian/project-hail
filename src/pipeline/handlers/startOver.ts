@@ -1,0 +1,34 @@
+/**
+ * Starting a thread over at a head it has been at before: on a person's
+ * `retry`, and when the pull request was pointed at another base branch.
+ */
+import { retryExternal } from "./externalChain.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
+import type { HandlerDeps } from "./deps.js";
+import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
+import { COMMENT_WAIT_EFFECT } from "./newComments.js";
+import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
+import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
+
+/**
+ * Voids what stands at `head` and would keep it from another round: the
+ * notices, the clocks of its waits and what is known of its scans. With
+ * `askAgain` the external reviewers may be asked again.
+ *
+ * Invariant: verdicts, counts of rounds and the record of a merge stay.
+ */
+export async function voidStops(
+  deps: HandlerDeps,
+  threadKey: string,
+  head: string,
+  askAgain: boolean,
+): Promise<void> {
+  for (const kind of [
+    ...[FOREIGN_ENTRY, FOREIGN_GONE_CLOCK, NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT],
+    ...[GATE_WAIT_EFFECT, COMMENT_WAIT_EFFECT, SCAN_WAIT_EFFECT, SCAN_ENDED_EFFECT],
+    SCAN_TRY_EFFECT,
+  ]) {
+    await deps.effects.clearHead(threadKey, kind, head);
+  }
+  if (askAgain) await retryExternal(deps, threadKey, head);
+}

@@ -67,19 +67,13 @@ export function checkRig() {
     await root.dispose();
   });
 
-  /**
-   * Commits `files` as an agent would and runs the checks on them. Asserts
-   * that nothing is left behind, or, with `stuck`, where no process can be
-   * ended, exactly the copy the first command ran in.
-   */
-  const check = async (
+  /** A fixer's checkout of a new branch, and the ledger of what it holds. */
+  const open = async (
     settings: Partial<FixCheckSettings>,
-    files: Record<string, string> | null = { "src/a.txt": "fixed\n" },
-    plant: (cwd: string) => Promise<void> = () => Promise.resolve(),
     signal = new AbortController().signal,
     stuck = false,
-    proofs: readonly ProvingTest[] = [],
-  ): Promise<CheckRun> => {
+    more: Record<string, string> = {},
+  ) => {
     const host = new FakeCodeHost();
     host.addRepo("octo-org/widgets");
     Object.assign(host.repo, { cloneUrl: () => origin.url });
@@ -123,12 +117,29 @@ export function checkRig() {
     });
     const branch = `topic-${String((branchNo += 1))}`;
     await origin.branch(branch, "main");
-    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n` }, "work");
+    const headSha = await origin.commit(branch, { "src/a.txt": `${branch}\n`, ...more }, "work");
     const checkout = await ports.fixCheckouts.acquire({
       pull: host.addPr({ slug: "octo-org/widgets", headBranch: branch, headSha }),
       ...{ headSha, threadKey: "octo-org/widgets#7", jobId: "job-1" },
       ...{ profile: "workspace-write", signal },
     });
+    return { checkout, tracker };
+  };
+
+  /**
+   * Commits `files` as an agent would and runs the checks on them. Asserts
+   * that nothing is left behind, or, with `stuck`, where no process can be
+   * ended, exactly the copy the first command ran in.
+   */
+  const check = async (
+    settings: Partial<FixCheckSettings>,
+    files: Record<string, string> | null = { "src/a.txt": "fixed\n" },
+    plant: (cwd: string) => Promise<void> = () => Promise.resolve(),
+    signal = new AbortController().signal,
+    stuck = false,
+    proofs: readonly ProvingTest[] = [],
+  ): Promise<CheckRun> => {
+    const { checkout, tracker } = await open(settings, signal, stuck);
     try {
       if (files !== null) await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await plant(checkout.cwd);
@@ -158,5 +169,5 @@ export function checkRig() {
     }
   };
 
-  return { check, started, root: () => root };
+  return { check, open, started, root: () => root };
 }
