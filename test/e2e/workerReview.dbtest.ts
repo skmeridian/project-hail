@@ -474,6 +474,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 4000 },
     };
     await scratch.db.query(
+      `INSERT INTO thread (thread_key, repo, pr, repo_id) VALUES ($1, $2, 7, '11')
+       ON CONFLICT (thread_key) DO UPDATE SET repo_id = '11'`,
+      [thread, SLUG],
+    );
+    await scratch.db.query(
       `INSERT INTO effect (thread_key, kind, key, head, state, detail)
        VALUES ($1, 'merge', $2, $2, 'confirmed', $3::jsonb)`,
       [
@@ -529,10 +534,11 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.deepEqual(github.unknown, []);
     assert.deepEqual(await agentRuns(), []);
     assert.match(text, /"event":"merge\.queue_leaving"/u);
-    const ran = (await jobs()) as { kind: string; reason: string }[];
+    const ran = (await jobs()) as { kind: string; state: string; reason: string | null }[];
     assert.deepEqual(
-      ran.map(({ kind, reason }) => `${kind} ${reason}`),
-      ["run.merge shadow", "run.internal-review not-owned", "run.merge not-owned"],
+      ran.map(({ kind, state, reason }) => `${kind} ${reason ?? state}`),
+      // What is left waits for two weeks, in case the repository comes back.
+      ["run.merge shadow", "run.internal-review queued", "run.merge queued"],
       text,
     );
   });

@@ -444,8 +444,10 @@ describe("composeWorker refusals", () => {
     assert.equal(await refusal(compose(config("shadow"), env).run), "HAIL_DATABASE_URL is not set");
   });
 
-  it("refuses when no repository is served", async () => {
-    assert.match(await refusal(compose(config("off")).run), /serves no repository/u);
+  it("asks the database before it refuses because no repository is served", async () => {
+    // It may still have merge-queue entries to take out; the refusal itself is tested end to end.
+    const attempt = compose(config("off"));
+    await assert.rejects(attempt.run, /no database in this test/u);
   });
 });
 
