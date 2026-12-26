@@ -417,7 +417,7 @@ export interface CheckRun {
 }
 
 /**
- * A result that ran with another version of its workflow file than the default
+ * A result from a commit with another version of its workflow file than the default
  * branch has now, or with one that branch does not have.
  *
  * Invariant: this explains why the result does not count. It is never a reason
