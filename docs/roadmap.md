@@ -12,7 +12,7 @@ What Project Hail intends to build, in what order, and how far each part has got
 | In progress | Some code and tests are on `main`, and the item is incomplete. It may not be usable. |
 | Not started | Designed, perhaps under way on a branch, with nothing on `main` beyond a contract.   |
 
-Most of v0.1 is "In progress" in one particular way: the building block exists as a tested library, and nothing calls it yet. **Nothing is composed into a runnable worker:** the Postgres job store and the job handlers that tie the blocks together are not on `main`, and the command line has no command that starts anything. The "On `main`" column says which.
+Most of v0.1 is "In progress" in one particular way: `hail worker` runs the loop **in shadow mode only**, so it reviews, prepares fixes and evaluates the merge gate, but pushes no fix and merges nothing. The handlers for push events, conflict resolution, updating a branch and reconcile are still placeholders, and some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
 
 Statuses are as of 2026-12-24 and change only when code lands. This page is updated by hand and can lag; the working log in [memory/NOTES.md](memory/NOTES.md) is the more current record, and the code is the final one.
 
@@ -37,11 +37,11 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Postgres schema and migrations                                                               | In progress | Migrations for the resource ledger, usage, breakers, preserved work, worker generations and authorization audit. None yet for deliveries, jobs, threads, effects, waits or verdicts, and no migration runner |
 | Job queue: dedupe, claim, fenced leases, heartbeat, retry and backoff                        | In progress | The contract, the retry and backoff decisions, and an in-memory store that passes the shared conformance suite. No Postgres store                                                                            |
 | One job in flight per pull request, proven with concurrent workers against a real Postgres   | Not started |                                                                                                                                                                                                              |
-| Worker modes: loop, run-once, drain; workers claim only the kinds of job they can run        | In progress | The worker engine (claim loop, job runner, heartbeats, follow-up jobs, graceful shutdown), tested against the in-memory store. No command starts it and no handler is registered                             |
+| Worker modes: loop, run-once, drain; workers claim only the kinds of job they can run        | In progress | The worker engine (claim loop, job runner, heartbeats, follow-up jobs, graceful shutdown), started by `hail worker`. All three modes run over Postgres in end-to-end tests, the loop only for its stop       |
 | Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | `hail tick` polls, reaps expired leases and applies database retention. No sweep of the disk, no reconcile task                                                                                              |
 | Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. `hail worker` uses it                                                                                                                    |
 | Small audited set of runtime settings (pauses, concurrency, kill switch, dry run)            | Not started | Contract only                                                                                                                                                                                                |
-| `hail` command line                                                                          | In progress | `--version` and `--help`, and pure mappers from configuration to module options that nothing calls                                                                                                           |
+| `hail` command line                                                                          | In progress | `hail worker` (shadow mode only) and the commands around it; [status.md](status.md#configuration-and-commands) lists which exist and which are only planned                                                  |
 
 ### Code hosts
 
@@ -57,7 +57,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Many repositories and several code hosts in one installation                  | In progress | Thread keys and configuration support it. No registry that builds the code hosts                                                                  |
 | Stateless webhook ingest: verify over raw bytes, deduplicate, enqueue         | In progress | The ingest function and an HTTP server, run by `hail serve`. No real delivery received yet                                                        |
 | Polling ingest for installations that cannot receive webhooks                 | In progress | The comparison, event keys and a tick task. No Postgres cursor store, and nothing schedules the task                                              |
-| Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader. No handler calls them                                                                                         |
+| Consent policies: label, reviewer, command, branch                            | In progress | The decisions and the fresh reader, used by the worker                                                                                            |
 | Authorization: roles, permission matrix, command rules, audit                 | In progress | `src/authz`, used by the worker for every command                                                                                                 |
 
 ### Agents
@@ -70,7 +70,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Direct runner for OpenAI-compatible and Anthropic model APIs, including self-hosted models | In progress | Single-shot and tool-loop modes; exercised only against scripted responses                        |
 | Structured result protocol, validated per role, with one bounded repair turn               | In progress | Extraction, schemas, claim checks; the repair turn in the direct runner                           |
 | Runner assignment per role, rotation and circuit breakers                                  | In progress | Decisions and the breaker store                                                                   |
-| External reviewer adapters (comment pattern, native review, status check)                  | In progress | All three adapters, an agent reviewer, the registry and chain evaluation. No handler calls them   |
+| External reviewer adapters (comment pattern, native review, status check)                  | In progress | The worker builds all three, in shadow mode only. Nothing launches the agent reviewer yet         |
 | Prompt templates                                                                           | In progress | Reviewer, fixer and resolver templates and the renderer                                           |
 
 ### The loop
