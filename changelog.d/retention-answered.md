@@ -1,0 +1,1 @@
+Fixed: a pull request that is opened again long after it was closed does not run its old commands again, and a review that once started the fixer does not start it again. Hail keeps which comments and reviews it acted on, without the person; `retention.effects` and `retention.closed_pull_requests` do not delete that any more.
