@@ -26,9 +26,25 @@ export const foundItem = (item: unknown): FoundItem => ({
 });
 
 /**
- * Whether the last commit of a branch is the tool's: the code host names the
- * App's account as its author, or it is the default branch's own last commit,
- * so that the branch holds nothing of its own (a set-up that broke off).
+ * A run id, as {@link runLiveCheck} makes one: `r` and then base 36. The
+ * segments are what {@link branchesOf} is called with.
+ */
+const TOOL_BRANCH = new RegExp(
+  `^${OWN_PREFIX}r[0-9a-z]+(?:/(?:queue|push|conflict|lost-work|lost-fail))?/(?:base|head)$`,
+  "u",
+);
+
+/** Whether `name` is exactly a branch name a run of the tool makes. */
+export function isToolBranch(name: string): boolean {
+  return TOOL_BRANCH.test(name);
+}
+
+/**
+ * Whether the last commit of a branch is the tool's. The code host names the
+ * App's account as its author, or the tip is the default branch's own last
+ * commit and the name is this run's or exactly one the tool makes. A branch
+ * under the prefix that only points at that commit, and has any other name,
+ * is somebody else's.
  *
  * It guards against a person's branch under the tool's prefix, not against
  * somebody who forges an author.
@@ -37,9 +53,23 @@ export async function isOwnTip(
   api: GitHubApi,
   repo: RepoRef,
   tip: string,
-  { defaultTip, selfId }: { readonly defaultTip: string | null; readonly selfId: number | null },
+  {
+    defaultTip,
+    selfId,
+    name,
+    run,
+  }: {
+    readonly defaultTip: string | null;
+    readonly selfId: number | null;
+    readonly name: string;
+    /** The run that is being cleaned up. Absent while the repository is only being read. */
+    readonly run?: string;
+  },
 ): Promise<boolean> {
-  if (tip === defaultTip) return true;
+  if (tip === defaultTip) {
+    const ofRun = run !== undefined && name.startsWith(`${OWN_PREFIX}${run}/`);
+    return ofRun || isToolBranch(name);
+  }
   if (selfId === null) return false;
   const path = `${repoPath(repo)}/commits/${tip}`;
   return optInt(await api.json({ method: "GET", path, repo }), "author.id", WHAT) === selfId;
@@ -100,7 +130,7 @@ export async function readInventory(
   let foreignTips = 0;
   for (const { name, tip } of branches) {
     if (!name.startsWith(OWN_PREFIX)) continue;
-    if (!(await isOwnTip(api, repo, tip, { defaultTip, selfId }))) foreignTips += 1;
+    if (!(await isOwnTip(api, repo, tip, { defaultTip, selfId, name }))) foreignTips += 1;
   }
   return {
     ...{ id, defaultBranch, marker, items, selfId, foreignTips },

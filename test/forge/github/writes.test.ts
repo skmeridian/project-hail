@@ -99,9 +99,11 @@ describe("GitHub merge", () => {
       .on("GET", `${R}/pulls/7`, {
         json: pullJson({ state: "closed", merged_at: "2026-01-03T00:00:00Z" }),
       });
-    assert.deepEqual(await applied.host.prs.merge(pr, { method: "squash", expectedHead: HEAD }), {
-      mergeCommit: MERGE,
-    });
+    // It is merged; which commit that made, the read does not say.
+    assert.deepEqual(
+      await applied.host.prs.merge(pr, { method: "squash", expectedHead: HEAD }),
+      {},
+    );
     assert.deepEqual(methods(applied.transport), ["PUT"]);
 
     const notApplied = setup();

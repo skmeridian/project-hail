@@ -24,8 +24,24 @@ export const OWN_PREFIX = "live-check/";
 export const OWN_TITLE = "Live check:";
 /** The one branch a person makes and protects. It stays after a run. */
 export const RULES_BRANCH = "live-check-rules";
-/** The one check that branch requires. The tool reports it, for its own commits alone. */
+/** The one check that branch requires. The tool reports it for the queue's commit. */
 export const RULES_CHECK = "live-check";
+/**
+ * The one file a queue merge puts on {@link RULES_BRANCH}. Each run replaces
+ * its line. The path is under {@link OWN_PREFIX}, which is what the rules allow.
+ */
+export const QUEUE_FILE = `${OWN_PREFIX}queue.txt`;
+
+/** A branch GitHub's merge queue makes for {@link RULES_BRANCH}. It is not the tool's. */
+const QUEUE_REF = new RegExp(
+  `^gh-readonly-queue/${RULES_BRANCH}/pr-[0-9]+-(?:[0-9a-f]{40}|[0-9a-f]{64})$`,
+  "u",
+);
+
+/** Whether a branch is the queue's own temporary branch for the prepared base. */
+export function isQueueRef(name: string): boolean {
+  return QUEUE_REF.test(name);
+}
 
 /** What the command line and the environment say, once they agree. */
 export interface Request {
@@ -180,7 +196,10 @@ export function refusals(found: Inventory, asked: Pick<Request, "slug" | "appId"
   foreign(
     found.branches.filter(
       (name) =>
-        name !== found.defaultBranch && name !== RULES_BRANCH && !name.startsWith(OWN_PREFIX),
+        name !== found.defaultBranch &&
+        name !== RULES_BRANCH &&
+        !name.startsWith(OWN_PREFIX) &&
+        !isQueueRef(name),
     ).length,
     "branch(es)",
   );

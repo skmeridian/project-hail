@@ -463,6 +463,69 @@ describe("Hail's own check on the commit of a merge queue", () => {
     }
   });
 
+  describe("a success that waits behind other writes", () => {
+    /** A look whose write has to wait; `change` happens meanwhile. */
+    const waited = async (s: Scene, change: () => unknown): Promise<RunReport> => {
+      let happened = false;
+      s.h.host.setQueueCommit(s.pr.ref, BUILT);
+      s.h.host.whileWaiting("checks.publishOwn", async () => {
+        happened = true;
+        await change();
+      });
+      const report = await s.look();
+      assert.ok(happened, "the write had to wait");
+      return report;
+    };
+
+    for (const [name, { stop }] of Object.entries(BLOCKS)) {
+      it(`is not sent when this comes meanwhile: ${name}`, async () => {
+        const s = await queued();
+        await waited(s, () => stop(s));
+        assert.deepEqual(s.atQueue(), []);
+      });
+    }
+
+    it("is not sent when the reviews, the opt-in or the queue's commit changed meanwhile", async () => {
+      const changes: readonly ((s: Scene) => unknown)[] = [
+        (s) => s.verdict("changes"),
+        unlabel,
+        (s) => s.h.host.setQueueCommit(s.pr.ref, REBUILT),
+      ];
+      for (const change of changes) {
+        const s = await queued();
+        await waited(s, () => change(s));
+        assert.deepEqual(s.atQueue(), []);
+      }
+    });
+
+    it("is not sent when one ahead loses its success meanwhile", async () => {
+      let first: PullRequest | undefined;
+      const s = await queued({ reviewCheck: NAME }, (h) => (first = eight(h)));
+      const ahead = first;
+      assert.ok(ahead !== undefined);
+      await s.own(ahead, "success");
+      await s.own(ahead, "success", BUILT_AHEAD);
+      await waited(s, () => s.own(ahead, "pending", BUILT_AHEAD));
+      assert.deepEqual(s.atQueue(), []);
+    });
+
+    it("waits a few seconds for a command that comes meanwhile", async () => {
+      const s = await queued();
+      const report = await waited(s, () => says(s, "bot:retry"));
+      assert.deepEqual([nextLook(s, report), s.atQueue()], [COMMENT_LOOK_MS, []]);
+    });
+
+    it("is no refusal of the check when the last look may not read, and goes out at the next look", async () => {
+      const s = await queued();
+      const report = await waited(s, () =>
+        s.h.host.fail("comments.list", "forbidden", { times: 1 }),
+      );
+      assert.deepEqual([notices(report), s.atQueue()], [[], []]);
+      await s.look();
+      assert.deepEqual(s.atQueue(), ["success@built"]);
+    });
+  });
+
   it("is taken back at the same commit when the reviews no longer pass", async () => {
     const s = await queued();
     s.h.host.setQueueCommit(s.pr.ref, BUILT);

@@ -137,7 +137,7 @@ This is the weakest policy: the opt-in is a naming convention, and on an open pu
 - The account holds no role. It cannot opt a pull request in, give a command, approve, hold or lift a hold, waive a rule, or have its title, body, commit messages or comments trusted. When a person edits the body, lines the bot brought in stay untrusted.
 - The opt-in is read from the code host with the id of who gave it: who added the label, who requested the bot as a reviewer, or who wrote the command. A label or request from a bot, from the listed bot itself, or from an account the host does not identify, is not an opt-in.
 - The head has to be in the same repository. A fork is not opted in.
-- The opt-in stays while the listed bot pushes more commits that the host links only to that bot. A commit linked to any other account, or to none, means the opt-in does not count. That includes a commit linked to Hail or to a trusted person. A commit that is still on the pull request is not cleared by a later opt-in.
+- The opt-in stays while the listed bot pushes more commits that the host links only to that bot. A commit linked to any other account, or to none, means the opt-in does not count (`foreign-commit`). That includes a commit linked to Hail or to a trusted person. A commit that is still on the pull request is not cleared by a later opt-in. Putting the opt-in label back does not start Hail while that commit is there.
 
 The code host can say who pushed the current head, and only that. It does not say who pushed each commit, and a commit's author and committer can be forged. Hail therefore uses the accounts the host links to the author and the committer of each commit. A commit the host links only to the listed bot is not treated as foreign. A commit it cannot link is foreign. This does not catch a commit the host links to the listed bot even though somebody else pushed it. The commits are read when consent is read, and only when the author is a listed bot and an opt-in signal is present.
 
@@ -152,15 +152,16 @@ The code host can say who pushed the current head, and only that. It does not sa
 
 A decision carries a reason code:
 
-| Reason             | Meaning                                                                 |
-| ------------------ | ----------------------------------------------------------------------- |
-| `granted`          | The opt-in was observed and Hail may work for this author               |
-| `author-untrusted` | The author is not on the allowlist                                      |
-| `not-opted-in`     | The policy's signal is absent                                           |
-| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it               |
-| `unreadable`       | A needed fact could not be read                                         |
-| `rate-limited`     | A needed fact could not be read because of a rate limit                 |
-| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode) |
+| Reason             | Meaning                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `granted`          | The opt-in was observed and Hail may work for this author                                                 |
+| `author-untrusted` | The author is not on the allowlist                                                                        |
+| `not-opted-in`     | The policy's signal is absent                                                                             |
+| `foreign-commit`   | A listed bot's pull request carries a commit of another account, or of none, so the opt-in does not count |
+| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                 |
+| `unreadable`       | A needed fact could not be read                                                                           |
+| `rate-limited`     | A needed fact could not be read because of a rate limit                                                   |
+| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                   |
 
 Only `granted` permits a side effect.
 

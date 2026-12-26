@@ -111,8 +111,8 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
     requestedReviewers: Array.isArray(reviewers) ? reviewers.map(restActor) : [],
     updatedAt: reqString(json, "updated_at", WHAT),
     mergedAt,
-    // For an open pull request this field holds a throwaway test merge, not a merge commit.
-    mergeCommit: merged ? optSha(json, "merge_commit_sha", WHAT) : undefined,
+    // Not in this answer since the API version 2026-03-10. Only the answer to a merge names it.
+    mergeCommit: undefined,
     url: reqString(json, "html_url", WHAT),
     autoMerge: isRecord(autoMerge),
     autoMergeMethod: isRecord(autoMerge)

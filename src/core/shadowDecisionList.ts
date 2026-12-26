@@ -11,6 +11,7 @@ import type { ShadowOutcome, ShadowReason, StoredShadowDecision } from "./shadow
  * - `wait`: it waits, at the latest until a time.
  * - `overdue`: its wait is over, and nobody has taken it up again.
  * - `ended`: it left Hail (closed, or no longer opted in), so nothing more will come.
+ *   `detail`, when present, is the consent reason the last job stored.
  * - `nothing`: none of these. That is a fault: nobody will go on with it.
  */
 export type Due =
@@ -23,7 +24,12 @@ export type Due =
       readonly silent: boolean;
     }
   | { readonly kind: "wait" | "overdue"; readonly reason: string; readonly until: Date | null }
-  | { readonly kind: "ended"; readonly reason: string }
+  | {
+      readonly kind: "ended";
+      readonly reason: string;
+      /** The consent reason the last job stored. Only when `reason` is `no-consent`. */
+      readonly detail?: string;
+    }
   | { readonly kind: "nothing"; readonly lastJob: string | null };
 
 /** One pull request that Hail took up in shadow mode. */
@@ -120,6 +126,8 @@ interface Row {
   readonly wait_until: Date | null;
   readonly last_kind: string | null;
   readonly last_reason: string | null;
+  /** Consent blocker detail of that job, or null when it stored none. */
+  readonly last_detail: string | null;
   readonly at_head: boolean;
   readonly due: Due["kind"] | null;
   readonly n_total: number;
@@ -135,6 +143,16 @@ interface Row {
 }
 
 type Match = Row & { readonly thread_key: string };
+
+/** A closed pull request stays `closed`, even when the last job stored a consent reason. */
+function endedDue(row: Match): Due {
+  const reason = row.closed_at === null ? (row.last_reason ?? "") : "closed";
+  const detail = row.last_detail;
+  if (reason === "no-consent" && detail !== null && detail !== "") {
+    return { kind: "ended", reason, detail };
+  }
+  return { kind: "ended", reason };
+}
 
 function dueOf(row: Match): Due | null {
   switch (row.due) {
@@ -157,7 +175,7 @@ function dueOf(row: Match): Due | null {
     case "overdue":
       return { kind: row.due, reason: row.wait_reason ?? "", until: row.wait_until };
     case "ended":
-      return { kind: "ended", reason: row.closed_at === null ? (row.last_reason ?? "") : "closed" };
+      return endedDue(row);
     case "nothing":
       return { kind: "nothing", lastJob: row.last_kind };
   }
@@ -195,7 +213,12 @@ export async function listShadowDecisions(
               j.claimed_at AS job_taken, j.heartbeat_at AS job_alive,
               COALESCE(j.heartbeat_at, j.claimed_at) < $7::timestamptz - interval '2 minutes' AS job_silent,
               w.reason AS wait_reason, w.expires_at AS wait_until,
-              f.kind AS last_kind, f.outcome->>'reason' AS last_reason, h.at_head,
+              f.kind AS last_kind, f.outcome->>'reason' AS last_reason,
+              (SELECT b->>'detail' FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(f.outcome->'blockers') = 'array'
+                      THEN f.outcome->'blockers' ELSE '[]' END) b
+               WHERE b->>'id' = 'consent' LIMIT 1) AS last_detail,
+              h.at_head,
               CASE WHEN h.at_head THEN NULL
                    WHEN t.closed_at IS NOT NULL THEN 'ended'
                    WHEN j.state = 'claimed' THEN 'running'

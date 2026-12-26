@@ -417,6 +417,42 @@ describe("router", () => {
     }
   });
 
+  it("does not lift a stop when a listed bot's opt-in fails for a foreign commit", async () => {
+    const consent = (reason: "foreign-commit" | "not-opted-in") => ({
+      mode: "reviewer" as const,
+      granted: false,
+      authorTrusted: true,
+      reason,
+      listedBot: true as const,
+    });
+    const stopped = async (reason: "foreign-commit" | "not-opted-in") => {
+      const harness = createHarness({
+        settings: { consent: { mode: "reviewer" } },
+        overrides: { readConsent: () => Promise.resolve(consent(reason)) },
+      });
+      const pr = harness.host.addPr({ author: ALICE });
+      const threadKey = harness.threadKey(pr.ref);
+      await harness.holds.place(threadKey, "stop:9", "off by command", {
+        id: "u-mona",
+        login: "mona",
+      });
+      const report = await harness.run(harness.jobFor("pr.synchronize", pr.ref));
+      const active = await harness.holds.active(threadKey);
+      return { report, active: active.map((hold) => hold.id) };
+    };
+    const foreign = await stopped("foreign-commit");
+    assert.equal(foreign.report.job.outcome?.reason, "no-consent");
+    assert.deepEqual(foreign.report.job.outcome?.blockers, [
+      { id: "consent", detail: "foreign-commit" },
+    ]);
+    assert.deepEqual(foreign.active, ["stop:9"]);
+    const gone = await stopped("not-opted-in");
+    assert.deepEqual(gone.report.job.outcome?.blockers, [
+      { id: "consent", detail: "not-opted-in" },
+    ]);
+    assert.deepEqual(gone.active, []);
+  });
+
   it("stands down a closed pull request and queues nothing", async () => {
     const harness = createHarness();
     const pr = harness.addOptedInPr();

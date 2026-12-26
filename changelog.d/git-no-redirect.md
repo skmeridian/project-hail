@@ -1,0 +1,1 @@
+Security: Host git no longer follows an HTTP redirect. Every host git command sets `http.followRedirects` to false, and that wins over a configuration file and over `GIT_CONFIG_COUNT`. A refused redirect is a fatal error: it says the repository address has changed and names that setting, and it does not repeat the new address.

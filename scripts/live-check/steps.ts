@@ -27,6 +27,14 @@ export interface Bench {
   authorOf(commit: Sha): Promise<string | null>;
   /** Reports the one check the branch with rules requires as passed, for this commit alone. */
   passCheck(commit: Sha): Promise<void>;
+  /**
+   * Points a new branch at `from` and writes one line into `path`, creating
+   * the file or replacing the line that is there. The merge queue is what
+   * carries that file onto the prepared branch.
+   */
+  prepareFile(branch: string, from: Sha, path: string, line: string): Promise<Sha>;
+  /** Every branch of the repository, as a read of the tool. Not a method of the host. */
+  branches(): Promise<readonly { readonly name: string; readonly tip: string }[]>;
   /** Loses the answer of the next merge, as {@link AnswerLoser} says. */
   readonly answers: Pick<AnswerLoser, "start" | "end">;
   /** Opens a review thread on the pull request's change. */
@@ -60,6 +68,8 @@ export interface RunContext {
   pushedSha?: Sha;
   /** The pull request for the queue, its head, and the commit it was made on. */
   queued?: { readonly pr: PrRef; readonly head: Sha; readonly before: Sha };
+  /** The commit the merge queue built for {@link queued}. Not the pull request's head. */
+  queueSha?: Sha;
   pr?: PrRef;
   threadId?: string;
 }
@@ -88,14 +98,27 @@ export function need<T>(value: T | undefined | null): T {
 /** How often a read is repeated while the code host still works on a change. */
 const LOOKS = 10;
 
-/** Reads until `done` or for {@link LOOKS} times, and returns the last answer whichever it was. */
+/** How long the live run waits between two reads. The fake run does not wait. */
+export const PAUSE_MS = 3_000;
+
+/**
+ * How long the merge queue may take, after the check is reported, before the
+ * pull request is merged. {@link QUEUE_MERGE_LOOKS} pauses of {@link PAUSE_MS}.
+ */
+export const QUEUE_MERGE_WAIT_MS = 3 * 60 * 1000;
+
+/** How many times the queue merge is read, so the wait is {@link QUEUE_MERGE_WAIT_MS}. */
+export const QUEUE_MERGE_LOOKS = QUEUE_MERGE_WAIT_MS / PAUSE_MS;
+
+/** Reads until `done` or `looks` times, and returns the last answer whichever it was. */
 export async function settle<T>(
   { pause }: RunContext,
   read: () => Promise<T>,
   done: (value: T) => boolean,
+  looks: number = LOOKS,
 ): Promise<T> {
   let value = await read();
-  for (let look = 1; look < LOOKS && !done(value); look += 1) {
+  for (let look = 1; look < looks && !done(value); look += 1) {
     await pause();
     value = await read();
   }
@@ -131,7 +154,8 @@ export const draftStep = (draft: boolean): Step => ({
   expected: "ok",
   run: async ({ host, pr }) => {
     await host.prs.setDraft(need(pr), draft);
-    return (await host.prs.get(need(pr))).draft ? "a draft" : "no draft";
+    const seen = (await host.prs.get(need(pr))).draft;
+    return yes(seen === draft, draft ? "a draft" : "no draft");
   },
 });
 
@@ -141,7 +165,7 @@ const resolveStep = (resolved: boolean): Step => ({
   expected: "ok",
   run: async (context) => {
     await context.host.threads.setResolved?.(need(context.pr), need(context.threadId), resolved);
-    return (await thread(context)).resolved ? "resolved" : "unresolved";
+    return yes((await thread(context)).resolved === resolved, resolved ? "resolved" : "unresolved");
   },
 });
 
@@ -153,8 +177,9 @@ const labelStep = (method: "add" | "remove", what: string): Step => ({
     const target = { kind: "pr" as const, ...need(pr) };
     const labels = need(host.labels);
     await labels[method](target, [labelOf(run)]);
-    const times = (await labels.list(target)).filter((label) => label === labelOf(run)).length;
-    return `on it ${String(times)} time(s)`;
+    const present = (await labels.list(target)).includes(labelOf(run));
+    const wanted = method === "add";
+    return yes(present === wanted, wanted ? "on it" : "off it");
   },
 });
 

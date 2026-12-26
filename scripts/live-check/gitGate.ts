@@ -30,6 +30,7 @@ const FIXED: readonly string[] = [
   "commit.gpgsign=false",
   "http.sslVerify=true",
   "core.attributesFile=/dev/null",
+  "http.followRedirects=false",
 ].flatMap((setting) => ["-c", setting]);
 
 /** The commands of one checkout, one commit by the host and one push that talk to nobody. */

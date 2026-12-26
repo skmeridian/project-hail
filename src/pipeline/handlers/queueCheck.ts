@@ -98,8 +98,8 @@ const RESTS_ON = {
  *   conditions, and Hail's own check is a success at this head, and at the
  *   head and at the queue's commit of every entry ahead. The second says that
  *   nothing was in the way of that entry when Hail last looked; a commit that
- *   is not built or not known counts as no success. The reviews and the entries are read again
- *   right before the write; any difference publishes nothing.
+ *   is not built or not known counts as no success. The reviews, the entries and what may
+ *   be in the way are read again when the write leaves, after every wait; any difference publishes nothing.
  * - `success` also needs the opt-in, a trusted author, no hold, no `off`, no request for changes, no open
  *   thread and the kill switch off. The queue merges without asking the gate again.
  * - A hold, an `off`, a person's request for changes, an open thread or the kill switch takes a success
@@ -323,21 +323,26 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
       ctx.log.event("checks.queue-incomplete", { repo: repo.slug, head });
       return NOTHING;
     }
-    // Everything once more, right before the write: all of it may have changed since.
-    if (!(await allPassed())) return NOTHING;
-    const now = await readGateFacts(deps, ctx, scope);
-    if (stateOf(now) !== state || headOf(now) !== head || !mayAct(now)) return NOTHING;
-    if ((await blocksOf(deps, now)).length > 0) return NOTHING;
-    if (hasUnheard(now)) return { ...NOTHING, unheard: true };
   }
+  // Everything once more, right before the write: all of it may have changed since.
+  let unheard = false;
+  const stillPassed = async (): Promise<boolean> => {
+    if (!(await allPassed())) return false;
+    const now = await readGateFacts(deps, ctx, scope);
+    if (stateOf(now) !== state || headOf(now) !== head || !mayAct(now)) return false;
+    if ((await blocksOf(deps, now)).length > 0) return false;
+    unheard = hasUnheard(now);
+    return !unheard && isDeepStrictEqual(await read(), line);
+  };
   const result = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state: due, queueCommit: commit },
-    still: due === "success" ? async () => isDeepStrictEqual(await read(), line) : sameHead,
+    still: due === "success" ? stillPassed : sameHead,
   });
   if (result === "stands") {
     if (stands !== "success") return answer;
     return { ...answer, behind: await takenBack("queue-reviews-not-passed") };
   }
+  if (unheard) return { ...NOTHING, unheard };
   const told = result === "refused" ? await tellRefused(look, head, facts) : [];
   return { ...NOTHING, success: stands === "success", told };
 }

@@ -74,6 +74,14 @@ export function ignore(
 }
 
 /**
+ * The consent reason on a job that ended without consent. The job's own
+ * reason stays `no-consent`. `hail decisions` reads this detail.
+ */
+export function consentBlockers(reason: string): NonNullable<Outcome["blockers"]> {
+  return [{ id: "consent", detail: reason }];
+}
+
+/**
  * The pull request a job is about, from its thread key, or null for a job
  * that concerns no single pull request. Pure.
  *

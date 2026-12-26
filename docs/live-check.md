@@ -49,7 +49,7 @@ A person does this once.
    - Require the status check `live-check`.
    - Require a merge queue: method squash, at least 1 entry, no waiting time.
 
-   With a required approval the App's own pull request could not enter the queue. The tool reports the check for its own pull request only, so the entry waits in the queue until the tool takes it out.
+   With a required approval the App's own pull request could not enter the queue. The tool reads that this check is required before it queues anything. It reports the check for the commit the queue built, then waits for the queue to merge.
 
 ## Run
 
@@ -72,7 +72,7 @@ HAIL_LIVE_CHECK_WRITE=yes pnpm exec tsx scripts/live-check/main.ts octo-org/widg
 - **Not behind a proxy.** With a proxy variable in the environment the tool starts no git, and names the variable.
 - Ctrl-C stops after the current step, and the cleanup still runs.
 
-The exit code is 0 when every step is as expected, 1 when a step is not or was not tried, and 2 when nothing was checked.
+A read-only run exits 0 when the reads passed. It lists the write steps and does not try them; that is not a failure. It exits 1 when a read failed. With `--write`, the exit code is 0 when every step is as expected, and 1 when a step is not, was not tried, or a gate refused a request. The exit code is 2 when nothing was checked.
 
 A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The five `not tried` lines at the bottom of the table (`checks.publishOwn`, `reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
 
@@ -111,9 +111,22 @@ It also counts for how many reviews GitHub says that the author may push. For th
 
 ## What stays
 
-The cleanup runs at the end, also after a failure. It closes the tool's pull requests and deletes its comments, branches and labels.
+The cleanup runs at the end, also after a failure and after Ctrl-C. It takes the tool's open pull requests out of the queue first, then closes them, and deletes its comments, branches and labels. A failure while leaving the queue is reported and does not stop the rest.
 
 - Pull requests stay, closed: GitHub cannot delete them. A merged one leaves nothing on the default branch.
 - **All labels under `live-check/` are deleted,** whoever made them: GitHub does not say who made a label.
-- A branch under `live-check/` whose last commit is not the App's is left alone and reported.
-- `.hail-testbed` and `live-check-rules` stay for the next run.
+- A branch under `live-check/` is deleted when the App made its last commit, when the name belongs to this run, or when the name is exactly one a run of the tool makes and the tip is the default branch's last commit. Any other name under the prefix is left alone and reported, including one that only points at that commit.
+- `live-check-rules` stays. Each run that writes merges one commit onto it, and only the queue does that writing: the file `live-check/queue.txt`, whose single line the next run replaces. The tool does not push to that branch.
+- A branch named `gh-readonly-queue/live-check-rules/pr-<number>-<commit>` is the queue's temporary branch. It is not counted as a branch the tool did not make, and the tool does not delete it. A stop between the check and the merge leaves the pull request queued; the next cleanup takes it out, and a later run still accepts the repository.
+- `.hail-testbed` stays for the next run.
+
+## The passage through the queue
+
+After the earlier queue steps, a run that writes does this. On 2026-12-26 it went through on the real GitHub, on a private repository made for that. The queue built its commit some seconds after the entry was made.
+
+The same runs showed that GitHub's answer about a merged pull request does not name the merge commit any more in the API version Hail asks for. Only the answer to a merge does. Hail decides nothing by it.
+
+1. It puts the pull request in the queue again and looks for exactly one branch `gh-readonly-queue/live-check-rules/pr-<number>-<commit>`. The tip of that branch is the commit the queue built. The pull request's own head is not that commit.
+2. It checks that the entry is in the queue and the pull request is not merged yet. That is the moment Hail relies on: the check is not reported before then.
+3. It reports `live-check` as passed for that commit alone, the same way the set-up reports a check.
+4. It waits up to three minutes for the merge. It then wants: merged, `live-check-rules` is at the very commit the queue built, the entry is gone, and the queue's last removal does not say `manual`. Notes say which word the removal uses and whether the read of the merged pull request names its merge commit.

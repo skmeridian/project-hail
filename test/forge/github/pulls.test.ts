@@ -47,7 +47,7 @@ describe("GitHub pull requests: get", () => {
 
   it("does not report the test merge of an open pull request as a merge commit", async () => {
     const { transport, prs } = setup();
-    transport.on("GET", `${R}/pulls/7`, { json: pullJson() });
+    transport.on("GET", `${R}/pulls/7`, { json: pullJson({ merge_commit_sha: MERGE }) });
     assert.equal("mergeCommit" in (await prs.get(pr)), false);
   });
 
@@ -67,7 +67,7 @@ describe("GitHub pull requests: get", () => {
     const pull = await prs.get(pr);
     assert.equal(pull.state, "merged");
     assert.equal(pull.mergedAt, "2026-01-03T00:00:00Z");
-    assert.equal(pull.mergeCommit, MERGE);
+    assert.equal("mergeCommit" in pull, false, "GitHub does not say it in this answer");
     assert.equal(pull.headIsFork, true);
     assert.deepEqual(pull.author, { login: "ghost" });
     assert.equal(pull.autoMerge, true);

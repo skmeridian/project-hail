@@ -104,6 +104,7 @@ describe("live check: the writes the gate lets out", () => {
   const listed: [string, string, object?][] = [
     ["POST", "/git/refs", { ref: `refs/heads/${own}`, sha: "a" }],
     ["PUT", `/contents/${own}.txt`, { branch: own, content: "" }],
+    ["PUT", "/contents/live-check/queue.txt", { branch: own, content: "", sha: "a".repeat(40) }],
     ["DELETE", `/git/refs/heads/${own}`],
     ["POST", "/pulls", pull],
     ["POST", "/pulls", { ...pull, base: "live-check-rules" }],

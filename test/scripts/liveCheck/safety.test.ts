@@ -116,6 +116,16 @@ describe("live check: what the repository holds", () => {
     ["a foreign branch", { branches: ["main", "feature"] }, /1 branch/u],
     ["a branch that only looks like its own", { branches: ["main", "live-checks"] }, /1 branch/u],
     ["a person's branch under its prefix", { foreignTips: 1 }, /1 last commit.*live-check/u],
+    [
+      "a queue branch for another base",
+      { branches: ["main", `gh-readonly-queue/main/pr-4-${"ab".repeat(20)}`] },
+      /1 branch/u,
+    ],
+    [
+      "a queue branch with a short commit",
+      { branches: ["main", "gh-readonly-queue/live-check-rules/pr-4-abcd"] },
+      /1 branch/u,
+    ],
     ["a foreign file", { files: [MARKER_PATH, "src/a.ts", "live-check/x"] }, /2 file/u],
     ["a foreign file on the rules branch", { rulesFiles: ["src/a.ts"] }, /1 file.*rules/u],
     ["a tag", { tags: 1 }, /1 tag/u],
@@ -129,6 +139,18 @@ describe("live check: what the repository holds", () => {
       /1 iss/u,
     ],
   ];
+  it("accepts the queue's own branch and the one file a merge puts on the rules branch", () => {
+    const queue = (id: string): string => `gh-readonly-queue/live-check-rules/pr-12-${id}`;
+    assert.deepEqual(judge({ branches: [...good.branches, queue("ab".repeat(20))] }), []);
+    assert.deepEqual(
+      judge({
+        branches: ["main", "live-check-rules", queue("cd".repeat(32))],
+        rulesFiles: [MARKER_PATH, "live-check/queue.txt"],
+      }),
+      [],
+    );
+  });
+
   for (const [what, change, message] of cases) {
     it(`refuses ${what}`, () => {
       const said = judge(change);
