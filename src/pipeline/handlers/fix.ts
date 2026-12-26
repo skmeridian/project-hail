@@ -25,7 +25,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
-import { announcePause } from "./pausedNotice.js";
+import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -342,7 +342,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     };
     const turn: TurnInput = {
       ...fixTurn(scoped, fix, fixRuns, consent.authorTrusted),
-      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
+      ...waitNotices(kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {

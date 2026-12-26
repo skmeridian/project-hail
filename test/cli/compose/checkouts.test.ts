@@ -4,7 +4,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
-import type { ShadowCommit } from "../../../src/core/shadowCommits.js";
+import type { ShadowChange, ShadowCommit } from "../../../src/core/shadowCommits.js";
 import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
@@ -36,6 +36,7 @@ describe("composeCheckouts", () => {
   let tracker: MemoryTracker;
   let saved: NewPreservedWork[];
   let kept: ShadowCommit[];
+  let changes: ShadowChange[];
   let exec: RecordingExec;
   let branchNo = 0;
 
@@ -55,6 +56,7 @@ describe("composeCheckouts", () => {
     tracker = new MemoryTracker();
     saved = [];
     kept = [];
+    changes = [];
     exec = new RecordingExec();
   });
   after(async () => {
@@ -78,8 +80,9 @@ describe("composeCheckouts", () => {
         },
       },
       shadowCommits: {
-        save: (_thread, commit) => {
+        save: (_thread, commit, change) => {
           kept.push(commit);
+          changes.push(change);
           return Promise.resolve();
         },
         read: (_thread, sha) =>
@@ -149,6 +152,9 @@ describe("composeCheckouts", () => {
         [only?.headSha, only?.parentSha, only?.remoteSha],
         [outcome.head, request.headSha, request.headSha],
       );
+      const [change] = changes;
+      assert.deepEqual(change?.files, [{ path: "src/a.txt", added: 1, deleted: 1 }]);
+      assert.match(new TextDecoder().decode(change.patch ?? undefined), /^\+fixed$/mu);
     });
     await withFix(ports, request, async (checkout) => {
       await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");

@@ -94,6 +94,14 @@ export function checkInstallation(config: Root, issues: IssueList): void {
   const agentIds = new Set(Object.keys(config.agents));
   for (const [agentId, agent] of Object.entries(config.agents)) {
     const at = ["agents", agentId];
+    if (agent.type === "cli" && agent.account !== undefined) {
+      if (agent.auth.mode !== "subscription") {
+        issues.add([...at, "account"], "is only meaningful with auth.mode subscription");
+      }
+      if (!Object.hasOwn(config.accounts, agent.account)) {
+        issues.add([...at, "account"], "names an account that is not configured under accounts");
+      }
+    }
     if (agent.auth.mode === "subscription") {
       if (agent.type === "direct") {
         issues.add(

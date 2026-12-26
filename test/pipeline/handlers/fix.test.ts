@@ -203,6 +203,20 @@ test("consent revoked during the run: nothing is pushed and nothing is posted", 
   assert.equal(w.fixCheckouts.released, 1);
 });
 
+test("a run whose process could not be ended: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script(() => ({
+    ...{ ok: false, failure: { class: "failed" }, finalMessage: "", processLeft: true },
+  }));
+  await run(w);
+
+  assert.equal(w.agents.calls.length, 1);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.equal(w.fixCheckouts.released, 1);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+  assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
+});
+
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
   const w = await ready();
   w.agents.script((runner, request) => {
@@ -784,6 +798,9 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
   assert.equal(await w.effects.has(THREAD, "fix-verified", COMMIT), true, "the gate's record");
+  const settled = (id: string) => w.effects.has(THREAD, "thread-settled", id);
+  assert.equal(await settled(deferred.id), true, "the gate's record of a deferral");
+  for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
 
 test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
@@ -804,6 +821,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const [after] = w.host.peekThreads(w.pr);
   assert.equal(after?.resolved, true);
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
+  assert.equal(await w.effects.has(THREAD, "thread-settled", thread.id), true, "the gate's record");
 });
 
 test("a reply whose outcome is unknown is found again by its marker, not by its exact text", async () => {
@@ -1089,6 +1107,14 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
   assert.ok(
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
+  );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
   );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { addsOnlyTests, filesOfTestScripts } from "../../src/workspace/testChanges.js";
+import { assertLinear } from "../util/growth.js";
 
 const FILE = "test/widget.test.ts";
 const OLD = `import { widget } from "../src/widget.js";
@@ -74,6 +75,45 @@ describe("addsOnlyTests", () => {
     );
     assert.equal(insert('describe("widget"', NEW_TEST, FILE, `/* never closed\n${OLD}`), false);
     assert.equal(addsOnlyTests(FILE, OLD, []), false);
+  });
+
+  it("judges each insertion by the place where it stands", () => {
+    const text = `${OLD}\n${NEW_TEST}\n/*\n${NEW_TEST}\n*/\n`;
+    const at = (...from: number[]) =>
+      addsOnlyTests(
+        FILE,
+        text,
+        from.map((line) => ({ from: line, count: 3 })),
+      );
+    assert.equal(at(15), true);
+    assert.equal(at(19), false);
+    assert.equal(at(15, 19), false);
+  });
+
+  it("asks a person about groups that stand too deep in one another", () => {
+    const nested = (depth: number) =>
+      insert(
+        'describe("widget"',
+        `${'describe("a", () => {\n'.repeat(depth)}${NEW_TEST}${"\n});".repeat(depth)}`,
+      );
+    assert.equal(nested(50), true);
+    assert.equal(nested(500), false);
+  });
+
+  it("takes time in proportion to the length", () => {
+    const added = (text: string) =>
+      addsOnlyTests(FILE, text, [{ from: 1, count: text.split("\n").length }]);
+    assertLinear(added, ["/*", "//", " ", "it('", "it('a', () => {", "it('a', () => {});\n", "a"]);
+    const group = "describe('a', () => {";
+    assertLinear((text) => added(text + "});".repeat(text.length / group.length)), [group]);
+    assertLinear(
+      (text) => {
+        const lines = text.split("\n").length;
+        const places = Array.from({ length: lines - 1 }, (_, i) => ({ from: i + 1, count: 1 }));
+        return addsOnlyTests(FILE, text, places);
+      },
+      ["it('a', () => {});\n"],
+    );
   });
 });
 

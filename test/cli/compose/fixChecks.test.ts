@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
@@ -8,6 +8,7 @@ import { fixChecksFor } from "../../../src/cli/compose/fixChecks.js";
 import type { FixCheckSettings } from "../../../src/cli/compose/fixChecks.js";
 import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import { CHECKOUT_OF } from "../../../src/core/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
@@ -15,6 +16,7 @@ import type { ProcessHost, SpawnSpec } from "../../../src/runners/types.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { neverGone } from "../../fakes/processHost.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
@@ -58,19 +60,24 @@ describe("the checks before a push", () => {
     await root.dispose();
   });
 
-  /** Commits `files` as an agent would and runs the checks on them. Asserts that nothing is left behind. */
+  /**
+   * Commits `files` as an agent would and runs the checks on them. Asserts
+   * that nothing is left behind, or, with `stuck`, where no process can be
+   * ended, exactly the copy the first command ran in.
+   */
   const check = async (
     settings: Partial<FixCheckSettings>,
     files: Record<string, string> | null = { "src/a.txt": "fixed\n" },
     plant: (cwd: string) => Promise<void> = () => Promise.resolve(),
     signal = new AbortController().signal,
+    stuck = false,
   ): Promise<CheckRun> => {
     const host = new FakeCodeHost();
     host.addRepo("octo-org/widgets");
     Object.assign(host.repo, { cloneUrl: () => origin.url });
     const guarded = guardWrites(host, () => "shadow", { log: new MemoryLogger() });
     const real = createNodeProcessHost();
-    const processHost: ProcessHost = {
+    const spy: ProcessHost = {
       spawn: (spec) => {
         started.push(spec);
         return real.spawn(spec);
@@ -78,6 +85,7 @@ describe("the checks before a push", () => {
       killTree: (pid) => real.killTree(pid),
       isAlive: (pid) => real.isAlive(pid),
     };
+    const processHost = stuck ? neverGone(spy) : spy;
     const tracker = new MemoryResourceTracker();
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
@@ -115,8 +123,23 @@ describe("the checks before a push", () => {
       return run;
     } finally {
       await checkout.release();
-      assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
-      assert.deepEqual(tracker.active(), []);
+      const jobs = path.join(roots.workRoot, "jobs");
+      const kept = (await readdir(jobs)).map((name) => path.join(jobs, name));
+      const rows = tracker.active();
+      const cwds = started.map(({ cwd }) => path.dirname(cwd));
+      assert.deepEqual(kept, stuck ? cwds : []);
+      // The janitor waits for the process, because both rows have one owner.
+      const owner = { kind: "job", id: "job-1" };
+      assert.deepEqual(
+        rows.map((row) => [row.kind, row.owner]),
+        stuck ? ["workspace", "process"].map((kind) => [kind, owner]) : [],
+      );
+      // The limit of left checkouts per pull request counts the copy.
+      for (const row of rows.filter(({ kind }) => kind === "workspace")) {
+        assert.equal(row.meta?.[CHECKOUT_OF], "octo-org/widgets#7");
+        assert.ok(row.expiresAt !== undefined && row.expiresAt <= systemClock.now());
+      }
+      for (const dir of kept) await rm(dir, { recursive: true });
     }
   };
 
@@ -129,6 +152,26 @@ describe("the checks before a push", () => {
       writeFile(path.join(cwd, "src", "a.txt"), "fixed\n"),
     );
     assert.deepEqual(run, { kind: "failed", name: "reads", output: "saw broken\n" });
+  });
+
+  it("runs nothing on a commit with a link that leads out of its files", async () => {
+    const commitLink = (target: string) => async (cwd: string) => {
+      const at = { cwd, identity: TEST_IDENTITY };
+      const id = await root.git.text(["hash-object", "-w", "--stdin"], { ...at, stdin: target });
+      await root.git.run(["update-index", "--add", "--cacheinfo", `120000,${id},src/link`], at);
+      await root.git.run(["commit", "--quiet", "-m", "a link"], at);
+    };
+    const fixed = { "src/a.txt": "fixed\n" };
+    assert.deepEqual(await check({ commands: [READS] }, fixed, commitLink("../src/a.txt")), {
+      kind: "passed",
+    });
+    started = [];
+    for (const target of ["../../../host", root.dir]) {
+      const setup = [js("install", "0")];
+      const run = await check({ setup, commands: [READS] }, fixed, commitLink(target));
+      assert.deepEqual(run, { kind: "unknown", name: "install", why: "link-leads-out" });
+    }
+    assert.deepEqual(started, []);
   });
 
   it("stops at the first command that fails and keeps the last whole lines of its output", async () => {
@@ -153,6 +196,13 @@ describe("the checks before a push", () => {
     assert.deepEqual(failed, unknown("install", "setup-failed"));
   });
 
+  it("keeps the copy while a command that could not be ended may still use it", async () => {
+    const commands = [js("first", ""), js("second", "")];
+    const never = new AbortController().signal;
+    const run = await check({ commands }, undefined, undefined, never, true);
+    assert.deepEqual(run, { kind: "unknown", name: "first", why: "stopped" });
+  });
+
   it("runs nothing without commands or without a commit", async () => {
     assert.deepEqual(await check({ setup: [READS] }), { kind: "none" });
     assert.deepEqual(await check({ commands: [READS] }, null), { kind: "none" });
@@ -167,15 +217,19 @@ describe("the checks before a push", () => {
     assert.ok(run.kind === "failed" && !run.output.includes(PLANTED));
   });
 
-  it("has no result when the job is stopped", async () => {
-    const stop = new AbortController();
-    const slow = js("slow", "setInterval(() => {}, 1000)");
-    const waiting = check({ commands: [slow] }, undefined, undefined, stop.signal);
-    const poll = setInterval(() => {
-      if (started.length > 0) stop.abort();
-    }, 50);
-    await assert.rejects(waiting);
-    clearInterval(poll);
+  it("has no result when the job is stopped, whether the command ends or not", async () => {
+    for (const stuck of [false, true]) {
+      started = [];
+      const stop = new AbortController();
+      const slow = js("slow", "setInterval(() => {}, 1000)");
+      const waiting = check({ commands: [slow] }, undefined, undefined, stop.signal, stuck);
+      const poll = setInterval(() => {
+        if (started.length > 0) stop.abort();
+      }, 50);
+      await assert.rejects(waiting, { name: "AbortError" }).finally(() => {
+        clearInterval(poll);
+      });
+    }
   });
 });
 

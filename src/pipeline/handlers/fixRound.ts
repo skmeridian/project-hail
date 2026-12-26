@@ -39,7 +39,7 @@ export function fixTurn(
     ...{ role: fix.fix.assignment.role, profile: "workspace-write", settings: fix.fix },
     round: Object.values(spentByHead).reduce((sum, runs) => sum + runs, 1),
     repoConfigTrusted: authorTrusted,
-    ...{ now: ctx.clock.now(), log: ctx.log },
+    ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
   };
 }
 
@@ -53,6 +53,14 @@ function shownCheck({ name, output }: FailedCheck, { checkLog, fix }: FixSetting
 /** A round that finished, with the ids of the findings nobody answered. */
 export interface FinishedRound extends Pushed {
   readonly unanswered: readonly string[];
+}
+
+/** What becomes of the checkout when the round ends. */
+interface Keep {
+  /** Whether the work in it is saved. */
+  work: boolean;
+  /** A process could not be ended and may still write to the checkout: nothing is taken from it and nobody gets it next. */
+  processLeft?: true;
 }
 
 /**
@@ -76,6 +84,8 @@ export interface FinishedRound extends Pushed {
  *   number.
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
+ * - Nothing is taken from a checkout while a process of the agent is known
+ *   to live: such a run has failed, and its work is not preserved either.
  */
 export async function runFixRound(
   deps: AgentStepDeps,
@@ -97,7 +107,7 @@ export async function runFixRound(
     throw error;
   }
 
-  const keep = { work: true };
+  const keep: Keep = { work: true };
   const authors: string[] = [];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
   let number = 1;
@@ -113,9 +123,14 @@ export async function runFixRound(
       ...{ prompt: renderFixPrompt(prompted).text, nonce },
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        keep.work = false;
+        keep.processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return refusalStop(first, at);
@@ -187,7 +202,7 @@ export async function runFixRound(
         log.event("fix.preserve-failed", { head: headSha });
       }
     }
-    await checkout.release();
+    await checkout.release(keep);
   }
   if (!("newHead" in ended)) return ended;
 

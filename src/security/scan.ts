@@ -1,6 +1,7 @@
 import type { AllowList } from "./allowList.js";
 import { isAllowed, pragmaRules } from "./allowList.js";
 import { parseUnifiedDiff } from "./diff.js";
+import type { NewFile } from "./diff.js";
 import { baseName, matchesPath, normalisePath } from "./pathMatch.js";
 import {
   ENV_FILE_RULE_ID,
@@ -24,7 +25,7 @@ export type LineOrigin = "added" | "existing";
  */
 export interface SecretFinding {
   readonly ruleId: string;
-  /** File path with forward slashes. */
+  /** File path with forward slashes, or {@link COMMIT_OBJECT_PATH} for a line of the commit itself. */
   readonly path: string;
   /** 1-based line number in the scanned version of the file. */
   readonly line: number;
@@ -58,6 +59,11 @@ export interface SecretScanResult {
    */
   readonly incomplete?: true;
 }
+
+/** Stands in place of a file for a hit in a commit's message, names, e-mail addresses or other headers. */
+export const COMMIT_OBJECT_PATH = "commit-message-or-header";
+/** Stands in place of a file whose name itself looks like a secret, so that the name is not repeated. */
+export const FILE_NAME_PATH = "name-of-a-new-file";
 
 const ENV_FILE = /^\.env(?:\..+)?$/u;
 const ENV_TEMPLATE = /\.(?:example|sample|template|dist|defaults)$/u;
@@ -147,6 +153,28 @@ class Collector {
     for (const ruleId of matchRules(text)) this.report(ruleId, path, line, origin, text, commit);
   }
 
+  /** A line of a commit object. An allowance for files does not cover it, only one for the rule as a whole. */
+  commitLine(commit: string, line: number, raw: string): void {
+    for (const ruleId of matchRules(raw.replaceAll("\0", ""))) {
+      if (this.allow.allow.some((entry) => entry.path === undefined && entry.rule === ruleId)) {
+        this.suppressed += 1;
+      } else {
+        this.findings.push({ ruleId, path: COMMIT_OBJECT_PATH, line, origin: "added", commit });
+      }
+    }
+  }
+
+  /** The name of a new file. The finding does not repeat it: the name may be the secret. */
+  name({ path, header, commit }: NewFile): void {
+    for (const ruleId of matchRules(header)) {
+      if (isAllowed(this.allow, ruleId, path)) this.suppressed += 1;
+      else {
+        const hit = { ruleId, path: FILE_NAME_PATH, line: 1, origin: "added" } as const;
+        this.findings.push({ ...hit, ...(commit === undefined ? {} : { commit }) });
+      }
+    }
+  }
+
   result(): SecretScanResult {
     return { findings: this.findings, suppressed: this.suppressed };
   }
@@ -159,16 +187,24 @@ class Collector {
  * reported once, whatever it contains.
  *
  * The text may be a history (see `parseUnifiedDiff`): every commit is then
- * scanned on its own, so a secret that a later commit removes is found too.
+ * scanned on its own, so a secret that a later commit removes is found too,
+ * and so is one in a commit's message, names or headers where they are shown.
+ * With `fileNames` the names of the files it creates are scanned as well.
  * A text that does not show all of the change gives an `incomplete` result.
  */
-export function scanDiff(diff: string, allow: SecretScanPolicy): SecretScanResult {
+export function scanDiff(
+  diff: string,
+  allow: SecretScanPolicy,
+  options: { readonly fileNames?: boolean } = {},
+): SecretScanResult {
   const parsed = parseUnifiedDiff(diff);
   const collector = new Collector(allow);
   for (const file of parsed.touched) collector.file(file.path, "added", file.commit);
   for (const { path, line, text, commit } of parsed.added) {
     collector.line(path, line, "added", text, commit);
   }
+  for (const { commit, line, text } of parsed.objects) collector.commitLine(commit, line, text);
+  if (options.fileNames === true) for (const file of parsed.created) collector.name(file);
   return parsed.complete ? collector.result() : { ...collector.result(), incomplete: true };
 }
 

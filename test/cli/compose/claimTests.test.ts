@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
@@ -15,6 +15,7 @@ import type { ProcessHost, SpawnSpec } from "../../../src/runners/types.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { neverGone } from "../../fakes/processHost.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
 import {
@@ -84,6 +85,8 @@ describe("the claim test runner", () => {
       /** Claims the commit the pull request started from instead of the agent's. */
       readonly claimBase?: boolean;
       readonly plant?: (cwd: string) => Promise<void>;
+      /** No process can be ended: the one copy the claim ran in stays. */
+      readonly stuck?: boolean;
     } = {},
   ): Promise<FixClaimObservation & { readonly activity: number }> => {
     const host = new FakeCodeHost();
@@ -91,7 +94,7 @@ describe("the claim test runner", () => {
     Object.assign(host.repo, { cloneUrl: () => origin.url });
     const guarded = guardWrites(host, () => "live", { log: new MemoryLogger() });
     const real = createNodeProcessHost();
-    const processHost: ProcessHost = {
+    const spy: ProcessHost = {
       spawn: (spec) => {
         started.push(spec);
         return real.spawn(spec);
@@ -99,6 +102,7 @@ describe("the claim test runner", () => {
       killTree: (pid) => real.killTree(pid),
       isAlive: (pid) => real.isAlive(pid),
     };
+    const processHost = options.stuck === true ? neverGone(spy) : spy;
     const tracker = new MemoryResourceTracker();
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
@@ -146,8 +150,12 @@ describe("the claim test runner", () => {
       return { ...seen, activity };
     } finally {
       await checkout.release();
-      assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
-      assert.deepEqual(tracker.active(), []);
+      const jobs = path.join(roots.workRoot, "jobs");
+      const kept = await readdir(jobs);
+      const kinds = tracker.active().map(({ kind }) => kind);
+      assert.equal(kept.length, options.stuck === true ? 1 : 0);
+      assert.deepEqual(kinds, options.stuck === true ? ["workspace", "process"] : []);
+      for (const name of kept) await rm(path.join(jobs, name), { recursive: true });
     }
   };
 
@@ -315,6 +323,12 @@ describe("the claim test runner", () => {
     const broken = await observe(files, { settings: { ...SETTINGS, setup } });
     assert.equal(broken.run.kind, "infra-error");
     assert.equal(started.length, 1, "the test is not run on a broken setup");
+  });
+
+  it("keeps the copy of a run that could not be ended, and takes no result from it", async () => {
+    const seen = await observe({ "src/a.txt": "fixed\n", [TEST]: READS_SOURCE }, { stuck: true });
+    assert.equal(seen.run.kind, "infra-error");
+    assert.equal(started.length, 1, "nothing else runs");
   });
 
   it("starts nothing when no command covers the test's file", async () => {

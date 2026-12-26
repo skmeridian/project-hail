@@ -20,7 +20,7 @@ const DAY = 24 * HOUR;
 
 /** Keys are the configuration paths under `limits`. Times are in milliseconds. */
 export const LIMIT_BOUNDS = {
-  "pr.max_changed_lines": { default: 1000, ceiling: 20_000 },
+  "pr.max_changed_lines": { default: 600, ceiling: 20_000 },
   "pr.max_files": { default: 60, ceiling: 1000 },
   "file.max_lines": { default: 1000, ceiling: 20_000 },
   "fix.max_changed_lines_per_round": { default: 300, ceiling: 5000 },

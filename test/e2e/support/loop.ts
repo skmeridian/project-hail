@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,6 +138,11 @@ export class Loop {
 
   /** Runs one `hail` command in a process of its own. */
   hail(...argv: string[]): Promise<Ended> {
+    return this.start(...argv).ended;
+  }
+
+  /** Starts one `hail` command and leaves the process to the caller, who may kill it. */
+  start(...argv: string[]): { readonly child: ChildProcess; readonly ended: Promise<Ended> } {
     const args = ["--import", "tsx", MAIN, ...argv, "--schema", this.db.schema];
     const child = spawn(process.execPath, args, {
       cwd: REPO,
@@ -150,13 +156,14 @@ export class Loop {
     let text = "";
     child.stdout.on("data", (chunk: Buffer) => (text += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (text += chunk.toString()));
-    return new Promise((resolve, reject) => {
+    const ended = new Promise<Ended>((resolve, reject) => {
       child.on("error", reject);
       child.on("close", (code) => {
         assert.ok(!text.includes(CREDENTIAL));
         resolve({ code, text });
       });
     });
+    return { child, ended };
   }
 
   async poll(): Promise<void> {

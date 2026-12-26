@@ -28,10 +28,16 @@ const fixed = answer((request) => ({
   dispositions: [{ finding: "F1", kind: "fixed", sha: "a".repeat(40) }],
 }));
 
+/** The default limits, with room for a pull request of any size. */
+const ROOMY: LoopLimitsConfig = {
+  ...DEFAULT_LOOP_LIMITS,
+  size: { ...SIZE, pr: { ...SIZE.pr, maxChangedLines: { max: 20_000, action: "stop" } } },
+};
+
 /** A pull request of `prLines` lines whose fixer rounds change as many lines as a test says. */
 async function setup(
   prLines: number,
-  limits: LoopLimitsConfig = DEFAULT_LOOP_LIMITS,
+  limits: LoopLimitsConfig = ROOMY,
   options: WorldOptions = {},
 ) {
   const w = world(options);
@@ -125,10 +131,7 @@ test("a larger pull request leaves its fixes more room, by its size before the f
 
 test("all fixes together have a ceiling, however large the pull request is", async () => {
   const { maxLines } = SIZE.fix.maxGrowth;
-  const s = await setup(3 * maxLines, {
-    ...DEFAULT_LOOP_LIMITS,
-    size: { ...SIZE, pr: { ...SIZE.pr, maxChangedLines: { max: 20_000, action: "stop" } } },
-  });
+  const s = await setup(3 * maxLines);
   assert.equal((await s.fix(PER_ROUND)).reason, "fix-pushed");
   assert.equal((await s.fix(maxLines - PER_ROUND)).reason, "fix-pushed");
   assert.equal((await s.fix(1)).reason, "limit-fix-max-growth");
@@ -136,7 +139,7 @@ test("all fixes together have a ceiling, however large the pull request is", asy
 
 test("a fix that takes the pull request over its limit is refused before the push", async () => {
   const { max } = SIZE.pr.maxChangedLines;
-  const s = await setup(max - 5);
+  const s = await setup(max - 5, DEFAULT_LOOP_LIMITS);
   assert.equal(
     (await s.fix(20, max)).reason,
     "fix-pushed",

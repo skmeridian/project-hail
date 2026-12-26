@@ -139,6 +139,7 @@ export async function readChangeFacts(
     cwd: hostDir,
     gitDir,
     workTree,
+    hostWorkTree: true,
     env: { GIT_INDEX_FILE: path.join(scratch, "index"), GIT_LITERAL_PATHSPECS: "1" },
     ...(signal === undefined ? {} : { signal }),
   };
