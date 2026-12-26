@@ -48,6 +48,7 @@ import type { BudgetedRole } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
+import { externalAgentsOf } from "./externalAgents.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
@@ -111,7 +112,7 @@ export interface AgentStepInput {
 }
 
 /** Reads from the `prompts/` directory shipped with this package, from source and from `dist/` alike. */
-function readBundledPrompt(file: string): Promise<string> {
+export function readBundledPrompt(file: string): Promise<string> {
   return readFile(new URL(`../../../prompts/${file}`, import.meta.url), "utf8");
 }
 
@@ -175,6 +176,12 @@ export function instructionsOf(
   const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored, revisions);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
+
+/** Every agent an assignment may use, in the order they are tried. */
+const runnersOf = ({ runners, failover }: RoleAssignment): readonly string[] => [
+  ...runners,
+  ...failover,
+];
 
 /** The budget ledger. A reservation asks the ownership fence in its own transaction. */
 function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
@@ -287,39 +294,49 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const fix = fixSettingsOf(repo)?.fix ?? null;
     if (routeRepo(config, slug) === "drop") return [];
     const { review } = toAgentRepoSettings(config, repo, reviewer);
-    return [review, fix].flatMap((settings) =>
+    return [review, fix, ...externalAgentsOf(config, repo, reviewer)].flatMap((settings) =>
       settings === null ? [] : [{ repo: slug, settings }],
     );
   });
-  const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
+  /** Several external reviewers share one role, so what counts are those that may use the agent. */
+  const assignmentsOf = (repo: RepoRef, role: string, runner: string): RoleAssignment[] => {
     const found = repoOf(repo);
-    if (found === null) return undefined;
+    if (found === null) return [];
     return [
-      toAgentRepoSettings(config, found, reviewer).review?.assignment,
-      fixSettingsOf(found)?.fix.assignment,
-    ].find((assignment) => assignment?.role === role);
+      toAgentRepoSettings(config, found, reviewer).review,
+      fixSettingsOf(found)?.fix ?? null,
+      ...externalAgentsOf(config, found, reviewer),
+    ]
+      .flatMap((settings) => settings?.assignment ?? [])
+      .filter((one) => one.role === role && runnersOf(one).includes(runner));
   };
 
   const candidates = async (subject: {
     readonly threadKey: string;
     readonly role: string;
+    readonly runner: string;
   }): Promise<readonly RunnerAvailability[]> => {
     const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    const assignment = pr === null ? undefined : assignmentOf(pr.repo, subject.role);
-    if (pr === null || assignment === undefined) return [];
+    const assignments = pr === null ? [] : assignmentsOf(pr.repo, subject.role, subject.runner);
+    if (pr === null || assignments.length === 0) return [];
     const { threadKey } = subject;
     const repo = pr.repo.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
     return Promise.all(
-      [...new Set([...assignment.runners, ...assignment.failover])].map(async (id) => {
-        const offered = runners.registry.get(id)?.profiles[assignment.profile];
+      [...new Set(assignments.flatMap(runnersOf))].map(async (id) => {
+        const profiles = runners.registry.get(id)?.profiles;
         const lines = await budget.status({ threadKey, repo, runner: id });
         return {
           id,
           paused: pauseFor(open, id) !== undefined,
-          meetsMinEnforcement:
-            offered !== undefined &&
-            satisfiesEnforcement(offered, assignment.minEnforcement ?? "prompt-only"),
+          meetsMinEnforcement: assignments.some((one) => {
+            const offered = profiles?.[one.profile];
+            return (
+              runnersOf(one).includes(id) &&
+              offered !== undefined &&
+              satisfiesEnforcement(offered, one.minEnforcement ?? "prompt-only")
+            );
+          }),
           hasBudget: lines.every((line) => line.level !== "exhausted"),
           // The configuration has no model floor: naming an agent for a role accepts its model.
           meetsModelFloor: true,

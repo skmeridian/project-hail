@@ -1,12 +1,13 @@
 import type { AgentStaffing } from "../../config/check.js";
 import { formatPath } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
-import { reviewStagesOf } from "../../config/reviewStages.js";
+import { agentReviewersOf, externalFixerRule, reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { assign, preferenceOrder } from "../../runners/assignment.js";
 import { barsFor } from "../../runners/independence.js";
 import type { Bar, RoleAssignment } from "../../runners/types.js";
 import { toRoleAssignment } from "./agentSettings.js";
+import { EXTERNAL_AGENT_ROLE } from "./externalAgents.js";
 
 /** Rounds played to see who gets a turn: several full cycles of any list worth configuring. */
 const ROUNDS = 60;
@@ -60,7 +61,12 @@ function play(
 }
 
 /** One line: who takes the role, in which order, and what keeps them apart. */
-function describeRole(role: RoleAssignment, settings: RoleConfig, rule?: string): string {
+function describeRole(
+  role: RoleAssignment,
+  settings: Pick<RoleConfig, "rotate_every_rounds">,
+  rule?: string,
+  name = "",
+): string {
   const every = settings.rotate_every_rounds;
   const how =
     role.pinned !== undefined
@@ -69,7 +75,7 @@ function describeRole(role: RoleAssignment, settings: RoleConfig, rule?: string)
         ? `${role.runners.join(", ")} (rotates every ${every === 1 ? "round" : `${String(every)} rounds`})`
         : `${role.runners.join(", ")}${role.runners.length > 1 ? " (in order of preference, no rotation)" : ""}`;
   const failover = role.failover.length === 0 ? "" : `; failover ${role.failover.join(", ")}`;
-  return `${role.role}: ${how}${failover}${rule === undefined ? "" : `; ${rule}`}`;
+  return `${role.role}${name}: ${how}${failover}${rule === undefined ? "" : `; ${rule}`}`;
 }
 
 /**
@@ -108,6 +114,16 @@ export function staffingOf(config: HailConfig): AgentStaffing {
     if (roles.resolve !== undefined) {
       const resolve = toRoleAssignment("resolve", "workspace-write", roles.resolve);
       lines.push(describeRole(resolve, roles.resolve));
+    }
+    for (const id of agentReviewersOf(config, repo)) {
+      const reviewer = config.reviewers[id];
+      if (reviewer?.type !== "agent") continue;
+      const seat = toRoleAssignment(EXTERNAL_AGENT_ROLE, "read-only", reviewer);
+      const wrote = externalFixerRule(reviewStagesOf(repo).external, reviewer.distinct_from_fixer);
+      const rule =
+        `not the agent that wrote the change: ${wrote}; ` +
+        `not the agent that did the internal review: ${reviewer.distinct_from_reviewer}`;
+      lines.push(describeRole(seat, reviewer, rule, ` (${id})`));
     }
     agents[repo.slug] = lines;
     if (!apart || review === undefined || fix === undefined) continue;

@@ -65,3 +65,11 @@ export interface SyncStepPorts {
   settingsFor(repo: RepoRef): SyncSettings | null;
   acquire(request: Omit<CheckoutRequest, "profile">): Promise<SyncCheckout | HeadElsewhere>;
 }
+
+/** Why the host makes no commit of what an agent left. */
+export type UnresolvedReason = "markers-left" | "outside-conflict" | "not-text" | "lockfile";
+
+/** What the host made of the files an agent left. `untouched` are the conflicted files that are still what git left. */
+export type ConcludedMerge =
+  | { readonly kind: "merged"; readonly head: string; readonly untouched: readonly string[] }
+  | { readonly kind: "unresolved"; readonly reasons: readonly UnresolvedReason[] };

@@ -242,7 +242,10 @@ With `merge.delete_branch`, the head branch is deleted after a confirmed merge. 
 - **one of these could not be read**;
 - it belongs to a fork;
 - it is the base branch, is listed in `merge.base_branches` (exact names) or matches `merge.protected_branches`;
+- the code host refuses the deletion, for example because the token may not delete it or a rule protects it (`refused-…`);
 - it no longer points at the merged commit, because somebody pushed after the merge. On GitHub and Azure DevOps the request itself names the commit, so a push in the last instant is safe too. On the other code hosts Hail reads the branch right before it.
+
+Hail records the merge as done before it touches the branch, and tries the deletion once. When that goes wrong or its outcome is not known, the log says `outcome-unknown` and the branch may stay: delete it by hand. A finished merge never becomes a failed job because of its branch.
 
 Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
 
@@ -254,6 +257,8 @@ Whether a head that is behind its base must be updated is one decision (`decideB
 
 - If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
 - If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
+- **When the base branch uses a merge queue, being behind never asks for an update,** also before the pull request is in the queue: the queue tests it on top of the latest base itself. Only a conflict asks for one.
+- The question is asked only when the answer is needed. GitHub's own merge status names one reason at a time and never says that a branch is up to date, so Hail then compares the base branch with the judged head there (one request per look). GitLab says it with the mergeability. The adapters of the other code hosts do not say it yet: there the answer stays unknown.
 - "Could not find out" is never read as "up to date": it is a wait with an expiry, and a refusal with a notice after it.
 
 Two rules keep this safe:
