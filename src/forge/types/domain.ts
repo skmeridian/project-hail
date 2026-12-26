@@ -209,12 +209,14 @@ export interface PrSize {
   readonly deletions: number | null;
 }
 
-/** One commit of a pull request, as the forge lists it. `message` is untrusted text. */
+/** One commit of a pull request, as the forge lists it. `message` and `emails` are untrusted text. */
 export interface PullCommit {
   readonly sha: Sha;
   readonly message: string;
   /** The parent commits, first parent first; two or more is a merge. */
   readonly parents: readonly Sha[];
+  /** The addresses the commit states for its author and its committer. Personal data: for a comparison in memory, never logged, stored or posted. */
+  readonly emails: readonly string[];
 }
 
 /** One file changed by a pull request. */

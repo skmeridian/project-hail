@@ -1,7 +1,7 @@
 import { HostError } from "../types.js";
 import type { PullCommit, PullRequest, Sha } from "../types.js";
 import type { GitHubApi } from "./api.js";
-import { reqArray, reqBool, reqSha, reqString } from "./json.js";
+import { optString, reqArray, reqBool, reqSha, reqString } from "./json.js";
 import { pullPath } from "./pulls.js";
 
 const WHAT = "GitHub response";
@@ -62,5 +62,8 @@ export function createPullCommits(
     listed(api, pull, (entry) => ({
       message: reqString(entry, "commit.message", WHAT),
       parents: reqArray(entry, "parents", WHAT).map((parent) => reqSha(parent, "sha", WHAT)),
+      emails: ["commit.author.email", "commit.committer.email"].flatMap(
+        (path) => optString(entry, path, WHAT) ?? [],
+      ),
     }));
 }
