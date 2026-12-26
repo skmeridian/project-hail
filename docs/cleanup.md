@@ -136,7 +136,7 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 **What such a commit changes is kept longer, for people**, in the table `shadow_patch`: which files, and the whole patch from the head of the pull request to the commit. In a trial people merge by hand and compare afterwards, so this row does not go with the commit.
 
 - A pull request keeps the newest three patches. They go when the pull request has been closed for `retention.shadow_patches` (14 days unless you set it). As long as it is open they stay.
-- A patch over 5 MiB is not stored and never cut. The row then names the files only, the first 500 of them.
+- A patch over 5 MiB is not stored and never cut. The row then names the files only, the first 500 of them. When git cannot make a patch, the fix is stored without one, and the log has one line `fix.shadow-patch-missing`.
 - No step of the loop reads this table.
 - **What it can cost:** at most 15 MiB for one pull request, and only when three fixes reach the limit. An ordinary fix is a few KB.
 

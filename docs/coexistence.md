@@ -122,6 +122,14 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 - `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `running`, `wait`, `overdue`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
+**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
+
+- `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
+- `--all` also shows the earlier commits of the pull request.
+- Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.
+- When there is nothing to show, it says why and what to do.
+- [How long the texts and the patch are kept](cleanup.md#commits-of-shadow-mode).
+
 ### Comparing Hail with another bot
 
 Put the lines beside what the other bot, or a person, did with the same pull request **at the same commit**. An invented example:
