@@ -286,6 +286,7 @@ export async function runTicket(
       headSha: run.headSha,
       resultNonce: run.nonce,
       onActivity: run.onActivity,
+      onProcessLeft: run.onProcessLeft,
       signal: run.signal,
       ...(settings.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: settings.idleTimeoutMs }),
       ...(ticket.model === undefined ? {} : { model: ticket.model }),

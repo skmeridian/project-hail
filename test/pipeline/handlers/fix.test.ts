@@ -217,6 +217,17 @@ test("a run whose process could not be ended: nothing is taken from its checkout
   assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
+test("a run that throws with its process still there: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+});
+
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
   const w = await ready();
   w.agents.script((runner, request) => {
@@ -1006,6 +1017,17 @@ test("accepted declines are that head's pass, and the head is not handed to a mo
   assert.equal(again.reason, "already-answered");
   assert.deepEqual(followUpKinds(again), ["run.external-review"]);
   assert.equal(w.agents.calls.length, 1);
+});
+
+test("a pass from accepted declines keeps the base branch of the review it stands on", async () => {
+  const w = await answering(decline(SPEC));
+  const [review] = w.verdicts.rows;
+  assert.ok(review !== undefined);
+  const base = { branch: "main", tip: "a".repeat(40) };
+  await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
+  assert.equal((await run(w)).reason, "fix-answered");
+  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
+  assert.deepEqual(pass?.detail["base"], base);
 });
 
 test("a rejected decline is not an answer: one notice, no pass", async () => {

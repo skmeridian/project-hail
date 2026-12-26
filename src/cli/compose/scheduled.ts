@@ -5,6 +5,7 @@ import type { Db, SqlParam } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { agreementName, heldRepoId } from "../../core/repoAgreements.js";
 import { retentionRules } from "../../core/retention.js";
 import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
@@ -166,6 +167,7 @@ function pollTaskOf(
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,
     claimRepo: pollClaimOn(db),
+    heldId: (repo) => heldRepoId(db, agreementName(repo)),
   });
 }
 

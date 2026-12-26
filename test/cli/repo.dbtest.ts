@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, runCli } from "../../src/cli/run.js";
 import { connectDb } from "../../src/core/db.js";
-import { agreeToRepoId } from "../../src/core/repoAgreements.js";
+import { agreeToRepoId, heldRepoId } from "../../src/core/repoAgreements.js";
 import { PgRuntimeConfigStore } from "../../src/core/runtimeConfig.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
@@ -88,12 +88,35 @@ describe("hail repo against Postgres", () => {
   });
 
   it("holds a name whose stored value makes no sense", async () => {
-    const store = new PgRuntimeConfigStore(scratch.db);
-    await store.set(`repository.id:${NAME}`, "11", "cli:bob");
+    await scratch.db.query("INSERT INTO runtime_config (key, value) VALUES ($1, '\"11\"')", [
+      `repository.id:${NAME}`,
+    ]);
     assert.equal(await agree("11"), false);
     assert.match((await hail(["list"])).text, /an id that cannot be read\n {2}HELD/u);
     assert.equal((await hail(["confirm", NAME, "11"])).code, EXIT_OK);
     assert.equal(await agree("11"), true);
+  });
+
+  it("is the only way to change what was agreed: a plain setting write is refused", async () => {
+    await agree("11");
+    await agree("22");
+    const store = new PgRuntimeConfigStore(scratch.db);
+    const key = `repository.id:${NAME}`;
+    const before = await changes();
+    await assert.rejects(store.set(key, { agreed: lease("22") }, "cli:bob"), /hail repo confirm/u);
+    await assert.rejects(store.clear(key, "cli:bob"), /hail repo confirm/u);
+    assert.deepEqual(await changes(), before);
+    assert.equal(await agree("22"), false, "still held");
+  });
+
+  it("says for which repository a name is held, until it is confirmed", async () => {
+    assert.equal(await heldRepoId(scratch.db, NAME), null, "never read");
+    await agree("11");
+    assert.equal(await heldRepoId(scratch.db, NAME), null, "agreed");
+    await agree("22");
+    assert.equal(await heldRepoId(scratch.db, NAME), "22");
+    await hail(["confirm", NAME, "22"]);
+    assert.equal(await heldRepoId(scratch.db, NAME), null);
   });
 
   it("needs a repository with its forge, and somebody who confirms", async () => {

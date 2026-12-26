@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { optInByRole, toAuthzOptions } from "../../../src/cli/compose/access.js";
 import { composeHandlerDeps } from "../../../src/cli/compose/handlerDeps.js";
 import { parseConfig } from "../../../src/config/parse.js";
+import { configFor } from "../../../src/config/resolve.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { minimal } from "../../config/fixtures.js";
 import { setup } from "../../forge/github/hostSetup.js";
@@ -120,5 +122,52 @@ describe("roles from the code host, as composed", () => {
   it("does not ask about an account whose listed role is already as high", async () => {
     const run = await command(answer("none", "none"), on, ALICE);
     assert.deepEqual([run.queued, run.asked], [["run.fixer"], 0]);
+  });
+});
+
+describe("who may opt a pull request in by a role on the code host", () => {
+  const CAROL_ASKS = { forgeId: "main", slug: "octo-org/widgets" };
+  /** Whether `actor` may, with GitHub's answer and the setting; `null` when nobody may by role. */
+  async function may(level: string, setting: object, authz: object = {}, actor = CAROL) {
+    const github = setup();
+    const permission = level === "admin" ? "admin" : "write";
+    const reply = answer(permission, level, Number(actor.id));
+    github.transport.on("GET", /\/collaborators\//u, reply);
+    const base = minimal();
+    const config = parseConfig({
+      ...base,
+      defaults: {
+        ...(base["defaults"] as object),
+        authz: { forge_permission: setting, ...authz },
+      },
+    });
+    const repo = configFor(config, CAROL_ASKS.slug);
+    assert.ok(repo);
+    const byRole = optInByRole(toAuthzOptions(config, repo).command, github.host.permissionLookup);
+    return byRole === undefined ? null : await byRole(CAROL_ASKS, actor);
+  }
+  const on = { enabled: true };
+
+  it("is `maintain` and `admin`, and only while the setting is on", async () => {
+    assert.equal(await may("maintain", on), true);
+    assert.equal(await may("admin", on), true);
+    assert.equal(await may("admin", {}), null);
+  });
+
+  it("is never `write` or less, whatever role the mapping gives", async () => {
+    const generous = { ...on, write: "maintainer", triage: "maintainer" };
+    for (const level of ["write", "triage", "read"])
+      assert.equal(await may(level, generous), false);
+  });
+
+  it("follows a mapping and a permission matrix that ask for more", async () => {
+    assert.equal(await may("maintain", { ...on, maintain: "contributor" }), false);
+    assert.equal(await may("admin", on, { permissions: { "opt-in": "operator" } }), false);
+  });
+
+  it("is no blocked account and no listed bot, whatever its role", async () => {
+    assert.equal(await may("admin", on, { blocked: [CAROL.id] }), false);
+    const own = { id: "4000", login: "somebody" };
+    assert.equal(await may("admin", on, {}, own), false);
   });
 });
