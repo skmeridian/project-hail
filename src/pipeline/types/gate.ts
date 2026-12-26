@@ -37,6 +37,8 @@ export interface Blocker {
    * nothing about the pull request, so there is nothing to tell a person.
    */
   readonly retryAt?: Date;
+  /** The base branch this is about, its name cleaned, and the open pull request it waits for. */
+  readonly base?: { readonly branch: string; readonly stackedOn: number | null };
 }
 
 /**

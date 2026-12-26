@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { consentWords } from "../consentWords.js";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
-import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
+import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD, holdsToo } from "../../util/holdTag.js";
 import { mentionNameProblem } from "../../util/mentions.js";
 import type { repoSettings, root } from "../schema/root.js";
 
@@ -217,6 +217,29 @@ export function checkRepo(
       report(
         name.split("."),
         `is ${value}, a word that holds a pull request by default; choose another word`,
+      );
+    }
+  }
+
+  // What Hail writes itself starts a hidden comment with the prefix; a hold is read there too.
+  const others = tags.filter(([, value]) => value.toLowerCase() !== commands.hold.toLowerCase());
+  for (const [name, value] of [
+    ...others,
+    ["markers.prefix", `${settings.markers.prefix}:`],
+  ] as const) {
+    if (holdsToo(value, commands.hold)) {
+      report(
+        ["commands", "hold"],
+        `is ${commands.hold}, and ${name} begins with it, so each use of that would also place a hold; choose another word for one of the two`,
+      );
+    } else if (
+      commands.default_hold_words &&
+      !isDefaultHoldWord(value) &&
+      [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].some((word) => holdsToo(value, word))
+    ) {
+      report(
+        name.split("."),
+        `begins with ${COMMENT_HOLD_WORD} or ${DEFAULT_HOLD_WORD}, which hold a pull request while commands.default_hold_words is true; choose another word`,
       );
     }
   }

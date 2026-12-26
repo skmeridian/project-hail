@@ -151,6 +151,7 @@ describe("planMerge: the happy path", () => {
       commitTitle: "Make widgets faster (#7)",
       commitBody: "Reviewed at aaaaaaa.",
       deleteBranch: { wouldDelete: true, reason: "safe" },
+      baseBranch: "main",
       headGuard: "native",
     });
   });
