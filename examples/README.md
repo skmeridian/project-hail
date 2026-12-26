@@ -4,7 +4,7 @@ Example configurations for Project Hail (HAIL: Human AI Loop).
 
 | File                                                                 | Shows                                                                                                                                                             |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`minimal.yaml`](minimal.yaml)                                       | The smallest useful configuration: one forge, one agent, one repository, every default.                                                                           |
+| [`minimal.yaml`](minimal.yaml)                                       | The smallest useful configuration: one forge, one agent, one repository, one test command, defaults for the rest.                                                 |
 | [`full.yaml`](full.yaml)                                             | Two forges, two rotating CLI agents and a local model, an external reviewer, budgets and the exhaustion policy, the security gate, checks, merge windows.         |
 | [`open-models.yaml`](open-models.yaml)                               | Review and fix on models called directly over an API, with no agent CLI: two local and two hosted endpoints. See [`docs/open-models.md`](../docs/open-models.md). |
 | [`single-developer.yaml`](single-developer.yaml)                     | One developer, one machine: polling, internal review only, a person merges.                                                                                       |
