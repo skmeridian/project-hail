@@ -158,6 +158,7 @@ describe("pipeline contracts", () => {
       resolved: false,
       summary: "Could not merge.",
       files: [],
+      choices: [],
       reason: "ambiguous",
     };
     const parsed: ParsedResult<ReviewResult>[] = [

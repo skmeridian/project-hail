@@ -32,6 +32,8 @@ export interface WritePacer {
     write: () => Promise<T>,
     options?: { readonly pastWritePause?: true },
   ): Promise<T>;
+  /** The gap between two writes of `identity` that holds now, in milliseconds. */
+  spacing(identity: ForgeIdentity | undefined): number;
 }
 
 /** Configuration of {@link createWritePacer}. */
@@ -81,6 +83,15 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
     return lane;
   };
 
+  /** When the last known pause of the writes in `lane` ends or ended. */
+  const pauseEndOf = (lane: Lane): number =>
+    Math.max(lane.backoffUntil, options.lastPauseEnd?.() ?? -Infinity);
+
+  const gapOf = (lane: Lane, now: number): number =>
+    now < pauseEndOf(lane) + AFTER_SECONDARY_LIMIT.slowMs
+      ? minInterval * AFTER_SECONDARY_LIMIT.slowFactor
+      : minInterval;
+
   async function paced<T>(lane: Lane, write: () => Promise<T>, past: boolean): Promise<T> {
     const now = clock.now().getTime();
     const until = past ? lane.heldUntil : lane.backoffUntil;
@@ -91,10 +102,8 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
         new Date(until),
       );
     }
-    const pauseEnd = Math.max(lane.backoffUntil, options.lastPauseEnd?.() ?? -Infinity);
-    const slow = now < pauseEnd + AFTER_SECONDARY_LIMIT.slowMs;
-    const gap = slow ? minInterval * AFTER_SECONDARY_LIMIT.slowFactor : minInterval;
-    const wait = lane.lastWriteAt + gap - now;
+    const pauseEnd = pauseEndOf(lane);
+    const wait = lane.lastWriteAt + gapOf(lane, now) - now;
     if (wait > 0) await clock.sleep(wait);
     try {
       return await write();
@@ -110,6 +119,7 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
   }
 
   return {
+    spacing: (identity) => gapOf(laneFor(identity), clock.now().getTime()),
     run<T>(
       identity: ForgeIdentity | undefined,
       write: () => Promise<T>,
@@ -127,4 +137,5 @@ export function createWritePacer(options: WritePacerOptions): WritePacer {
 /** A pacer that does not pace, for callers that pace elsewhere (a transport decorator) and for tests. */
 export const UNPACED: WritePacer = {
   run: (_identity, write) => write(),
+  spacing: () => 0,
 };

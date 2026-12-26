@@ -57,6 +57,8 @@ export interface PushFacts {
   /** Files the run changed between `remoteHead` and `newHead`; not what a merge of the base branch brought in. */
   readonly files: readonly PushedFile[];
   readonly secrets: readonly SecretHit[];
+  /** Changed lockfiles that hold exactly the bytes the host's own rebuild left. */
+  readonly rebuiltByHost: readonly string[];
   /** Added lines that look like a way to switch a test off (skip, only, an early return). */
   readonly disableMarkers: readonly LineRef[];
   /** Changed files that a test script names. */
@@ -99,6 +101,8 @@ export type PushRule =
   | "git-dir-changed"
   | "unreadable-head"
   | "commit-changed"
+  | "default-branch"
+  | "default-branch-unknown"
   | "base-change-lost"
   | "test-disabled"
   | "mode-changed"
@@ -156,8 +160,8 @@ const nameOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
  *   git directory changes, protected paths;
  * - nothing that hides a failing test: deleted tests, a change to an
  *   existing test, to its data or to what runs the tests;
- * - no lockfile change without a manifest change, no secret-shaped
- *   literal, no oversized change.
+ * - no lockfile change without a manifest change, unless the host rebuilt
+ *   that very content; no secret-shaped literal, no oversized change.
  */
 export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushViolation[] {
   const found: PushViolation[] = [];
@@ -297,6 +301,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
     }
     for (const rule of policy.lockfiles) {
       if (nameOf(file.path).toLowerCase() !== rule.lockfile.toLowerCase()) continue;
+      if (facts.rebuiltByHost.includes(file.path)) continue;
       const scope = dirOf(file.path);
       const justified = changedNames.some(
         (other) =>

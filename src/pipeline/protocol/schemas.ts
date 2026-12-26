@@ -153,18 +153,21 @@ export const fixSchema = z
     }
   });
 
-/** The conflict resolver's result object. `resolved` needs a commit; not resolved needs a reason. */
+/** The conflict resolver's result object. Not resolved needs a reason. The host makes the merge commit, so none is asked for. */
 export const resolveSchema = z
   .object({
     resolved: z.boolean(),
     summary: text,
-    commit: anySha.optional(),
     files: z.array(relativePath).max(MAX_ITEMS).default([]),
+    choices: z
+      .array(z.object({ path: relativePath, choice: z.enum(["keep", "delete"]) }))
+      .max(MAX_ITEMS)
+      .default([]),
     reason: text.optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.resolved && value.commit === undefined) {
-      ctx.addIssue({ code: "custom", path: ["commit"], message: "required when resolved is true" });
+    if (duplicates(value.choices.map(({ path }) => path)).length > 0) {
+      ctx.addIssue({ code: "custom", path: ["choices"], message: "a file is named twice" });
     }
     if (!value.resolved && value.reason === undefined) {
       ctx.addIssue({

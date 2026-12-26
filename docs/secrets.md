@@ -2,7 +2,7 @@
 
 Project Hail keeps every credential it uses in one place. Hail needs several: a token or app key for each code host, a webhook secret for each, an API key for each runner that pays by key, the database URL, and credentials for any metrics or log exporter. All of them are declared once, in the `secrets:` section of the configuration, and resolved through one component, the `SecretResolver` in [`src/secrets`](../src/secrets/README.md).
 
-**Status.** The resolver, the providers and the audit are implemented and tested. They are not yet wired into configuration loading or the command line, so the `hail secrets` commands described below do not exist yet. The HTTP-API providers are **experimental**: they were written from the vendors' published API documentation and tested against scripted responses, and nobody has yet run them against a live service.
+**Status.** The resolver, the providers and the audit are implemented and tested. The commands resolve secrets from `env`, `file` and `exec` sources. The providers that need the network are not connected to any command, and the `hail secrets` commands described below do not exist yet. The HTTP-API providers are **experimental**: they were written from the vendors' published API documentation and tested against scripted responses, and nobody has yet run them against a live service.
 
 ## The rules
 

@@ -27,7 +27,10 @@ export interface MergedBase {
  * The base's change since the branch point is merged into the new head once
  * more. Where that adds something, the head lacks it. A file in which the two
  * collide was worked on by hand: it counts only when it still is exactly what
- * the branch had before and the base's change is not in that either.
+ * the branch had before and the base's change is not in that either. A file
+ * the base changed and the run deleted counts too, but not one the branch had
+ * deleted before. What is named in `rebuilt`, the lockfiles that hold exactly
+ * what the host's own rebuild left, is not judged: no side's lines are in it.
  *
  * Invariants:
  * - Every commit of the base that came in counts, by whichever merge of the
@@ -43,6 +46,7 @@ export async function readMergedBase(
   local: Pick<GitRunOptions, "cwd" | "gitDir" | "signal">,
   heads: { readonly remoteHead: string; readonly newHead: string },
   baseTip: (() => Promise<string>) | undefined,
+  rebuilt: readonly string[] = [],
 ): Promise<MergedBase> {
   const { remoteHead, newHead } = heads;
   const none: MergedBase = { lost: [], settledByHand: 0 };
@@ -64,8 +68,9 @@ export async function readMergedBase(
     if (points.length === 0) return { lost: "unknown", settledByHand: 0 };
     for (const point of points) {
       const found = await compare(git, at, { point, merged, remoteHead, newHead });
-      found.missing.forEach((path) => lost.add(path));
-      found.settled.forEach((path) => settled.add(path));
+      const judged = (path: string): boolean => !rebuilt.includes(path);
+      found.missing.filter(judged).forEach((path) => lost.add(path));
+      found.settled.filter(judged).forEach((path) => settled.add(path));
     }
   }
   return { lost: [...lost].sort((a, b) => (a < b ? -1 : 1)), settledByHand: settled.size };
@@ -108,7 +113,12 @@ async function compare(
   for (const path of collided) {
     const now = await entryAt(git, at, newHead, path);
     if (now === (await entryAt(git, at, merged, path))) continue;
-    if (now !== (await entryAt(git, at, remoteHead, path))) settled.push(path);
+    const was = await entryAt(git, at, remoteHead, path);
+    if (now === "") {
+      // A file the branch itself had deleted before stays deleted: that is its change, and nobody lost it.
+      const byBranch = was === "" && (await entryAt(git, at, point, path)) !== "";
+      (byBranch ? settled : missing).push(path);
+    } else if (now !== was) settled.push(path);
     else if (!(await holdsChange(git, at, sides, path))) missing.push(path);
   }
   return { missing, settled };

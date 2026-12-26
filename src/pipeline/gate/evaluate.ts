@@ -132,7 +132,13 @@ export function boundStop(blocker: Blocker, snapshot: PrSnapshot, context: GateC
   // What is awaited is an event about this head, so the head's age bounds it; a failed read is bounded from now.
   const aboutHead = blocker.stop === "park" || HEAD_BOUND_WAITS.has(blocker.reason);
   const seen = aboutHead ? (context.inputs.headSince?.getTime() ?? Number.NaN) : Number.NaN;
-  const start = Number.isNaN(recorded) ? seen : recorded;
+  const asked = Number.isNaN(recorded) ? seen : recorded;
+  // A reviewer that a pause holds up is not late: its limit runs from the end of the pause.
+  const pause =
+    blocker.reason === "external-pending"
+      ? context.inputs.externalPausedUntil?.getTime()
+      : undefined;
+  const start = pause === undefined || pause < asked ? asked : pause;
   // A start that is missing, unusable or in the future counts from now.
   const since = Number.isNaN(start) || start > taken ? taken : start;
   const expiresAt = new Date(since + Math.max(0, limit));

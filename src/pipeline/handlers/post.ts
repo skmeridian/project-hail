@@ -97,7 +97,8 @@ export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not
  * Posts a comment at most once across every worker, retry and duplicate job.
  *
  * Invariants:
- * - Consent is re-read immediately before the post; nothing is ever posted
+ * - Consent, and with it the full stop, is re-read immediately before the
+ *   post and again when its turn to leave comes; nothing is ever posted
  *   on a pull request that is not opted in, but the answer to the `off`
  *   that ended it (`afterOff`).
  * - The write goes through {@link effect}: keyed in the effect ledger, fenced
@@ -117,9 +118,28 @@ export async function postOnce(
   scope: Scope,
   post: OncePost,
 ): Promise<PostResult> {
-  const consent = await readConsentOrRetry(deps, scope.pr);
-  const answers = post.afterOff === true && consent.reason === "opted-out";
-  if (!consent.granted && !answers) return "no-consent";
+  const mayPost = async (): Promise<void> => {
+    const consent = await readConsentOrRetry(deps, scope.pr);
+    const answers = post.afterOff === true && consent.reason === "opted-out";
+    if (!consent.granted && !answers) throw new ConsentWithdrawnError(consent);
+  };
+  try {
+    await mayPost();
+    return await postWith(deps, ctx, scope, post, mayPost);
+  } catch (error) {
+    if (error instanceof ConsentWithdrawnError) return "no-consent";
+    throw error;
+  }
+}
+
+/** {@link postOnce} after its first look at consent. `mayPost` looks again. */
+async function postWith(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease">,
+  scope: Scope,
+  post: OncePost,
+  mayPost: () => Promise<void>,
+): Promise<PostResult> {
   const target = { kind: "pr" as const, ...scope.pr };
   const selfIds = deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
   const key = {
@@ -151,6 +171,7 @@ export async function postOnce(
       await requireAbsent(deps, key);
       return { happened: false };
     },
+    mayPost,
   );
   if (result.status === "done") return "posted";
   return result.status;

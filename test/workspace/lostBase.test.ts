@@ -94,6 +94,30 @@ describe("readMergedBase", () => {
       ["d"],
     ],
     [
+      "the branch deleted a file the base changed, and it stays deleted",
+      { a: plain, d: plain },
+      { a: ours },
+      { a: plain, d: theirs },
+      { a: ours },
+      [],
+    ],
+    [
+      "the run deleted a file the base changed",
+      { a: plain, d: plain },
+      { a: ours, d: plain },
+      { a: plain, d: theirs },
+      { a: ours },
+      ["d"],
+    ],
+    [
+      "the run deleted a file both sides changed",
+      { a: plain, d: plain },
+      { a: plain, d: ours },
+      { a: plain, d: theirs },
+      { a: plain },
+      ["d"],
+    ],
+    [
       "a conflict is settled with something of both",
       { a: plain },
       { a: lines([5, "ours"]) },
@@ -232,6 +256,7 @@ describe("readMergedBase", () => {
   ];
   /** Both sides collide in these, and the result is neither of the two. */
   const byHand = [
+    "the branch deleted a file the base changed, and it stays deleted",
     "a conflict is settled with something of both",
     "the branch went to CRLF and has the change",
   ];

@@ -3,11 +3,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkConfig } from "../../src/config/check.js";
+import { checkConfig as checkWith } from "../../src/config/check.js";
 import { toJsonSchema } from "../../src/config/jsonSchema.js";
 import { parseConfigText } from "../../src/config/parse.js";
 import { configFor } from "../../src/config/resolve.js";
 import { REPO_SECTIONS, TOP_LEVEL_KEYS } from "../../src/config/schema/root.js";
+import { staffingOf } from "../../src/cli/compose/staffing.js";
+
+const checkConfig = (source: unknown) => checkWith(source, staffingOf);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (...parts: string[]): string => readFileSync(path.join(root, ...parts), "utf8");
@@ -38,12 +41,7 @@ describe("example configurations", () => {
       // Only the files for a trial take the weaker guarantee; whoever copies another one has to choose.
       assert.deepEqual(
         check.startProblems.map((problem) => problem.path),
-        [
-          ...(trials.includes(name) ? [] : ["workspace.accept_detection_only"]),
-          // Its settings load, and no build runs such a reviewer yet.
-          ...(name === "external-review-agent.yaml" ? ["reviewers.second-opinion.type"] : []),
-          ...(name === "external-review-rotation.yaml" ? ["reviewers.local.type"] : []),
-        ],
+        trials.includes(name) ? [] : ["workspace.accept_detection_only"],
         name,
       );
       if (/demonstrates a warning/iu.test(row)) {

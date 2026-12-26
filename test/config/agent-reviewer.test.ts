@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   EXTERNAL_AGENT_ROLE,
+  externalAgentsOf,
   toAgentReviewerSpec,
   toExternalAgents,
 } from "../../src/cli/compose/externalAgents.js";
@@ -45,13 +46,24 @@ describe("a reviewer of type agent", () => {
     assert.equal(reviewer.distinct_from_reviewer, "prefer");
   });
 
-  it("is refused by a worker while no build runs it, unless the stage is off", () => {
-    const starts = (review: Raw): readonly string[] =>
-      checkConfig(raw({ agents: ["gamma"] }, { review })).startProblems.map(({ path }) => path);
-    for (const external of ["required", "advisory"]) {
-      assert.ok(starts({ external }).includes("reviewers.second.type"), external);
+  it("does not keep a worker from starting", () => {
+    for (const external of ["required", "advisory", "off"]) {
+      const { startProblems } = checkConfig(raw({ agents: ["gamma"] }, { review: { external } }));
+      assert.deepEqual(
+        startProblems.filter(({ path }) => path.startsWith("reviewers.")),
+        [],
+        external,
+      );
     }
-    assert.ok(!starts({ external: "off" }).includes("reviewers.second.type"));
+  });
+
+  it("is run by nobody while the stage is off", () => {
+    const rolesFor = (external: string) => {
+      const { config, repo } = parsed({ agents: ["gamma"] }, { review: { external } });
+      return externalAgentsOf(config, repo, "").map(({ assignment }) => assignment.runners);
+    };
+    assert.deepEqual(rolesFor("required"), [["gamma"]]);
+    assert.deepEqual(rolesFor("off"), []);
   });
 
   it("names only configured agents, and pins one of its own", () => {

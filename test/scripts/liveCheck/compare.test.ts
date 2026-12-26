@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { STEPS, compare, formatTable, runSteps } from "../../../scripts/live-check/compare.js";
 import type { Answer } from "../../../scripts/live-check/compare.js";
 import { fakeRun } from "../../../scripts/live-check/fakeRun.js";
+import { describeAuthors } from "../../../scripts/live-check/mergeSteps.js";
 import { NOT_TRIED } from "../../../scripts/live-check/steps.js";
 import type { Step } from "../../../scripts/live-check/steps.js";
 import { HostError } from "../../../src/forge/types.js";
@@ -45,6 +46,23 @@ describe("live check: the steps", () => {
       `${pr.headBranch} ${pr.baseBranch}`,
       /^live-check\/fake\/head live-check\/fake\/base$/u,
     );
+  });
+});
+
+describe("live check: who wrote the commits the code host made", () => {
+  it("is said in fixed words, never with an id", async () => {
+    const context = fakeRun();
+    await runSteps(STEPS, context);
+    assert.deepEqual([...context.hostCommits.keys()], ["update", "merge"]);
+    const said = async (authorOf: () => Promise<string | null>) =>
+      (await describeAuthors({ ...context, bench: { ...context.bench, authorOf } }))[1];
+    const prefix = "Author of the merge commit: ";
+    assert.equal(await said(() => Promise.resolve("9001")), `${prefix}the App's own account`);
+    assert.equal(await said(() => Promise.resolve("19864447")), `${prefix}GitHub's own account`);
+    assert.equal(await said(() => Promise.resolve("7")), `${prefix}another account`);
+    assert.equal(await said(() => Promise.resolve(null)), `${prefix}no account`);
+    const fails = () => Promise.reject(new Error("words of the code host"));
+    assert.equal(await said(fails), `${prefix}could not be read`);
   });
 });
 

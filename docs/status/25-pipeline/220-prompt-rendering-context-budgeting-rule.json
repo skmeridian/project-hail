@@ -9,5 +9,5 @@
     "test/pipeline/aiSkip.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "The prompts have never been given to a model, so nothing is known about the quality of the reviews or fixes they produce. Context budgeting is not called by any command yet."
+  "limits": "The tests give the prompts to scripted agents only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Nothing is measured about the quality of the reviews or fixes. Context budgeting is not called by any command yet."
 }

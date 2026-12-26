@@ -17,7 +17,7 @@ import { checkNotes } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
-import { postOnce } from "./post.js";
+import { ConsentWithdrawnError, postOnce, requireConsent } from "./post.js";
 import { requireAbsent } from "./postAbsent.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
@@ -276,7 +276,19 @@ function published(
  *
  * @returns how many threads were resolved.
  */
-export async function answerThreads(
+export async function answerThreads(...args: ThreadAnswers): Promise<number> {
+  const count = { resolved: 0 };
+  try {
+    await answerEach(count, ...args);
+  } catch (error) {
+    // Withdrawn while a reply waited for its turn: it was not sent, and nothing more is.
+    if (!(error instanceof ConsentWithdrawnError)) throw error;
+    args[1].ctx.log.event("fix.reply.dropped", { reason: "no-consent" });
+  }
+  return count.resolved;
+}
+
+type ThreadAnswers = [
   deps: AgentStepDeps,
   to: FixAudience,
   result: Pick<CheckedFixResult, "threadReplies">,
@@ -285,17 +297,22 @@ export async function answerThreads(
   settings: AgentStepSettings,
   fix: FixSettings,
   readable: readonly FixThread[],
-): Promise<number> {
+];
+
+async function answerEach(
+  count: { resolved: number },
+  ...[deps, to, result, findingIds, judged, settings, fix, readable]: ThreadAnswers
+): Promise<void> {
   const { ctx, scope, threadKey, newHead } = to;
   const { host, pr } = scope;
   const selfIds = deps.kit.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
-  if (result.threadReplies.length === 0) return 0;
+  if (result.threadReplies.length === 0) return;
+  const wanted = (): Promise<void> => requireConsent(deps.kit, pr);
   const open = new Map(
     (await host.threads.list(pr))
       .filter((thread) => !thread.resolved)
       .map((thread) => [thread.id, thread]),
   );
-  let resolved = 0;
   for (const reply of result.threadReplies.slice(0, MAX_REPLIES)) {
     const thread = open.get(reply.threadId);
     const seen = readable.find((item) => item.id === reply.threadId);
@@ -330,6 +347,7 @@ export async function answerThreads(
         await requireAbsent(deps.kit, replyKey);
         return { happened: false };
       },
+      wanted,
     );
     if (replied.status === "not-owned") throw ownershipLost();
     // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
@@ -398,6 +416,7 @@ export async function answerThreads(
         const threads = await host.threads.list(pr);
         return { happened: threads.find((item) => item.id === thread.id)?.resolved === true };
       },
+      wanted,
     );
     if (done.status === "not-owned") throw ownershipLost();
     if (writeModeOf(host, scope.repo) === "shadow") {
@@ -411,9 +430,8 @@ export async function answerThreads(
       ctx.log.event("fix.thread.left-open", { reason: "opened-again" });
       continue;
     }
-    resolved += 1;
+    count.resolved += 1;
   }
-  return resolved;
 }
 
 /** The first line of a fix summary; also how a posted summary is found again. */

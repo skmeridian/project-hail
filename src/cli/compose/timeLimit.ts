@@ -1,4 +1,5 @@
-import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { agentReviewersOf } from "../../config/reviewStages.js";
+import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { canRun, JOB_KINDS, JOB_NEEDS } from "../../core/types.js";
 import type { JobKind, JobNeed } from "../../core/types.js";
 import { formatDuration, parseDuration } from "../../util/duration.js";
@@ -31,7 +32,10 @@ const longest = (commands: readonly Command[]): number =>
   Math.max(0, ...commands.map(({ timeout }) => parseDuration(timeout)));
 
 /** Two runs of the slowest agent a role may use. */
-function agentTime(config: HailConfig, role: RepoConfig["roles"]["fix"] | undefined): number {
+function agentTime(
+  config: HailConfig,
+  role: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
+): number {
   if (role === undefined) return 0;
   const pinned = role.pinned === undefined ? [] : [role.pinned];
   const ids = [...role.agents, ...role.failover, ...pinned];
@@ -56,6 +60,15 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       const prepared = repo.fix.verify_checks ? total(setup) : 0;
       return agentTime(config, repo.roles.fix) + prepared + checks + claimed;
     }
+    case "run.external-agent":
+      // One job is one review by one of them.
+      return Math.max(
+        0,
+        ...agentReviewersOf(config, repo).map((id) => {
+          const reviewer = config.reviewers[id];
+          return agentTime(config, reviewer?.type === "agent" ? reviewer : undefined);
+        }),
+      );
     case "run.scan":
       // Every audit runs on the head and on the commit the branch started from.
       return (

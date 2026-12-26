@@ -62,4 +62,85 @@ describe("a pull request without findings in shadow mode", () => {
     assert.deepEqual(await loop.agents(), ["judge"], why);
     assert.deepEqual([loop.github.unknown, loop.writes(), loop.host.head], [[], [], head], why);
   });
+
+  it("runs an agent as the external reviewer, and its pass reaches the gate", async () => {
+    loop = await Loop.start("shadow", 2, { localReviewer: true });
+    const { head } = loop.host;
+    await loop.poll();
+    const { stages, text } = await loop.stages();
+    const why = await loop.trace(text);
+    assert.deepEqual(
+      outcomes(stages),
+      [
+        ["pr.opened job", null],
+        ["run.internal-review review-pass", null],
+        ["reconcile.repo all-carried", null],
+        ["run.external-review external-waiting", null],
+        ["run.external-agent external-agent-approved", null],
+        ["run.external-review external-approved", null],
+        ["run.merge secrets-clean-pending", "would-merge-if"],
+        ["run.scan scanned", "would-merge-if"],
+        ["run.merge gate-pass", "would-merge-if"],
+        ["run.merge merge-shadowed", "would-merge"],
+      ],
+      why,
+    );
+    const row = stages.at(-1)?.decisions[0];
+    const external = { source: "second-opinion", commit: head, verdict: "approved" };
+    assert.deepEqual([row?.outcome, row?.external], ["would-merge", external], why);
+    assert.deepEqual(await loop.agents(), ["judge", "judge"], why);
+    const runs = ["checker settled", "other settled"];
+    assert.deepEqual(await loop.runs(), runs, why);
+    assert.deepEqual([loop.github.unknown, loop.writes(), loop.host.head], [[], [], head], why);
+  });
+
+  it("stops with one notice when the budget of the pull request is used up", async () => {
+    const limits = [{ scope: "thread", window: "per_pr", unit: "agent_runs", limit: 1 }];
+    loop = await Loop.start("shadow", 2, { localReviewer: true, limits });
+    await loop.poll();
+    const { stages, text } = await loop.stages();
+    const why = await loop.trace(text);
+    assert.deepEqual(
+      stages.slice(3).map(({ job }) => job),
+      [
+        "run.external-review external-waiting",
+        "run.external-agent external-agent-declined",
+        "run.external-review external-stalled",
+        "run.notice shadowed",
+      ],
+      why,
+    );
+    assert.deepEqual(await loop.agents(), ["judge"], why);
+    assert.deepEqual(await loop.runs(), ["checker settled"], why);
+  });
+
+  it("waits for the next day when the budget of the day is used up, and then asks the agent", async () => {
+    const limits = [{ scope: "global", window: "per_day", unit: "agent_runs", limit: 1 }];
+    loop = await Loop.start("shadow", 2, { localReviewer: true, limits });
+    await loop.poll();
+    const today = await loop.stages();
+    const before = await loop.trace(today.text);
+    assert.deepEqual(
+      today.stages.slice(3).map(({ job }) => job),
+      // The review job ran, found no budget and went back to the queue.
+      ["run.external-review external-waiting", ""],
+      before,
+    );
+    assert.deepEqual(await loop.agents(), ["judge"], before);
+
+    await loop.nextDay();
+    const { stages, text } = await loop.stages();
+    const why = await loop.trace(today.text + text);
+    assert.deepEqual(
+      stages.slice(0, 3).map(({ job }) => job),
+      [
+        "run.external-agent external-agent-approved",
+        "run.external-review external-approved",
+        "run.merge secrets-clean-pending",
+      ],
+      why,
+    );
+    assert.deepEqual(await loop.agents(), ["judge", "judge"], why);
+    assert.ok(!(await loop.story()).some((step) => step.startsWith("run.notice")), why);
+  });
 });

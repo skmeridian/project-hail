@@ -4,7 +4,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { LeaseLostError, LeaseUnreadableError, RunnersPausedError } from "../../src/core/types.js";
-import { withSendCheck } from "../../src/util/sendCheck.js";
+import { withFurtherSendCheck, withSendCheck } from "../../src/util/sendCheck.js";
 import type { PushAuth } from "../../src/workspace/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
@@ -247,4 +247,32 @@ describe("GitHost: what is looked at before a push", () => {
       }
     });
   }
+
+  it("reports that a push leaves, and sends none that is stopped at the last moment", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/fix.txt": "agent\n" }, "agent fix");
+      let left = 0;
+      const push = (check: (leaving: boolean) => Promise<void>) =>
+        withFurtherSendCheck(
+          check,
+          () => rig.host.push(ws, { auth, host: liveHost }),
+          () => {
+            left += 1;
+          },
+        );
+      const late = new LeaseLostError();
+      await assert.rejects(
+        push((leaving) => (leaving ? Promise.reject(late) : Promise.resolve())),
+        (error) => error === late,
+      );
+      assert.deepEqual([left, await remoteSha(topic.name)], [0, topic.sha]);
+      assert.equal((await push(() => Promise.resolve())).kind, "pushed");
+      assert.equal(left, 1);
+    } finally {
+      await lease.release();
+    }
+  });
 });

@@ -8,6 +8,7 @@ import { titleForDraft } from "./draft.js";
 import { commentOf, pullRequestOf } from "./map.js";
 import { mergeRequestPath } from "./reads.js";
 import { asObject, int, list, optBool, optStr, str } from "./wire.js";
+import { readAccepted } from "../accepted.js";
 
 /** The write half of `PullRequests`. */
 export type PullRequestWrites = Pick<PullRequests, "create" | "update" | "setDraft" | "merge">;
@@ -118,7 +119,9 @@ export function gitlabPullRequestWrites(api: GitLabApi): PullRequestWrites {
           422: ["not_mergeable", "GitLab could not merge the branch"],
         },
       );
-      const mergeCommit = optStr(asObject(answer, "merge request"), "merge_commit_sha");
+      const mergeCommit = await readAccepted(() =>
+        optStr(asObject(answer, "merge request"), "merge_commit_sha"),
+      );
       return mergeCommit === undefined ? {} : { mergeCommit };
     },
   };

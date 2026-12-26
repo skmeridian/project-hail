@@ -5,6 +5,8 @@ import { formatVerifyTable, verifyGitHubReads } from "../../src/forge/github/ver
 import type { VerifiableHost, VerifyRow } from "../../src/forge/github/verify.js";
 import type { FetchFn } from "../../src/forge/transport.js";
 import { createWritePacer } from "../../src/forge/github/pacing.js";
+import { createAnswerLoser } from "./answerLoser.js";
+import type { AnswerLoser } from "./answerLoser.js";
 import { createBench } from "./bench.js";
 import { cleanUp, describeCleanup, kindOf } from "./cleanup.js";
 import { STEPS, compare, formatTable, runSteps } from "./compare.js";
@@ -14,6 +16,7 @@ import type { FetchGate } from "./fetchGate.js";
 import { buildHost } from "./host.js";
 import type { LiveHost } from "./host.js";
 import { readInventory } from "./inventory.js";
+import { describeAuthors } from "./mergeSteps.js";
 import {
   KEY_FILE_VARIABLE,
   MARKER_PATH,
@@ -23,6 +26,7 @@ import {
   refusals,
 } from "./safety.js";
 import type { Inventory, Request } from "./safety.js";
+import type { RunContext } from "./steps.js";
 
 /** The tool's ways to the outside. */
 export interface LiveCheckIo {
@@ -52,7 +56,7 @@ const PAUSE_MS = 3000;
 async function writeAndClean(
   io: LiveCheckIo,
   { mode, appId }: Request,
-  gate: FetchGate,
+  { gate, answers }: { readonly gate: FetchGate; readonly answers: AnswerLoser },
   { api, repo, host }: LiveHost,
   { defaultBranch, selfId }: Inventory,
 ): Promise<boolean> {
@@ -67,17 +71,15 @@ async function writeAndClean(
   gate.openWrites();
   try {
     if (mode === "write") {
-      const real = await runSteps(
-        STEPS,
-        {
-          ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer) },
-          selfId: String(selfId),
-          ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
-        },
-        () => stopped,
-      );
+      const context: RunContext = {
+        ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer, answers) },
+        ...{ selfId: String(selfId), hostCommits: new Map() },
+        ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
+      };
+      const real = await runSteps(STEPS, context, () => stopped);
       const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
       io.write(formatTable(rows));
+      for (const line of await describeAuthors(context)) io.write(line);
       good = rows.every(({ verdict }) => verdict === "as expected");
     }
   } finally {
@@ -122,7 +124,9 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
   } catch {
     return refuse(`the file that ${KEY_FILE_VARIABLE} names cannot be read`);
   }
-  const gate = createFetchGate(io.fetch, request.slug);
+  // Behind the gate, so that what the gate refuses is never taken for lost.
+  const answers = createAnswerLoser(io.fetch);
+  const gate = createFetchGate(answers.fetch, request.slug);
   try {
     parseAppPrivateKey(key);
   } catch {
@@ -161,7 +165,7 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
     return refuse("the code host does not name the App's own account");
   }
   if (request.mode !== "read") {
-    return ended(await writeAndClean(io, request, gate, live, found));
+    return ended(await writeAndClean(io, request, { gate, answers }, live, found));
   }
 
   // The adapter is GitHub's; the guard leaves out what the shared contract does not name.

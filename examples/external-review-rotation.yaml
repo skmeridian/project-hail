@@ -1,10 +1,9 @@
 # Project Hail: external reviewers that take turns, a hosted service and an agent.
 #
 # WORKS TODAY: this file loads, and `hail config check` has nothing against it but
-# that no worker runs an agent as a reviewer, and the choice that `workspace` leaves to you.
-# DOES NOT WORK YET: Hail is pre-alpha. No agent is run as an external reviewer
-# yet, so `hail worker` refuses to start with it. Between hosted services and
-# people the turns work, in shadow mode. See docs/status.md.
+# the choice that `workspace` leaves to you. A worker runs it in shadow mode.
+# DOES NOT WORK YET: Hail is pre-alpha. Nothing runs in live mode, and no real model
+# has ever given an external review through Hail. See docs/status.md.
 #
 # One reviewer looks at each commit, and the next commit goes to the other one.
 # `alpha` fixes, `beta` reviews and `gamma` gives the second opinion when it is

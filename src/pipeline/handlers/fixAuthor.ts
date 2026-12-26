@@ -7,8 +7,14 @@ import type { AgentStepDeps } from "./ports.js";
 import type { Scope } from "./common.js";
 import { markDone } from "./effect.js";
 
-/** The record of a pushed head, keyed by that head: its agents and the commit the fix began at, `{ runners: [id, ...], startHead }`. */
+/** The record of the agents behind a pushed head, keyed by that head: `{ runners: [id, ...], startHead }`. */
 export const FIX_AUTHOR_EFFECT = "fix-author";
+
+/**
+ * How the push of a recorded commit ended, keyed by that commit: `{ outcome }`.
+ * Absent when the outcome is not known (the push said so, or the job died).
+ */
+export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
 
 /**
  * The record of a branch update, keyed by the merge commit it makes:

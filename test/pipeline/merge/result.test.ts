@@ -114,6 +114,7 @@ describe("interpretMergeResult (direct)", () => {
     ["rejected: not found", direct, rej("not-found"), open, "not-merged:forge-not-found:refuse"],
     ["rejected: other", direct, rej("other"), open, "not-merged:merge-rejected:refuse"],
     ["rate limited", direct, { kind: "rate-limited" }, open, "not-merged:rate-limited:retry"],
+    ["rate limited, and merged all the same", direct, { kind: "rate-limited" }, merged, "merged"],
   ];
   for (const [title, before, call, after, expected] of rows) {
     it(title, () => {
@@ -198,10 +199,6 @@ describe("interpretMergeResult: invariants over every combination", () => {
           for (const after of afters) {
             const o = interpretMergeResult({ ...direct, mode, readsDone }, call, ok(after));
             const label = `${mode} ${JSON.stringify(call)} ${JSON.stringify(after)}`;
-            if (call.kind === "rate-limited") {
-              assert.equal(o.kind, "not-merged", label);
-              continue;
-            }
             assert.equal(
               o.kind === "merged",
               after.state === "merged" && after.headSha === HEAD,
