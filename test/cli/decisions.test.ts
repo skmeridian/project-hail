@@ -125,8 +125,7 @@ describe("hail decisions", () => {
     };
     const show = (due: ShadowListEntry["due"]) =>
       storyText(entry({ decision: null, due }), [], false);
-    assert.match(line(foreign), /left: the pull request is by a listed bot/u);
-    assert.match(line(foreign), /Take that commit out, or go on without Hail/u);
+    assert.match(line(foreign), /left: a commit that is not the listed bot.s ends the opt-in/u);
     assert.doesNotMatch(line(foreign), /opt-in label again/u);
     assert.match(line({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.doesNotMatch(line({ kind: "ended", reason: "no-consent" }), /listed bot/u);

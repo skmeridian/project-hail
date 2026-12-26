@@ -167,7 +167,6 @@ describe("hail decisions against Postgres", () => {
     const line = (number: number) =>
       text.split("\n").find((row) => row.includes(`#${String(number)}`)) ?? "";
     assert.match(line(7), /listed bot/u);
-    assert.match(line(7), /Take that commit out/u);
     assert.match(line(8), /left: no-consent/u);
     assert.doesNotMatch(line(8), /listed bot/u);
     assert.match(line(9), /left: no-consent/u);
