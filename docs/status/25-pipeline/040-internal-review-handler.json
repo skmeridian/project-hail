@@ -7,6 +7,7 @@
     "test/pipeline/handlers/review.test.ts",
     "test/pipeline/handlers/distinctReviewer.test.ts",
     "test/pipeline/handlers/superseded.test.ts",
+    "test/pipeline/handlers/stillNeeded.test.ts",
     "test/workspace/baseChanges.test.ts",
     "test/cli/compose/agentStep.dbtest.ts",
     "test/cli/compose/requiredChecks.test.ts",

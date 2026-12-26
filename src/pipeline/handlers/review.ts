@@ -46,10 +46,13 @@ import {
   stopNotice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { isAnswered, isStillNeeded } from "./stillNeeded.js";
 import {
   answeredBefore,
+  questionId,
   settleSuperseded,
   stillNeededDetail,
+  supersededQuestion,
   withBaseChangeNote,
 } from "./superseded.js";
 import { SHADOW_FLAG } from "./effect.js";
@@ -66,10 +69,11 @@ const REVIEW_KIND = "run.internal-review";
 /**
  * Opens the checkout and reads from it what the base did to the same files.
  * Null when there is nothing to ask: no such file, or an earlier review
- * among `history` answered the same.
+ * among `history` or a person has answered the same.
  */
 async function openMaterial(
-  { ctx, settings }: Scene,
+  deps: AgentStepDeps,
+  { ctx, scope, threadKey, settings }: Scene,
   subject: ReviewSubject,
   history: readonly VerdictRecord[],
 ) {
@@ -79,7 +83,9 @@ async function openMaterial(
     const found = limits === null ? null : await checkout.baseChanges(limits);
     if (found === null) return { checkout, baseChanges: null };
     const { baseTip: base, files } = found;
-    const asked = !answeredBefore(history, found);
+    const asked =
+      !answeredBefore(history, found) &&
+      !(await isStillNeeded(deps.kit, scope, threadKey, questionId(found)));
     const shown = files.filter(({ diff }) => diff !== null).length;
     const fields = { head: subject.headSha, base, files: files.length, shown, asked };
     ctx.log.event("review.base-changed", fields);
@@ -113,7 +119,7 @@ async function runReview(
   const { ctx } = scene;
   let material;
   try {
-    material = await openMaterial(scene, subject, history);
+    material = await openMaterial(deps, scene, subject, history);
   } catch (error) {
     // Nothing ran: the reservation must not stand and the run's row must not stay open.
     await deps.budget.release(ticket.reservationId);
@@ -273,7 +279,12 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const again = unpushed
       ? unpushedReviewJob(threadKey, pull.headSha, headSha)
       : stepJob(REVIEW_KIND, threadKey, headSha);
-    const recorded = internalAt(history, headSha).at(-1);
+    const newest = internalAt(history, headSha).at(-1);
+    // A person has said that the change is still needed: this commit is reviewed once more, without the question.
+    const answered = await isAnswered(kit, scope, threadKey, newest);
+    const recorded = answered ? undefined : newest;
+    const isClosed = (row: VerdictRecord): boolean => supersededQuestion(row) !== null;
+    const closed = internalAt(history, headSha).filter(isClosed).length;
     const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
@@ -298,6 +309,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           recorded.verdict,
           storedSummary(recorded),
           storedFindings(recorded),
+          isClosed(recorded) ? closed - 1 : closed,
         );
       }
       const { reason } = needed;
@@ -465,7 +477,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (unpushed) {
       return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
-    return publish(deps, scene, headSha, decision.verdict, summary, findings);
+    return publish(deps, scene, headSha, decision.verdict, summary, findings, closed);
   };
   return async (ctx) => {
     let held: ReviewSubject | undefined;

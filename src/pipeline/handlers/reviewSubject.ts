@@ -16,6 +16,7 @@ import type {
 import type { Scene } from "./reviewPost.js";
 import { afterShadowReview, newestUnpushedAt, recordUnpushedScan } from "./shadowLoop.js";
 import { stopNotice, stopWith } from "./shared.js";
+import { isAnswered } from "./stillNeeded.js";
 import { firstStage, stepJob } from "./stages.js";
 
 /** The commit under review and where its material comes from. */
@@ -122,7 +123,8 @@ export async function openUnpushed<C extends UnpushedCheckout>(
  *   the head that was just read; the payload is not trusted for it.
  * - A commit of shadow mode is opened only in shadow mode, while the head it
  *   was built on is still the pull request's head, and only when it has no
- *   review yet. With one, the loop goes on from that review.
+ *   review yet. With one, the loop goes on from that review, unless a person
+ *   has answered it (`isAnswered`).
  */
 export async function openSubject(
   deps: AgentStepDeps,
@@ -148,7 +150,9 @@ export async function openSubject(
   }
   if (typeof commit === "object") return commit;
   const known = newestUnpushedAt(history, commit);
-  if (known !== null) return afterShadowReview(scene, pull, known);
+  if (known !== null && !(await isAnswered(deps.kit, scope, threadKey, known))) {
+    return afterShadowReview(scene, pull, known);
+  }
   const opened = await openUnpushed(scene, pull, commit, "read-only", (request) =>
     deps.unpushedCheckouts.acquire(request),
   );

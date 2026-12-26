@@ -208,6 +208,7 @@ export function afterShadowReview(
         next,
         { threadKey, head: pull.headSha, retryTag: settings.retryTag },
         findings,
+        scene.scope.settings.tags.review,
       );
     case "onward":
       return toShadowGate(scene, pull, review.headSha);

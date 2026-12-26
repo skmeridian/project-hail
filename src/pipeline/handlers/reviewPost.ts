@@ -33,13 +33,16 @@ export interface ReviewPosting {
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** How many earlier reviews of this commit found the change superseded and were answered by a person. */
+  readonly answered: number;
 }
 
 const MAX_FIELD_CHARS = 2_000;
 
 /** The first line of a review comment; also how a posted review is found again on a forge without markers. */
-export function reviewHeading(headSha: string): string {
-  return `**Review of \`${headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12)}\`**`;
+export function reviewHeading(headSha: string, answered = 0): string {
+  const commit = headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
+  return `**${answered > 0 ? "New review" : "Review"} of \`${commit}\`**`;
 }
 
 /**
@@ -57,7 +60,7 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
   const oneLine = (text: string): string => guard(text.replace(/\s+/gu, " ").trim(), 300);
   const verdict = posting.verdict === "pass" ? "passed" : "changes requested";
   const lines = [
-    `${reviewHeading(posting.headSha)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
+    `${reviewHeading(posting.headSha, posting.answered)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
     "",
     guard(posting.summary.trim()),
   ];
@@ -82,14 +85,20 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
     maxChars: DEFAULT_MAX_COMMENT_CHARS,
     commandTags: settings.commandTags,
   }).text;
-  const marker = reviewMarker(posting.headSha, settings);
+  const marker = reviewMarker(posting, settings);
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-function reviewMarker(headSha: string, settings: AgentStepSettings): string | null {
+function reviewMarker(
+  { headSha, answered }: Pick<ReviewPosting, "headSha" | "answered">,
+  settings: AgentStepSettings,
+): string | null {
   return settings.markerNamespace === null
     ? null
-    : formatMarker(settings.markerNamespace, "review", { head: headSha });
+    : formatMarker(settings.markerNamespace, "review", {
+        head: headSha,
+        ...(answered > 0 ? { after: String(answered) } : {}),
+      });
 }
 
 /** What the review handler knows about the job it runs for. */
@@ -105,7 +114,8 @@ export interface Scene {
  *
  * Invariants (`postOnce` holds them; this names the post):
  * - Consent is read again immediately before the post.
- * - The effect ledger, keyed by thread and head and fenced by the job's
+ * - The effect ledger, keyed by thread and head (and apart for the review
+ *   that follows a person's answer) and fenced by the job's
  *   lease and the ownership epoch, decides whether the write runs; a
  *   repeated job posts nothing.
  * - An earlier attempt whose outcome is unknown is settled by reading the
@@ -121,12 +131,13 @@ export function postReview(
   posting: ReviewPosting,
 ): Promise<PostResult> {
   const { settings } = scene;
-  const needle = reviewMarker(posting.headSha, settings) ?? reviewHeading(posting.headSha);
+  const { headSha, answered } = posting;
+  const needle = reviewMarker(posting, settings) ?? reviewHeading(headSha, answered);
   return postOnce(deps.kit, scene.ctx, scene.scope, {
     threadKey: scene.threadKey,
     effectKind: REVIEW_POST_EFFECT,
-    effectKey: posting.headSha,
-    head: posting.headSha,
+    effectKey: answered > 0 ? `${headSha}:${String(answered)}` : headSha,
+    head: headSha,
     body: renderReview(posting, settings),
     isThisPost: (comment) => comment.body.includes(needle),
   });
@@ -154,10 +165,13 @@ export async function publish(
   verdict: "pass" | "changes",
   summary: string,
   findings: readonly Finding[],
+  answered: number,
 ): Promise<OutcomeWithFollowUps> {
   const { threadKey, settings } = scene;
   const advisory = settings.stages.internal === "advisory";
-  const posted = await postReview(deps, scene, { headSha, verdict, advisory, summary, findings });
+  const posted = await postReview(deps, scene, {
+    ...{ headSha, verdict, advisory, summary, findings, answered },
+  });
   // The verdict is recorded: the job that comes back only posts it and routes on.
   if (posted === "not-owned") throw ownershipLost();
   if (posted === "no-consent") {
@@ -177,11 +191,8 @@ export async function publish(
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);
   if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
-  return personStop(
-    routed.next,
-    { threadKey, head: headSha, retryTag: settings.retryTag },
-    findings,
-  );
+  const at = { threadKey, head: headSha, retryTag: settings.retryTag };
+  return personStop(routed.next, at, findings, scene.scope.settings.tags.review);
 }
 
 /** The one notice of a verdict that only a person can settle. */
@@ -189,8 +200,9 @@ export function personStop(
   next: "size" | "superseded",
   at: NoticeContext,
   findings: readonly Finding[],
+  reviewTag: string,
 ): OutcomeWithFollowUps {
-  return next === "size" ? sizeStop(at, findings) : supersededStop(at);
+  return next === "size" ? sizeStop(at, findings) : supersededStop(at, reviewTag);
 }
 
 /** Where a verdict sends the thread: past the review, to the fixer, or to a person. Pure. */
