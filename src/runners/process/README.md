@@ -9,6 +9,7 @@
 | `nodeProcessHost.ts` | The real `ProcessHost`: spawn, stdin delivery, line delivery, watchdogs, abort, stray removal                                           |
 | `command.ts`         | Pure: how to start a command on Windows when it is a `.cmd`, `.bat` or `.ps1` shim                                                      |
 | `tree.ts`            | Process-tree kill (process group and SIGTERM then SIGKILL; `taskkill /T /F`) and the process table                                      |
+| `treeNotes.ts`       | Pure: the processes under an agent as an indented list for its log, names and processor time only                                       |
 | `treeWork.ts`        | Pure: whether the processes under an agent are working, and since when a run counts as silent                                           |
 | `strays.ts`          | Pure: remembers descendants across looks at the process table; working-directory sweep helpers                                          |
 | `lineSplitter.ts`    | Pure: chunks to lines, LF and CRLF, bounded memory                                                                                      |

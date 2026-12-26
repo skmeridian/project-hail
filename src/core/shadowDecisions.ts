@@ -53,6 +53,12 @@ export interface ShadowDecision {
   readonly review: ShadowReviewUsed | null;
   /** The external verdict that was used. Null: none was. */
   readonly external: ShadowReviewUsed | null;
+  /**
+   * The commit whose dependencies were really checked for known
+   * vulnerabilities, and the result, for a stored fix. It is the pushed head
+   * when the fix changed no dependency file. Absent: no result was used.
+   */
+  readonly vulnerabilities?: { readonly commit: string; readonly outcome: string };
   /** Open threads that do not count, because the fix answered them and a live run would have resolved them. */
   readonly resolvedByFix: number;
   readonly notice: ShadowNotice | null;

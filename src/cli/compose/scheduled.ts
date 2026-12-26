@@ -30,6 +30,7 @@ import { exhaustedNotice } from "./exhaustedNotice.js";
 import { toQueueLimits, toRetentionDays } from "./host.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
+import { requestReserve } from "./requestReserve.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
 export function processedEventsOn(db: Db): ProcessedEventStore {
@@ -51,7 +52,7 @@ export function polledRepos(config: HailConfig): RepoRef[] {
 }
 
 /** What scheduled work stands on. */
-type TaskBase = Pick<ProcessBase, "db" | "forges">;
+type TaskBase = Pick<ProcessBase, "db" | "forges" | "log">;
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
 export function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
@@ -135,8 +136,9 @@ export function pollTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[]
 function pollTaskOf(
   repos: readonly RepoRef[],
   config: HailConfig,
-  { forges, db }: TaskBase,
+  { forges, db, log }: TaskBase,
 ): TickTask {
+  const reserve = requestReserve(config, forges, log);
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
@@ -146,7 +148,10 @@ function pollTaskOf(
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       const stableId = host.repo.stableId?.bind(host.repo);
       return {
-        listPrs: (repo, filter) => host.prs.list(repo, filter),
+        listPrs: async (repo, filter) => {
+          await reserve.beforePoll(repo);
+          return host.prs.list(repo, filter);
+        },
         getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),

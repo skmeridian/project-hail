@@ -126,7 +126,17 @@ describe("universalGate", () => {
       {
         changeRequests: readable({
           clearTag: "bot:clear-review",
-          standing: [{ reviewId: "7", accountId: "42", trusted: false, noWriteAccess: true }],
+          standing: [
+            {
+              reviewId: "7",
+              accountId: "42",
+              trusted: false,
+              ...{ listed: false, writes: "yes" as const },
+              unread: false,
+              submittedAt: "2026-01-01T12:00:00Z",
+            },
+          ],
+          uncounted: [],
         }),
       },
       {},
