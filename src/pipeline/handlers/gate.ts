@@ -2,7 +2,7 @@ import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
-import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
+import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import {
   buildNotice,
@@ -60,6 +60,12 @@ export const PARK_LOOK_MS = 60 * 60_000;
 /** The condition `host-rules` waits for people to approve the current head. */
 const APPROVALS_MISSING = "approvals-missing";
 
+/** Whether a park is told when it begins, because only a person can end it and may not know that Hail waits. */
+function announced(reason: string, on: Pick<ActOn, "pushedBySelf">): boolean {
+  // After Hail's own push people may have approved an earlier commit.
+  return reason === BASE_STACKED || (reason === APPROVALS_MISSING && on.pushedBySelf);
+}
+
 /** Whether the code host names Hail's own account as the last pusher of the head. */
 function pushedBySelf({ inputs }: GateFacts): boolean {
   const rules = inputs.checks.hostRules;
@@ -95,7 +101,8 @@ function triggersFor(reason: string): WaitTrigger[] {
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
   if (reason.startsWith("approvals-")) return [...always, "review"];
-  if (reason === "draft") return [...always, "label", "manual"];
+  // A changed base arrives as a change of the pull request itself.
+  if (reason === "draft" || reason === BASE_STACKED) return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
 }
 
@@ -459,13 +466,8 @@ async function act(
       const { ask } = on.scans;
       const scan = ask === null ? [] : [ask];
       if (scan.length > 0) ctx.log.event("gate.scan-asked", { head });
-      if (
-        blocker.reason === APPROVALS_MISSING &&
-        on.pushedBySelf &&
-        !(await on.noticeStands(APPROVALS_MISSING))
-      ) {
-        // People may have approved before Hail pushed. Said once at this head; the wait above
-        // stays, so an approval still wakes the gate.
+      if (announced(blocker.reason, on) && !(await on.noticeStands(blocker.reason))) {
+        // Said once at this head; the wait above stays, so the event still wakes the gate.
         const notice = on.notice(gateBlockedNotice(on, [blocker]));
         return done(`parked: ${blocker.reason}`, [...scan, stopJob(notice)]);
       }

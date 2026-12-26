@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Actor, PullRequest, ReviewThread } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import { holdWords } from "../../../src/util/holdTag.js";
@@ -627,7 +628,8 @@ describe("run.merge handler: the gate", () => {
       assert.equal((await unnamed.run()).reason, "threads-unresolved");
       for (const { opened } of [accepted, author, unnamed]) assert.equal(opened(), 0);
       const { s, thread, run, opened } = unnamed;
-      await s.h.effects.record(s.key, THREAD_RESOLVE_EFFECT, thread.id, {});
+      const after = `${thread.id}:${thread.replies[0]?.id ?? ""}`;
+      await s.h.effects.record(s.key, THREAD_RESOLVE_EFFECT, after, {});
       await run();
       assert.equal(opened(), 1, "Hail has it on record that it resolved this one");
     });
@@ -647,6 +649,31 @@ describe("run.merge handler: the gate", () => {
       s.h.host.fail("threads.setResolved", "forbidden");
       assert.equal((await run()).reason, "threads-unresolved");
     });
+  });
+
+  it("a comment after Hail's answer holds the merge when its author can write here, or nobody can tell", async () => {
+    const eve: Actor = { login: "eve", id: "u-eve" };
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      ...{ author: BOT, resolved: true, resolvedBy: BOT },
+      replies: [
+        { author: BOT, body: "Declined. Spec: caching is opt-in", published: true },
+        { author: eve, body: "No, wrong.", published: true },
+      ],
+    });
+    const settled = `${thread.id}:${thread.replies[0]?.id ?? ""}`;
+    await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+    const reason = async () => (await s.run()).job.outcome?.reason;
+    assert.equal(await reason(), "gate-pass", "a stranger");
+    s.h.permissions.failTransiently();
+    const { job, queued } = await s.run();
+    assert.notEqual(job.state, "done", "read again");
+    assert.deepEqual(notices(queued), []);
+    s.h.permissions.failWith = null;
+    s.h.permissions.setPermission("u-eve", "write");
+    assert.equal(await reason(), "threads-unresolved");
+    s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
+    assert.equal(await reason(), "threads-unresolved", "a failure that stays");
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {

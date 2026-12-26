@@ -68,6 +68,8 @@ describe("hail poll --once, end to end", () => {
   let scratch: TestDb;
   let pulls: unknown[] = [];
   let status = 200;
+  /** Seconds the code host asks to stay away for; null: it does not say. */
+  let retryAfter: string | null = null;
   const requests: { line: string; read: boolean }[] = [];
   const fetch: FetchFn = (url, init) => {
     const { pathname } = new URL(url);
@@ -82,7 +84,12 @@ describe("hail poll --once, end to end", () => {
     const answer = query === "" ? rest : { data: graphql(query) };
     return Promise.resolve({
       status,
-      headers: { forEach: (callback) => void callback("application/json", "content-type") },
+      headers: {
+        forEach: (callback) => {
+          callback("application/json", "content-type");
+          if (retryAfter !== null) callback(retryAfter, "retry-after");
+        },
+      },
       text: () => Promise.resolve(JSON.stringify(answer)),
     });
   };
@@ -113,6 +120,34 @@ describe("hail poll --once, end to end", () => {
   };
   const queued = async (): Promise<unknown[]> =>
     (await scratch.db.query("SELECT kind, thread_key, state FROM job ORDER BY id")).rows;
+
+  it("a process sends nothing after another one was refused, and goes on when it cannot know", async () => {
+    [status, retryAfter] = [403, "90"];
+    // Polling keeps a pause of its own in its cursor; here the shared one has to do it.
+    const forget = () => scratch.db.query("TRUNCATE poll_cursor");
+    try {
+      await poll();
+      assert.equal(requests.length, 1);
+      [status, retryAfter] = [200, null];
+      await forget();
+      const { text } = await poll();
+      assert.equal(requests.length, 1, "the second process asked nothing");
+      assert.match(text, /poll\.rate-limited/u);
+
+      // The same without the shared record: the process says so once, and asks.
+      await scratch.db.query("ALTER TABLE forge_pause RENAME TO forge_pause_away");
+      await forget();
+      const alone = await poll();
+      assert.equal(alone.code, 0, alone.text);
+      assert.ok(requests.length > 1, alone.text);
+      assert.equal(alone.text.split("forge.pauses-not-shared.warn").length, 2, alone.text);
+    } finally {
+      [status, retryAfter] = [200, null];
+      await scratch.db.query("ALTER TABLE IF EXISTS forge_pause_away RENAME TO forge_pause");
+      await scratch.db.query("TRUNCATE forge_pause, job, delivery, processed_event, poll_cursor");
+      requests.splice(0);
+    }
+  });
 
   it("queues a job for an open pull request and only reads the forge", async () => {
     pulls = [pullJson({ user: { login: "alice", id: 101, type: "User" } })];
