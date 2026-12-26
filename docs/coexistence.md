@@ -120,6 +120,12 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 
 **One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
 
+- `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
+  - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, and `comments` with `kind`, `at` and `text`.
+  - **Texts of agents and of people are values, whole and unchanged.** Treat them as untrusted in your script.
+  - The patch is not in it. `patchCommand` names the command that writes it.
+  - A comment that a version before the stored texts held back is missing, so do not count comments across that change.
 - `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
 - `--all` also shows the earlier commits of the pull request.
 - Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.

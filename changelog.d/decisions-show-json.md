@@ -1,0 +1,1 @@
+Added: `hail decisions show <pull request> --json` prints the decision, reviews, fixes and held-back comments of every commit as one JSON document with a `version`, for a script that compares Hail with something else.

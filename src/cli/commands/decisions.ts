@@ -91,7 +91,8 @@ export function columnsOf(entry: ShadowListEntry): string[] {
   return [...line, state, `${next}; ${was}`, time(outdated.decidedAt)];
 }
 
-function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
+/** A decision in `--json`, of this command and of `hail decisions show`. Pure. */
+export function jsonDecision(decision: StoredShadowDecision): Record<string, unknown> {
   const { because, onlyIf, resolvedByFix, review, external, notice, outcome } = decision;
   return {
     ...{ head: decision.headSha, commit: decision.commitSha },

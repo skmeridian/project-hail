@@ -161,6 +161,67 @@ describe("hail decisions show against Postgres and real files", () => {
     assert.ok(quotedText.includes(FORGED), "a forged line is there, as a text of the agent");
   });
 
+  it("prints the same as one document for a script, with every commit and every text whole", async () => {
+    await whole();
+    await scratch.db.query("UPDATE thread SET head_sha = $1", ["9".repeat(40)]);
+    await review("9".repeat(40), "internal", "Still there");
+    const { code, out, err } = await hail("10", "--json");
+    assert.deepEqual([code, err], [EXIT_OK, ""]);
+    assert.ok(!/[^\n\P{C}]/u.test(out), "nothing in it acts on a terminal");
+    const { heads, ...top } = JSON.parse(out) as { heads: Record<string, unknown>[] };
+    assert.deepEqual(top, {
+      ...{ version: 1, thread: KEY, repo: "octo-org/widgets", number: 10 },
+      ...{ currentHead: "9".repeat(40), due: { kind: "nothing", lastJob: null } },
+      patchCommand: "hail decisions show octo-org/widgets#10 --fix <file>",
+    });
+    assert.deepEqual(
+      heads.map(({ head, current }) => [head, current]),
+      [
+        ["9".repeat(40), true],
+        [HEAD, false],
+      ],
+    );
+    assert.equal(heads[0]?.["decision"], null);
+    const { decision, reviews, fixes, comments } = heads[1] as {
+      decision: Record<string, unknown>;
+      reviews: Record<string, unknown>[];
+      fixes: unknown;
+      comments: unknown;
+    };
+    assert.deepEqual(
+      [decision["commit"], decision["judged"], decision["outcome"], decision["onlyIf"]],
+      [FIX, "stored-fix", "would-merge-if", OPEN.onlyIf],
+    );
+    const { at, ...first } = reviews[0] ?? {};
+    assert.match(String(at), /^\d{4}-\d\d-\d\dT.*Z$/u);
+    assert.deepEqual(first, {
+      ...{ commit: HEAD, judged: "pushed-head", source: "internal", runner: "checker" },
+      ...{ verdict: "changes", summary: `It never forgets.\n${FORGED}` },
+      findings: [
+        {
+          ...{ id: "F1", severity: "BLOCKER", category: null, file: "src/cache.ts", line: 41 },
+          ...{ title: "The cache grows without a limit", body: `${LONG}\u001b[2J` },
+        },
+      ],
+    });
+    assert.deepEqual([reviews.length, reviews[1]?.["judged"]], [2, "stored-fix"]);
+    assert.deepEqual(fixes, [
+      {
+        ...{ commit: FIX, at: AT.toISOString() },
+        ...{ files: CHANGE.files, fileCount: 2, patchStored: true },
+      },
+    ]);
+    assert.deepEqual(comments, [
+      { kind: "fix-post", at: AT.toISOString(), text: "The fix comment" },
+      { kind: "review-post", at: AT.toISOString(), text: "The whole\r\nreview comment" },
+    ]);
+    assert.ok(!out.includes("diff --git"), "the patch is not in it");
+
+    const both = await hail("10", "--json", "--fix", path.join(dir, "no.patch"));
+    assert.deepEqual([both.code, both.out], [EXIT_USAGE, ""]);
+    assert.match(both.err, /--json does not contain the patch/u);
+  });
+
   it("writes the fix byte for byte to a new file, and never over one or through a link", async () => {
     await whole();
     const target = path.join(dir, "fix.patch");
