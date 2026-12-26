@@ -281,6 +281,30 @@ So a thread that the external reviewer resolved by itself still needs a reply fr
 
 A verified fix answers only the thread it was named for, at the head its test ran on. A later commit may undo the fix without the thread showing it. So after later commits the answer counts only when a review of the new head is `required` (Hail's own or the external one), because that review has to catch it, and the new head still contains the fix. When neither is required, a person has to reply. The host looks up what the head contains in a checkout of its own; a merge worker that has no workspace cannot, so there the answer counts only for the head the test ran on, and later a person has to reply.
 
+### A comment after Hail's answer
+
+Hail does not read whether a comment agrees with it. Only who wrote it counts, by account id. A trusted person is a maintainer listed under [`trust.maintainers` or `authz.roles.maintainer.users`](configuration.md#trust).
+
+| Who comments after Hail's answer                                                                          | What happens                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A trusted person                                                                                          | The thread blocks the merge until a trusted person resolves it. One notice per head says what to do.                                                                                                                                            |
+| The external reviewer                                                                                     | Hail's answer no longer stands, until the same reviewer passes this commit after its comment. That verdict counts in every form Hail accepts from the reviewer, also as a plain comment. If none comes, a trusted person replies in the thread. |
+| Another person who can write to the repository or has a role in Hail, or whose access Hail could not read | The same as for a trusted person: the thread blocks until a trusted person resolves it. The comment answers nothing by itself.                                                                                                                  |
+| Anybody else                                                                                              | Nothing.                                                                                                                                                                                                                                        |
+
+So after your own comment you have two ways:
+
+- **Resolve the thread** to accept Hail's answer.
+- **Leave it open.** The next fix round gets your comment as quoted text and answers it. The comment starts no round by itself; `bot:fix` does.
+
+When Hail or somebody who is not trusted had resolved the thread, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
+
+**While a fix round runs**, the fixer knows only the comments it was shown at the start. When somebody whose comment counts here, or the external reviewer, wrote or changed a comment that the fixer was not shown, Hail posts its reply but does not record it as the answer, and leaves the thread open. The same holds for a comment that Hail withholds from the fixer.
+
+**Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
+
+**Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered. A comment by another person whose word counts waits for a trusted person's comment after it. To object, set the thread to active again.
+
 #### A reply that somebody changed
 
 Everybody with write access can edit somebody else's comment, and it then still stands under the first name. On GitHub such a reply answers a thread only when a trusted account made the change. GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps do not say who changed a comment, so **a changed reply cannot be recognised there and counts as an answer.** Give write access there only to accounts that you would let decide.

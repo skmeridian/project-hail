@@ -31,7 +31,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "retention.usage", normal: "400d" },
   { path: "reconcile.enabled", normal: true },
   { path: "reconcile.lookback", normal: "24h" },
   { path: "reconcile.settle", normal: "2m" },

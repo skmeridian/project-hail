@@ -80,6 +80,8 @@ export interface PushPolicy {
   readonly harnessPaths: readonly string[];
   /** True: existing tests may be changed. Deleting or disabling a test still needs a human. */
   readonly mayChangeTests?: boolean;
+  /** True: a helper of the tests that holds working code may be changed. One that may hold what a test expects stays guarded. */
+  readonly mayChangeTestHelpers?: boolean;
   readonly lockfiles: readonly LockfileRule[];
   readonly maxFiles: number;
   readonly maxFileBytes: number;
@@ -121,6 +123,7 @@ export interface PushViolation {
   readonly line?: number;
   /** For `test-helper-changed`: why the file is taken for a helper, and the file with the import that decided it. */
   readonly basis?: HelperBasis;
+  readonly data?: boolean;
   readonly importedBy?: string;
   /** A short fixed description. Never contains file content or a secret. */
   readonly detail: string;
@@ -182,6 +185,7 @@ export function evaluatePushPolicy(facts: PushFacts, policy: PushPolicy): PushVi
   const isHarness = pathMatcher(policy.harnessPaths);
   const testScripts = new Set(policy.harnessPaths.length > 0 ? facts.testScripts : []);
   for (const helper of policy.harnessPaths.length > 0 ? facts.testHelpers : []) {
+    if (policy.mayChangeTestHelpers === true && !helper.data) continue;
     found.push({
       rule: "test-helper-changed",
       action: "needs-human",
