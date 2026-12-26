@@ -1,6 +1,7 @@
 import { configFor } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Queryable } from "../../core/db.js";
+import { wakeQueueLooks } from "../../core/killSwitch.js";
 import { repoIdOfLease } from "../../core/ownership.js";
 import type { Logger } from "../../core/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
@@ -12,6 +13,7 @@ import { servedRepos } from "./startChecks.js";
 export interface LeftBehind {
   readonly repo: string;
   readonly prs: readonly number[];
+  readonly threadKeys: readonly string[];
 }
 
 /** A merge-queue entry Hail's records still follow. */
@@ -35,7 +37,7 @@ export function leftBehind(
   heldElsewhere: readonly string[],
 ): LeftBehind[] {
   const heldIds = new Set(heldElsewhere.map(repoIdOfLease));
-  const found = new Map<string, Set<number>>();
+  const found = new Map<string, Map<number, string>>();
   for (const { threadKey, repoId } of followed) {
     const pr = prRefFromThreadKey(threadKey, config.default_forge);
     if (pr === null) continue;
@@ -44,21 +46,29 @@ export function leftBehind(
     const mine = listed?.forge === forgeId ? listed : undefined;
     if (mine !== undefined && (mine.mode !== "off" || !mine.owned)) continue;
     if (repoId !== null && heldIds.has(repoId)) continue;
-    found.set(slug, (found.get(slug) ?? new Set()).add(pr.number));
+    found.set(slug, (found.get(slug) ?? new Map<number, string>()).set(pr.number, threadKey));
   }
   return [...found]
-    .map(([repo, prs]) => ({ repo, prs: [...prs].sort((a, b) => a - b) }))
+    .map(([repo, prs]) => ({
+      repo,
+      prs: [...prs.keys()].sort((a, b) => a - b),
+      threadKeys: [...prs.values()],
+    }))
     .sort((a, b) => (a.repo < b.repo ? -1 : 1));
 }
 
 /**
- * Warns once per repository about pull requests that Hail put into a merge
- * queue before the repository was switched off or removed from the
- * configuration. Hail gave the repository up and may write nothing there, so
- * a person must take them out. The repositories in `told` are left out.
+ * Says once per repository which pull requests Hail put into a merge queue
+ * before the repository was switched off or removed from the configuration.
+ * The repositories in `told` are left out.
  *
- * Invariant: reads the database and writes one log line for each; nothing is
- * sent to a code host. A failed read is logged and does not stop the worker.
+ * - One of `serving`, which this worker started to serve and still holds:
+ *   the looks at its entries are made due now, and they take the entries out
+ *   (ADR 0012).
+ * - Any other: this process has no part in it, so a person must take them out.
+ *
+ * Invariant: one log line for each, and nothing is sent to a code host from
+ * here. A failure is logged and does not stop the worker.
  *
  * @returns the repositories with such entries, or null when they could not be read.
  */
@@ -67,7 +77,10 @@ export async function warnLeftBehind(
   config: HailConfig,
   instanceId: string,
   log: Logger,
-  told: ReadonlySet<string> = new Set(),
+  { told, serving }: { readonly told: ReadonlySet<string>; readonly serving: readonly string[] } = {
+    told: new Set(),
+    serving: [],
+  },
 ): Promise<ReadonlySet<string> | null> {
   try {
     const { rows } = await db.query<{ thread_key: string; repo_id: string | null }>(
@@ -86,15 +99,21 @@ export async function warnLeftBehind(
     const followed = rows.map((row) => ({ threadKey: row.thread_key, repoId: row.repo_id }));
     const held = leases.rows.map((row) => row.repo_id);
     const found = leftBehind(config, followed, held);
-    for (const { repo, prs } of found) {
+    const ours = new Set(serving.map((slug) => slug.toLowerCase()));
+    for (const { repo, prs, threadKeys } of found) {
       if (told.has(repo)) continue;
+      if (ours.has(repo.toLowerCase())) {
+        log.event("merge.queue_leaving", { repo, prs: prs.join(", ") });
+        await wakeQueueLooks(db, threadKeys);
+        continue;
+      }
       log.event("merge.queue_left_behind.warn", {
         repo,
         prs: prs.join(", "),
         todo:
           "Hail put these pull requests into the merge queue and no longer serves the repository. " +
           "A person must take them out of the queue, or they can still merge. " +
-          "Next time set mode: shadow first, and mode: off when the entries are gone.",
+          "Next time switch the repository off while a worker runs, and restart it when they are gone.",
       });
     }
     return new Set(found.map(({ repo }) => repo));
@@ -111,21 +130,24 @@ export async function warnLeftBehind(
  * called with the configuration at start, and then with what the file says
  * whenever somebody asked. It looks at start and again when a repository is
  * no longer served, and names a repository once, until it was served again.
+ * What it served at start it can still take out of the queue.
  */
 export function leftBehindWatch(
   db: Queryable,
   instanceId: string,
   log: Logger,
 ): (now: HailConfig) => Promise<void> {
+  let atStart: readonly string[] | undefined;
   let served: readonly string[] | undefined;
   let told: ReadonlySet<string> = new Set();
   return async (now) => {
     const before = served;
     served = servedRepos(now);
+    atStart ??= served;
     const again = new Set(served.map((slug) => slug.toLowerCase()));
     told = new Set([...told].filter((slug) => !again.has(slug.toLowerCase())));
     if (before?.every((slug) => served?.includes(slug)) === true) return;
-    const found = await warnLeftBehind(db, now, instanceId, log, told);
+    const found = await warnLeftBehind(db, now, instanceId, log, { told, serving: atStart });
     // Not read: the next call looks again.
     if (found === null) served = before;
     else told = found;

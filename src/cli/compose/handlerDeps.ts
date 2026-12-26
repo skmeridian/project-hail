@@ -6,7 +6,7 @@ import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
-import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
+import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
 import { listedRepo } from "./forges.js";
 import { stricterMode } from "./jobModes.js";
@@ -44,7 +44,7 @@ export interface HandlerDepsInput {
    */
   readonly configNow?: () => Promise<HailConfig>;
   /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
-  readonly modes?: Pick<JobModes, "outlived">;
+  readonly modes?: Pick<JobModes, "outlived" | "isLast">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -60,6 +60,20 @@ export interface HandlerDepsInput {
   readonly mergeStep: HandlerDeps["mergeStep"];
 }
 
+/** What the ownership decision needs. */
+export interface OwnershipInput extends Pick<
+  HandlerDepsInput,
+  "config" | "configNow" | "ownership" | "identities" | "instanceId"
+> {
+  readonly forges: Pick<ForgeRegistry, "ids">;
+}
+
+/** {@link ownershipOf} by the configuration the process started with, whatever the file says now. */
+export function ownershipAtStart(input: OwnershipInput, repo: RepoRef): Promise<OwnershipDecision> {
+  const { config, forges, ownership, identities, instanceId } = input;
+  return ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
+}
+
 /**
  * Whether this instance may act on a repository right now, with the reason
  * when it may not. Reads the lease from the store on every call.
@@ -72,10 +86,7 @@ export interface HandlerDepsInput {
  * process started: that is how a person stops Hail for it.
  */
 export async function ownershipOf(
-  input: Pick<
-    HandlerDepsInput,
-    "config" | "configNow" | "forges" | "ownership" | "identities" | "instanceId"
-  >,
+  input: OwnershipInput,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
   const settings = listedRepo(input.config, repo);
@@ -92,6 +103,31 @@ export async function ownershipOf(
       owned: settings.owned && now.owned,
     },
   });
+}
+
+/**
+ * What a handler is told when it asks whether it may act (`mayAct`).
+ *
+ * Invariants:
+ * - A job that was told a mode the file no longer allows gets "not now": it
+ *   goes back to the queue, where the next look decides. Ended instead, an
+ *   entry in a merge queue would have nobody to take it out.
+ * - A job that ends what Hail started in a given-up repository needs the
+ *   lease like any other, but not the file.
+ */
+export async function grantOf(
+  input: OwnershipInput & Pick<HandlerDepsInput, "modes">,
+  repo: RepoRef,
+): Promise<OwnershipGrant> {
+  const { modes } = input;
+  const decision =
+    modes?.isLast(repo) === true
+      ? await ownershipAtStart(input, repo)
+      : await ownershipOf(input, repo);
+  if (modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+  if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+  // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
+  return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
 }
 
 /**
@@ -175,16 +211,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },
-    mayAct: async (repo) => {
-      const decision = await ownershipOf(input, repo);
-      if (decision.allowed) {
-        // A job that was told `live` must not go on in shadow mode: it starts over there.
-        if (input.modes?.outlived(repo) === true) return { allowed: false, notNow: true };
-        return { allowed: true, epoch: decision.epoch };
-      }
-      // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
-      return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
-    },
+    mayAct: (repo) => grantOf(input, repo),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

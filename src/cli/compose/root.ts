@@ -51,6 +51,7 @@ import { composeScans } from "./scans.js";
 import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
+import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
 
 /** How one worker process is asked to run. */
@@ -210,10 +211,11 @@ export async function composeWorker(
     await leftBehind(now);
     return now;
   };
-  const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
-    ownershipOf({ config, configNow, forges, ownership, identities, instanceId }, repo);
+  const ownershipInput = { config, configNow, forges, ownership, identities, instanceId };
+  const decide = (repo: RepoRef): Promise<OwnershipDecision> => ownershipOf(ownershipInput, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
+  const isLastLook = lastLookOf(effects);
   const closeAndThrow = async (error: unknown): Promise<never> => {
     await db.close().catch(() => undefined);
     throw error;
@@ -276,7 +278,11 @@ export async function composeWorker(
       },
     },
   });
-  const registry = registerHandlers(deps, {}, jobRegistry(modes.pinned, flush));
+  const registry = registerHandlers(
+    deps,
+    {},
+    jobRegistry((handler) => modes.pinned(handler, isLastLook), flush),
+  );
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
   const lease = { instanceId, ttlMs };
@@ -339,7 +345,7 @@ export async function composeWorker(
             ...(excludeKinds === undefined ? {} : { excludeKinds }),
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
-              decide,
+              decide: decideForJob(ownershipInput, modes, isLastLook),
               onOwned: async ({ job }, repo, epoch) => {
                 const repoId = identities.leaseKeyOf(repo);
                 if (repoId === null) return;

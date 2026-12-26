@@ -1,0 +1,1 @@
+Changed: when a repository is switched off or taken out of the configuration file, a running `hail worker` first takes Hail's own entries out of the merge queue and drops the repository then. When an entry does not come out, one notice on its pull request asks a person to do it. Before, the queue still merged such a pull request.

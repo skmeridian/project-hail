@@ -66,6 +66,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   /** Comments on the pull request, as GraphQL nodes. A test adds one to play the reviewer. */
   const comments: CommentNode[] = [];
   let pull: Record<string, unknown>;
+  /** The pull request's place in the merge queue, as GraphQL returns it. */
+  let queueEntry: Record<string, unknown> | null = null;
   /** What git must send; undefined while the repository is public. */
   let gitPassword: string | undefined;
 
@@ -123,37 +125,45 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/actions/runs`]: { total_count: 0, workflow_runs: [] },
           ...restComments(comments),
         })[requested],
-      graphql: (query) => ({
-        repository: {
-          pullRequest: {
-            headRefOid: head,
-            isDraft: false,
-            mergeable: "MERGEABLE",
-            mergeStateStatus: "CLEAN",
-            isInMergeQueue: false,
-            reviewDecision: null,
-            latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
-            reviewThreads: { pageInfo: PAGE, nodes: [] },
-          },
-          issueOrPullRequest: {
-            __typename: "PullRequest",
-            comments: { pageInfo: PAGE, nodes: comments },
-            labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
-            timelineItems: {
-              pageInfo: PAGE,
-              nodes: query.includes("LABELED_EVENT")
-                ? [
-                    {
-                      createdAt: "2026-01-02T00:00:00Z",
-                      actor: { __typename: "User", login: "alice", databaseId: 101 },
-                      label: { name: "hail" },
-                    },
-                  ]
-                : [],
+      graphql: (query) => {
+        if (query.includes("dequeuePullRequest")) {
+          queueEntry = null;
+          return { dequeuePullRequest: { mergeQueueEntry: null } };
+        }
+        return {
+          repository: {
+            pullRequest: {
+              id: "PR_node7",
+              mergeQueueEntry: queueEntry,
+              headRefOid: head,
+              isDraft: false,
+              mergeable: "MERGEABLE",
+              mergeStateStatus: "CLEAN",
+              isInMergeQueue: false,
+              reviewDecision: null,
+              latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
+              reviewThreads: { pageInfo: PAGE, nodes: [] },
+            },
+            issueOrPullRequest: {
+              __typename: "PullRequest",
+              comments: { pageInfo: PAGE, nodes: comments },
+              labels: { pageInfo: PAGE, nodes: [{ name: "hail" }] },
+              timelineItems: {
+                pageInfo: PAGE,
+                nodes: query.includes("LABELED_EVENT")
+                  ? [
+                      {
+                        createdAt: "2026-01-02T00:00:00Z",
+                        actor: { __typename: "User", login: "alice", databaseId: 101 },
+                        label: { name: "hail" },
+                      },
+                    ]
+                  : [],
+              },
             },
           },
-        },
-      }),
+        };
+      },
     });
     record = path.join(root.dir, "seen.jsonl");
     await writeFile(
@@ -353,6 +363,74 @@ describe("hail worker with an agent, in shadow mode", () => {
       await writeFile(helper, runner);
       await writeFile(configFile, good);
     }
+  });
+
+  it("takes Hail's own merge-queue entry out when the repository leaves the file, and does no more", async () => {
+    const enqueuedAt = "2026-01-02T00:00:00Z";
+    const thread = `${SLUG}#7`;
+    queueEntry = {
+      ...{ id: "MQE_1", state: "QUEUED", enqueuedAt },
+      enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 4000 },
+    };
+    // On record from an earlier live run: this build starts no live worker.
+    await scratch.db.query(
+      `INSERT INTO effect (thread_key, kind, key, head, state, detail)
+       VALUES ($1, 'merge', $2, $2, 'confirmed', $3::jsonb)`,
+      [
+        thread,
+        head,
+        JSON.stringify({ mode: "queue", state: "requested", enqueuedAt, entryId: "MQE_1" }),
+      ],
+    );
+    await scratch.db.query(
+      `INSERT INTO job (kind, dedupe_key, thread_key, payload, available_at)
+       VALUES ('run.merge', 'look', $1, $2::jsonb, now() + interval '5 minutes'),
+              ('run.internal-review', 'review', $1, $3::jsonb, now())`,
+      [
+        thread,
+        JSON.stringify({ headSha: head, execute: true, waitsFor: "merge-queue" }),
+        JSON.stringify({ headSha: head }),
+      ],
+    );
+    // The person edits the file right after the worker read it.
+    const good = await readFile(configFile, "utf8");
+    let edited = false;
+    const base = contextOf();
+    const context = {
+      ...base.context,
+      files: {
+        readText: async (file: string) =>
+          edited && file === configFile
+            ? good.replace(`"${SLUG}"`, '"octo-org/gadgets"')
+            : nodeConfigFiles.readText(file),
+      },
+      connectDb: (...args: Parameters<typeof connectDb>) => {
+        edited = true;
+        return connectDb(...args);
+      },
+    };
+    const args = ["--mode", "drain", "--capabilities", "agent"];
+    const code = await runCli(
+      ["worker", ...args, "--config", configFile, "--schema", scratch.schema],
+      context,
+    );
+    const text = base.out() + base.err();
+    assert.equal(code, 0, text);
+    assert.equal(queueEntry, null, text);
+    assert.deepEqual(
+      github.seen.filter(({ write }) => write).map(({ path: at }) => at),
+      ["/api/graphql"],
+      text,
+    );
+    assert.deepEqual(github.unknown, []);
+    assert.deepEqual(await agentRuns(), []);
+    assert.match(text, /"event":"merge\.queue_leaving"/u);
+    const ran = (await jobs()) as { kind: string; reason: string }[];
+    assert.deepEqual(
+      ran.map(({ kind, reason }) => `${kind} ${reason}`),
+      ["run.merge shadow", "run.internal-review not-owned", "run.merge not-owned"],
+      text,
+    );
   });
 
   describe("a private repository", () => {

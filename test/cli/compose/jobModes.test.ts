@@ -6,17 +6,20 @@ import { describe, it } from "node:test";
 
 import { followStops } from "../../../src/cli/compose/configNow.js";
 import { composeForges } from "../../../src/cli/compose/forges.js";
+import { grantOf } from "../../../src/cli/compose/handlerDeps.js";
 import { JobModes } from "../../../src/cli/compose/jobModes.js";
+import { decideForJob, lastLookOf } from "../../../src/cli/compose/lastLooks.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { splitOutcome } from "../../../src/core/followUps.js";
 import { RunnersPausedError } from "../../../src/core/types.js";
-import type { JobKind } from "../../../src/core/types.js";
-import type { HandlerDeps, OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
+import type { Handler, Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
+import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { minimal } from "../../config/fixtures.js";
@@ -30,7 +33,8 @@ import { memoryFetch } from "../support.js";
 
 const REPO = { forgeId: "main", slug: "octo-org/widgets" };
 const TOKEN = "invented-bot-credential-value";
-type Mode = "live" | "shadow" | "off";
+/** What the file says about the repository; `gone`: nothing. */
+type Mode = "live" | "shadow" | "off" | "gone";
 
 const fileOf = (mode: Mode): string =>
   JSON.stringify(
@@ -43,7 +47,7 @@ const fileOf = (mode: Mode): string =>
           polling: { enabled: true },
         },
       },
-      repos: { [REPO.slug]: { mode } },
+      repos: mode === "gone" ? { "octo-org/gadgets": {} } : { [REPO.slug]: { mode } },
     }),
   );
 
@@ -65,13 +69,22 @@ function modesFrom(first: Mode) {
     log,
   );
   const set = (mode: Mode): void => void (file.text = fileOf(mode));
-  /** What composition answers while the lease is held. */
-  const mayAct = async (): Promise<OwnershipGrant> => {
-    await modes.current.reread();
-    return modes.outlived(REPO) ? { allowed: false, notNow: true } : { allowed: true, epoch: 1 };
+  const owner = {
+    ...{ repoId: "repo:11", instanceId: "hail-a", epoch: 1 },
+    ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
   };
-  return { modes, config, file, log, set, mayAct };
+  /** What composition decides ownership from; the lease is held throughout. */
+  const input = {
+    ...{ config, configNow: modes.current.reread, modes, instanceId: "hail-a" },
+    forges: { ids: () => ["main"] },
+    identities: { leaseKeyOf: () => "repo:11" },
+    ownership: { owner: () => Promise.resolve(owner) },
+  };
+  return { modes, config, file, log, set, input, mayAct: () => grantOf(input, REPO) };
 }
+
+/** For jobs that are no last look at a given-up repository. */
+const never = (): Promise<boolean> => Promise.resolve(false);
 
 /** Lets a harness take its mode from `modes`, as the composed write guard does. */
 function follow(harness: { mode: string }, modes: JobModes): void {
@@ -88,7 +101,7 @@ function reviewing(first: Mode) {
   follow(w.harness, m.modes);
   const deps: HandlerDeps = { ...w.deps, mayAct: m.mayAct };
   const run = (payload = {}) =>
-    m.modes.pinned(createReviewHandler(deps))(w.context("run.internal-review", payload));
+    m.modes.pinned(createReviewHandler(deps), never)(w.context("run.internal-review", payload));
   const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;
   const posts = () => w.effects.get(THREAD, REVIEW_POST_EFFECT, w.head());
   return { ...m, w, run, would, posts };
@@ -174,7 +187,7 @@ describe("live at the start, shadow in the file while a job runs", () => {
       m.set("shadow");
       await post();
       return { kind: "done", summary: "posted" };
-    });
+    }, never);
     await assert.rejects(job(ctx), RunnersPausedError);
     assert.deepEqual([net.seen, log.names().includes("effect.would")], [[], false]);
     // Outside that job the same host is in shadow mode by now.
@@ -226,80 +239,167 @@ describe("from shadow back to live in one running worker", () => {
   });
 });
 
-describe("Hail's own entry in the merge queue when the file goes down to shadow", () => {
-  /** Hail queued a pull request a minute ago, in a worker that started live. */
-  async function queued() {
-    const m = modesFrom("live");
-    const off = { internal: "off", external: "off" } as const;
-    const h = createStageHarness(
-      { stages: off },
-      () => ({ mayAct: m.mayAct }),
-      (stage) => ({
-        "run.merge": () => m.modes.pinned(gateHandler(stage(), mergeHandler(stage()))),
-      }),
-    );
-    follow(h, m.modes);
-    h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
-    const pr = h.addOptedInPr();
-    h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
-    await h.run(h.jobFor("pr.labeled", pr.ref));
-    const key = h.threadKey(pr.ref);
-    const look = async () => {
-      const kinds: JobKind[] = ["run.merge", "run.notice"];
-      await h.store.supersedeQueued(key, "test", kinds);
-      const payload = { headSha: pr.headSha, execute: true };
-      return h.run(h.jobFor("run.merge", pr.ref, payload, "execute"));
-    };
-    assert.equal((await look()).job.outcome?.reason, "merge-enqueued");
-    h.clock.advance(60_000);
-    const inQueue = async () => (await h.host.need("mergeQueue").entry(pr.ref)) !== null;
-    const row = () => h.effects.get(key, MERGE_EFFECT, pr.headSha);
-    const before = h.host.writes().length;
-    const sent = () =>
-      h.host
-        .writes()
-        .slice(before)
-        .map(({ op }) => op);
-    return { ...m, h, look, inQueue, row, sent };
+/** Hail queued a pull request a minute ago, in a worker that started live. */
+async function queued() {
+  const m = modesFrom("live");
+  const off = { internal: "off", external: "off" } as const;
+  const h = createStageHarness(
+    { stages: off },
+    () => ({ mayAct: m.mayAct }),
+    (stage) => {
+      const pinned = (handler: Handler): Handler => m.modes.pinned(handler, isLastLook);
+      return {
+        "run.merge": () => pinned(gateHandler(stage(), mergeHandler(stage()))),
+        "run.notice": () => pinned(noticeHandler(stage())),
+        "run.internal-review": () => pinned(createReviewHandler(stage())),
+      };
+    },
+  );
+  const isLastLook = lastLookOf(h.effects);
+  follow(h, m.modes);
+  h.mergeConfig = { ...h.mergeConfig, mode: "queue" };
+  const pr = h.addOptedInPr();
+  h.host.enableMergeQueue(pr.ref.repo, pr.baseBranch);
+  await h.run(h.jobFor("pr.labeled", pr.ref));
+  const key = h.threadKey(pr.ref);
+  const job = (kind: JobKind, payload: JsonObject = {}): NewJob =>
+    h.jobFor(kind, pr.ref, { headSha: pr.headSha, ...payload }, "again");
+  const run = async (kind: JobKind, payload: JsonObject = {}) => {
+    await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
+    return h.run(job(kind, payload));
+  };
+  const look = () => run("run.merge", { execute: true });
+  assert.equal((await look()).job.outcome?.reason, "merge-enqueued");
+  h.clock.advance(60_000);
+  const inQueue = async () => (await h.host.need("mergeQueue").entry(pr.ref)) !== null;
+  const row = () => h.effects.get(key, MERGE_EFFECT, pr.headSha);
+  const before = h.host.writes().length;
+  const sent = () =>
+    h.host
+      .writes()
+      .slice(before)
+      .map(({ op }) => op);
+  /** What the worker decides before a job. */
+  const decide = decideForJob(m.input, m.modes, isLastLook);
+  const taken = async (kind: JobKind, payload: JsonObject = {}): Promise<boolean> => {
+    const { payload: full, threadKey } = job(kind, payload);
+    return (await decide(REPO, { kind, payload: full ?? {}, threadKey } as Job)).allowed;
+  };
+  return { ...m, h, pr, key, run, look, inQueue, row, sent, taken };
+}
+
+describe("Hail's own entry in the merge queue when the file stops the repository", () => {
+  for (const to of ["shadow", "off", "gone"] as const) {
+    it(`${to}: is taken out at the next look, and that is the only write`, async () => {
+      const s = await queued();
+      s.set(to);
+      assert.equal(await s.taken("run.merge"), true);
+      assert.equal((await s.look()).job.outcome?.reason, "shadow");
+      assert.deepEqual([await s.inQueue(), s.sent()], [false, ["mergeQueue.dequeue"]]);
+      assert.equal(await s.row(), null);
+    });
+
+    it(`${to}: is taken out by the next job when the file changes in the middle of another stop`, async () => {
+      let handedBack = 0;
+      for (let after = 1; after < 60; after += 1) {
+        const s = await queued();
+        s.h.world.killSwitch = true;
+        const from = s.file.reads;
+        let changed = false;
+        s.file.onRead = () => {
+          if (changed || s.file.reads - from !== after) return;
+          changed = true;
+          s.set(to);
+        };
+        const { result, job } = await s.look();
+        if (!changed) break;
+        assert.notEqual(job.outcome?.reason, "not-owned", "nobody would look at the entry again");
+        if (result === "requeued") {
+          handedBack += 1;
+          assert.equal(await s.inQueue(), true);
+          s.h.clock.advance(60_000);
+          await s.look();
+        }
+        const ended = [await s.inQueue(), s.sent()];
+        assert.deepEqual(ended, [false, ["mergeQueue.dequeue"]], String(after));
+      }
+      assert.ok(handedBack > 0, "no moment handed the job back");
+    });
   }
 
-  it("is taken out at the next look, and that is the only write", async () => {
+  for (const to of ["off", "gone"] as const) {
+    it(`${to}: no other job runs, and none at all once the entry is gone`, async () => {
+      const s = await queued();
+      s.set(to);
+      for (const kind of ["run.internal-review", "run.fixer", "pr.labeled"] as const) {
+        assert.equal(await s.taken(kind), false, kind);
+      }
+      assert.equal(await s.taken("run.merge", { headSha: "d".repeat(40) }), false, "other commit");
+      assert.equal(await s.taken("run.notice", { reason: "checks-failed" }), false);
+      const review = await s.run("run.internal-review");
+      assert.equal(review.job.outcome?.reason, "not-owned");
+      assert.deepEqual(s.sent(), []);
+
+      await s.look();
+      assert.equal(await s.taken("run.merge"), false, "dropped");
+      assert.equal((await s.look()).job.outcome?.reason, "not-owned");
+      assert.deepEqual(s.sent(), ["mergeQueue.dequeue"]);
+    });
+
+    it(`${to}: an entry that does not leave gets one notice, and Hail goes on trying`, async () => {
+      const s = await queued();
+      s.h.host.fail("mergeQueue.dequeue", "transient", { times: 100 });
+      s.set(to);
+      const comments = () => s.sent().filter((op) => op === "comments.post").length;
+      let told = 0;
+      for (let minute = 0; minute < 8; minute += 1) {
+        const { queued: next } = await s.look();
+        const notice = next.find(({ kind }) => kind === "run.notice");
+        if (notice !== undefined) {
+          told += 1;
+          assert.equal(await s.taken("run.notice", notice.payload), true);
+          await s.run("run.notice", notice.payload);
+        }
+        s.h.clock.advance(60_000);
+      }
+      assert.ok(told > 1, "the job asks each time, and only the first is posted");
+      assert.equal(comments(), 1);
+      const posted = s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).at(-1)?.body ?? "";
+      assert.match(posted, /switched off or taken out of Hail's configuration/u);
+      assert.match(posted, /merge queue/u);
+      assert.deepEqual(new Set(s.sent()), new Set(["mergeQueue.dequeue", "comments.post"]));
+
+      s.h.host.clearFailures();
+      await s.look();
+      assert.equal(await s.inQueue(), false);
+    });
+  }
+
+  it("a pull request that is no longer opted in gets no notice, also then", async () => {
     const s = await queued();
-    s.set("shadow");
-    assert.equal((await s.look()).job.outcome?.reason, "shadow");
-    assert.deepEqual(
-      [await s.inQueue(), s.sent(), await s.row()],
-      [false, ["mergeQueue.dequeue"], null],
-    );
+    s.h.host.fail("mergeQueue.dequeue", "transient", { times: 100 });
+    s.h.host.editPr(s.pr.ref, { labels: [] });
+    const from = s.sent().length;
+    s.set("off");
+    for (let minute = 0; minute < 5; minute += 1) {
+      const { queued: next } = await s.look();
+      const notice = next.find(({ kind }) => kind === "run.notice");
+      if (notice !== undefined) await s.run("run.notice", notice.payload);
+      s.h.clock.advance(60_000);
+    }
+    assert.ok(!s.sent().slice(from).includes("comments.post"));
   });
 
-  it("is taken out by the next job when the file changes in the middle of any other stop", async () => {
-    let handedBack = 0;
-    for (let after = 1; after < 60; after += 1) {
-      const s = await queued();
-      s.h.world.killSwitch = true;
-      const from = s.file.reads;
-      let changed = false;
-      s.file.onRead = () => {
-        if (changed || s.file.reads - from !== after) return;
-        changed = true;
-        s.set("shadow");
-      };
-      const { result, job } = await s.look();
-      if (!changed) break;
-      assert.notEqual(job.outcome?.reason, "not-owned", "nobody would look at the entry again");
-      if (result === "requeued") {
-        handedBack += 1;
-        assert.equal(await s.inQueue(), true);
-        s.h.clock.advance(60_000);
-        await s.look();
-      }
-      assert.deepEqual(
-        [await s.inQueue(), s.sent()],
-        [false, ["mergeQueue.dequeue"]],
-        String(after),
-      );
-    }
-    assert.ok(handedBack > 0, "no moment handed the job back");
+  it("an instance that lost the lease leaves the entry to the one that has it", async () => {
+    const s = await queued();
+    s.set("off");
+    s.input.ownership.owner = () =>
+      Promise.resolve({
+        ...{ repoId: "repo:11", instanceId: "hail-b", epoch: 2 },
+        ...{ claimedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
+      });
+    assert.equal(await s.taken("run.merge"), false);
+    assert.equal((await s.look()).result, "requeued");
+    assert.deepEqual(s.sent(), []);
   });
 });

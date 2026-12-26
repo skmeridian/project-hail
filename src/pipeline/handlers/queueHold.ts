@@ -13,7 +13,8 @@ import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, replan } from "./mergeRun.js";
 import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
-import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
+import { isFollowed, mayHaveEntry, queuedAt, readAgain, readOwner } from "./queueEntry.js";
+import { stopClock } from "./queueEntry.js";
 import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
@@ -43,7 +44,7 @@ export async function lookAtQueueNow(
   const key = { threadKey, kind: MERGE_EFFECT, key: at };
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, key));
   // An unanswered request may have made an entry too; the look settles it.
-  if (row === null || (row.state !== "attempted" && !isFollowed(row))) return [];
+  if (!mayHaveEntry(row)) return [];
   await deps.jobs.supersedeQueued(threadKey, "queue-look", ["run.merge"]);
   return [executeJob(threadKey, at)];
 }
