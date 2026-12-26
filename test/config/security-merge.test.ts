@@ -338,5 +338,21 @@ describe("checks and merge", () => {
       /distinct/u,
     );
     assertIssue(inDefaults({ commands: { fix: "bot fix" } }), "defaults.commands.fix", /one word/u);
+    assertIssue(
+      inDefaults({ commands: { unhold: "bot:extend" } }),
+      "defaults.commands.unhold",
+      /distinct/u,
+    );
+  });
+
+  it("gives no other command a word that always holds", () => {
+    for (const unhold of ["bot:hold", "Bot:Hold-Merge"]) {
+      assertIssue(
+        inDefaults({ commands: { hold: "own:hold", unhold } }),
+        "defaults.commands.unhold",
+        /always holds/u,
+      );
+    }
+    parseConfig(inDefaults({ commands: { hold: "bot:hold", unhold: "own:go" } }));
   });
 });

@@ -397,7 +397,7 @@ describe("assessBody: parsing", () => {
       markers,
     );
     assert.deepEqual(trust.specLines, ["stay small"]);
-    assert.deepEqual(trust.holds, [""]);
+    assert.deepEqual(trust.holds, ["", ""], "the default word holds after a rename, too");
   });
 });
 

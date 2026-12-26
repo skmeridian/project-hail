@@ -1003,6 +1003,7 @@
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema41" },
         "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema41" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema41" },
+        "unhold": { "default": "bot:unhold", "$ref": "#/$defs/__schema41" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema41" }
       },
       "additionalProperties": false

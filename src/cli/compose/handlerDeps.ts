@@ -128,6 +128,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
+        extend: settings.commands.extend,
+        unhold: settings.commands.unhold,
         approve: settings.commands.approve,
       },
       holdMarker: settings.commands.hold,
