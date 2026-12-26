@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { ORIGIN_LIMITS } from "../../src/workspace/conflictOrigins.js";
 import { holdsMarkers } from "../../src/workspace/conflict.js";
 import type { MergeOptions, OpenConflict, Workspace } from "../../src/workspace/types.js";
 import type { Origin, TempRoot } from "./support/harness.js";
@@ -244,7 +245,9 @@ describe("GitHost and a conflicted merge", () => {
         assert.equal(merged.kind, "conflict");
         const open = await rig.host.openConflict(ws, theirs);
         // It has no markers, so the files alone do not show that something is to be settled.
-        assert.deepEqual(open.files, [{ path: "src/gone.txt", text: "changed\n" }]);
+        assert.deepEqual(open.files, [
+          { path: "src/gone.txt", text: "changed\n", broughtBy: theirs },
+        ]);
         assert.match(open.account[0] ?? "", /^CONFLICT \(modify\/delete\)/u);
         await choose(path.join(ws.path, "src", "gone.txt"));
         const done = await rig.host.concludeMerge(ws);
@@ -257,5 +260,86 @@ describe("GitHost and a conflicted merge", () => {
     assert.deepEqual(await settle("nothing", () => Promise.resolve()), ["src/gone.txt"]);
     assert.deepEqual(await settle("deleted", (file) => rm(file)), []);
     assert.deepEqual(await settle("changed", (file) => writeFile(file, "ours\n", "utf8")), []);
+  });
+
+  describe("where a conflict comes from", () => {
+    const body = (middle: string): string =>
+      ["one", "two", "three", middle, "five", "six", "seven", ""].join("\n");
+    /** Renames a file on `branch`, with a new text. */
+    const move = async (branch: string, from: string, to: string, text: string) => {
+      await root.git.run(["checkout", "--quiet", branch], { cwd: origin.seed });
+      await root.git.run(["mv", from, to], { cwd: origin.seed });
+      return origin.commit(branch, { [to]: text }, "Merge pull request #999 (not to be believed)");
+    };
+    const origins = async (name: string, ours: string, theirs: string) => {
+      const lease = await rig.checkout(`${name}-topic`, ours);
+      try {
+        const auth = { url: origin.url };
+        const merged = await rig.host.mergeBase(lease.workspace, `${name}-base`, auth);
+        assert.equal(merged.kind, "conflict");
+        const { files } = await rig.host.openConflict(lease.workspace, theirs);
+        return files.map((file) => [file.path, file.renamedFrom, file.broughtBy]);
+      } finally {
+        await lease.release();
+      }
+    };
+    const parted = async (name: string, seed: Files) => {
+      await origin.branch(`${name}-base`, "main");
+      await origin.commit(`${name}-base`, seed, "seed");
+      await origin.branch(`${name}-topic`, `${name}-base`);
+    };
+
+    it("names the old name of a file either side renamed, and the commit under any name", async () => {
+      await parted("moved", { "src/old.txt": body("four"), "src/kept.txt": body("4") });
+      await move("moved-topic", "src/old.txt", "src/new.txt", body("us"));
+      const ours = await origin.commit("moved-topic", { "src/kept.txt": body("us") }, "ours");
+      const first = await origin.commit("moved-base", { "src/old.txt": body("them") }, "first");
+      const theirs = await move("moved-base", "src/kept.txt", "src/moved.txt", body("them"));
+      assert.deepEqual(await origins("moved", ours, theirs), [
+        ["src/moved.txt", "src/kept.txt", theirs],
+        ["src/new.txt", "src/old.txt", first],
+      ]);
+    });
+
+    it("names the merge on the base's own line, not a commit inside it or a later one", async () => {
+      await parted("two", { "src/a.txt": body("four") });
+      const ours = await origin.commit("two-topic", { "src/a.txt": body("us") }, "ours");
+      await origin.commit("two-base", { "src/a.txt": body("the first") }, "squashed");
+      await origin.branch("two-second", "two-base");
+      await origin.commit("two-second", { "src/a.txt": body("the second") }, "on its branch");
+      const cwd = origin.seed;
+      await root.git.run(["checkout", "--quiet", "two-base"], { cwd });
+      await root.git.run(["merge", "--quiet", "--no-ff", "-m", "second", "two-second"], {
+        ...{ cwd, identity: TEST_IDENTITY },
+      });
+      const second = await root.git.text(["rev-parse", "HEAD"], { cwd });
+      const theirs = await origin.commit("two-base", { "src/b.txt": "b\n" }, "unrelated");
+      assert.deepEqual(await origins("two", ours, theirs), [["src/a.txt", undefined, second]]);
+    });
+
+    it("leaves the commit out past the limit of commits and when the search fails", async (t) => {
+      await parted("lost", { "src/a.txt": body("four") });
+      const ours = await origin.commit("lost-topic", { "src/a.txt": body("us") }, "ours");
+      const theirs = await origin.commit("lost-base", { "src/a.txt": body("them") }, "theirs");
+      const nobody = [["src/a.txt", undefined, undefined]];
+      const { git } = root;
+      const [text, run] = [git.text.bind(git), git.run.bind(git)];
+      let counted = String(ORIGIN_LIMITS.commits + 1);
+      let searches = 0;
+      t.mock.method(git, "text", (...call: Parameters<typeof text>) =>
+        call[0].includes("--count") ? Promise.resolve(counted) : text(...call),
+      );
+      t.mock.method(git, "run", (...call: Parameters<typeof run>) => {
+        if (call[0][0] !== "log") return run(...call);
+        searches += 1;
+        assert.equal(call[1].timeoutMs, ORIGIN_LIMITS.timeoutMs);
+        return Promise.reject(new Error("the search ran out of time"));
+      });
+      assert.deepEqual(await origins("lost", ours, theirs), nobody);
+      assert.equal(searches, 0);
+      counted = "1";
+      assert.deepEqual(await origins("lost", ours, theirs), nobody);
+      assert.equal(searches, 1);
+    });
   });
 });

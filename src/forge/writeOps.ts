@@ -63,6 +63,7 @@ export const FORGE_METHOD_ACCESS = {
     size: "read",
     files: "read",
     diff: "read",
+    mergedWith: "read",
     create: "write",
     update: "write",
     setDraft: "write",
