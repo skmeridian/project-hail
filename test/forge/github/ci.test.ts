@@ -88,14 +88,17 @@ describe("GitHub Actions reads", () => {
   it("lists runs under the id a check carries", async () => {
     const { transport, host } = setup();
     transport.on("GET", `${R}/actions/runs?head_sha=${HEAD}&per_page=100`, {
-      json: { total_count: 2, workflow_runs: [run(900), run(901, { status: "queued" })] },
+      json: {
+        total_count: 2,
+        workflow_runs: [run(900), run(901, { status: "queued", run_attempt: 2 })],
+      },
     });
     const listed = await host.ci.list(repo, { headSha: HEAD });
     assert.deepEqual(
-      listed.map((item) => [item.id, item.key, item.status, item.conclusion]),
+      listed.map((item) => [item.id, item.key, item.status, item.conclusion, item.runAttempt]),
       [
-        ["500", ".github/workflows/ci.yml", "completed", "failure"],
-        ["500", ".github/workflows/ci.yml", "queued", undefined],
+        ["500", ".github/workflows/ci.yml", "completed", "failure", undefined],
+        ["500", ".github/workflows/ci.yml", "queued", undefined, 2],
       ],
     );
     assert.deepEqual(await host.ci.list(repo, { headSha: HEAD, key: "other" }), []);

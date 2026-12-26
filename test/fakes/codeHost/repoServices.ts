@@ -146,6 +146,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.stableId", repo);
         return Promise.resolve(world.repo(repo).id);
       },
+      isPublic: (repo) => {
+        world.enter("repo.isPublic", repo);
+        return Promise.resolve(world.repo(repo).isPublic);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
@@ -366,6 +370,7 @@ export function fakeCiReruns(world: World): CiReruns {
         ref: run.ref,
         headSha: run.headSha,
         status: "queued",
+        ...(run.runAttempt === undefined ? {} : { runAttempt: run.runAttempt + 1 }),
       };
       return Promise.resolve();
     },

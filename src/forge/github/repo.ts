@@ -5,7 +5,7 @@ import type { PrRef, RepoFile, RepoMeta, RepoRef, Sha, WebTarget } from "../type
 import { branchMoved } from "../branchTip.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { reqInt, reqSha, reqString } from "./json.js";
+import { reqBool, reqInt, reqSha, reqString } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { ProtectedBranchRefused } from "./types.js";
 
@@ -17,7 +17,7 @@ export type GitHubRepoReads = Pick<
   RepoMeta,
   "defaultBranch" | "branchHead" | "cloneUrl" | "prHeadRefspec" | "webUrl"
 > &
-  Required<Pick<RepoMeta, "stableId" | "fileAt">>;
+  Required<Pick<RepoMeta, "stableId" | "isPublic" | "fileAt">>;
 
 /**
  * Builds the repository reads.
@@ -49,6 +49,11 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
     async stableId(repo: RepoRef): Promise<string> {
       const json = await api.json({ method: "GET", path: repoPath(repo), repo });
       return String(reqInt(json, "id", "GitHub response"));
+    },
+
+    async isPublic(repo: RepoRef): Promise<boolean> {
+      const json = await api.json({ method: "GET", path: repoPath(repo), repo });
+      return !reqBool(json, "private", "GitHub response");
     },
 
     async defaultBranch(repo: RepoRef): Promise<string> {

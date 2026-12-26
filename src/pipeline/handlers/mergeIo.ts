@@ -1,5 +1,5 @@
-import { isLeaseNotHeld } from "../../core/types.js";
-import type { EffectRecord } from "../../core/types.js";
+import { TransientError, isLeaseNotHeld } from "../../core/types.js";
+import type { Clock, EffectRecord } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { HostErrorKind, PullRequest } from "../../forge/types.js";
 import { isShadowed, WriteRefusedError, writeModeOf } from "../../forge/writeGuard.js";
@@ -10,6 +10,7 @@ import type { HeadBranchUse, MergeFacts, MergePlan, MergePrFacts } from "../merg
 import { readable } from "../types.js";
 import type { Readable } from "../types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
+import type { FurtherSendCheck } from "../../util/sendCheck.js";
 
 import type { Scope } from "./common.js";
 import { attempt } from "./gateFacts.js";
@@ -167,7 +168,8 @@ export function readMergeFacts(
  * mode, as planned), `mode-changed` (the write mode is no longer the
  * planned one), `waited` (its turn came too late after the last look),
  * `stopped` (the last look, repeated when its turn came, ends the job),
- * `unread` (that look failed) or `not-held` (the job may not send any more).
+ * `unread` (that look, or something else before the request, failed) or
+ * `not-held` (the job may not send any more).
  */
 export type Sent =
   | Exclude<MergeCallOutcome, { kind: "rate-limited" }>
@@ -202,6 +204,12 @@ const MERGE_WAIT_MS = 10_000;
 export function mergeWaitLimit(spacing: number): number {
   return MERGE_WAIT_MS + 2 * spacing;
 }
+
+/**
+ * How long the look right before the request may take. The other writes of the
+ * account stand still meanwhile, and what it read first grows old.
+ */
+export const LAST_LOOK_MS = 10_000;
 
 type RejectedCode = Extract<MergeCallOutcome, { kind: "rejected" }>["code"];
 
@@ -242,7 +250,12 @@ function refusedBy(error: unknown): Sent {
  *
  * The call may wait behind other writes. When its turn comes `lookAgain` is
  * asked, right before the request leaves: anything but null stops it, and so
- * does a wait longer than {@link mergeWaitLimit} of the widest spacing seen.
+ * does a wait longer than {@link mergeWaitLimit} of the widest spacing seen,
+ * measured before that look and after it, and a look that takes longer than
+ * {@link LAST_LOOK_MS}. The claim of the job is asked last.
+ *
+ * An error before the request left is `unread`, unless it is a definite answer:
+ * nothing was sent, so nothing has to be settled and the job is tried again.
  */
 export async function sendMerge(
   deps: Pick<GateDeps, "clock">,
@@ -259,14 +272,19 @@ export async function sendMerge(
   // The gap narrows some time after a pause, and may do so while the merge waits.
   const before = spacing();
   let left = false;
-  const lastCheck = async (leaving: boolean): Promise<void> => {
-    if (!leaving) return;
+  const inTime = (): void => {
     const limit = mergeWaitLimit(Math.max(before, spacing()));
     if (deps.clock.now().getTime() - from > limit) throw new NotWantedError({ kind: "waited" });
-    const outcome = await lookAgain().catch((error: unknown) => {
+  };
+  const lastCheck: FurtherSendCheck = async (leaving, around) => {
+    if (!leaving) return;
+    inTime();
+    const outcome = await withinLookTime(deps.clock, lookAgain).catch((error: unknown) => {
       throw new NotWantedError({ kind: "unread", error });
     });
     if (outcome !== null) throw new NotWantedError({ kind: "stopped", outcome });
+    inTime();
+    await around();
   };
   const call = <T>(write: () => Promise<T>): Promise<T> =>
     withFurtherSendCheck(lastCheck, write, () => {
@@ -307,6 +325,25 @@ export async function sendMerge(
       // Another worker may have the job: the attempt is settled by reading, and nothing is judged here.
       throw error;
     }
-    return refusedBy(error);
+    const answer = refusedBy(error);
+    return !left && answer.kind === "unknown" ? { kind: "unread", error } : answer;
+  }
+}
+
+/** Runs `look`, and gives up on it after {@link LAST_LOOK_MS}. It only reads, so it may end unheard. */
+async function withinLookTime<T>(clock: Clock, look: () => Promise<T>): Promise<T> {
+  let stop = (): void => undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    const timer = clock.setTimer(() => {
+      reject(new TransientError("the last look before the merge took too long"));
+    }, LAST_LOOK_MS);
+    stop = () => {
+      timer.cancel();
+    };
+  });
+  try {
+    return await Promise.race([look(), late]);
+  } finally {
+    stop();
   }
 }

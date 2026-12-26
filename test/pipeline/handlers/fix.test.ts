@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
@@ -13,6 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
+import { sharedHead } from "../../../src/pipeline/handlers/sharedHead.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { BOT, MONA } from "./harness.js";
 import {
@@ -536,6 +537,33 @@ test("rules decide before the model is called", async (t) => {
     assert.equal(notices(outcome)[0]?.["reason"], "fork-head");
     assert.equal(notices(outcome).length, 1);
   });
+  await t.test("a branch others work from is never pushed to: one notice, no run", async () => {
+    const list = { baseBranches: ["develop"], protectedBranches: ["release/*"] };
+    for (const branch of ["main", "develop", "release/2.0"]) {
+      const w = await ready({
+        head: { branch, sha: "c".repeat(40), cloneUrl: "https://git.example.test/w.git" },
+      });
+      const { settings } = w.harness;
+      assert.ok(settings !== null);
+      w.harness.settings = { ...settings, namedBranches: list };
+      const outcome = await run(w);
+      assert.equal(w.agents.calls.length, 0, branch);
+      assert.deepEqual(
+        notices(outcome).map((notice) => notice["reason"]),
+        ["shared-branch"],
+        branch,
+      );
+    }
+    const { host, pr, harness } = await ready();
+    assert.ok(harness.settings !== null);
+    const scope = { host, repo: pr.repo, settings: harness.settings };
+    const release = { headBranch: "main", baseBranch: "production" };
+    assert.match((await sharedHead(scope, release)) ?? "", /the default branch of the repository/u);
+    const unknown = await ready();
+    unknown.host.fail("repo.defaultBranch", "transient");
+    await assert.rejects(run(unknown));
+    assert.equal(unknown.agents.calls.length, 0);
+  });
   await t.test("size findings are not fixable: no run, no second notice", async () => {
     const w = await ready({
       findings: [
@@ -916,6 +944,29 @@ test("a reply whose outcome is unknown is found again by its marker, not by its 
   assert.equal(after?.resolved, true, "and it counts as published");
 });
 
+test("a reply whose outcome is unknown is not repeated while the threads cannot be read", async () => {
+  const w = await ready();
+  const newHead = "1".repeat(40);
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
+  await w.host.threads.reply(w.pr, thread.id, `Renamed.\n\n${marker}`);
+  w.effects.seed(THREAD, "thread-reply", `${newHead}:${thread.id}`, "attempted", newHead);
+  // The read right after the look into the ledger is the one that settles it.
+  const reserve = w.effects.reserve.bind(w.effects);
+  w.effects.reserve = (...args) => {
+    if (args[1] === "thread-reply") w.host.fail("threads.list", "transient", { times: 1 });
+    return reserve(...args);
+  };
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }],
+    }),
+  );
+  await assert.rejects(run(w), (error) => isHostError(error, "transient"));
+  assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 1);
+});
+
 test("a reply names its head: in a hidden marker, and in a line where the forge keeps no markers", () => {
   const judged: JudgedClaim = {
     finding: "thread-1",
@@ -959,6 +1010,8 @@ test("without markers, an earlier round's reply is not taken for this round's", 
       threadReplies: [{ ...reply, resolves: true }],
     }),
   );
+  await assert.rejects(run(w), { name: "PostUnsettledError" });
+  w.clock.advance(30_000);
   await run(w);
   assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 2, "this round's reply was missing");
 });

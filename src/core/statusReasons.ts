@@ -39,6 +39,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ci-scripts-pending": "Hail waits for the scan of the scripts that CI runs.",
   clean: "The review found nothing.",
   "comment-gone": "The comment with the command was deleted.",
+  "comment-not-visible-yet":
+    "Hail does not know whether a comment of its own arrived. It looks again before it posts it once more.",
   "command-role-unread":
     "The role of an account that switched Hail on or off in a comment could not be read. Hail asks again.",
   "contains-base": "The branch already holds everything of its base branch.",
@@ -165,6 +167,8 @@ const AUTHOR: Readonly<Record<string, string>> = {
   conflict: "The branch conflicts with its base branch.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
+  "shared-branch":
+    "Its branch is one that others work from, such as the default branch, and Hail never pushes to that.",
   "not-open": "The pull request is not open.",
   "pr-closed": "The pull request is closed.",
   "pr-gone": "The pull request does not exist any more.",

@@ -2,7 +2,7 @@ import { HostError } from "../types.js";
 import type { PrRef, ReviewThread, ReviewThreads, ThreadReply } from "../types.js";
 import { readConnection } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { at, isRecord, optInt, optSha, optString, reqBool, reqString } from "./json.js";
+import { at, isRecord, optInt, optSha, optString, reqArray, reqBool, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
 import { graphqlActor } from "./map.js";
 import { EDITED_TEXT, editState, reviewIdOf } from "./editState.js";
@@ -42,6 +42,14 @@ const REPLY = `mutation($thread: ID!, $body: String!) {
   }
 }`;
 
+const OWN_REPLIES_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(last: 100) { nodes { id body state viewerDidAuthor } }
+    }
+  }
+}`;
+
 const REPLY_STATE_QUERY = `query($id: ID!) {
   node(id: $id) { ... on PullRequestReviewComment { state pullRequestReview { id state } } }
 }`;
@@ -63,6 +71,9 @@ const UNRESOLVE = `mutation($thread: ID!) {
 function published(comment: unknown): boolean {
   return reqString(comment, "state", WHAT) === "SUBMITTED";
 }
+
+/** A text as it compares after the code host stored it. */
+const stored = (body: string): string => body.replace(/\r\n?/gu, "\n").trim();
 
 /** Pure mapping of one thread node and its complete, ordered comment list. */
 export function mapThread(node: unknown, comments: readonly unknown[]): ReviewThread {
@@ -107,7 +118,8 @@ export function mapThread(node: unknown, comments: readonly unknown[]): ReviewTh
  *   account has a pending review, GitHub files a reply into it, where nobody
  *   else can see it; the reply is therefore re-read after posting, a pending
  *   review holding it is submitted, and a reply that still is not published
- *   is an error. Resolving a thread after an invisible reply would hide an
+ *   is an error. The same reply that an earlier call left in a pending review
+ *   is published instead of being written a second time. Resolving a thread after an invisible reply would hide an
  *   unanswered remark.
  * - `setResolved` confirms the state GitHub reports after the change.
  */
@@ -142,6 +154,30 @@ export function createReviewThreads(api: GitHubApi, pacer: WritePacer): Required
     return { state: reqString(node, "state", WHAT), ...(review === undefined ? {} : { review }) };
   }
 
+  /** The id of this reply when an earlier call wrote it and nobody else can see it yet. */
+  async function pendingReply(
+    threadId: string,
+    body: string,
+    repo: PrRef["repo"],
+  ): Promise<string | undefined> {
+    const data = await api.graphql(OWN_REPLIES_QUERY, { id: threadId }, { repo });
+    if (!isRecord(data["node"])) throw new HostError("not_found", "the review thread is gone");
+    const found = reqArray(data["node"], "comments.nodes", WHAT).find(
+      (comment) =>
+        reqString(comment, "state", WHAT) === "PENDING" &&
+        reqBool(comment, "viewerDidAuthor", WHAT) &&
+        stored(reqString(comment, "body", WHAT)) === stored(body),
+    );
+    return found === undefined ? undefined : reqString(found, "id", WHAT);
+  }
+
+  async function writeReply(threadId: string, body: string, repo: PrRef["repo"]): Promise<string> {
+    const data = await pacer.run(undefined, () =>
+      api.graphql(REPLY, { thread: threadId, body }, { repo }),
+    );
+    return reqString(data, "addPullRequestReviewThreadReply.comment.id", WHAT);
+  }
+
   return {
     async list(pr: PrRef): Promise<ReviewThread[]> {
       const nodes = await api.graphqlAll(
@@ -156,10 +192,9 @@ export function createReviewThreads(api: GitHubApi, pacer: WritePacer): Required
     },
 
     async reply(pr: PrRef, threadId: string, body: string): Promise<void> {
-      const data = await pacer.run(undefined, () =>
-        api.graphql(REPLY, { thread: threadId, body }, { repo: pr.repo }),
-      );
-      const id = reqString(data, "addPullRequestReviewThreadReply.comment.id", WHAT);
+      const id =
+        (await pendingReply(threadId, body, pr.repo)) ??
+        (await writeReply(threadId, body, pr.repo));
       let reply = await replyState(id, pr.repo);
       if (reply.state !== "SUBMITTED" && reply.review !== undefined) {
         const review = reply.review;

@@ -17,6 +17,7 @@ import {
 import type { CodeHost, RepoRef } from "../../forge/types.js";
 
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
+import type { FurtherSendCheck } from "../../util/sendCheck.js";
 import { ownership } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 
@@ -107,16 +108,18 @@ export async function effect<T>(
   let left = false;
   const unwanted: unknown[] = [];
   const refused = new Error("the write was not wanted any more when its turn came");
-  const lastCheck = async (leaving: boolean): Promise<void> => {
+  const lastCheck: FurtherSendCheck = async (leaving, around) => {
     if (!leaving) return;
-    lost = !(await fenced());
-    if (lost) throw refused;
     try {
       await wanted?.();
     } catch (error) {
       unwanted.push(error);
       throw refused;
     }
+    // After that read, which may take long: who owns the repository, and the job's claim last.
+    lost = !(await fenced());
+    if (lost) throw refused;
+    if (wanted !== undefined) await around();
   };
   const result = await onceWhenLive(
     { host: target.host, repo: target.repo, effects: deps.effects },

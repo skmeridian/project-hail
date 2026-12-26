@@ -268,7 +268,7 @@ The merge is idempotent and verified.
 1. **One effect per thread and head.** The effect key is `(thread, head, merge)`. The record moves from reserved to attempted (immediately before the call) to confirmed.
    This holds in shadow mode too: the mode can change at any moment, so the attempt is on record before the call, whatever the mode. When the mode is no longer the planned one, nothing is sent and the job plans again.
 2. **The call names the expected head.** Where the code host has no such guard, the adapter re-reads the head immediately before merging.
-3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again. The merge may then wait behind other writes of the same account. When its turn comes, the owner, the kill switch, consent with the full stop, the base branch, the holds, new comments and the write mode are read once more, directly before the request. After a wait of more than 10 seconds plus twice the gap between two writes (`pacing.write_spacing`, doubled for a while after a secondary rate limit) nothing is sent, because the checks and reviews count as old too. The gate starts again a minute later (`merge-waited`). After the fifth time for one commit Hail stops with one notice (`merge-waited-often`), and `retry` starts the count again.
+3. **The last look.** After the merge is planned and before the call, the head, checks, review threads, people's reviews and the external verdict are read again and judged by the same predicate list. Then come the repository's owner, consent, and the holds in force, in that order. Whatever cannot be read there means no merge: the job is retried, or the gate decides again. The merge may then wait behind other writes of the same account. When its turn comes, the owner, the kill switch, consent with the full stop, the base branch, the holds, new comments and the write mode are read once more, directly before the request. After a wait of more than 10 seconds plus twice the gap between two writes (`pacing.write_spacing`, doubled for a while after a secondary rate limit) nothing is sent, because the checks and reviews count as old too. Its look then may take 10 seconds; the limit is measured again after it, and the owner and the job's claim are asked once more at the very end. An error before the request left sends nothing and is tried again. The gate starts again a minute later (`merge-waited`). After the fifth time for one commit Hail stops with one notice (`merge-waited-often`), and `retry` starts the count again.
 4. **The pull request is read again after the call,** and that read decides what happened (`interpretMergeResult`):
 
 | The call said               | The re-read shows              | Result                                                                                                                                                                    |
@@ -336,19 +336,19 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
 
-| Key                             | Meaning                                                         |
-| ------------------------------- | --------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.         |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                  |
-| `merge.base_branches`           | Branches merged into besides the default branch.                |
-| `merge.delete_branch`           | Delete the head branch after a merge, where safe.               |
-| `merge.protected_branches`      | Names or globs of branches never deleted. `*` also matches `/`. |
-| `merge.title_template`          | Commit title template.                                          |
-| `merge.body_template`           | Commit body template.                                           |
-| `merge.trailers`                | Trailer lines appended to the commit body.                      |
-| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                       |
-| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.          |
-| `merge.windows`                 | Weekly merge windows.                                           |
-| `merge.freeze`                  | Freeze periods.                                                 |
-| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.   |
-| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                |
+| Key                             | Meaning                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.                      |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                               |
+| `merge.base_branches`           | Branches merged into besides the default branch.                             |
+| `merge.delete_branch`           | Delete the head branch after a merge, where safe.                            |
+| `merge.protected_branches`      | Names or globs of branches never deleted or pushed to. `*` also matches `/`. |
+| `merge.title_template`          | Commit title template.                                                       |
+| `merge.body_template`           | Commit body template.                                                        |
+| `merge.trailers`                | Trailer lines appended to the commit body.                                   |
+| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                                    |
+| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.                       |
+| `merge.windows`                 | Weekly merge windows.                                                        |
+| `merge.freeze`                  | Freeze periods.                                                              |
+| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.                |
+| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                             |

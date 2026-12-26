@@ -265,7 +265,10 @@ describe("a hold on a pull request in the merge queue", () => {
       s.h.host.fail("comments.post", "transient", { times: 1 });
       await s.merge();
       assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
-      for (let look = 0; look < 3; look += 1) await s.merge();
+      for (let look = 0; look < 3; look += 1) {
+        s.h.clock.advance(45_000);
+        await s.merge();
+      }
       assert.notEqual(await s.queue(), null);
       const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
       assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);

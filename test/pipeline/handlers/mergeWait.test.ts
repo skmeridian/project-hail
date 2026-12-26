@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { MERGE_EFFECT, mergeWaitLimit } from "../../../src/pipeline/handlers/mergeIo.js";
+import {
+  LAST_LOOK_MS,
+  MERGE_EFFECT,
+  mergeWaitLimit,
+} from "../../../src/pipeline/handlers/mergeIo.js";
 import { postOnce } from "../../../src/pipeline/handlers/post.js";
 import type { PostResult } from "../../../src/pipeline/handlers/post.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { FakeOp } from "../../fakes/fakeCodeHost.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -32,6 +37,20 @@ function waiting(config: Partial<MergeConfig> = {}) {
   };
 }
 type Waiting = ReturnType<typeof waiting>;
+
+/** Runs `change` once, while the kill switch is read: after the first question for the owner. */
+function duringLook(s: Waiting, change: () => unknown): void {
+  let done = false;
+  Object.defineProperty(s.h.world, "killSwitch", {
+    get: () => {
+      if (!done) {
+        done = true;
+        change();
+      }
+      return false;
+    },
+  });
+}
 
 const CHANGES: readonly (readonly [string, string, (s: Waiting) => unknown])[] = [
   ["a hold", "hold", (s) => s.h.holds.place(s.key, "comment:9", "held by command", by)],
@@ -86,6 +105,53 @@ describe("a merge that waits for its turn", () => {
     const { result } = await s.merge();
     assert.deepEqual([result, s.sent(), await s.row()], ["retry", 0, null]);
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
+  });
+
+  for (const mode of ["direct", "queue"] as const) {
+    it(`${mode}: is tried again when something fails before the request left`, async () => {
+      const s = waiting({ mode });
+      // The first read of the queue's entry, or the credential of the request.
+      s.whileWaiting(() => {
+        throw new HostError("transient", "bad gateway", 502);
+      });
+      const { result } = await s.merge();
+      assert.deepEqual([result, s.sent(), await s.row()], ["retry", 0, null]);
+      await s.merge();
+      assert.equal(s.sent(), 1, "sent exactly once");
+    });
+  }
+
+  it("is not sent when the look takes too long, or ends too late", async () => {
+    for (const [ms, reason] of [
+      [LAST_LOOK_MS, undefined],
+      [LAST_LOOK_MS - 1, "merge-waited"],
+    ] as const) {
+      const s = waiting();
+      s.whileWaiting(() => {
+        s.h.clock.advance(mergeWaitLimit(0) - LAST_LOOK_MS + 2);
+        duringLook(s, () => {
+          s.h.clock.advance(ms);
+        });
+      });
+      const { result, job } = await s.merge();
+      assert.deepEqual([s.sent(), await s.row()], [0, null]);
+      if (reason === undefined) assert.equal(result, "retry");
+      else assert.equal(job.outcome?.reason, reason);
+    }
+  });
+
+  it("asks for the claim and the owner after the look, not only before it", async () => {
+    for (const lose of [
+      (s: Waiting) => (s.h.store.heartbeat = () => Promise.resolve(false)),
+      (s: Waiting) => (s.h.epoch += 1),
+    ]) {
+      const s = waiting();
+      s.whileWaiting(() => {
+        duringLook(s, () => lose(s));
+      });
+      await s.merge();
+      assert.equal(s.sent(), 0);
+    }
   });
 
   it("is sent after a short wait in which nothing changed", async () => {

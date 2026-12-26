@@ -1,0 +1,1 @@
+Fixed: Hail does not write a comment or a reply twice, and does not run a check of the merge queue again twice, when it does not know whether its first request arrived. It looks for a comment twice, at least 30 seconds apart, before it posts it again. A reply that GitHub kept back in a pending review is published. A check that already ran again and ended is recognised.
