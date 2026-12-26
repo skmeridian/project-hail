@@ -223,7 +223,7 @@ With `merge.delete_branch`, the head branch is deleted after a confirmed merge. 
 - it is the repository's default branch;
 - **one of these could not be read**;
 - it belongs to a fork;
-- it is the base branch or matches `merge.protected_branches`;
+- it is the base branch, is listed in `merge.base_branches` (exact names) or matches `merge.protected_branches`;
 - it no longer points at the merged commit, because somebody pushed after the merge.
 
 Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
