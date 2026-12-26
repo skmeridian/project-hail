@@ -13,7 +13,10 @@ import type { FenceTransaction } from "../../src/core/ownershipFence.js";
 import { decideAfterError } from "../../src/core/retry.js";
 
 const SRC = fileURLToPath(new URL("../../src", import.meta.url));
-const HELD = { repoId: "https://forge.example#id:101", instanceId: "hail-a", epoch: 3 };
+const HELD = {
+  ...{ repoId: "https://forge.example#id:101", instanceId: "hail-a", epoch: 3 },
+  share: { process: "process-1", since: "then" },
+};
 
 function answering(rows: readonly unknown[]): FenceTransaction & { asked: unknown[] } {
   const asked: unknown[] = [];
@@ -34,7 +37,10 @@ describe("ownershipWriteFence", () => {
       "octo-org/widgets#1",
     );
     // Then whether the thread still has the key.
-    assert.deepEqual(tx.asked, [[HELD.repoId, "hail-a", 3], ["octo-org/widgets#1"]]);
+    assert.deepEqual(tx.asked, [
+      [HELD.repoId, "hail-a", 3, "process-1", "then"],
+      ["octo-org/widgets#1"],
+    ]);
   });
 
   it("refuses without a lease, and when the database does not confirm it", async () => {
