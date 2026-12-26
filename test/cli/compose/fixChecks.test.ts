@@ -6,11 +6,12 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import { fixChecksFor } from "../../../src/cli/compose/fixChecks.js";
 import type { FixCheckSettings } from "../../../src/cli/compose/fixChecks.js";
+import type { CheckCommand } from "../../../src/cli/compose/checkCopy.js";
 import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { CHECKOUT_OF } from "../../../src/core/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
-import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
+import type { CheckRun, ProvingTest } from "../../../src/pipeline/handlers/fixPorts.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import type { ProcessHost, SpawnSpec } from "../../../src/runners/types.js";
 import { minimal } from "../../config/fixtures.js";
@@ -74,6 +75,7 @@ describe("the checks before a push", () => {
     plant: (cwd: string) => Promise<void> = () => Promise.resolve(),
     signal = new AbortController().signal,
     stuck = false,
+    proofs: readonly ProvingTest[] = [],
   ): Promise<CheckRun> => {
     const host = new FakeCodeHost();
     host.addRepo("octo-org/widgets");
@@ -111,6 +113,7 @@ describe("the checks before a push", () => {
           commands: [],
           maxOutputChars: 1_000,
           recheckMs: 600_000,
+          knownFailures: "push" as const,
           ...settings,
         }),
       },
@@ -127,7 +130,7 @@ describe("the checks before a push", () => {
       if (files !== null) await commitFiles(root.git, checkout.cwd, files, "agent commit");
       await plant(checkout.cwd);
       const head = await checkout.head();
-      const run = await checkout.runChecks(head, signal);
+      const run = await checkout.runChecks(head, proofs, signal);
       assert.equal(await checkout.head(), head);
       return run;
     } finally {
@@ -288,6 +291,103 @@ describe("the checks before a push", () => {
     );
   });
 
+  /**
+   * A command that writes a report of its tests and fails when one failed.
+   * `tests` is JavaScript that fills `t`, name to whether it passed; `fixed`
+   * tells whether the fix is there.
+   */
+  const suite = (name: string, tests: string, timeoutMs?: number): CheckCommand => {
+    const code = `const fs = require("fs"); const fixed = fs.readFileSync("src/a.txt", "utf8") === "fixed\\n"; const t = {}; ${tests}; const cases = Object.entries(t).map(([n, ok]) => '<testcase name="' + n + '" file="' + process.cwd() + '/test/a.test.ts">' + (ok ? "" : "<failure/>") + "</testcase>"); fs.writeFileSync(process.argv[1], "<testsuite>" + cases.join("") + "</testsuite>"); if (Object.values(t).includes(false)) process.exit(1);`;
+    const { run, ...rest } = js(name, code, timeoutMs);
+    return { ...rest, run: [...run, "{report}"], report: "junit" };
+  };
+  const checkProved = (settings: Partial<FixCheckSettings>, testName = "counts") =>
+    check(settings, undefined, undefined, undefined, undefined, [
+      { test: "test/a.test.ts", testName },
+    ]);
+  const OLD = "test/a.test.ts > red";
+
+  it("lets a fix through when only tests fail that fail without it too, and the fix is proved", async () => {
+    const unit = suite("unit", "t.red = false; t.counts = fixed");
+    const old = [{ command: "unit", names: [OLD], count: 1 }];
+    assert.deepEqual(await checkProved({ setup: [INSTALL], commands: [unit, READS] }), {
+      ...{ kind: "passed", old },
+    });
+    assert.equal(started.length, 7, "the command after it ran, once, with the fix");
+    const waiting = await checkProved({ commands: [unit], knownFailures: "wait" });
+    assert.deepEqual(waiting, { kind: "held", why: "wait", old });
+    assert.deepEqual(await checkProved({ commands: [unit] }, "other"), {
+      ...{ kind: "held", why: "unproven", old },
+    });
+    assert.deepEqual(await check({ commands: [unit] }), { kind: "held", why: "unproven", old });
+  });
+
+  it("blames the fix for a new failure behind an old one, and says which is not its own", async () => {
+    const run = await checkProved({
+      commands: [suite("unit", "t.red = false; t.counts = !fixed; console.log('two failed')")],
+    });
+    assert.deepEqual(run, {
+      ...{ kind: "failed", name: "unit", output: "two failed\n" },
+      notItsFault: { names: [OLD], count: 1 },
+    });
+    // Nothing loads with the fix.
+    const broken = suite("unit", "if (fixed) process.exit(1); t.red = false; t.counts = true");
+    assert.deepEqual(await checkProved({ commands: [broken] }), {
+      ...{ kind: "failed", name: "unit", output: "" },
+    });
+  });
+
+  it("still finds what a later command says about the fix", async () => {
+    const unit = suite("unit", "t.red = false; t.counts = true");
+    const lint = js("lint", `${UNFIXED} process.exit(1)`);
+    assert.deepEqual(await checkProved({ commands: [unit, lint] }), {
+      ...{ kind: "failed", name: "lint", output: "" },
+      notItsFault: { names: [OLD], count: 1 },
+    });
+    const missing = { name: "missing", run: ["no-such-program-anywhere"], timeoutMs: 60_000 };
+    assert.deepEqual(await checkProved({ commands: [unit, missing] }), {
+      ...{ kind: "unknown", name: "missing", why: "not-started" },
+    });
+  });
+
+  it("does not take a report for more than it says", async () => {
+    const gone = suite("unit", "t.red = false; t.counts = true; if (!fixed) t.gone = true");
+    assert.deepEqual(await checkProved({ commands: [gone] }), {
+      ...{ kind: "undecided", name: "unit", obstacle: { name: "unit", why: "tests-missing" } },
+    });
+    // A link to a report elsewhere is not read.
+    const elsewhere = path.join(root.dir, "elsewhere.xml");
+    await writeFile(elsewhere, '<testsuite><testcase name="red"><failure/></testcase></testsuite>');
+    const link = `require("fs").symlinkSync(${JSON.stringify(elsewhere)}, process.argv[1]); process.exit(1)`;
+    const linked: CheckCommand = {
+      ...js("unit", link),
+      ...{ run: [process.execPath, "-e", link, "{report}"], report: "junit" },
+    };
+    assert.deepEqual(await checkProved({ commands: [linked] }), {
+      ...{ kind: "not-the-fix", name: "unit" },
+    });
+  });
+
+  it("is undecided when a command fails twice through other tests each time", async () => {
+    const at = JSON.stringify(path.join(root.dir, "turn"));
+    const turns = suite(
+      "unit",
+      `const again = fs.existsSync(${at}); fs.writeFileSync(${at}, ""); t.a = again; t.b = !again`,
+    );
+    assert.deepEqual(await checkProved({ commands: [turns] }), {
+      ...{ kind: "undecided", name: "unit", obstacle: { name: "unit", why: "tests-unstable" } },
+    });
+  });
+
+  it("gives the second run and the run without the fix a time of their own", async () => {
+    // Each takes more than half of the time, the setup included.
+    const wait = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);";
+    const setup = [js("install", wait)];
+    const broken = js("broken", `${wait} process.exit(1)`);
+    const run = await check({ setup, commands: [broken], recheckMs: 9_000 });
+    assert.deepEqual(run, { kind: "not-the-fix", name: "broken" });
+  });
+
   it("cannot tell when a command does not start, runs too long, or the setup fails", async () => {
     const missing = { name: "missing", run: ["no-such-program-anywhere"], timeoutMs: 60_000 };
     const slow = js("slow", "setInterval(() => {}, 1000)", 1_500);
@@ -338,7 +438,10 @@ describe("the checks before a push", () => {
 
 it("reads the commands from the configuration, and none when verify_checks is off", () => {
   const settings = (fix: Record<string, unknown>) => {
-    const commands = [{ name: "lint", run: ["pnpm", "lint"], timeout: "2m" }];
+    const commands = [
+      { name: "lint", run: ["pnpm", "lint"], timeout: "2m" },
+      { name: "test", run: ["pnpm", "test", "--out={report}"], report: "junit" },
+    ];
     const setup = [{ name: "install", run: ["pnpm", "install"] }];
     const base = minimal();
     const defaults = {
@@ -359,12 +462,40 @@ it("reads the commands from the configuration, and none when verify_checks is of
     return fixChecksFor(config, ref);
   };
   const on = settings({});
-  assert.deepEqual(on.commands, [{ name: "lint", run: ["pnpm", "lint"], timeoutMs: 120_000 }]);
+  assert.deepEqual(on.commands, [
+    { name: "lint", run: ["pnpm", "lint"], timeoutMs: 120_000 },
+    ...[
+      {
+        name: "test",
+        run: ["pnpm", "test", "--out={report}"],
+        timeoutMs: 900_000,
+        report: "junit",
+      },
+    ],
+  ]);
   assert.deepEqual(
     on.setup.map(({ name }) => name),
     ["install"],
   );
   assert.equal(on.maxOutputChars, 4_096);
   assert.equal(on.recheckMs, 1_800_000);
+  assert.equal(on.knownFailures, "push");
   assert.deepEqual(settings({ verify_checks: false }).commands, []);
+});
+
+it("wants the place of the report and its format together", () => {
+  const errors = (command: Record<string, unknown>) => {
+    const base = minimal();
+    const checks = { commands: [{ name: "test", ...command }] };
+    const defaults = { ...(base["defaults"] as Record<string, unknown>), checks };
+    return () => parseConfig({ ...base, defaults });
+  };
+  assert.doesNotThrow(errors({ run: ["node", "{report}"], report: "jest-json" }));
+  for (const command of [
+    { run: ["node", "--test"], report: "junit" },
+    { run: ["node", "{report}"] },
+    { run: ["{report}"], report: "junit" },
+  ]) {
+    assert.throws(errors(command), /belong together/u);
+  }
 });

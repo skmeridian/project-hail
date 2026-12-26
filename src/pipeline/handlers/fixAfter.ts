@@ -13,7 +13,8 @@ import type { CheckedFixResult } from "../protocol/parse.js";
 import type { ClaimJudgement, FixClaimCheck } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
-import type { FixCheckout, FixSettings } from "./fixPorts.js";
+import { checkNotes } from "./fixCheckStop.js";
+import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
@@ -398,7 +399,7 @@ export function renderFixSummary(
   unanswered: readonly string[],
   settings: AgentStepSettings,
   pushed = true,
-  unstable: readonly string[] = [],
+  checks: CheckNotes = {},
 ): string {
   const id = cleanId;
   const lines = [
@@ -415,13 +416,7 @@ export function renderFixSummary(
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }
-  if (unstable.length > 0) {
-    const names = unstable.map((name) => JSON.stringify(name)).join(", ");
-    lines.push(
-      "",
-      `Failed first and passed when run again on the same commit, so not reliable: ${names}`,
-    );
-  }
+  lines.push(...checkNotes(checks, settings));
   return lines.join("\n");
 }
 

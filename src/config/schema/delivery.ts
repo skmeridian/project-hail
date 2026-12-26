@@ -56,6 +56,19 @@ const claimTest = z
   );
 
 /**
+ * A command that checks a fix. With `report` the host puts the path of a file
+ * in place of `{report}` and reads there which tests ran and how each ended.
+ */
+const checkCommand = z
+  .strictObject({ ...namedCommand.shape, report: z.enum(["junit", "jest-json"]).optional() })
+  .refine(
+    ({ run, report }) => (report !== undefined) === run.slice(1).join(" ").includes("{report}"),
+    {
+      message: "{report} in run and the format in report belong together: give both or neither",
+    },
+  );
+
+/**
  * Checks: which must be green, how long to wait, and what the host runs
  * itself. A required check that never reported is missing, and missing is
  * not green.
@@ -81,9 +94,11 @@ export const checks = z
     /** Commands the host runs once in a fresh workspace, such as installing dependencies. */
     setup: z.array(namedCommand).default([]),
     /** Commands the host runs to verify a fix before pushing, such as lint and tests. */
-    commands: z.array(namedCommand).default([]),
-    /** The most time for finding out whether a failed command is the fix's fault. */
+    commands: z.array(checkCommand).default([]),
+    /** The most time for running a failed command again, and once more for running it without the fix; each with its setup. */
     recheck_timeout: duration.default("30m"),
+    /** What to do with a good fix when only tests fail that fail without it too: push it, or wait for a person. */
+    known_failures: z.enum(["push", "wait"]).default("push"),
     /** How the host runs the one test a fix claim names. Without a matching entry a claim stays unproven. */
     claim_tests: z.array(claimTest).default([]),
   })

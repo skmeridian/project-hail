@@ -376,7 +376,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered, unstable } = ended;
+    const { newHead, result, judged, mode, unanswered, checks } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -394,7 +394,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, unstable),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, checks),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
