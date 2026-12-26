@@ -187,8 +187,10 @@ export const merge = z
     co_author_trailers: z.boolean().default(true),
     /** Branches Hail merges into besides the default branch, by exact name. A pull request on any other one is reviewed and not merged. */
     base_branches: z.array(text).default([]),
-    /** Delete the head branch after the merge. Never a branch another open pull request targets. */
+    /** Delete the head branch after the merge. Never the default branch, nor one that another open pull request uses. */
     delete_branch: z.boolean().default(false),
+    /** Names or globs of branches `delete_branch` never deletes. */
+    protected_branches: globs.default([]),
     /** Label that marks a pull request ready in `manual` mode. */
     ready_label: text.optional(),
     /** When merging is allowed. Empty: always. */

@@ -308,7 +308,6 @@
           },
           "additionalProperties": false
         },
-        "delete_merged_branches": { "default": false, "type": "boolean" },
         "batch_size": { "default": 500, "$ref": "#/$defs/__schema9" }
       },
       "additionalProperties": false
@@ -2049,6 +2048,7 @@
           "items": { "$ref": "#/$defs/__schema2" }
         },
         "delete_branch": { "default": false, "type": "boolean" },
+        "protected_branches": { "default": [], "$ref": "#/$defs/__schema49" },
         "ready_label": { "$ref": "#/$defs/__schema2" },
         "windows": {
           "default": [],

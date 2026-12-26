@@ -298,6 +298,8 @@ defaults:
     # Merged into besides the default branch. A pull request on any other branch is only reviewed.
     base_branches: [release/1.x]
     delete_branch: true
+    # Kept although they were merged. The default branch is always kept.
+    protected_branches: [develop, "release/*"]
     timezone: Europe/Amsterdam
     windows:
       - { days: [mon, tue, wed, thu], from: "09:00", to: "16:30" }

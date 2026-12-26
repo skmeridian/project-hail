@@ -299,6 +299,8 @@ So after your own comment you have two ways:
 
 Hail never opens a thread that a person resolved. When the code host names nobody as the one who resolved it, as GitHub may for an app, Hail opens it only if it has its own act on record. When somebody who is not trusted resolved it, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
 
+**When the author of the comment no longer exists**, because the account was deleted or the app removed, the comment holds the thread like one by an account whose access Hail could not read. The notice says so, and a trusted person resolves the thread if it is settled. The comment never answers a thread. When Hail saw the comment earlier and knew its author as somebody whose comment does not count, it holds nothing.
+
 **While a fix round runs**, the fixer knows only the comments it was shown at the start. When somebody whose comment counts here, or the external reviewer, wrote or changed a comment that the fixer was not shown, Hail posts its reply but does not record it as the answer, and leaves the thread open. The same holds for a comment that Hail withholds from the fixer.
 
 **Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
