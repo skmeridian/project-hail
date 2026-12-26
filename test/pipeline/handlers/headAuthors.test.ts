@@ -64,8 +64,12 @@ test("every agent with a push in the pull request is an author", async (t) => {
 
 test("a branch update has no author; what it brought in is judged on its own", () => {
   const merge = commit("m", ["p1", "base2"], HAIL);
-  const facts = { head: "m", commits: [commit("p1", ["base"], "u-1"), merge] };
+  const person = commit("p1", ["base"], "u-1");
+  const facts = { head: "m", commits: [person, merge] };
   assert.equal(decide(facts).kind, "not-hail");
+  // Also when the code host matches the merge commit to no account.
+  const unmatched = { ...facts, commits: [person, commit("m", ["p1", "base2"])] };
+  assert.equal(decide(unmatched).kind, "not-hail");
   const fixed = { ...facts, commits: [commit("p1", ["base"], HAIL), merge] };
   assert.deepEqual(decide({ ...fixed, authored: [by("p1", "alpha", "base")] }), {
     ...{ kind: "runners", runners: ["alpha"] },
