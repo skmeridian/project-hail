@@ -346,6 +346,7 @@ export async function composeWorker(
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
+              now,
               beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),

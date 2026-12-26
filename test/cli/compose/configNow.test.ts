@@ -134,9 +134,9 @@ describe("a configuration file that changes while hail worker runs", () => {
     const { file, decide } = deciding(first);
     assert.equal(await decide(), "shadow");
     file.text = JSON.stringify(shadow({ "octo-org/gadgets": { mode: "shadow" } }));
-    assert.equal(await decide(), "not-listed");
+    assert.equal(await decide(), "dropped");
     file.text = JSON.stringify(shadow({ "octo-org/widgets": { mode: "off" } }));
-    assert.equal(await decide(), "off");
+    assert.equal(await decide(), "dropped");
     file.text = JSON.stringify(first);
     assert.equal(await decide(), "shadow");
   });
@@ -157,6 +157,6 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.match(warned[0] ?? "", /took out of the file in the same edit is STILL SERVED/u);
     assert.equal(warned[0]?.includes("invented-value"), false);
     file.text = JSON.stringify(shadow({ "octo-org/gadgets": {} }));
-    assert.equal(await decide(), "not-listed", "a repaired file counts at once");
+    assert.equal(await decide(), "dropped", "a repaired file counts at once");
   });
 });

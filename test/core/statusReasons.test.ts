@@ -28,7 +28,7 @@ const LOGGED =
 
 /** Reasons that reach their place through a variable, so the syntax tree does not show them. */
 const THROUGH_VARIABLES =
-  "account-busy external-declined external-unreadable hold-unreadable not-measured-yet posted shadow shadowed merge-armed merge-enqueued rate-limited-too-long".split(
+  "account-busy external-declined external-unreadable hold-unreadable not-measured-yet posted shadow shadowed merge-armed merge-enqueued rate-limited-too-long repository-not-listed".split(
     " ",
   );
 

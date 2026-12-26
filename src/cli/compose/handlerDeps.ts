@@ -73,7 +73,8 @@ export interface HandlerDepsInput {
  * here, so they can never disagree. A forge that is not composed, a throw
  * and an unreadable lease are all "not allowed". So is a repository that was
  * taken out of the configuration file, or switched off there, after this
- * process started: that is how a person stops Hail for it.
+ * process started (`dropped`): that is how a person stops Hail for it. Work
+ * for it waits, because it may come back; see `ownedOrNotNow`.
  */
 export async function ownershipOf(
   input: Pick<
@@ -86,15 +87,14 @@ export async function ownershipOf(
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  const now = input.configNow === undefined ? settings : listedRepo(await input.configNow(), repo);
-  if (now === undefined) return { allowed: false, reason: "not-listed" };
+  if (input.configNow !== undefined && settings.owned && settings.mode !== "off") {
+    const now = listedRepo(await input.configNow(), repo);
+    if (now?.owned !== true || now.mode === "off") return { allowed: false, reason: "dropped" };
+  }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: {
-      mode: now.mode === "off" ? "off" : settings.mode,
-      owned: settings.owned && now.owned,
-    },
+    repo: { mode: settings.mode, owned: settings.owned },
   });
 }
 
