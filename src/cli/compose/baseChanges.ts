@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 
+import { z } from "zod";
+
 import { MAX_FINDINGS, MAX_TEXT } from "../../core/scanResultsPg.js";
 import type { StoredFinding } from "../../core/scanResultsPg.js";
 import type { CodeHost, PullRequest } from "../../forge/types.js";
 import type { BaseChange } from "../../pipeline/gate/index.js";
 import type { JudgedScan } from "../../security/outcome.js";
-import type { BaseMerges } from "../../workspace/baseMerges.js";
+import type { BaseMerges, JudgedMerge } from "../../workspace/baseMerges.js";
 
 /** Raise it when merges are compared in another way: older results then no longer count. */
 const COMPARISON_VERSION = 1;
@@ -22,7 +24,7 @@ const canBeNamed = (path: string): boolean =>
 
 /**
  * What the comparison of the merges comes to. `blocked`: a change of the base
- * is missing, or a merge could not be judged and never will be.
+ * is plainly gone, or a merge could not be judged and never will be.
  *
  * Invariant: what is stored is complete or says that it is not. A merge whose
  * files cannot all be named exactly is in it as one that was not judged; when
@@ -44,20 +46,46 @@ export function judgeBaseMerges({ found, unjudged }: BaseMerges): JudgedScan {
     return { outcome: "blocked", findings: [...kept, { merge: "", what: "more" }] };
   }
   // These stop nothing, so they only take the room that is left.
-  const gone = found.flatMap(({ merge, gone: paths }) =>
-    paths.map((path) => ({ merge, what: "gone", path })),
+  const said = (["unsure", "gone"] as const).flatMap((what) =>
+    found.flatMap((one) => one[what].map((path) => ({ merge: one.merge, what, path }))),
   );
   return {
     outcome: blocking.length === 0 ? "clean" : "blocked",
-    findings: [...blocking, ...gone.slice(0, MAX_FINDINGS - blocking.length)],
+    findings: [...blocking, ...said.slice(0, MAX_FINDINGS - blocking.length)],
   };
+}
+
+/** More paths than this are not kept: comparing the rest again is cheaper than reading them each time. */
+const MAX_KEPT_PATHS = 2000;
+
+const paths = z.array(z.string());
+const keptMerge = z.object({
+  ...{ merge: z.string(), fromBase: paths, lost: paths.nullable(), settled: paths, gone: paths },
+});
+
+/** What of the answers about single merges can be stored, newest merge first. One left out is compared again. */
+export function keptMerges(judged: readonly JudgedMerge[]): z.infer<typeof keptMerge>[] {
+  let room = MAX_KEPT_PATHS;
+  return judged.flatMap(({ merge, fromBase, lost, settled, gone }) => {
+    const named = [...(lost ?? []), ...settled, ...gone];
+    if (named.length > room || !named.every(canBeNamed)) return [];
+    room -= named.length;
+    const copy = { merge, fromBase: [...fromBase], settled: [...settled], gone: [...gone] };
+    return [{ ...copy, lost: lost === null ? null : [...lost] }];
+  });
+}
+
+/** Reads what {@link keptMerges} stored. Anything else is nothing: the merges are then compared again. */
+export function knownMerges(stored: unknown): readonly JudgedMerge[] {
+  const read = z.array(keptMerge).safeParse(stored);
+  return read.success ? read.data : [];
 }
 
 /** The findings of {@link judgeBaseMerges} as the gate reads them. One that says something else counts as `more`. */
 export function baseChangesOf(findings: readonly StoredFinding[]): readonly BaseChange[] {
   return findings.map(({ merge, what, path, because }): BaseChange => {
     if (typeof merge === "string" && merge !== "") {
-      if ((what === "lost" || what === "gone") && typeof path === "string") {
+      if ((what === "lost" || what === "unsure" || what === "gone") && typeof path === "string") {
         return { merge, what, path };
       }
       if (what === "not-judged" && typeof because === "string") return { merge, what, because };

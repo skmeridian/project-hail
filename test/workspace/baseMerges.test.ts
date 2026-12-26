@@ -164,6 +164,17 @@ describe("readBaseMerges", () => {
     ]);
   });
 
+  it("no longer names a file that the base has dropped too, or that the head has again", async () => {
+    const from = await commit({ a: plain, k: "k\n" });
+    const branch = await commit({ k: "k\n" }, from);
+    const base = await commit({ a: theirs, k: "k\n" }, from);
+    const merge = await commit({ k: "k\n" }, branch, base);
+    assert.deepEqual((await read(merge, await commit({ k: "k\n" }, base))).found, []);
+    assert.deepEqual((await read(await commit({ a: plain, k: "k\n" }, merge), base)).found, []);
+    const later = await commit({ a: theirs, k: "k\n", l: "l\n" }, base);
+    assert.equal((await read(merge, later)).found.length, 1);
+  });
+
   it("leaves out ignored files, but lists the merge", async () => {
     const { branch, base } = await start();
     const merge = await commit({ a: ours }, branch, base);

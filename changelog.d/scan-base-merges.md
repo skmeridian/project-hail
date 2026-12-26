@@ -1,0 +1,1 @@
+Added: Lost base changes (`src/cli/compose/baseChanges.ts`, migration `212`): the scan job can compare the merges of the base branch in a pull request and store what they left out, bound to the head, the base and the lockfile settings. A pull request without a merge needs no checkout for it. Nothing asks for it yet, and the merge gate does not read it yet.

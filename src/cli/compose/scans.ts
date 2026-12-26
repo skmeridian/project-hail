@@ -30,7 +30,7 @@ import {
 import { scanDiff } from "../../security/scan.js";
 import { createCommandVulnSource } from "../../security/vuln/commandSource.js";
 import { isHostProgram } from "../../util/programPath.js";
-import { listBaseMerges, readBaseMerges } from "../../workspace/baseMerges.js";
+import { BASE_MERGE_LIMITS, listBaseMerges, readBaseMerges } from "../../workspace/baseMerges.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { readCiFiles } from "../../workspace/ciFiles.js";
 import type { Exec } from "../../workspace/exec.js";
@@ -279,7 +279,7 @@ async function composeScanCheckouts(
           sameScanInput(git, local, { from, to: base, head: workspace.headSha }, (file) =>
             matchesAny(settings.scannerConfigFiles, file),
           ),
-        baseMerges: async () => {
+        baseMerges: async (known) => {
           const ignored = new Set<string>();
           const ignore = (file: string): boolean => {
             const left = matchesAny(lockfiles, file);
@@ -287,8 +287,8 @@ async function composeScanCheckouts(
             return left;
           };
           const range = { head: workspace.headSha, baseTip: base };
-          const now = () => clock.now().getTime();
-          const seen = await readBaseMerges(git, local, { ...range, ignore, now });
+          const deadline = AbortSignal.timeout(BASE_MERGE_LIMITS.ms);
+          const seen = await readBaseMerges(git, local, { ...range, known, ignore, deadline });
           return { seen, ignored: [...ignored] };
         },
         sameMergesSince: async (from) => {

@@ -1,4 +1,5 @@
 import type { Db } from "./db.js";
+import type { JsonValue } from "./types.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions } from "./ownershipFence.js";
 
@@ -62,14 +63,18 @@ export interface ScanResultStore {
   /**
    * Remembers a result in place of the pull request's older one of the same
    * kind. `elapsedMs` is how long ago the scan started. `threadKey` names
-   * the thread the ownership fence is checked for; it is not stored.
+   * the thread the ownership fence is checked for; it is not stored. `kept`
+   * is what the next scan can use whatever the head and the base are then.
    */
   save(
     threadKey: string,
     subject: ScanSubject,
     result: ScanResult,
     elapsedMs: number,
+    kept?: JsonValue,
   ): Promise<void>;
+  /** What the newest scan of this kind and configuration kept, for any head and base; null when nothing. */
+  kept(subject: Omit<ScanSubject, "head" | "base">): Promise<unknown>;
 }
 
 /** Findings kept of one scan: only the newest facts matter, and a pull request can hold very many. */
@@ -167,22 +172,39 @@ export class PgScanResultStore implements ScanResultStore {
     subject: ScanSubject,
     result: ScanResult,
     elapsedMs: number,
+    kept?: JsonValue,
   ): Promise<void> {
     const findings = JSON.stringify(result.findings.slice(0, MAX_FINDINGS).map(storable));
     await fencedWrite(this.db, this.options.fence, threadKey, "replay-safe", (tx) =>
       tx.query(
         `INSERT INTO scan_result
-           (repo_id, pr, kind, head_sha, base_sha, config_hash, outcome, findings, scanned_at)
+           (repo_id, pr, kind, head_sha, base_sha, config_hash, outcome, findings, scanned_at, kept)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb,
-                 clock_timestamp() - $9::float8 * interval '1 millisecond')
+                 clock_timestamp() - $9::float8 * interval '1 millisecond', $10::jsonb)
          ON CONFLICT (repo_id, pr, kind) DO UPDATE
            SET head_sha = EXCLUDED.head_sha, base_sha = EXCLUDED.base_sha,
                config_hash = EXCLUDED.config_hash, outcome = EXCLUDED.outcome,
-               findings = EXCLUDED.findings, scanned_at = EXCLUDED.scanned_at
+               findings = EXCLUDED.findings, scanned_at = EXCLUDED.scanned_at,
+               kept = EXCLUDED.kept
            WHERE scan_result.scanned_at <= EXCLUDED.scanned_at`,
-        [...keyOf(subject), result.outcome, findings, Math.max(0, elapsedMs)],
+        [
+          ...[...keyOf(subject), result.outcome, findings, Math.max(0, elapsedMs)],
+          kept === undefined ? null : JSON.stringify(kept),
+        ],
       ),
     );
+  }
+
+  async kept(subject: Omit<ScanSubject, "head" | "base">): Promise<unknown> {
+    const { repoId, pr, kind, configHash } = subject;
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query<{ kept: unknown }>(
+        `SELECT kept FROM scan_result
+          WHERE repo_id = $1 AND pr = $2 AND kind = $3 AND config_hash = $4`,
+        [repoId, pr, kind, configHash],
+      ),
+    );
+    return rows[0]?.kept ?? null;
   }
 }
 

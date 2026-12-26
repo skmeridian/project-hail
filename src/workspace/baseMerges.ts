@@ -4,7 +4,7 @@
  */
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
-import { compareSides, holdsChange } from "./lostBase.js";
+import { compareSides, entryAt, holdsChange } from "./lostBase.js";
 import type { Sides } from "./lostBase.js";
 import { assertFullSha } from "./refs.js";
 import { stillMissing } from "./stillMissing.js";
@@ -152,7 +152,12 @@ export async function readBaseMerges(
     if (answer.lost === null) return "no-common-commit";
     const lost = answer.lost.filter(counts);
     const settled = answer.settled.filter(counts);
-    const gone = answer.gone.filter(counts);
+    const gone: string[] = [];
+    for (const path of answer.gone.filter(counts)) {
+      // Nothing to look for when the base has no such file any more, or the head has it again.
+      const inBase = (await entryAt(git, at, baseTip, path)) !== "";
+      if (inBase && (await entryAt(git, at, head, path)) === "") gone.push(path);
+    }
     const still = await missingNow(git, at, one, { head, baseTip, lost, settled });
     if (still.lost.length + still.unsure.length + gone.length > 0) {
       found.push({ merge: one.merge, ...still, gone });

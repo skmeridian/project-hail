@@ -164,6 +164,36 @@ describe("composeScans", () => {
     await nothingLeft();
   });
 
+  it("compares the merges of the base that a person made, without the lockfiles", async () => {
+    const parsed = configWith({ secret_scan: { scan_pull_requests: false } });
+    const lockfile = { path: "deps.lock", regenerate: ["widget", "lock"], timeout: "10m" };
+    const withLockfile = Object.entries(parsed.repos).map(([slug, repo]) => [
+      slug,
+      { ...repo, sync: { ...repo.sync, lockfiles: [lockfile] } },
+    ]);
+    const config = { ...parsed, repos: Object.fromEntries(withLockfile) as typeof parsed.repos };
+    const scans = await compose({}, { config, baseChanges: true });
+    const pull = await pullWith({ "src/own.ts": "own\n" });
+    await origin.commit("main", { "src/base.ts": "base\n", "deps.lock": "OLD-1\nOLD-2\n" }, "base");
+    const at = { cwd: origin.url, identity: TEST_IDENTITY };
+    const base = await root.git.text(["rev-parse", "main"], at);
+    // The tree of the branch alone: everything the base did is left out.
+    const parents = ["-p", pull.headSha, "-p", base];
+    const tree = `${pull.headSha}^{tree}`;
+    const merge = await root.git.text(["commit-tree", ...parents, "-m", "merge", tree], at);
+    await root.git.run(["update-ref", `refs/heads/${pull.headBranch}`, merge], at);
+    const { headBranch } = pull;
+    const merged = host.addPr({ slug: "octo-org/widgets", headBranch, headSha: merge });
+    host.prs.commits = () => Promise.reject(new Error("cut off"));
+    const answer = (await scans.runScans(merged, job()))["base-changes"];
+    assert.deepEqual(answer, {
+      ...{ head: merge, outcome: "blocked" },
+      baseChanges: [{ what: "lost", merge, path: "src/base.ts" }],
+    });
+    assert.deepEqual((await scans.scans(merged))["base-changes"], answer);
+    await nothingLeft();
+  });
+
   /** A fix of shadow mode on top of `pull`: made in another checkout, kept as a bundle, pushed nowhere. */
   const storedFix = async (pull: PullRequest, files: Record<string, string>): Promise<string> => {
     const lease = await rig.checkout(pull.headBranch, pull.headSha);

@@ -53,6 +53,20 @@ describe("PgScanResultStore", () => {
     assert.deepEqual(await store.find(scripts), result);
   });
 
+  it("keeps what the merges of the base left out, and what is known for any head", async () => {
+    const merges = { ...SUBJECT, kind: "base-changes" } as const;
+    const findings = [{ merge: "d".repeat(40), what: "lost", path: "src/a.ts" }];
+    const kept = [{ merge: "d".repeat(40), lost: ["src/a.ts"] }];
+    assert.equal(await store.kept(merges), null);
+    await store.save(KEY, merges, { outcome: "blocked", findings }, 0, kept);
+    assert.deepEqual(await store.find(merges), { outcome: "blocked", findings });
+    assert.deepEqual(await store.kept({ ...merges, head: "c".repeat(40) } as typeof merges), kept);
+    assert.equal(await store.kept({ ...merges, configHash: "config-2" }), null);
+    assert.equal(await store.kept({ ...merges, pr: 8 }), null);
+    await store.save(KEY, merges, { outcome: "clean", findings: [] }, 0);
+    assert.equal(await store.kept(merges), null, "it goes with its scan");
+  });
+
   it("returns a result only for exactly the subject it was made for", async () => {
     await store.save(KEY, SUBJECT, BLOCKED, 0);
     assert.deepEqual(await store.find(SUBJECT), BLOCKED);

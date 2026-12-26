@@ -133,7 +133,10 @@ export interface ScanInput {
  * What a merge of the base branch, already in the pull request, did to a
  * change of the base. Paths are untrusted.
  *
- * - `lost`: the change is missing in the file, in that merge and in the head.
+ * - `lost`: the change is plainly gone from the file, in that merge and in the
+ *   head, and the base still has it.
+ * - `unsure`: it was not found there, but it can have been moved, rewritten or
+ *   settled by hand. It stops nothing.
  * - `gone`: the branch had deleted the file, or moved and rewritten it, so
  *   nobody looked for the change in the new place. It stops nothing.
  * - `not-judged`: the merge could not be compared, and trying again gives the
@@ -141,7 +144,7 @@ export interface ScanInput {
  * - `more`: there is more than can be named.
  */
 export type BaseChange =
-  | { readonly what: "lost" | "gone"; readonly merge: string; readonly path: string }
+  | { readonly what: "lost" | "unsure" | "gone"; readonly merge: string; readonly path: string }
   | { readonly what: "not-judged"; readonly merge: string; readonly because: string }
   | { readonly what: "more" };
 

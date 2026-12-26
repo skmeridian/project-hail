@@ -93,7 +93,8 @@ export async function scansFinished(
   const fine = ({ outcome }: ScanInput): boolean =>
     outcome === "clean" || outcome === "not-scanned";
   if (!fine(scans.secrets) || !fine(scans.vulnerabilities)) return [];
-  const answered = (scan = scans.secrets): boolean => fine(scan) || scan.outcome === "blocked";
+  const answered = (scan: ScanInput | undefined): boolean =>
+    scan === undefined || fine(scan) || scan.outcome === "blocked";
   if (!answered(scans.scripts) || !answered(scans["base-changes"])) return [];
   const story = await scanStory(deps, scope, threadKey, head);
   if (story.finished || !story.stopped) return [];

@@ -1,9 +1,12 @@
 import type { ScanResult, ScanResultStore, ScanSubject } from "../../src/core/scanResultsPg.js";
-import type { Clock } from "../../src/core/types.js";
+import type { Clock, JsonValue } from "../../src/core/types.js";
 
 /** An in-memory {@link ScanResultStore}: one row per pull request and kind, aged by the given clock. */
 export class MemoryScanResultStore implements ScanResultStore {
-  readonly rows = new Map<string, ScanSubject & ScanResult & { readonly scannedAt: number }>();
+  readonly rows = new Map<
+    string,
+    ScanSubject & ScanResult & { readonly scannedAt: number; readonly kept?: unknown }
+  >();
   /** Every lookup, in order. */
   readonly finds: { readonly subject: ScanSubject; readonly maxAgeMs: number | undefined }[] = [];
   /** When set, every save rejects with it. */
@@ -59,15 +62,22 @@ export class MemoryScanResultStore implements ScanResultStore {
     subject: ScanSubject,
     result: ScanResult,
     elapsedMs: number,
+    kept?: JsonValue,
   ): Promise<void> {
     if (this.failSave !== undefined) return Promise.reject(this.failSave);
     const scannedAt = this.clock.now().getTime() - elapsedMs;
     const known = this.rows.get(rowKey(subject));
     if (known === undefined || known.scannedAt <= scannedAt) {
-      this.rows.set(rowKey(subject), { ...subject, ...result, scannedAt });
+      this.rows.set(rowKey(subject), { ...subject, ...result, scannedAt, kept });
     }
     return Promise.resolve();
   }
+
+  kept(subject: Omit<ScanSubject, "head" | "base">): Promise<unknown> {
+    const row = this.rows.get(rowKey(subject));
+    return Promise.resolve(row?.configHash === subject.configHash ? (row.kept ?? null) : null);
+  }
 }
 
-const rowKey = ({ repoId, pr, kind }: ScanSubject): string => JSON.stringify([repoId, pr, kind]);
+const rowKey = ({ repoId, pr, kind }: Omit<ScanSubject, "head" | "base">): string =>
+  JSON.stringify([repoId, pr, kind]);

@@ -1,5 +1,5 @@
 import type { ScanKind, ScanResultStore, ScanSubject } from "../../core/scanResultsPg.js";
-import type { Clock, Logger } from "../../core/types.js";
+import type { Clock, JsonValue, Logger } from "../../core/types.js";
 import { classifyError } from "../../core/types.js";
 import type { BaseChange } from "../../pipeline/gate/index.js";
 import type { SecuritySettings } from "../../security/fromConfig.js";
@@ -18,10 +18,10 @@ import { scanDiff } from "../../security/scan.js";
 import { evaluateVulnPolicy } from "../../security/vuln/policy.js";
 import type { SourceReport } from "../../security/vuln/policy.js";
 import type { VulnSource } from "../../security/vuln/types.js";
-import type { BaseMerges } from "../../workspace/baseMerges.js";
+import type { BaseMerges, JudgedMerge } from "../../workspace/baseMerges.js";
 import type { CiFiles } from "../../workspace/ciFiles.js";
 import { HeadMovedError } from "../../workspace/types.js";
-import { baseChangesOf, judgeBaseMerges } from "./baseChanges.js";
+import { baseChangesOf, judgeBaseMerges, keptMerges, knownMerges } from "./baseChanges.js";
 
 /** The longest history, in characters, that is scanned. A longer one is unreadable: the scan would hold up the worker. */
 export const MAX_HISTORY_CHARS = 16 * 1024 * 1024;
@@ -66,8 +66,13 @@ export interface ScanCheckout {
    * when the base's tip was `from`. Rejects when that cannot be told.
    */
   sameInputSince(from: string): Promise<Readonly<Record<"secrets" | "vulnerabilities", boolean>>>;
-  /** Compares the merges of the base branch in the head. `ignored`: the files left out of it. */
-  baseMerges(): Promise<{ readonly seen: BaseMerges; readonly ignored: readonly string[] }>;
+  /**
+   * Compares the merges of the base branch in the head. `known`: what earlier
+   * scans found out about single merges. `ignored`: the files left out of it.
+   */
+  baseMerges(
+    known: readonly JudgedMerge[],
+  ): Promise<{ readonly seen: BaseMerges; readonly ignored: readonly string[] }>;
   /** Whether the head has the same merges of the base as when the base's tip was `from`. */
   sameMergesSince(from: string): Promise<boolean>;
   /** The configured audit commands, bound to this checkout. */
@@ -167,14 +172,15 @@ async function scanBaseMerges(
   { log }: HeadScanDeps,
   { threadKey, head }: HeadScanRequest,
   checkout: ScanCheckout,
-): Promise<JudgedScan> {
-  const { seen, ignored } = await checkout.baseMerges();
+  stored: unknown,
+): Promise<JudgedScan & { readonly kept: JsonValue }> {
+  const { seen, ignored } = await checkout.baseMerges(knownMerges(stored));
   if (ignored.length > 0) {
     const files = ignored.slice(0, MAX_LOGGED).map(safePath);
     const at = { thread: threadKey, head, count: ignored.length };
     log.event("scan.base-changes.lockfiles-left-out", { ...at, files });
   }
-  return judgeBaseMerges(seen);
+  return { ...judgeBaseMerges(seen), kept: keptMerges(seen.judged) };
 }
 
 export async function scanVulnerabilities(
@@ -292,31 +298,33 @@ export async function scanHead(deps: HeadScanDeps, request: HeadScanRequest): Pr
     signal.throwIfAborted();
     if (!(await store.moveToBase(threadKey, now, from))) return false;
     log.event("scan.kept", { thread: threadKey, head, kind, base: checkout.base });
-    answers[kind] = answerFor(head, kind, (await store.find(now)) ?? { ...CLEAN });
+    answers[kind] = answerFor(head, kind, (await store.find(now)) ?? CLEAN);
     return true;
   };
 
   const scan = async (kind: ScanKind, checkout: ScanCheckout): Promise<void> => {
     if (await keepsResult(kind, checkout)) return;
     const startedAt = clock.now().getTime();
-    let judged: JudgedScan;
+    let judged: JudgedScan & { readonly kept?: JsonValue };
     try {
       if (kind === "secrets") judged = await scanSecrets(settings, checkout);
       else if (kind === "scripts") judged = await scanScripts(checkout);
-      else if (kind === "base-changes") judged = await scanBaseMerges(deps, request, checkout);
-      else judged = await scanVulnerabilities(settings, checkout, head);
+      else if (kind === "base-changes") {
+        const stored = await store.kept(subject(kind, checkout.base));
+        judged = await scanBaseMerges(deps, request, checkout, stored);
+      } else judged = await scanVulnerabilities(settings, checkout, head);
     } catch (error) {
       if (endsJob(error, signal)) throw error;
       failed(kind, errorName(error));
       return;
     }
     signal.throwIfAborted();
-    const { outcome, findings } = judged;
+    const { outcome, findings, kept } = judged;
     logScan(log, { thread: threadKey, head, kind }, judged);
     if (outcome === "clean" || outcome === "blocked") {
       const elapsedMs = clock.now().getTime() - startedAt;
       const result = { outcome, findings };
-      await store.save(threadKey, subject(kind, checkout.base), result, elapsedMs);
+      await store.save(threadKey, subject(kind, checkout.base), result, elapsedMs, kept);
     }
     answers[kind] = answerFor(head, kind, judged);
   };
