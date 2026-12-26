@@ -1004,7 +1004,7 @@ A vulnerability source has a `type`:
 
 The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
-`hail worker` does not check `risky_changes` yet. While an entry has the action `require-approval` it refuses every merge, and an entry with `finding` raises nothing. `hail config check` warns about both.
+An entry with `require-approval` holds the merge until somebody who may approve merges has approved the current commit; [the security gate](security-gate.md#risky-change-rules) says how. When one of its `paths` names a place of CI definitions, it also covers the scripts these definitions call, and the repository needs a worker with a workspace. **An entry with `finding` has no effect yet.** `hail config check` warns about it.
 
 Each entry of `risky_changes`:
 
