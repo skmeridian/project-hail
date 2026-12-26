@@ -89,7 +89,7 @@ async function passing(): Promise<Scene> {
   h.composeRules = (facts) => {
     const { required } = toRulePredicates({ "human-approvals": "required" }, {
       ...facts,
-      bots: { ids: [], logins: [BOT.login] },
+      bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
     } as RuleFacts);
     const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     return {

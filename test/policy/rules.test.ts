@@ -15,8 +15,6 @@ import {
 import type { PolicyDefinition } from "../../src/policy/index.js";
 import { HEAD, approvalBy, files, firstBlocker, loaded, rolesOf, snapshot } from "./fixtures.js";
 
-const NO_BOTS = { ids: [], logins: [] };
-
 const s = snapshot();
 const boom = (): never => {
   throw new Error("broken rule");
@@ -150,6 +148,8 @@ describe("riskyChanges", () => {
   });
 });
 
+const BOTS = { ids: ["u-hail-bot[bot]"], logins: ["hail-bot[bot]"] };
+
 describe("riskyChangePredicate", () => {
   const hit = {
     rule: "p/ci",
@@ -157,7 +157,7 @@ describe("riskyChangePredicate", () => {
     requires: "human-approval",
     assumed: false,
   } as const;
-  const gate = [riskyChangePredicate([hit], { ids: [], logins: ["hail-bot[bot]"] })];
+  const gate = [riskyChangePredicate([hit], BOTS)];
   const everybody = rolesOf(["bob", "alice", "carol", "Hail-Bot[bot]"]);
   const withApprovers = (...approvers: ReturnType<typeof approvalBy>[]) =>
     snapshot({
@@ -182,7 +182,7 @@ describe("riskyChangePredicate", () => {
 
   it("counts nobody who may not approve a merge, and waits for a role that was not read", () => {
     const by = (approverRoles: PrSnapshot["approverRoles"]) =>
-      riskyChangePredicate([hit], NO_BOTS).check(
+      riskyChangePredicate([hit], BOTS).check(
         {
           ...withApprovers(approvalBy("bob", HEAD)),
           approverRoles,
@@ -204,7 +204,7 @@ describe("riskyChangePredicate", () => {
 
   it("passes when nothing requires an approval, and is re-checked at merge", () => {
     const finding = { ...hit, requires: "finding" } as const;
-    assert.equal(firstBlocker([riskyChangePredicate([finding], NO_BOTS)], s), null);
+    assert.equal(firstBlocker([riskyChangePredicate([finding], BOTS)], s), null);
     assert.equal(gate[0]?.recheckAtMerge, true);
   });
 });

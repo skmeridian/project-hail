@@ -261,8 +261,9 @@ async function evaluate(
     scans: facts.scans,
     pushedBySelf: pushedBySelf(facts),
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
+    // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
-      limits.push({ predicate: "stop", reason, message: detail, stop: "park" }),
+      limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
     noticeStands: (reason) => {
       const key = noticeKey({ kind: "gate-blocked", reason, head });
       return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
@@ -331,7 +332,7 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
-  /** Told when the loop waits at one of its limits instead of taking the next step. */
+  /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
   atLimit(limit: { readonly reason: string; readonly detail: string }): void;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
@@ -485,15 +486,14 @@ async function act(
         const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
         const planned = { threadKey, headSha: head, step, planning: true } as const;
         const loop = await deps.loopGovernor({ ...planned, ...base });
-        if (loop.action === "park" && loop.until > deps.clock.now()) {
+        if (loop.action !== "continue") {
+          const kind = limitNoticeKind(loop.action);
+          const notice = roundBrakeNotice(on, loop.reason, loop.detail, kind);
+          if (loop.action === "stop" || loop.until <= deps.clock.now()) return refuse(notice);
+          // A park at a limit waits for a person, so the person is told when it begins.
           await park(loop.reason, loop.until, true);
           on.atLimit(loop);
-          return done(`parked by the loop governor: ${loop.reason}`);
-        }
-        if (loop.action !== "continue") {
-          return refuse(
-            roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-          );
+          return done(`parked by the loop governor: ${loop.reason}`, [stopJob(on.notice(notice))]);
         }
         unmeasured = loop.unmeasured;
       }

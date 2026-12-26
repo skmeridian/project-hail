@@ -34,7 +34,7 @@ export async function accountRole(
   const known = scope.roles.get(id);
   if (known !== undefined) return known;
   const { sources, matrix } = scope.settings.authz;
-  const { resolution } = await readRole(deps.permissions(scope.repo.forgeId), sources, {
+  const { resolution } = await readRole(scope.permissions, sources, {
     actor: accountOf(actor),
     repo: scope.repo,
   });

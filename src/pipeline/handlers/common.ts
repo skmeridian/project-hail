@@ -1,4 +1,5 @@
-import type { Account } from "../../authz/types.js";
+import { askedOnce } from "../../authz/roleReader.js";
+import type { Account, PermissionLookup } from "../../authz/types.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
@@ -17,6 +18,8 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+  /** What the forge says about accounts, asked once per account in this job. Undefined: it cannot say. */
+  readonly permissions: PermissionLookup | undefined;
   /** Roles known in this job, by account id: only `accountRole()` uses it. */
   readonly roles: Map<string, AccountRole>;
 }
@@ -107,7 +110,8 @@ export async function scopeOf(
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
   const host = deps.forges.get(repo.forgeId);
-  return { host, repo, pr, settings, epoch: grant.epoch, roles: new Map() };
+  const permissions = askedOnce(deps.permissions(repo.forgeId));
+  return { host, repo, pr, settings, epoch: grant.epoch, permissions, roles: new Map() };
 }
 
 function unconfigured(
