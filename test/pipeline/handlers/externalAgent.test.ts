@@ -45,10 +45,10 @@ interface Options {
   readonly stage?: "required" | "advisory";
   readonly maxSummons?: number;
   readonly rotateEveryRounds?: number;
+  /** False: the code host cannot give the whole commit list, so the authors are unknown. */
+  readonly commits?: boolean;
   /** Whether the agents work under one sign-in with room for one run. */
   readonly shared?: boolean;
-  /** Whether there is evidence that a person pushed the head. Default true. */
-  readonly person?: boolean;
   /** Whether the agents can work read-only, which a review needs. Default true. */
   readonly readOnly?: boolean;
   readonly rules?: Partial<Pick<ExternalAgentSettings, "notFixer" | "notReviewer">>;
@@ -74,7 +74,6 @@ function scene(options: Options = {}) {
     },
     (harness) => ({
       agentReviews: agentReviewReader(() => harness.stage),
-      ...(options.person === false ? {} : { pushedByPerson: () => Promise.resolve(true) }),
     }),
   );
   const role = h.agent.settings?.review;
@@ -116,6 +115,9 @@ function scene(options: Options = {}) {
     files: [{ path: "src/widget.ts", patch: "@@ -1 +1 @@\n-a\n+b", status: "modified" }],
   });
   const key = h.threadKey(pr.ref);
+  // The router has every pull request on record before a stage runs.
+  void h.threads.ensure(key, pr.ref.repo.slug, pr.ref.number, pr.ref.repo.id);
+  if (options.commits === false) h.host.fail("prs.commits", "truncated");
   const only = (report: RunReport, kind: JobKind): Job => {
     const found = report.queued.filter((job) => job.kind === kind);
     assert.equal(found.length, 1, `one ${kind} in ${report.queued.map((j) => j.kind).join()}`);
@@ -302,23 +304,57 @@ describe("run.external-agent handler", () => {
     assert.match(unable.notice(await unable.external()), /no agent that may do this review/u);
   });
 
-  it("a head whose author is not known is not taken for a person's", async () => {
-    const s = scene({ person: false });
+  it("a change whose authors cannot be established gets no review under require", async () => {
+    const s = scene({ commits: false });
     assert.equal((await s.ask()).job.outcome?.reason, "external-agent-unavailable");
     assert.deepEqual(s.ranOn(), [], "no model is called for a review that could not count");
     assert.ok(s.h.events().includes("external-agent.author-unknown"));
     const ended = await s.external();
     assert.equal(ended.job.outcome?.reason, "external-stalled");
-    assert.match(s.notice(ended), /not known who wrote this commit/u);
+    assert.match(s.notice(ended), /cannot be shown that none of Hail's agents/u);
     assert.deepEqual(await s.h.verdicts.history(s.key), []);
   });
 
-  it("an unknown author is logged under prefer, ignored under off, and never replaces a recorded one", async () => {
+  it("a change none of Hail's agents wrote is reviewed, and recorded as exactly that", async () => {
+    const s = scene({ runners: ["alpha"] });
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    const row = await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`);
+    assert.deepEqual(row?.detail?.["author"], { kind: "not-hail" });
+    assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+    assert.doesNotMatch(s.comments().join("\n"), /person|human/iu);
+  });
+
+  it("every agent with a commit in the pull request is an author, not only the last", async () => {
+    const s = scene();
+    await s.wroteHead("alpha");
+    s.h.host.pushHead(s.pr.ref, "d".repeat(40));
+    s.h.agent.agents.script(reviewed("pass"));
+    await s.ask();
+    assert.deepEqual(s.ranOn(), ["beta"], "somebody pushed on top of alpha's commit");
+    const both = scene();
+    await both.wroteHead("alpha");
+    both.h.host.pushHead(both.pr.ref, "d".repeat(40));
+    await both.wroteHead("beta");
+    assert.equal((await both.ask()).job.outcome?.reason, "external-agent-unavailable");
+    assert.deepEqual(both.ranOn(), []);
+  });
+
+  it("a commit list that may come later is waited for, not taken for unknown", async () => {
+    const s = scene();
+    await s.external();
+    s.h.host.fail("prs.commits", "transient", { times: 1 });
+    await s.agentRun();
+    assert.deepEqual(s.ranOn(), []);
+    assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
+  });
+
+  it("an unknown author is logged under prefer, ignored under off, and refused under require", async () => {
     for (const [notFixer, logged] of [
       ["prefer", true],
       ["off", false],
     ] as const) {
-      const s = scene({ person: false, rules: { notFixer } });
+      const s = scene({ commits: false, rules: { notFixer } });
       s.h.agent.agents.script(reviewed("pass"));
       await s.ask();
       assert.equal(s.h.events().includes("external-agent.author-unknown"), logged, notFixer);
@@ -326,12 +362,16 @@ describe("run.external-agent handler", () => {
       assert.deepEqual(row?.detail?.["author"], { kind: "unknown" });
       assert.equal((await s.external()).job.outcome?.reason, "external-approved");
     }
-    const recorded = scene({ person: false });
-    await recorded.wroteHead("alpha");
-    recorded.h.agent.agents.script(reviewed("pass"));
-    await recorded.ask();
-    assert.deepEqual(recorded.ranOn(), ["beta"]);
-    assert.equal((await recorded.external()).job.outcome?.reason, "external-approved");
+    // One author is on record, but the rest of the commits cannot be read: there may be another.
+    const strict = scene({ commits: false });
+    await strict.wroteHead("alpha");
+    await strict.ask();
+    assert.deepEqual(strict.ranOn(), []);
+    const lenient = scene({ commits: false, rules: { notFixer: "prefer" } });
+    await lenient.wroteHead("alpha");
+    lenient.h.agent.agents.script(reviewed("pass"));
+    await lenient.ask();
+    assert.deepEqual(lenient.ranOn(), ["beta"], "the author on record still counts");
   });
 
   it("prefers an agent other than the internal reviewer, and says so when it has to use that one", async () => {

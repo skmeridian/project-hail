@@ -29,6 +29,7 @@ import type {
   ReviewThreads,
 } from "../../src/forge/types.js";
 import type { Reviews, Sha, Target, WebhookHeaders, WebhookSource } from "../../src/forge/types.js";
+import { assertMayLeave } from "../../src/util/sendCheck.js";
 import { fakeBranchSync, fakeMergeQueue, fakePullRequests } from "./codeHost/prServices.js";
 import { fakeReviewThreads, fakeReviews } from "./codeHost/prServices.js";
 import {
@@ -92,6 +93,9 @@ export class FakeCodeHost implements CodeHost {
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
   readonly permissionLookup?: PermissionLookup;
+  /** What `writeSpacing` answers. */
+  spacing = 0;
+  readonly writeSpacing = (): number => this.spacing;
   private readonly world: World;
 
   constructor(options: FakeCodeHostOptions = {}) {
@@ -134,6 +138,42 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
     if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
     if (options.permissionLookup !== undefined) this.permissionLookup = options.permissionLookup;
+    this.sendInTurn();
+  }
+
+  /** What happens while the next write waits for its turn, by operation. */
+  private readonly waits = new Map<FakeOp, () => unknown>();
+  /** What happens as soon as the next write left, by operation. */
+  private readonly sending = new Map<FakeOp, () => unknown>();
+
+  /** Runs `change` once, while the next `op` waits for its turn behind other writes. */
+  whileWaiting(op: FakeOp, change: () => unknown): void {
+    this.waits.set(op, change);
+  }
+
+  /** Runs `change` once, right after the last check of the next `op`: its request is on the way. */
+  whenSent(op: FakeOp, change: () => unknown): void {
+    this.sending.set(op, change);
+  }
+
+  /** Every write waits for its turn and is then asked about once more, as in a real adapter. */
+  private sendInTurn(): void {
+    for (const op of WRITE_OPS) {
+      const [name, method] = op.split(".") as [string, string];
+      const service = Reflect.get(this, name) as Record<string, unknown> | undefined;
+      const write = service?.[method];
+      if (service === undefined || typeof write !== "function") continue;
+      service[method] = async (...args: unknown[]): Promise<unknown> => {
+        const change = this.waits.get(op);
+        this.waits.delete(op);
+        await change?.();
+        await assertMayLeave();
+        const after = this.sending.get(op);
+        this.sending.delete(op);
+        await after?.();
+        return (await Reflect.apply(write, service, args)) as unknown;
+      };
+    }
   }
 
   // ---- seeding (not recorded as calls) ----
@@ -367,11 +407,19 @@ export class FakeCodeHost implements CodeHost {
   }
 
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
-  pushHead(pr: PrRef, sha?: Sha): Sha {
+  pushHead(
+    pr: PrRef,
+    sha?: Sha,
+    commit: { parents?: readonly Sha[]; accountIds?: readonly string[] } = {},
+  ): Sha {
     const record = this.world.pr(pr);
     const head = sha ?? this.world.nextSha();
     const repo = this.world.repo(pr.repo);
-    repo.commits.set(head, { parents: [record.pr.headSha], committedAt: this.world.now() });
+    repo.commits.set(head, {
+      parents: [record.pr.headSha],
+      committedAt: this.world.now(),
+      ...commit,
+    });
     if (!record.pr.headIsFork) repo.branches.set(record.pr.headBranch, head);
     record.pr = { ...record.pr, headSha: head, updatedAt: this.world.now() };
     return head;

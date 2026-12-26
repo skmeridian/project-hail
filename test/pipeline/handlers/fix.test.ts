@@ -350,6 +350,14 @@ test("every push outcome is answered", async (t) => {
       assert.deepEqual(followUpKinds(outcome), item.next);
       assert.equal(w.fixCheckouts.calls.includes("preserve"), item.preserved);
       assert.deepEqual(w.posted(), [], "nothing is posted for a fix that was not pushed");
+      if (item.push.kind === "remote-refused") {
+        // Only "pushed" makes an agent an author: this one is recorded as what it was.
+        const ended = w.effects.all().filter((row) => row.kind === "fix-push-outcome");
+        assert.deepEqual(
+          ended.map((row) => row.detail?.["outcome"]),
+          ["remote-refused"],
+        );
+      }
       assert.equal(w.fixCheckouts.released, 1);
     });
   }
@@ -359,6 +367,7 @@ test("every push outcome is answered", async (t) => {
     w.agents.script(fixed());
     await assert.rejects(run(w), TransientError);
     assert.equal(w.fixCheckouts.released, 1);
+    assert.ok(!w.effects.all().some((row) => row.kind === "fix-push-outcome"));
     assert.deepEqual(w.posted(), []);
   });
 });
@@ -1515,13 +1524,14 @@ test("a mode that leaves live right before the push: no push is recorded and the
   w.fixCheckouts.pushOutcome = { kind: "would-push", head: COMMIT, files: 1 };
   w.agents.script(fixed());
   await assert.rejects(run(w), TransientError);
-  // Only what belongs to the commit that was about to leave, which no pull request has as its head.
+  // Only what belongs to the commit that was about to leave, and that it never left.
   assert.deepEqual(
     w.effects.all().map((row) => row.kind),
-    ["fix-size", "fix-author", "fix-answer"],
+    ["fix-size", "fix-author", "fix-answer", "fix-push-outcome"],
   );
   const size = w.effects.all()[0]?.detail?.["size"] as { landed: unknown } | undefined;
   assert.equal(size?.landed, false, "the round counts nothing");
+  assert.equal(w.effects.all().at(-1)?.detail?.["outcome"], "would-push");
   assert.deepEqual(w.posted(), []);
 });
 
