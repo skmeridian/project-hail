@@ -1,0 +1,12 @@
+{
+  "item": "Pull requests by a listed bot (`trust.bot_authors`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-26",
+  "evidence": [
+    "test/pipeline/consent/botAuthor.test.ts",
+    "test/config/botAuthors.test.ts",
+    "test/cli/compose/botAuthors.test.ts"
+  ],
+  "limits": "Shadow mode only; a worker does not start with a listed bot in live mode. Tested with invented answers only. Who requested the review is read on GitHub alone."
+}
