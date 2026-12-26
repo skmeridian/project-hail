@@ -338,11 +338,11 @@ describe("bundled adapters: failure rules cannot pause a healthy runner", () => 
     });
   }
 
-  it("only aider reads repository configuration, and only in subscription mode", () => {
+  it("only aider reads repository configuration, in both modes", () => {
     for (const name of bundledAdapterNames()) {
       assert.deepEqual(
         bundled(name).requiresTrustedRepoConfig,
-        name === "aider" ? ["subscription"] : undefined,
+        name === "aider" ? ["subscription", "api-key"] : undefined,
         name,
       );
     }
@@ -559,9 +559,41 @@ describe("bundled adapter launch plans", () => {
     const write = runner.plan(
       request({ profile: "workspace-write", auth: withKey("GEMINI_API_KEY") }),
     );
-    assert.deepEqual(write.args.slice(-2), ["--approval-mode", "auto_edit"]);
-    assert.deepEqual(write.env.set, { GEMINI_CLI_HOME: join("scratch", "home") });
+    assert.deepEqual(write.args.slice(-4), [
+      "--approval-mode",
+      "default",
+      "--policy",
+      join("scratch", "gemini/edits.toml"),
+    ]);
     assert.equal(runner.profiles["read-only"], "prompt-only");
+  });
+
+  // GEMINI_CLI_TRUST_WORKSPACE=true, or folder trust switched off without "false" here, would load
+  // .gemini/settings.json of the checkout and run the hooks and tool servers a pull request put there.
+  it("gemini: starts without a terminal and never trusts the checkout", () => {
+    const runner = bundled("gemini");
+    for (const profile of ["read-only", "workspace-write"] as const) {
+      const signedIn = runner.plan(request({ profile }));
+      assert.deepEqual(signedIn.env.set, { GEMINI_CLI_TRUST_WORKSPACE: "false" });
+      const { env, files } = runner.plan(request({ profile, auth: withKey("GEMINI_API_KEY") }));
+      assert.deepEqual(env.set, {
+        GEMINI_CLI_TRUST_WORKSPACE: "false",
+        GEMINI_CLI_HOME: join("scratch", "home"),
+      });
+      // Without this setting the CLI ends with "not running in a trusted directory".
+      const settings = files?.find((file) => file.path === "home/.gemini/settings.json")?.content;
+      assert.deepEqual(JSON.parse(settings ?? ""), {
+        security: { folderTrust: { enabled: false } },
+        advanced: { ignoreLocalEnv: true },
+      });
+    }
+  });
+
+  it("gemini: a refused start names the missing setting and pauses nothing", () => {
+    const line = "\u001b[31mGemini CLI is not running in a trusted directory. To proceed, either";
+    const verdict = bundled("gemini").classify(exit({ exitCode: 55, stderr: `dumb\r\n${line}` }));
+    assert.equal(verdict.class, "failed");
+    assert.match(verdict.detail ?? "", /security\.folderTrust\.enabled/u);
   });
 
   it("opencode: prompt as an attached file, per-user directories isolated in api-key mode", () => {
@@ -587,7 +619,7 @@ describe("bundled adapter launch plans", () => {
     assert.deepEqual(runner.plan(request()).env.set, {});
   });
 
-  it("aider: one message from a file, history out of the workspace, repo config ignored with a key", () => {
+  it("aider: one message from a file, history out of the workspace", () => {
     const runner = bundled("aider");
     const read = runner.plan(request());
     assert.deepEqual(read.args.slice(0, 2), ["--message-file", join("scratch", "prompt.md")]);
@@ -606,5 +638,8 @@ describe("bundled adapter launch plans", () => {
       join("scratch", "aider/empty.env"),
       "--auto-commits",
     ]);
+    // aider does not start with a configuration file that holds nothing: it wants a mapping.
+    const config = write.files?.find((file) => file.path === "aider/conf.yml")?.content;
+    assert.equal(config, "{}\n");
   });
 });

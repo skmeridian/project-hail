@@ -439,7 +439,12 @@ describe("composeCheckouts", () => {
     const seed = { "src/stub.js": "0;\n", "test/stub.test.js": 'import "../src/stub.js";\n' };
     await withFix(ports, await requestFor(seed), async (checkout) => {
       await commitFiles(root.git, checkout.cwd, { "src/stub.js": "1;\n" }, "commit");
-      const helper = { path: "src/stub.js", basis: "only-tests", importedBy: "test/stub.test.js" };
+      const helper = {
+        path: "src/stub.js",
+        basis: "only-tests",
+        data: true,
+        importedBy: "test/stub.test.js",
+      };
       assert.deepEqual(await checkout.push("dry-run", await checkout.head()), {
         kind: "refused",
         violations: [{ rule: "test-helper-changed", action: "needs-human", helper }],

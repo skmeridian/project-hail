@@ -4,6 +4,7 @@ import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
+import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import {
   buildNotice,
   gateBlockedNotice,
@@ -36,6 +37,7 @@ import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
+import { reopenThreads } from "./threadRecord.js";
 import { tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -100,7 +102,8 @@ function triggersFor(reason: string): WaitTrigger[] {
   const always: WaitTrigger[] = ["command", "push"];
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
-  if (reason.startsWith("approvals-")) return [...always, "review"];
+  if (reason.startsWith("approvals-") || APPROVAL_WAITS.includes(reason))
+    return [...always, "review"];
   // A changed base arrives as a change of the pull request itself.
   if (reason === "draft" || reason === BASE_STACKED) return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
@@ -194,10 +197,11 @@ function withEarliestExpiry(decision: GateDecision, bound: Blocker): GateDecisio
  * - A quiet stop's expiry is measured from the first time it was seen at
  *   this head and is never extended; evaluated past it, the stop comes back
  *   as a refusal and posts one notice.
- * - The gate writes three things to the code host: an advisory rule's comment,
+ * - The gate writes four things to the code host: an advisory rule's comment,
  *   once per (reason, head), the comment about a request for changes that does
- *   not block, once per account (`tellUncounted`), and Hail's own check for the
- *   reviews when its state changed (`publishReviewCheck`). Follow-ups are stored with the job's ending in
+ *   not block, once per account (`tellUncounted`), a thread opened again
+ *   (`reopenThreads`), and Hail's own check for the reviews when its state
+ *   changed (`publishReviewCheck`). Follow-ups are stored with the job's ending in
  *   one write, so a redelivered job repeats nothing.
  * - A review or fix round is enqueued only when the stage is switched on and
  *   the loop governor agrees.
@@ -275,6 +279,10 @@ async function evaluate(
       await tellUncounted(deps, ctx, target, threadKey, uncounted);
     }
     await advise(deps, ctx, target, setup, facts.snapshot);
+    const { internal, external } = deps.stages(target.repo);
+    const threads = facts.snapshot.threads.ok ? facts.snapshot.threads.value : [];
+    const reviewed = internal === "required" || external === "required";
+    await reopenThreads(deps, ctx, target, threads, facts.inputs.replyAuthors, reviewed);
   }
   let said: Notice | null = null;
   const limits: Blocker[] = [];

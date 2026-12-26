@@ -38,8 +38,8 @@ The required set for a head is:
 
 > the checks the code host requires for the base branch (when the adapter can read them) ∪ (`checks.required` − `checks.ignore`)
 
-- An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host reports as required are always taken literally.
-- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub can be asked today; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
+- An entry is a check name, or a glob where `*` matches any run of characters and `?` exactly one. Nothing else is special. Names the code host requires are taken literally, except where that host has patterns itself (Gitea, Forgejo).
+- **What the code host requires is read from it, not guessed from what reported.** So a check that the host requires and that has not started yet is waited for, also when the configuration does not name it. GitHub, Gitea and Forgejo can be asked; for the other adapters this is a stated gap (`requiredChecks` in their capability tables).
 - **Every configured entry is bound to a producer.** A requirement is satisfied only by a result from the producer id it names. A result posted under the same name by anything else neither satisfies it nor hides the real one. A requirement that names no producer is never satisfied: the verdict is `missing` with reason `required-unbound` and a merge stops with a notice asking the operator to bind it. An entry of the code host follows the host's own rule: it is met by the app it names, or by any identified producer when it names none. `checks.ignore` never removes a check the code host itself requires.
 - A configured name, or a glob that matches nothing, stays in the set. That is what makes a check that never reports `missing` instead of forgotten.
 - A read of the code host's list that failed for a passing reason (a rate limit, a timeout) is repeated; until then the whole set is unreadable.
@@ -131,14 +131,14 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-timeout`           | Required checks did not finish before the deadline.                               |
 | `checks-stuck`             | A required check has been queued or running for too long.                         |
 | `checks-missing`           | Required checks never reported for this commit.                                   |
-| `checks-other-workflow`    | A required check ran with another version of its workflow file.                   |
+| `checks-other-workflow`    | The branch holds another version of a required check's workflow file.             |
 | `no-checks-configured`     | Nothing is required and merging without checks is not allowed.                    |
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
 ## A result with another version of the workflow file
 
-A pull request runs its own copy of a workflow. A result counts only when that file is the same as on the default branch now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is.
+A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
 
 | Reason                     | What is known                                                                                                     | What helps                                                                                               |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
