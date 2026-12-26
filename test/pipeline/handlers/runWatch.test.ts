@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
+import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
 import type { Comment } from "../../../src/forge/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
@@ -12,7 +13,7 @@ import {
   watchRuns,
 } from "../../../src/pipeline/handlers/runWatch.js";
 import type { RunCheck, RunStop } from "../../../src/pipeline/handlers/runWatch.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import { answer, world } from "./support.js";
 
 type World = ReturnType<typeof world>;
@@ -72,6 +73,82 @@ describe("a running agent", () => {
       logged.map(({ fields }) => fields),
       [{ reason: "consent-withdrawn" }],
     );
+  });
+
+  describe("under the consent label", () => {
+    const say = (w: World, body: string, author = MONA): Comment => {
+      w.clock.advance(1_000);
+      return w.host.addComment({ kind: "pr", ...w.pr }, author, body);
+    };
+
+    it("is ended by an off at the first look, and the comment is handled next", async () => {
+      const w = world();
+      let id = "";
+      const run = script(w, async () => {
+        ({ id } = say(w, "bot:off"));
+        await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+        await later(w, RUN_LOOK_MS);
+      });
+      const outcome: OutcomeWithFollowUps = await review(w);
+      assert.equal(run.stopped, true);
+      assert.deepEqual([outcome.kind, outcome.reason], ["ignored", "no-consent"]);
+      assert.deepEqual(w.verdicts.rows, []);
+      assert.deepEqual(
+        outcome.followUps?.map(({ kind, payload }) => [kind, payload["commentId"]]),
+        [["comment", id]],
+      );
+    });
+
+    it("is ended by an off whose event got lost, at the look every five minutes", async () => {
+      const w = world();
+      const run = script(w, async (signal) => {
+        say(w, "bot:off");
+        for (let ms = 2 * RUN_LOOK_MS; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) {
+          await later(w, RUN_LOOK_MS);
+        }
+        assert.equal(signal.aborted, false);
+        await later(w, RUN_LOOK_MS);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("goes on after an off of somebody who may not stop Hail", async () => {
+      const w = world();
+      const run = script(w, async () => {
+        const { id } = say(w, "bot:off", BOB);
+        await event(w, "comment", { commentId: id, authorId: "u-bob" }, id);
+        await later(w, RUN_LOOK_MS);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "review-pass");
+      assert.equal(run.stopped, false);
+    });
+
+    it("steps back behind the comment when the role of its author cannot be read", async () => {
+      const w = world();
+      const { settings } = w.harness;
+      assert.ok(settings);
+      const { authz } = settings;
+      const forgePermission = {
+        ...({ admin: "maintainer", maintain: "maintainer", write: "none" } as const),
+        ...({ triage: "none", read: "none", none: "none" } as const),
+      };
+      w.harness.settings = {
+        ...settings,
+        authz: { ...authz, sources: { ...authz.sources, forgePermission } },
+      };
+      const run = script(w, async () => {
+        w.harness.permissions.failTransiently();
+        const { id } = say(w, "bot:off", BOB);
+        await event(w, "comment", { commentId: id, authorId: "u-bob" }, id);
+        await later(w, RUN_LOOK_MS);
+        await later(w, RUN_LOOK_MS);
+      });
+      await assert.rejects(review(w), RunnersPausedError);
+      assert.equal(run.stopped, true);
+    });
   });
 
   describe("under consent by command", () => {
@@ -207,6 +284,49 @@ describe("a running agent", () => {
     });
     assert.equal((await review(w)).reason, "no-consent");
     assert.equal(run.stopped, true);
+  });
+
+  /** Lets `ms` pass, one look after the other. */
+  const pass = async (w: World, ms: number): Promise<void> => {
+    for (let gone = 0; gone < ms; gone += RUN_LOOK_MS) await later(w, RUN_LOOK_MS);
+  };
+
+  it("goes on through an outage while nothing speaks against consent", async () => {
+    const w = world();
+    const run = script(w, async () => {
+      w.host.fail("prs.get", "transient");
+      await pass(w, 4 * CONSENT_LOOK_MS);
+      w.host.clearFailures();
+    });
+    assert.equal((await review(w)).reason, "review-pass");
+    assert.equal(run.stopped, false);
+  });
+
+  it("goes back to the queue when an event could not be checked for five minutes", async () => {
+    const breaks: readonly ((w: World) => void)[] = [
+      (w) => w.host.fail("prs.get", "transient"),
+      (w) => w.host.fail("comments.list", "transient"),
+      (w) => w.host.rateLimit("prs.get", new Date(w.clock.now().getTime() + 3_600_000)),
+    ];
+    for (const broken of breaks) {
+      const w = world();
+      const run = script(w, async (signal) => {
+        broken(w);
+        await event(w, "pr.unlabeled");
+        await pass(w, CONSENT_LOOK_MS);
+        assert.equal(signal.aborted, false);
+        await later(w, RUN_LOOK_MS);
+        w.host.clearFailures();
+      });
+      await assert.rejects(review(w), RunnersPausedError);
+      assert.equal(run.stopped, true);
+      assert.deepEqual([w.verdicts.rows, w.posted()], [[], []]);
+      const stopped = w.log.events.filter(({ name }) => name === "run.stopped");
+      assert.deepEqual(
+        stopped.map(({ fields }) => fields),
+        [{ reason: "consent-unreadable" }],
+      );
+    }
   });
 });
 
