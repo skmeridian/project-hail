@@ -8,6 +8,7 @@ import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
 import { readFrom } from "../util/readFrom.js";
 import { NodeExec } from "../workspace/exec.js";
+import { onOutputError } from "./closedPipe.js";
 import { gitCloneProbe } from "./compose/cloneProbe.js";
 import { systemClock } from "./compose/runtime.js";
 import { nodeTooOld } from "./nodeVersion.js";
@@ -35,7 +36,9 @@ if (tooOld !== null) {
 
 // The only place in the command line that touches `process`: everything below
 // receives the environment, the file system and the output sinks as values.
-process.exitCode = await runCli(process.argv.slice(2), {
+const argv = process.argv.slice(2);
+process.stdout.on("error", onOutputError(argv));
+process.exitCode = await runCli(argv, {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   env: process.env,

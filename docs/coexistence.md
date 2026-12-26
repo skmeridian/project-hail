@@ -105,17 +105,21 @@ octo-org/widgets#11  91bc03aa417f  pushed head              would-not-merge     
 octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
 octo-org/widgets#9   5d04e7721cc8  -                        no decision yet             waits: external-pending, until 2031-03-05 07:00 UTC
 octo-org/widgets#8   e19a6b30f7d2  -                        outdated                    next is run.internal-review, due 2031-03-04 06:58 UTC; would-merge was for 0b8f4c2d91aa (pushed head)  2031-03-04 06:31 UTC
-5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 where nothing is due
+5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 stuck
 ```
 
 - **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
-- **`would-merge-if` is not a yes.** What follows `open:` is not answered.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered. One case reads `would-merge-if (a person merges)`: everything passed, and `merge.mode: manual` leaves the merge to you.
+- **A row is about the configuration of its time.** Nothing marks a row that was made before you changed the configuration. Comment `bot:retry` on the pull request to have it decided again.
 - **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
 - `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
 - `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.
-- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all that match the filters, shown or not.
-- **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `left` is not a fault: the pull request was closed or is no longer opted in.
-- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `wait`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
+- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all pull requests of that repository and time, also with `--outcome` and `--missing`, and then says how many the filter found.
+- **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `WAIT IS OVER` means that a wait has ended and nobody has taken the pull request up yet. For a moment that is normal; when it stays, no worker and no `hail tick` is running. The last line counts both as `stuck`.
+- `NO SIGN OF LIFE` means that a worker took the step and was then probably killed. Nothing is lost: another worker, or the same one after a restart, takes the step again when `jobs.lease` is over, 5 minutes unless you configured it.
+- `left` is not a fault: the pull request was closed or is no longer opted in.
+- `closed` and a time at the end of a line: since when the pull request has been closed, as Hail last read it (`closedAt` in `--json`). Hail does not record whether it was merged or only closed, so look at the pull request for that.
+- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `running`, `wait`, `overdue`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
 **One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
