@@ -31,6 +31,29 @@ test("knows the refusals that asking again cannot change, and nothing else", () 
   assert.equal(remoteRefusal(`remote: ${workflow}\nfatal: the remote end hung up`), null);
 });
 
+test("knows a branch that waits in a merge queue by the text GitHub prints", () => {
+  // Seen in real use, December 2026. The branch is invented.
+  const seen = [
+    "remote: error: GH006: Protected branch update failed for refs/heads/feature/one.",
+    "remote:",
+    "remote: - A pull request for this branch has been added to a merge queue. Branches that",
+    "remote:   are queued for merging cannot be updated. To modify this branch, dequeue the",
+    "remote:   associated pull request.",
+    " ! [remote rejected]       HEAD -> feature/one (protected branch hook declined)",
+    "",
+  ];
+  for (const end of ["\n", "\r\n"]) assert.equal(remoteRefusal(seen.join(end)), "merge-queue");
+  // Wrapped at another place, and with only the second half of the text.
+  const wrapped = [
+    "remote: - A pull request for this branch has been",
+    "remote:   added to a merge queue.",
+    printed("protected branch hook declined"),
+  ];
+  assert.equal(remoteRefusal(wrapped.join("\n")), "merge-queue");
+  const half = ["remote: Branches that are queued", "remote: for merging", ...wrapped.slice(2)];
+  assert.equal(remoteRefusal(half.join("\n")), "merge-queue");
+});
+
 // These lines are written from memory and from write-ups, not from a page of GitHub's documentation.
 test("tells a found secret and a merge queue from another rule, by the lines of the remote", () => {
   const rule = "push declined due to repository rule violations";
@@ -44,10 +67,11 @@ test("tells a found secret and a merge queue from another rule, by the lines of 
     ["remote: - GITHUB PUSH PROTECTION", rule, "secret-found"],
     ["remote: - Push cannot contain secrets", rule, "secret-found"],
     ["remote:        path: docs/push protection.md:4", rule, "branch-rules"],
+    // It stands before every refusal by a protected branch, so it proves no queue.
     [
-      "remote: error: GH006: The branch is in a merge queue and cannot be updated.",
+      "remote: error: GH006: Protected branch update failed for refs/heads/feature/one.",
       hook,
-      "merge-queue",
+      "branch-rules",
     ],
     ["remote: - Changes must be made through the merge queue", rule, "branch-rules"],
     ["remote: - Push cannot contain secrets", "Internal Server Error", null],

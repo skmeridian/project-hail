@@ -1391,8 +1391,48 @@ test("a queued pull request leaves the merge queue before a fixer starts, or not
       await assert.rejects(run(w), HostError);
       assert.equal(w.agents.calls.length, 0);
       assert.equal(pushed(w), false);
+      assert.deepEqual(w.runs.started, [], "no run to give back");
+      assert.deepEqual(w.budget.reserved, [], "and no budget");
     });
   }
+  await t.test("people are told in the summary, once, and not about Hail's own entry", async () => {
+    const said = /took this pull request out of the merge queue to work on it\./u;
+    const theirs = await queued();
+    assert.equal((await run(theirs)).reason, "fix-pushed");
+    assert.equal(theirs.posted().filter((body) => said.test(body)).length, 1);
+    assert.equal(theirs.posted().length, 1, "no comment of its own");
+
+    const own = await queued();
+    const [id = ""] = own.deps.self(own.pr.repo.forgeId).accountIds;
+    own.host.editQueueEntry(own.pr, { enqueuedBy: { id, login: "hail-bot", isBot: true } });
+    assert.equal((await run(own)).reason, "fix-pushed");
+    assert.ok(!own.posted().some((body) => said.test(body)));
+  });
+  await t.test("a stop says it in its notice, any other end in one short comment", async () => {
+    const again =
+      /out of the merge queue to work on it; nothing was pushed, so it can be queued again\./u;
+    const stopped = await queued();
+    stopped.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    const [notice, ...more] = notices(await run(stopped));
+    assert.match(JSON.stringify(notice?.["what"]), again);
+    assert.deepEqual(more, []);
+    assert.deepEqual(stopped.posted(), []);
+
+    const moved = await queued();
+    moved.fixCheckouts.pushOutcome = { kind: "head-moved", remoteHead: "d".repeat(40) };
+    assert.equal((await run(moved)).reason, "head-moved");
+    assert.equal(moved.posted().length, 1);
+    assert.match(moved.posted()[0] ?? "", again);
+  });
+  await t.test("a job that failed after it left the queue: the next one says it", async () => {
+    const w = await queued();
+    w.fixCheckouts.pushOutcome = { kind: "unknown" };
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.posted(), []);
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    w.agents.script(fixed());
+    assert.match(JSON.stringify(notices(await run(w))[0]?.["what"]), /can be queued again/u);
+  });
   await t.test("queued again before the push is refused: tried again, no notice", async () => {
     const w = await ready();
     w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
