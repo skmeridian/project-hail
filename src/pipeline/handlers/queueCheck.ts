@@ -79,7 +79,7 @@ const NOTHING: AtQueue = {
 
 /** Why a success goes back that rests on a check which is none any more, where Hail may write nothing else. */
 const RESTS_ON = {
-  reason: "ahead",
+  reason: "queue-ahead-not-passed",
   words:
     "Hail's own check is no longer a success for this pull request or for one ahead of it in the queue.",
 };
@@ -321,7 +321,7 @@ async function show(look: QueueLook, facts: GateFacts | null): Promise<AtQueue> 
   });
   if (result === "stands") {
     if (stands !== "success") return answer;
-    return { ...answer, behind: await takenBack("reviews") };
+    return { ...answer, behind: await takenBack("queue-reviews-not-passed") };
   }
   const told = result === "refused" ? await tellRefused(look, head, facts) : [];
   return { ...NOTHING, success: stands === "success", told };

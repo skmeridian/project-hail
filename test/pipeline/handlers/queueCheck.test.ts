@@ -351,7 +351,8 @@ describe("Hail's own check on the commit of a merge queue", () => {
     assert.ok(notice?.kind === "run.notice", JSON.stringify(stop.queued));
     assert.deepEqual(rest, []);
     await h.store.supersedeQueued(key, "test");
-    await h.run({ ...notice, dedupeKey: "told" });
+    const told = { kind: notice.kind, threadKey: key, dedupeKey: "told", payload: notice.payload };
+    await h.run(told);
     const event = async (id: string) => {
       const { queued: jobs } = await h.run(h.jobFor("pr.edited", pr.ref, {}, id));
       return jobs.filter(({ kind }) => kind === "run.merge");
