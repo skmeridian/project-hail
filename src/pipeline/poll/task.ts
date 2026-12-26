@@ -70,7 +70,26 @@ export interface PollDeps {
    * at once would still queue each change once.
    */
   readonly claimRepo?: (repoKey: string) => Promise<(() => Promise<void>) | null>;
+  /**
+   * The id of the repository a name is held for, because it is not the one
+   * an operator agreed to; null when the name is not held. No job of a held
+   * repository runs, so it is polled once, for a cursor to start from, and
+   * then left alone. Absent: nothing is ever held.
+   */
+  readonly heldId?: (repo: RepoRef) => Promise<string | null>;
   readonly options?: PollOptions;
+}
+
+/**
+ * True while polling a held repository would only pile up jobs that cannot
+ * run. Its cursor stays where the first pass left it, so the first poll after
+ * the confirmation finds everything that happened meanwhile.
+ */
+async function waitsForConfirmation(deps: PollDeps, repo: RepoRef): Promise<boolean> {
+  const heldId = (await deps.heldId?.(repo)) ?? null;
+  if (heldId === null) return false;
+  const stored = await deps.cursors.load(repoKeyFor(repo, deps.defaultForgeId));
+  return stored?.cursor.repoId === heldId && stored.cursor.baselineAt === null;
 }
 
 /** What one repository's poll did. */
@@ -338,6 +357,10 @@ export function createPollTask(deps: PollDeps): TickTask {
           release = await deps.claimRepo?.(repoKeyFor(repo, deps.defaultForgeId));
           if (release === null) {
             ctx.log.event("poll.repo.busy", fields);
+            continue;
+          }
+          if (await waitsForConfirmation(deps, repo)) {
+            ctx.log.event("poll.repo.held", fields);
             continue;
           }
           const result = await pollRepo(deps, repo, ctx.clock.now());

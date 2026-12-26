@@ -554,6 +554,8 @@ describe("command handler", () => {
     assert.deepEqual(kinds(on), ["run.internal-review"]);
     assert.notEqual(await harness.optIns.get(threadKey), null);
     assert.equal(harness.optIns.openedBy.get(threadKey), MONA.id, "the opt-in names who gave it");
+    const said = harness.log.events.find(({ name }) => name === "consent.opted-in");
+    assert.equal(said?.fields["by"], MONA.id);
     const off = await say("bot:off\nbot:fix");
     assert.deepEqual(off.queued, [], "off wins and ends the comment; queued work is stood down");
     assert.equal(await harness.optIns.get(threadKey), null);
