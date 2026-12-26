@@ -80,7 +80,7 @@ export const decisionsShowCommand: Command = {
       }
       const { threadKey } = thread;
       const { entries } = await listShadowDecisions(db, {
-        ...{ threadKey, since: new Date(0), limit: 1 },
+        ...{ threadKey, since: new Date(0), now: new Date(), limit: 1 },
       });
       const [entry] = entries;
       if (entry === undefined) {

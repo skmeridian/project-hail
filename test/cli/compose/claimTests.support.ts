@@ -176,6 +176,7 @@ export function claimRig(): ClaimRig {
       },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
+      sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
       claimTests: {
