@@ -6,6 +6,7 @@ import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import { canonicalLogin } from "./types.js";
 import type { GitHubEventPayload } from "./types.js";
 import { at, optBool, optInt, optString, reqInt, reqSha, reqString } from "./json.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /**
  * Pure mapping from a verified GitHub webhook delivery to a forge-neutral
@@ -179,7 +180,7 @@ function issueComment(ctx: Context): NormalisedEvent | null {
 }
 
 function pullRequest(ctx: Context): NormalisedEvent | null {
-  const mapped = ctx.action === null ? undefined : PR_ACTIONS[ctx.action];
+  const mapped = ctx.action === null ? undefined : ownValue(PR_ACTIONS, ctx.action);
   if (mapped === undefined) return null;
   const body = ctx.input.body;
   return threadEvent(
@@ -294,14 +295,20 @@ function workflowRun(ctx: Context): NormalisedEvent | null {
  * `selfAuthored`, so it is recorded once and can never start work by itself.
  */
 export function normaliseGitHubEvent(input: GitHubEventInput): NormalisedEvent | null {
-  const handler = HANDLERS[input.event];
+  const handler = ownValue(HANDLERS, input.event);
   if (handler === undefined) return null;
   const slug = reqString(input.body, "repository.full_name", WHAT);
   if (!isValidRepoSlug(slug)) {
     throw new HostError("validation", `${WHAT}: "repository.full_name" is not a repository slug`);
   }
   const action = optString(input.body, "action", WHAT) ?? null;
-  const event = handler({ input, repo: { forgeId: input.forgeId, slug }, action });
+  const repoId = optInt(input.body, "repository.id", WHAT);
+  const repo: RepoRef = {
+    forgeId: input.forgeId,
+    slug,
+    ...(repoId === undefined ? {} : { id: String(repoId) }),
+  };
+  const event = handler({ input, repo, action });
   if (event === null) return null;
   // `sender` is the account that performed the action, which is what decides
   // whether the bot is looking at its own write.

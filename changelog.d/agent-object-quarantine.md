@@ -1,0 +1,1 @@
+Security: the host takes over an agent's commits from a copy of their objects that it makes itself, never through a link, and refuses a commit that needs an object which neither the agent made nor the branch's history holds.

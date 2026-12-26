@@ -82,8 +82,8 @@ describe("write pacer", () => {
       }),
       (err) => {
         assert.ok(err instanceof RateLimited);
-        // The stated reset was five seconds; the floor is a minute.
-        assert.equal(err.resetAt.getTime(), Date.parse("2026-01-01T00:01:00Z"));
+        // The stated reset was five seconds; the floor is three minutes.
+        assert.equal(err.resetAt.getTime(), Date.parse("2026-01-01T00:03:00Z"));
         return true;
       },
     );
@@ -91,8 +91,24 @@ describe("write pacer", () => {
     assert.deepEqual(clock.slept, []);
     // Another identity is unaffected, and the first recovers after the back-off.
     await pacer.run("operator", () => Promise.resolve());
-    clock.advance(61_000);
+    clock.advance(181_000);
     await pacer.run("bot", () => Promise.resolve());
+  });
+
+  it("keeps twice the gap for ten minutes after the back-off", async () => {
+    const clock = instantClock();
+    const pacer = createWritePacer({ clock, minIntervalMs: 1500 });
+    const write = () => pacer.run("bot", () => Promise.resolve());
+    const refused = new RateLimited("slow down", "secondary", clock.now());
+    await assert.rejects(pacer.run("bot", () => Promise.reject(refused)));
+    clock.advance(180_000);
+    await write();
+    await write();
+    assert.deepEqual(clock.slept, [3000]);
+    clock.advance(600_000);
+    await write();
+    await write();
+    assert.deepEqual(clock.slept, [3000, 1500]);
   });
 
   it("keeps going after a failed write and does not back off for other errors", async () => {

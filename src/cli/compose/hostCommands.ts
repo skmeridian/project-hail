@@ -62,7 +62,8 @@ export async function commandEnv(
 /**
  * Runs one configured command to its end, as an argument list and never
  * through a shell line. It is in the resource ledger, has a time limit, and
- * its whole process tree is gone before this resolves.
+ * its whole process tree is gone before this settles. When it could not be
+ * ended, `onLeft` was called, and the command counts as `stopped`.
  *
  * @throws when `signal` is aborted: a stopped job has no result.
  */
@@ -76,6 +77,8 @@ export function runHostCommand(
     readonly signal: AbortSignal;
     /** The event that records the run. */
     readonly event: string;
+    /** Called when a process may still be alive, and may still write to its directories. */
+    onLeft(this: void): void;
     /** Called for every line of output, which shows that the command is alive. */
     onLine?(line: string): void;
   },
@@ -87,6 +90,7 @@ export function runHostCommand(
     {
       ...{ host: deps.processHost, ledger: deps.tracker, hostName: deps.hostname, log: deps.log },
       ...(deps.inspect === undefined ? {} : { inspect: deps.inspect }),
+      onLeft: at.onLeft,
     },
     {
       ...{ command: file, args, cwd, env, signal },
@@ -105,8 +109,9 @@ export function runHostCommand(
       child.onStdoutLine(line);
       child.onStderrLine(line);
       const exit = await child.exited;
+      const left = exit.killFailed === true;
       signal.throwIfAborted();
-      const finished = exit.launchError === undefined && killReasonOf(exit) === "none";
+      const finished = exit.launchError === undefined && !left && killReasonOf(exit) === "none";
       deps.log.event(at.event, {
         ...{ command: command.name, finished, exit_code: exit.exitCode },
         duration_ms: exit.durationMs,

@@ -10,7 +10,7 @@ import { isInside, isInsideOrEqual } from "../util/fsRemove.js";
 import type { Planning } from "./janitorPlanning.js";
 import { evictOldest, pathLocators } from "./janitorPlanning.js";
 import type { PruneLimits, RootEntry, RootListing, StoreLimits } from "./janitorTypes.js";
-import { ROOT_MARKER } from "./janitorTypes.js";
+import { ROOT_MARKER, hostSilentMs } from "./janitorTypes.js";
 import type { ResourceRecord } from "./resources.js";
 import { LEASED_OWNER_KINDS, PATH_KINDS, SHARED_STORE_KINDS } from "./resources.js";
 
@@ -48,6 +48,8 @@ interface Prunable {
   readonly timeMs: number;
   /** False for an item that counts toward the total but must not be removed. */
   readonly removable: boolean;
+  /** True for an item that only the size limits may remove. */
+  readonly ageless?: boolean;
   remove(reason: "prune-age" | "prune-size" | "prune-oversize"): void;
 }
 
@@ -55,7 +57,8 @@ interface Prunable {
 function pruneCategory(now: number, items: readonly Prunable[], limits: PruneLimits): void {
   const kept: Prunable[] = [];
   for (const item of items) {
-    if (item.removable && limits.maxAgeMs !== null && now - item.timeMs >= limits.maxAgeMs) {
+    const mayAge = item.removable && item.ageless !== true;
+    if (mayAge && limits.maxAgeMs !== null && now - item.timeMs >= limits.maxAgeMs) {
       item.remove("prune-age");
     } else if (item.removable && limits.maxFileBytes !== null && item.bytes > limits.maxFileBytes) {
       item.remove("prune-oversize");
@@ -116,6 +119,24 @@ function untracked(listing: RootListing, tracked: readonly string[]): RootEntry[
   );
 }
 
+/**
+ * The logs that do not go for their age: the newest of each open pull
+ * request, because it says why that pull request is stuck, however long.
+ */
+function agelessLogs(plan: Planning, timeOf: (row: ResourceRecord) => number): Set<string> {
+  const { openRuns } = plan.input;
+  const logs = plan.local.filter((row) => row.kind === "transcript");
+  if (openRuns === null) return new Set(logs.map((row) => row.id));
+  const newest = new Map<string, ResourceRecord>();
+  for (const row of logs) {
+    const thread = row.owner.kind === "run" ? openRuns.get(row.owner.id) : undefined;
+    if (thread === undefined) continue;
+    const best = newest.get(thread);
+    if (best === undefined || timeOf(row) > timeOf(best)) newest.set(thread, row);
+  }
+  return new Set([...newest.values()].map((row) => row.id));
+}
+
 export function pruneFiles(plan: Planning, sweepableRoots: readonly RootListing[]): void {
   const { policy } = plan.input;
   const tracked = trackedPaths(plan);
@@ -136,12 +157,16 @@ export function pruneFiles(plan: Planning, sweepableRoots: readonly RootListing[
     },
   });
 
+  const timeOf = (row: ResourceRecord): number =>
+    plan.input.measured.get(row.id)?.newestMtimeMs || row.createdAt.getTime();
+  const ageless = agelessLogs(plan, timeOf);
   const transcripts: Prunable[] = plan.local
     .filter((row) => row.kind === "transcript" && !plan.leaving(row.id))
     .map((row) => ({
       bytes: plan.bytesOf(row) ?? 0,
-      timeMs: plan.input.measured.get(row.id)?.newestMtimeMs || row.createdAt.getTime(),
+      timeMs: timeOf(row),
       removable: plan.evictable(row),
+      ageless: ageless.has(row.id),
       remove: (reason) => plan.selected.set(row.id, reason),
     }));
   const logs: Prunable[] = [];
@@ -227,6 +252,29 @@ export function relieveDiskPressure(plan: Planning, usedBytes: number | null): v
     plan.warn(
       "over-budget",
       `${String(excess)} bytes over the disk limits with nothing left that is safe to remove`,
+    );
+    nameSilentHosts(plan);
+  }
+}
+
+/**
+ * Says whose checkouts take the space when a host that has gone silent left
+ * some in this host's directories: a container that came back under another
+ * name leaves them on its volume. Only a person can tell that the host is gone.
+ */
+function nameSilentHosts(plan: Planning): void {
+  const left = new Map<string, number>();
+  const silentMs = hostSilentMs(plan.input.policy);
+  for (const row of plan.remote) {
+    const here = plan.input.roots.some((root) => isInside(root.path, row.locator));
+    if (!PATH_KINDS.has(row.kind) || row.locator === "" || !here) continue;
+    if (plan.leaving(row.id) || plan.inUse(row) || plan.silentForMs(row) < silentMs) continue;
+    left.set(row.host, (left.get(row.host) ?? 0) + 1);
+  }
+  for (const [host, count] of left) {
+    plan.warn(
+      "silent-host",
+      `${String(count)} entries here belong to ${host}, which has been silent; if it is gone for good, run: hail gc --host-gone ${host}`,
     );
   }
 }

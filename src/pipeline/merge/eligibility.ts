@@ -151,14 +151,14 @@ const UNREAD_ACTIONS: readonly string[] = [
 const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   hold: ["Remove the hold from the description when the pull request may merge."],
   "changes-requested": [
-    "Address the reviewer's request and push, or ask the reviewer to withdraw it.",
+    "Address the request and ask the same reviewer to approve, or clear the review with the command shown above.",
   ],
   "budget-exhausted": ["Raise the budget or resume the pull request, then ask for a retry."],
   "external-stalled": ["Ask the external reviewer again, or change the reviewer configuration."],
   "threads-unresolved": ["Answer and resolve the open review threads."],
   "secrets-found": [
     "Remove the value from the change and rotate the credential if it was real.",
-    "If it is a false positive, add an allow-list entry on the base branch.",
+    "If it is a false positive, or a generated file with a line that is too long to scan, add an allow-list entry on the base branch.",
   ],
   "vulns-blocked": ["Update or replace the affected dependency."],
   "checks-red": [
@@ -185,6 +185,14 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
     "Ask for a retry once it has answered.",
+  ],
+  "new-comments": [
+    "Check that a worker is running: a command in a comment was not handled.",
+    "Ask for a retry; Hail reads the comments again.",
+  ],
+  "command-role-unread": [
+    "Look at the pull request's comments for `on` and `off`, and answer them with a newer command.",
+    "Check the code host's status and the bot's permissions, then ask for a retry.",
   ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",

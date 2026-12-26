@@ -37,6 +37,8 @@ function signature(value: unknown): string {
 export class LoopGuard {
   private readonly limits: Required<LoopLimits>;
   private turns = 0;
+  /** Calls without a word on what they do. Apart, because such a call can wrap others, which count too. */
+  private bareCalls = 0;
   private reportedTurns = 0;
   private lastTool = "";
   private toolStreak = 0;
@@ -58,6 +60,13 @@ export class LoopGuard {
 
   private check(event: AgentEvent): string | null {
     const { maxTurns, maxRepeatedToolCalls, maxRepeatedOutput } = this.limits;
+    if (event.kind === "tool" && event.input === undefined) {
+      // Nothing says that two of them are the same, so a row of them is no loop.
+      this.bareCalls += 1;
+      return maxTurns > 0 && this.bareCalls > maxTurns
+        ? `more than ${String(maxTurns)} tool calls in one run`
+        : null;
+    }
     if (event.kind === "tool") {
       this.turns += 1;
       const call = `${event.name} ${signature(event.input)}`;
