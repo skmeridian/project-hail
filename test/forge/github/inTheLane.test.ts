@@ -242,7 +242,7 @@ describe("a request that is not answered", () => {
     const plan: MergePlan = {
       ...{ kind: "plan", mode: "direct", strategy: "squash", expectedHead: HEAD },
       ...{ baseBranch: "main", effectKey: HEAD, commitTitle: null, commitBody: null },
-      ...{ deleteBranch: { delete: false, reason: "not-configured" }, headGuard: "native" },
+      ...{ deleteBranch: { wouldDelete: false, reason: "not-configured" }, headGuard: "native" },
     };
     const merge = async ({ guarded, clock }: ReturnType<typeof lane>, mode: "direct" | "queue") => {
       const known = { permissions: undefined, roles: new Map(), settings: {}, epoch: 1 };
