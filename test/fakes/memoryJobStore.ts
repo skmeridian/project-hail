@@ -4,9 +4,10 @@ import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
   DueJobs,
-  ClaimedJob,
   ClaimLimits,
   ClaimOptions,
+  ClaimedJob,
+  EffectLedger,
   EnqueueResult,
   FailOptions,
   IngestAdmission,
@@ -26,6 +27,7 @@ import type {
   RequeueOptions,
   RequeueResult,
   SupersedeGuard,
+  ThreadFact,
 } from "../../src/core/types.js";
 
 type Row = { -readonly [K in keyof Job]: Job[K] } & {
@@ -65,6 +67,8 @@ export class MemoryJobStore implements JobStore {
   constructor(
     private readonly clock: { now(): Date },
     private readonly mergers: PayloadMergers = {},
+    /** Where `enqueueIfIdle` stores its fact, now. Without it a call with a fact is rejected. */
+    private readonly effects?: () => Pick<EffectLedger, "reserve" | "confirm">,
   ) {}
 
   /** Runs `change` on the rows; when it throws, every row is as it was before. */
@@ -113,6 +117,29 @@ export class MemoryJobStore implements JobStore {
 
   enqueue(job: NewJob): Promise<EnqueueResult> {
     return this.settle(() => this.insert(job));
+  }
+
+  async enqueueIfIdle(job: NewJob, seen: readonly string[], fact?: ThreadFact): Promise<boolean> {
+    const effects = this.effects?.();
+    if (fact !== undefined && effects === undefined) {
+      throw new Error("this store has no effect ledger to store the fact in");
+    }
+    const stored = await this.settle(() => {
+      const moved = this.rows.some(
+        ({ id, state, threadKey }) =>
+          threadKey === job.threadKey &&
+          (state === "queued" || state === "claimed" || !seen.includes(id)),
+      );
+      if (!moved) this.insert(job);
+      return !moved;
+    });
+    if (stored && fact !== undefined && effects !== undefined) {
+      const at = [job.threadKey, fact.kind, fact.key] as const;
+      if ((await effects.reserve(...at, fact.head)).reserved) {
+        await effects.confirm(...at, fact.detail);
+      }
+    }
+    return stored;
   }
 
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult> {

@@ -77,6 +77,8 @@ export interface StatusFacts {
     readonly notedAt: Date;
     /** Whether Hail knows who it was. The name is never read. */
     readonly byKnown: boolean;
+    /** The newest `on` after it that did not count. */
+    readonly refusedOn: { readonly reason: string; readonly at: Date } | null;
   } | null;
   /** The newest verdict of each source, at whatever commit it is about. */
   readonly reviews: readonly {
@@ -140,6 +142,12 @@ export interface Status {
     readonly forThisHead: boolean;
     readonly at: Date;
     readonly reasons: readonly { readonly code: string | null; readonly sentence: string }[];
+  } | null;
+  /** Why the newest `on` since the pull request was switched off did not count. */
+  readonly refusedOn: {
+    readonly code: string | null;
+    readonly sentence: string;
+    readonly at: Date;
   } | null;
   /** What Hail does not know and says so. */
   readonly unknown: readonly string[];
@@ -230,7 +238,7 @@ function commandForStop(stop: NonNullable<StatusFacts["stop"]>): string {
 }
 
 type Optional = "certainty" | "code" | "doing" | "next" | "command";
-type Answer = Omit<Status, "defaultWord" | "gate" | "unknown" | Optional> &
+type Answer = Omit<Status, "defaultWord" | "gate" | "refusedOn" | "unknown" | Optional> &
   Partial<Pick<Status, Optional>>;
 
 /** A stored code as the cause. A person who has to act is named, also where the code alone names nobody. */
@@ -430,7 +438,11 @@ export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | nu
     decision !== null
       ? { head, at: decision.at, codes: [...decision.because, ...decision.onlyIf] }
       : gate !== null && { head: gate.head, at: gate.at, codes: gate.reasons };
+  const on = found.state === "off" ? (facts.off?.refusedOn ?? null) : null;
   return {
+    refusedOn: on && {
+      ...{ code: safeCode(on.reason), sentence: explainReason(on.reason).sentence, at: on.at },
+    },
     ...{ code: null, certainty: "fact", doing: null, next: null, command: null },
     ...found,
     command:

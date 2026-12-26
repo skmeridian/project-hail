@@ -1,0 +1,1 @@
+Fixed: The comparison before a push merges the base branch by the `.gitattributes` of that branch, as the merge itself does. Before, a file with an attribute such as `merge=union` could count as a change of the fixer.

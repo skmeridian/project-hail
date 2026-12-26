@@ -41,6 +41,8 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "config-invalid": "The configuration for this repository cannot be used.",
   "job-failed": "A step failed and will not be retried automatically.",
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
+  "work-lost":
+    "Hail lost its work on this pull request twice and does not start it again by itself.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
   "step-waiting": "The next step of this pull request has not started.",
