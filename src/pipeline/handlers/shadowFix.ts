@@ -6,6 +6,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { PullRequest } from "../../forge/types.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { openTicket } from "./agentTurn.js";
+import { reviewersAt } from "./turns.js";
 import type { TurnInput } from "./agentTurn.js";
 import type { FixSettings } from "./fixPorts.js";
 import type { FixPromptInput } from "./fixPrompt.js";
@@ -118,7 +119,9 @@ export async function runShadowFix(
       checkOutput: "",
     };
     const turn: TurnInput = {
-      ...fixTurn(scene, fix, spent, entry.consent.authorTrusted),
+      ...(await fixTurn(deps, scene, fix, spent, entry.consent.authorTrusted, () =>
+        reviewersAt([review], commit),
+      )),
       look: deps.readingLook(),
       ...waitNotices(deps.kit, ctx, scope, at),
     };

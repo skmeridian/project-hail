@@ -6,6 +6,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
+import { barsFor } from "../../runners/independence.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { aiSkippedEvent, shouldReview } from "../aiSkip.js";
 import { reviewUnusableNotice } from "../notices.js";
@@ -46,6 +47,7 @@ import {
   withAdvice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
+import { reviewTurns, turnDetail } from "./turns.js";
 import { isAnswered } from "./stillNeeded.js";
 import {
   stillNeededDetail,
@@ -269,10 +271,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       role: review.assignment.role,
       profile: "read-only",
       settings: review,
-      round: internal.length + 1,
+      turns: reviewTurns(internal),
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
-      exclude: authors,
-      excludeIsPreference: settings.distinctFromFixer === "prefer",
+      bars: barsFor("review.distinct_from_fixer", settings.distinctFromFixer, authors),
       ...waitNotices(kit, ctx, scope, at),
       look: deps.readingLook(),
       now: clock.now(),
@@ -369,6 +370,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const madeOn = findings.some(isSuperseded) ? { ...base, branchOnly: true as const } : base;
     const detail = {
       ...verdictDetail(summary, findings, advisory),
+      ...turnDetail(ran.ticket),
       // After a change during the run it is not certain which branch was compared; the diff is.
       // Nor which base the answer about the need for the change is about: that is asked again.
       ...(rebased ? {} : stillNeededDetail(baseChanges, findings)),
