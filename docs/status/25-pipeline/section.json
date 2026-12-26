@@ -1,4 +1,4 @@
 {
   "title": "Pipeline",
-  "intro": "The loop itself. Five job kinds still have a placeholder that ends the job as unhandled: push events, conflict resolution, update-branch, workspace cleanup and reconcile. A test proves that a placeholder of a `run.*` job fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command."
+  "intro": "The loop itself. Four job kinds still have a placeholder that ends the job as unhandled: push events, conflict resolution, update-branch and reconcile. A test proves that a placeholder of a `run.*` job fails loudly. The decisions the handlers will make exist as pure functions and are listed after the handlers. To raise a handler row, land the handler with tests that run it through the real job runner, then compose it into a worker command."
 }
