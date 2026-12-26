@@ -44,9 +44,10 @@ export interface FenceTransaction {
  * Checks the fence inside the caller's transaction and holds it until that
  * transaction ends. Call it before the first write.
  *
- * Invariant: fails closed. Another holder, another epoch, an expired lease
- * and a missing row all throw; so does a fence whose epoch is not a positive
- * whole number, without asking the database.
+ * Invariant: fails closed. Another holder, another epoch, an expired lease,
+ * a share of this process that ran out (also when it has a newer one) and a
+ * missing row all throw; so does a fence without a share, or whose epoch is
+ * not a positive whole number, without asking the database.
  *
  * Outside a transaction the lock ends with the statement and protects
  * nothing; use {@link fencedTransaction} when there is no transaction yet.
@@ -54,14 +55,17 @@ export interface FenceTransaction {
  * @throws {OwnershipLostError} when the fence does not hold; let it roll the transaction back.
  */
 export async function fenceOwnership(tx: FenceTransaction, fence: OwnershipFence): Promise<void> {
-  const { repoId, instanceId, epoch } = fence;
-  if (!Number.isSafeInteger(epoch) || epoch <= 0) throw new OwnershipLostError(repoId);
+  const { repoId, instanceId, epoch, share } = fence;
+  if (!Number.isSafeInteger(epoch) || epoch <= 0 || share === null)
+    throw new OwnershipLostError(repoId);
   const held = await tx.query(
     `SELECT 1 FROM repo_ownership
       WHERE repo_id = $1 AND instance_id = $2 AND epoch = $3::bigint
         AND expires_at > clock_timestamp()
+        AND holders #>> ARRAY[$4::text, 'since'] = $5
+        AND (holders #>> ARRAY[$4::text, 'until'])::timestamptz > clock_timestamp()
         FOR SHARE`,
-    [repoId, instanceId, epoch],
+    [repoId, instanceId, epoch, share.process, share.since],
   );
   if (held.rows.length !== 1) throw new OwnershipLostError(repoId);
 }
