@@ -4,11 +4,11 @@
  */
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
-import { compareSides, holdsChange } from "./lostBase.js";
+import { compareSides, entryAt, holdsChange } from "./lostBase.js";
 import type { Sides } from "./lostBase.js";
 import { assertFullSha } from "./refs.js";
 import { stillMissing } from "./stillMissing.js";
-import type { MissingQuestion, StillMissing } from "./stillMissing.js";
+import type { MissingFile, MissingQuestion, StillMissing } from "./stillMissing.js";
 import { mergeTrees } from "./treeMerge.js";
 
 /**
@@ -51,10 +51,15 @@ export interface JudgedMerge extends Pick<BaseMerge, "merge" | "fromBase"> {
   readonly gone: readonly string[];
 }
 
-/** A merge of the base from which something is missing, in the head as well. */
+/**
+ * A merge of the base from which something is missing, in the head as well.
+ * `gone` here is only the files the base's tip still has and the head still
+ * has not. {@link JudgedMerge} keeps every file the branch had already
+ * deleted, and does not depend on the tip or the head.
+ */
 export interface LostInMerge extends StillMissing {
   readonly merge: string;
-  readonly gone: JudgedMerge["gone"];
+  readonly gone: readonly string[];
 }
 
 /** What the merges of the base in one head did. */
@@ -107,6 +112,9 @@ export async function listBaseMerges(
 
 const sorted = (paths: Iterable<string>): string[] => [...paths].sort((a, b) => (a < b ? -1 : 1));
 
+const byPath = (files: Iterable<MissingFile>): MissingFile[] =>
+  [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
 /**
  * Compares every merge of the base branch in `head` with what git makes of
  * the same commits.
@@ -115,7 +123,9 @@ const sorted = (paths: Iterable<string>): string[] => [...paths].sort((a, b) => 
  * that an earlier merge brought in. A file counts when the merge left out a
  * change of the base, the base's tip still has it, and the same comparison
  * with the head finds it missing as well: a later commit can bring it back. One that removes the file or the
- * lines on purpose does not, as nothing here knows the purpose.
+ * lines on purpose does not, as nothing here knows the purpose. A file the
+ * branch had already deleted is named only while the base's tip still has it
+ * and the head has not got it back.
  *
  * Invariants:
  * - Only a parent that is in the base branch now is a side of the base. A
@@ -152,7 +162,13 @@ export async function readBaseMerges(
     if (answer.lost === null) return "no-common-commit";
     const lost = answer.lost.filter(counts);
     const settled = answer.settled.filter(counts);
-    const gone = answer.gone.filter(counts);
+    const gone: string[] = [];
+    for (const path of answer.gone.filter(counts)) {
+      // The stored answer keeps the file. The result drops it once the tip or the head has moved on.
+      if ((await entryAt(git, at, baseTip, path)) === "") continue;
+      if ((await entryAt(git, at, head, path)) !== "") continue;
+      gone.push(path);
+    }
     const still = await missingNow(git, at, one, { head, baseTip, lost, settled });
     if (still.lost.length + still.unsure.length + gone.length > 0) {
       found.push({ merge: one.merge, ...still, gone });
@@ -243,16 +259,17 @@ async function missingNow(
   one: BaseMerge,
   about: Omit<MissingQuestion, "merge">,
 ): Promise<StillMissing> {
-  const lost = new Set<string>();
-  const unsure = new Set<string>();
+  const lost = new Map<string, MissingFile>();
+  const unsure = new Map<string, MissingFile>();
   if (about.lost.length + about.settled.length === 0) return { lost: [], unsure: [] };
   for (const pair of pairsOf(one)) {
     for (const point of await commonCommits(git, at, pair)) {
       const sides = { point, merged: pair.merged, remoteHead: pair.branch };
       const seen = await stillMissing(git, at, sides, { ...about, merge: one.merge });
-      seen.lost.forEach((path) => lost.add(path));
-      seen.unsure.forEach((path) => unsure.add(path));
+      for (const file of seen.lost) lost.set(file.path, file);
+      for (const file of seen.unsure) unsure.set(file.path, file);
     }
   }
-  return { lost: sorted(lost), unsure: sorted([...unsure].filter((path) => !lost.has(path))) };
+  for (const path of lost.keys()) unsure.delete(path);
+  return { lost: byPath(lost.values()), unsure: byPath(unsure.values()) };
 }
