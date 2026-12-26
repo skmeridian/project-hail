@@ -6,8 +6,9 @@ import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
 import { compareSides, holdsChange } from "./lostBase.js";
 import type { Sides } from "./lostBase.js";
-import { isPlainlyGone } from "./plainlyGone.js";
 import { assertFullSha } from "./refs.js";
+import { stillMissing } from "./stillMissing.js";
+import type { MissingQuestion, StillMissing } from "./stillMissing.js";
 import { mergeTrees } from "./treeMerge.js";
 
 /**
@@ -41,17 +42,18 @@ export interface BaseMerge {
 export interface JudgedMerge extends Pick<BaseMerge, "merge" | "fromBase"> {
   /** Files in which it left out a change of the base. Null: two of its sides have no commit in common. */
   readonly lost: readonly string[] | null;
+  /**
+   * Files in which both sides collided, that are now like neither, and in
+   * which the base's change was not found line by line.
+   */
+  readonly settled: readonly string[];
   /** Files the base changed and the branch had deleted, or moved and rewritten. Nobody looked in the new place. */
   readonly gone: readonly string[];
 }
 
-/** A merge of the base from which something is missing, in the head as well. Paths are untrusted. */
-export interface LostInMerge {
+/** A merge of the base from which something is missing, in the head as well. */
+export interface LostInMerge extends StillMissing {
   readonly merge: string;
-  /** Files in which a change of the base is plainly missing ({@link isPlainlyGone}). */
-  readonly lost: readonly string[];
-  /** Files in which it was not found, but it can have been moved or rewritten. */
-  readonly unsure: readonly string[];
   readonly gone: JudgedMerge["gone"];
 }
 
@@ -111,8 +113,8 @@ const sorted = (paths: Iterable<string>): string[] => [...paths].sort((a, b) => 
  *
  * Each merge is judged by itself, because git no longer looks for a commit
  * that an earlier merge brought in. A file counts when the merge left out a
- * change of the base and the same comparison with the head finds it missing
- * as well: a later commit can bring it back. One that removes the file or the
+ * change of the base, the base's tip still has it, and the same comparison
+ * with the head finds it missing as well: a later commit can bring it back. One that removes the file or the
  * lines on purpose does not, as nothing here knows the purpose.
  *
  * Invariants:
@@ -149,11 +151,9 @@ export async function readBaseMerges(
     judged.push(answer);
     if (answer.lost === null) return "no-common-commit";
     const lost = answer.lost.filter(counts);
+    const settled = answer.settled.filter(counts);
     const gone = answer.gone.filter(counts);
-    const still =
-      lost.length === 0
-        ? { lost: [], unsure: [] }
-        : await missingInHead(git, at, one, { head, baseTip, lost });
+    const still = await missingNow(git, at, one, { head, baseTip, lost, settled });
     if (still.lost.length + still.unsure.length + gone.length > 0) {
       found.push({ merge: one.merge, ...still, gone });
     }
@@ -198,10 +198,13 @@ async function commonCommits(
 async function judge(git: GitRunner, at: GitRunOptions, one: BaseMerge): Promise<JudgedMerge> {
   const { merge, parents, fromBase } = one;
   const lost = new Set<string>();
+  const settled = new Set<string>();
   const gone = new Set<string>();
   for (const pair of pairsOf(one)) {
     const points = await commonCommits(git, at, pair);
-    if (points.length === 0) return { merge, fromBase, lost: null, gone: [] };
+    if (points.length === 0) {
+      return { merge, fromBase, lost: null, settled: [], gone: [] };
+    }
     if (parents.length === 2 && (await isGitsOwn(git, at, { merge, ...pair }))) continue;
     for (const point of points) {
       const { merged, branch } = pair;
@@ -209,9 +212,15 @@ async function judge(git: GitRunner, at: GitRunOptions, one: BaseMerge): Promise
       const seen = await compareSides(git, at, sides);
       seen.missing.forEach((path) => lost.add(path));
       seen.gone.forEach((path) => gone.add(path));
+      for (const path of seen.settled) {
+        if (!seen.gone.includes(path) && !(await holdsChange(git, at, sides, path))) {
+          settled.add(path);
+        }
+      }
     }
   }
-  return { merge, fromBase, lost: sorted(lost), gone: sorted(gone) };
+  const hand = [...settled].filter((path) => !lost.has(path));
+  return { merge, fromBase, lost: sorted(lost), settled: sorted(hand), gone: sorted(gone) };
 }
 
 /** Whether the merge is exactly what git makes of its two parents. Then nothing was left out by hand. */
@@ -227,35 +236,23 @@ async function isGitsOwn(
   return tree === (await git.text(["rev-parse", "--verify", `${merge}^{tree}`], at));
 }
 
-/**
- * Those of the files `lost` in a merge that the same comparison finds missing
- * in the head as well, and how sure that is. A file that was changed again
- * where the base changed it collides here. That alone brings nothing back, so
- * the base's lines have to be in it.
- */
-async function missingInHead(
+/** What of a merge still counts for the head, over all its sides. */
+async function missingNow(
   git: GitRunner,
   at: GitRunOptions,
   one: BaseMerge,
-  { head, baseTip, lost }: { head: string; baseTip: string; lost: readonly string[] },
-): Promise<Pick<LostInMerge, "lost" | "unsure">> {
-  const plain = new Set<string>();
+  about: Omit<MissingQuestion, "merge">,
+): Promise<StillMissing> {
+  const lost = new Set<string>();
   const unsure = new Set<string>();
+  if (about.lost.length + about.settled.length === 0) return { lost: [], unsure: [] };
   for (const pair of pairsOf(one)) {
     for (const point of await commonCommits(git, at, pair)) {
-      const sides: Sides = {
-        ...{ point, merged: pair.merged, remoteHead: pair.branch, newHead: head },
-      };
-      const { missing, settled } = await compareSides(git, at, sides);
-      for (const path of lost) {
-        const still =
-          missing.includes(path) ||
-          (settled.includes(path) && !(await holdsChange(git, at, sides, path)));
-        if (!still) continue;
-        const sure = await isPlainlyGone(git, at, { ...sides, baseTip }, path);
-        (sure ? plain : unsure).add(path);
-      }
+      const sides = { point, merged: pair.merged, remoteHead: pair.branch };
+      const seen = await stillMissing(git, at, sides, { ...about, merge: one.merge });
+      seen.lost.forEach((path) => lost.add(path));
+      seen.unsure.forEach((path) => unsure.add(path));
     }
   }
-  return { lost: sorted(plain), unsure: sorted([...unsure].filter((path) => !plain.has(path))) };
+  return { lost: sorted(lost), unsure: sorted([...unsure].filter((path) => !lost.has(path))) };
 }

@@ -75,9 +75,17 @@ export class GitError extends Error implements ClassifiedError {
   readonly exitCode: number | null;
   readonly stderr: string;
   readonly timedOut: boolean;
+  /** The output was longer than the caller takes. It will be so every time. */
+  readonly tooLong: boolean;
   constructor(
     subcommand: string,
-    detail: { exitCode: number | null; stderr: string; timedOut: boolean; transient: boolean },
+    detail: {
+      readonly exitCode: number | null;
+      readonly stderr: string;
+      readonly timedOut: boolean;
+      readonly transient: boolean;
+      readonly tooLong?: boolean;
+    },
   ) {
     const how = detail.timedOut ? "timed out" : `exited with ${String(detail.exitCode)}`;
     super(`git ${subcommand} ${how}`);
@@ -86,6 +94,7 @@ export class GitError extends Error implements ClassifiedError {
     this.exitCode = detail.exitCode;
     this.stderr = detail.stderr;
     this.timedOut = detail.timedOut;
+    this.tooLong = detail.tooLong === true;
     this.retryClass = detail.transient ? "transient" : "fatal";
   }
 }
@@ -326,6 +335,7 @@ export class GitRunner {
         exitCode: result.exitCode,
         stderr,
         timedOut: result.timedOut,
+        tooLong: result.truncated,
         // A missing executable or an output overrun will not pass on its own.
         transient:
           result.launchError === undefined && !result.truncated && (transfer || result.timedOut),

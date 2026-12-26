@@ -158,10 +158,32 @@ export async function entryAt(
 }
 
 /**
+ * The lines of a file; null when there is none, or none that git can show: a
+ * submodule, or a file longer than any output that is taken. Every other
+ * failure throws, a timeout too: it says nothing about the file.
+ */
+export async function linesAt(
+  git: GitRunner,
+  at: GitRunOptions,
+  commit: string,
+  path: string,
+): Promise<readonly string[] | null> {
+  if (!(await entryAt(git, at, commit, path)).includes(" blob ")) return null;
+  try {
+    return (await git.run(["cat-file", "blob", `${commit}:${path}`], at)).stdout.split("\n");
+  } catch (error) {
+    if (error instanceof GitError && error.tooLong) return null;
+    throw error;
+  }
+}
+
+/**
  * Whether the base's change of a file is in the new head's version, line by
  * line: every line it added is there as often as in the base, and none it
  * removed is there more often. Endings of lines count. False for a binary
  * file, and for one that git cannot show.
+ *
+ * @throws when git fails: a slow or broken git is no "it is not there"
  */
 export async function holdsChange(
   git: GitRunner,
@@ -169,27 +191,28 @@ export async function holdsChange(
   { point, merged, newHead }: Sides,
   path: string,
 ): Promise<boolean> {
+  let patch: string;
   try {
-    const diff = await git.run(["diff", "-U0", ...HOW, point, merged, "--", path], at);
-    const lines = splitHunks(diff.stdout).hunks.flatMap(({ text }) => text.split("\n").slice(1));
-    const changed = lines.filter((line) => /^[+-]/u.test(line));
-    if (changed.length === 0) return false;
-    const countIn = async (commit: string): Promise<ReadonlyMap<string, number>> => {
-      const counts = new Map<string, number>();
-      if ((await entryAt(git, at, commit, path)) === "") return counts;
-      const { stdout } = await git.run(["cat-file", "blob", `${commit}:${path}`], at);
-      for (const line of stdout.split("\n")) counts.set(line, (counts.get(line) ?? 0) + 1);
-      return counts;
-    };
-    const base = await countIn(merged);
-    const head = await countIn(newHead);
-    return changed.every((line) => {
-      const text = line.slice(1);
-      const difference = (head.get(text) ?? 0) - (base.get(text) ?? 0);
-      return line.startsWith("+") ? difference >= 0 : difference <= 0;
-    });
+    patch = (await git.run(["diff", "-U0", ...HOW, point, merged, "--", path], at)).stdout;
   } catch (error) {
-    if (error instanceof GitError) return false;
+    if (error instanceof GitError && error.tooLong) return false;
     throw error;
   }
+  const lines = splitHunks(patch).hunks.flatMap(({ text }) => text.split("\n").slice(1));
+  const changed = lines.filter((line) => /^[+-]/u.test(line));
+  if (changed.length === 0) return false;
+  const countIn = async (commit: string): Promise<ReadonlyMap<string, number> | null> => {
+    const all = await linesAt(git, at, commit, path);
+    if (all === null) return (await entryAt(git, at, commit, path)) === "" ? new Map() : null;
+    const counts = new Map<string, number>();
+    for (const line of all) counts.set(line, (counts.get(line) ?? 0) + 1);
+    return counts;
+  };
+  const [base, head] = [await countIn(merged), await countIn(newHead)];
+  if (base === null || head === null) return false;
+  return changed.every((line) => {
+    const text = line.slice(1);
+    const difference = (head.get(text) ?? 0) - (base.get(text) ?? 0);
+    return line.startsWith("+") ? difference >= 0 : difference <= 0;
+  });
 }

@@ -1,1 +1,0 @@
-Added: Lost base changes (`src/workspace/plainlyGone.ts`): the comparison of the merges in a pull request says apart what is plainly gone and what can have been moved or rewritten, keeps what is known about each merge for the next commit, and stops at its time limit also in the middle of a merge. Nothing calls it yet.
