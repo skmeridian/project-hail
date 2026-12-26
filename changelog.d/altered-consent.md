@@ -1,0 +1,3 @@
+Security: With the consent mode `command`, `bot:on` counts only in a comment that is shown and that nobody, or a trusted account, changed last. Before, an account with write access could opt a pull request in by editing a trusted person's comment. A recorded `bot:off` no longer ends because somebody edited or deleted its comment.
+
+Security: The merge gate accepts Hail's own "Declined" and "Deferred" replies on a review thread by what Hail recorded when it posted them, not by their text, which others can change. A thread that was answered in this way before the update needs a reply by a trusted person.
