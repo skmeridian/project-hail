@@ -9,6 +9,7 @@ import { holdMarks } from "../../util/holdTag.js";
 import type { HoldMark } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { tagHint } from "../notices.js";
+import { isStopId } from "../consent/index.js";
 import { bodyHolds } from "../trust.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
@@ -185,7 +186,7 @@ export async function holdsInForce(
   const unsure = await unhandledHolds(deps, scope, threadKey, written);
   const gone = await descriptionHold(deps, scope, threadKey, pull);
   const placed = (await deps.holds.active(threadKey)).filter(
-    ({ id }) => !id.startsWith(DESCRIPTION) || id === gone?.id,
+    ({ id }) => !isStopId(id) && (!id.startsWith(DESCRIPTION) || id === gone?.id),
   );
   return {
     byCommand: [...placed.map(({ id, reason }) => ({ id, reason })), ...unsure],

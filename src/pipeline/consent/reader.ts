@@ -6,6 +6,8 @@ import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
 import { deriveCommandConsent } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
+import { isOutlived } from "./stops.js";
+import type { OffStop } from "./stops.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
 import type { ConsentContext, ConsentDecision } from "./types.js";
 import { consentFactsFrom, isTrustedAccount } from "./types.js";
@@ -25,6 +27,8 @@ export interface ConsentReaderDeps extends ConsentContext {
    * that mode reads as unreadable and grants nothing.
    */
   labelAppliedBy?(target: Target, label: string): Promise<ConsentGrant | null>;
+  /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
+  stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
 }
 
 /**
@@ -70,6 +74,9 @@ function after(decision: ConsentDecision, failure: Omit<Failure, "read">): Conse
  *   is not trusted and no further read is made.
  * - Under `label`, who applied the label is read from the forge on every
  *   call, and only when the label is present. It is never taken from an event.
+ * - A stop by `off` ends consent in every mode, until an opt-in that is known
+ *   to be newer: the label set again, or a later `on`. A review request and a
+ *   branch name have no time, so there only lifting the stop ends it.
  * - Every failure (forge error, rate limit, store error, stale command state)
  *   yields "no consent"; a rate limit keeps its reset time in `retryAt`.
  */
@@ -95,14 +102,35 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
         consentFactsFrom(pullRead, undefined, grant.read),
         deps,
       );
-      return after(decision, grant);
+      const since = grant.read.ok ? (grant.read.value?.at ?? null) : null;
+      return after(await unlessStopped(deps, pr, decision, since), grant);
     }
     if (policy.mode !== "command" || !authorTrusted) {
-      return evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+      const decision = evaluateConsent(policy, consentFactsFrom(pullRead), deps);
+      return unlessStopped(deps, pr, decision, null);
     }
     const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));
-    return evaluateConsent(policy, consentFactsFrom(pullRead, command), deps);
+    const decision = evaluateConsent(policy, consentFactsFrom(pullRead, command), deps);
+    return unlessStopped(deps, pr, decision, command.ok ? (command.value?.at ?? null) : null);
   };
+}
+
+/** The decision, unless a stop by `off` stands against an opt-in given at `since`. Asked only when consent is granted. */
+async function unlessStopped(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  decision: ConsentDecision,
+  since: string | null,
+): Promise<ConsentDecision> {
+  if (!decision.granted) return decision;
+  try {
+    const stops = await deps.stopsOf(pr);
+    if (stops.every((stop) => isOutlived(stop, since))) return decision;
+    return { ...decision, granted: false, reason: "opted-out" };
+  } catch {
+    const detail = "the stops by comment could not be read";
+    return { ...decision, granted: false, reason: "unreadable", detail };
+  }
 }
 
 async function readLabelGrant(

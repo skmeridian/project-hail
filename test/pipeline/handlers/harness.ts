@@ -262,6 +262,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,
           commandStore: commandConsent,
+          stopsOf: (ref) => activeStops(harness, threadKey(ref)),
           ...(host.editHistory?.labelAppliedBy === undefined
             ? {}
             : {

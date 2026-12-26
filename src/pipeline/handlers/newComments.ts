@@ -69,18 +69,6 @@ function alreadyRead(job: Job, comments: ReadonlyMap<string, Comment>): boolean 
 }
 
 /**
- * Whose roles decide about a comment, as a key to read them once per account.
- * Null when the author or the editor has no id: nothing shows that two such
- * accounts are one, so what is known about them is never shared. Pure.
- */
-function accountsOf(comment: Comment): string | null {
-  const author = accountOf(comment.author).id;
-  const edit = editOf(comment);
-  if (edit.kind !== "edited") return author === "" ? null : JSON.stringify([author]);
-  return author === "" || edit.editor.id === "" ? null : JSON.stringify([author, edit.editor.id]);
-}
-
-/**
  * The comments with a command that counts and that no job handled.
  *
  * Invariants:

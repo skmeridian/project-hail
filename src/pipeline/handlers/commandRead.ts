@@ -98,6 +98,33 @@ export async function commandFacts(
   return { authorFacts, editorFacts };
 }
 
+/**
+ * Whose roles decide about a comment, as a key to read them once per account.
+ * Null when the author or the editor has no id: nothing shows that two such
+ * accounts are one, so what is known about them is never shared. Pure.
+ */
+function accountsOf(comment: Comment): string | null {
+  const author = accountOf(comment.author).id;
+  const edit = editOf(comment);
+  if (edit.kind !== "edited") return author === "" ? null : JSON.stringify([author]);
+  return author === "" || edit.editor.id === "" ? null : JSON.stringify([author, edit.editor.id]);
+}
+
+/** {@link commandFacts} for several comments, read once per account. */
+export function commandFactsReader(
+  deps: Pick<HandlerDeps, "permissions">,
+  scope: Pick<Scope, "repo" | "settings">,
+): (comment: Comment) => Promise<CommandFacts> {
+  const known = new Map<string, CommandFacts>();
+  return async (comment) => {
+    const who = accountsOf(comment);
+    const facts =
+      (who === null ? undefined : known.get(who)) ?? (await commandFacts(deps, scope, comment));
+    if (who !== null) known.set(who, facts);
+    return facts;
+  };
+}
+
 /** Whether one command of a comment counts, by `authorizeCommand`. Pure. */
 export function judgeCommand(
   name: CommandName,
