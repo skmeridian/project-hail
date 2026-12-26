@@ -10,6 +10,7 @@ import { readMigrations } from "../../src/core/migrate.js";
 import { minimal } from "../config/fixtures.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
+import { pullRequestBody } from "../forge/github/webhookFixtures.js";
 import { testRuntime } from "./support.js";
 
 // `hail serve` on real sockets and the real tables: where the metrics are, and where they are not.
@@ -79,16 +80,9 @@ describe("the metrics of hail serve", () => {
         repos: { "octo-org/widgets": {}, "octo-org/gears": {} },
       });
       text = added;
-      const sent = JSON.stringify({
-        ...{ action: "opened", number: 3, sender: { id: 1001, login: "alice", type: "User" } },
-        repository: {
-          id: 8001,
-          name: "gears",
-          full_name: "octo-org/gears",
-          owner: { login: "octo-org" },
-        },
-        pull_request: { number: 3, state: "open", labels: [] },
-      });
+      const sent = JSON.stringify(
+        pullRequestBody("opened", { repository: { full_name: "octo-org/gears" } }),
+      );
       const sign = (secret: string) =>
         `sha256=${createHmac("sha256", secret).update(sent).digest("hex")}`;
       const deliver = async (signature: string) =>
@@ -104,11 +98,12 @@ describe("the metrics of hail serve", () => {
             body: sent,
           })
         ).status;
-      const before = Number(/^hail_repositories\{write_mode="shadow"\} (\d+)$/mu.exec(body)?.[1]);
+      const served = (page: string) =>
+        Number(/^hail_repositories\{write_mode="live"\} (\d+)$/mu.exec(page)?.[1]);
       assert.ok((await deliver(sign("invented-webhook-secret-value"))) < 300);
       assert.ok((await deliver(sign("another-invented-value"))) >= 400);
       const later = await (await fetch(`http://127.0.0.1:${metrics}/metrics`)).text();
-      assert.ok(later.includes(`hail_repositories{write_mode="shadow"} ${String(before + 1)}\n`));
+      assert.equal(served(later), served(body) + 1);
       assert.match(
         later,
         /^hail_webhook_deliveries_total\{forge="main",result="unverified"\} 1$/mu,
