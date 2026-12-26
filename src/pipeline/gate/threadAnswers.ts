@@ -204,3 +204,29 @@ export function standOf(
   const ended = later.some(({ id = "" }) => remarks.includes(id));
   return answered && !ended ? "answered" : "unanswered";
 }
+
+/** The threads that hold a merge, by what is wrong with them. */
+export interface BlockingThreads {
+  /** Not resolved, or resolved while an objection stands. */
+  readonly open: readonly ReviewThread[];
+  /** Those of `open` in which somebody objects (`standOf`). */
+  readonly objected: readonly ReviewThread[];
+  /** Resolved without an answer that stands. A thread the code host calls outdated needs none. */
+  readonly silent: readonly ReviewThread[];
+}
+
+/** The one rule for which threads hold a merge, for the gate and for an entry in the merge queue. Pure. */
+export function blockingThreads(
+  threads: readonly ReviewThread[],
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): BlockingThreads {
+  const stands = new Map(threads.map((thread) => [thread, standOf(thread, by, reviewed)]));
+  const objected = threads.filter((thread) => stands.get(thread) === "objected");
+  const open = threads.filter((thread) => !thread.resolved || objected.includes(thread));
+  const silent = threads.filter(
+    (thread) =>
+      !open.includes(thread) && thread.outdated !== true && stands.get(thread) !== "answered",
+  );
+  return { open, objected, silent };
+}

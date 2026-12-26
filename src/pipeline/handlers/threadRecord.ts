@@ -49,6 +49,17 @@ export function recordSettledReply(
   );
 }
 
+/** Whether the host recorded this very reply as a decline or a deferral, at whatever head. */
+export function isSettledReply(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  { thread, reply }: Omit<SettledReplyInput, "at">,
+): Promise<boolean> {
+  const key = { threadKey, kind: THREAD_SETTLED_EFFECT, key: `${thread}:${reply}` };
+  return isDone(deps, scope, key);
+}
+
 /**
  * The replies in `threads` that the host recorded as a decline or a deferral
  * and that count at the head of `pull`: written at this head, or at one that
