@@ -35,6 +35,8 @@ export interface AssignmentInput {
   readonly enforcement: Readonly<Record<string, Enforcement | undefined>>;
   /** Runners that must not be chosen, failover included: those that wrote the change under review. */
   readonly exclude?: readonly string[];
+  /** Runners whose sign-in has no free place now. They are passed over like paused ones. */
+  readonly busy?: readonly string[];
   /**
    * Runners that, with the auth mode they are configured with, read
    * configuration from the repository checkout (see

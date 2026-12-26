@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { fileFailed, parseReport, testsNamed } from "../../../src/cli/compose/testReport.js";
+import { assertLinear } from "../../util/growth.js";
 
 const FILE = "test/a.test.mjs";
 const JUNIT = `<?xml version="1.0" encoding="utf-8"?>
@@ -63,6 +64,60 @@ describe("a JUnit report", () => {
     for (const text of [JUNIT.slice(0, -20), "", "# pass 5", "<html></html>"]) {
       assert.equal(parseReport("junit", text), null);
     }
+  });
+
+  it("refuses a report that is cut short in a comment, character data or an instruction", () => {
+    const whole = `<testsuite><testcase name="a"/></testsuite>`;
+    assert.equal(parseReport("junit", whole)?.length, 1);
+    for (const part of ["<!-- a", "<![CDATA[ a", "<?a"]) {
+      assert.equal(parseReport("junit", whole + part), null, part);
+    }
+  });
+
+  it("reads a report in time that grows with its length", () => {
+    for (const unit of ["<!--", "<![CDATA[", "<?", "<a ", '<a b="', '<a b="c" ', " "]) {
+      const text = `<testsuite>${unit.repeat(Math.ceil(400_000 / unit.length))}`;
+      const began = performance.now();
+      assert.equal(parseReport("junit", text), null);
+      assert.ok(performance.now() - began < 5_000, unit);
+    }
+  });
+});
+
+describe("the names of a report", () => {
+  const nested = (depth: number, name = "g"): string =>
+    `${`<testsuite name="${name}">`.repeat(depth)}<testcase name="t"/>${"</testsuite>".repeat(depth)}`;
+
+  it("are found with some or all of their groups, however they are spaced", () => {
+    const text = `<testsuite name=" a  b "><testsuite name=""><testcase name="c › d"/></testsuite></testsuite>`;
+    for (const name of ["d", "a", "b c > d", "a b", "x a b c d"]) {
+      assert.deepEqual(outcomes(text, name), [], name);
+    }
+    for (const name of ["c d", "c > d", "a b c d", "a b › c  d"]) {
+      assert.deepEqual(outcomes(text, name), ["passed"], name);
+    }
+  });
+
+  it("make a report unreadable when the groups are too deep", () => {
+    assert.deepEqual(outcomes(nested(100), `${"g ".repeat(100)}t`), ["passed"]);
+    assert.equal(parseReport("junit", nested(101)), null);
+    const entry = (depth: number) => ({
+      ...{ title: "t", status: "passed", ancestorTitles: Array<string>(depth).fill("g") },
+    });
+    const jest = (depth: number): string =>
+      JSON.stringify({ testResults: [{ assertionResults: [entry(depth)] }] });
+    assert.equal(parseReport("jest-json", jest(100))?.length, 1);
+    assert.equal(parseReport("jest-json", jest(101)), null);
+  });
+
+  it("are compared in time that grows with their length", () => {
+    const find = (text: string, name: string) =>
+      testsNamed(parseReport("junit", text) ?? [], name, FILE);
+    assertLinear((name) => find(nested(1, "a"), name), [" ", " >", " > ", "a ", "a > "]);
+    assertLinear((name) => find(nested(1, name), "a t"), [" ", " &gt;", " &gt; ", "a "]);
+    const tests = (text: string): string =>
+      `<testsuite name="${" ".repeat(20_000)}">${text}</testsuite>`;
+    assertLinear((text) => find(tests(text), "a t"), ['<testcase name="t"/>']);
   });
 });
 

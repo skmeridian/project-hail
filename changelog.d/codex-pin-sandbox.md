@@ -1,0 +1,1 @@
+Security: The `codex` adapter states that its write sandbox has no network and that the temporary directory is not opened on its own, instead of relying on the CLI's defaults. A Codex version that no longer knows one of these settings refuses to start. `docs/runners.md` says plainly that the sandbox does not limit reading: the agent can read whatever the worker's user can.

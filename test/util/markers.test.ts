@@ -127,5 +127,6 @@ describe("defangMarkers", () => {
     assert.ok(!safe.includes("<!--"));
     assert.ok(!safe.includes("-->"));
     assert.equal(defangMarkers("nothing here"), "nothing here");
+    assert.equal(defangMarkers("a --!> b --> c"), "a --!&gt; b --&gt; c");
   });
 });

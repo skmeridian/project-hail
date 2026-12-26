@@ -70,6 +70,19 @@ export function asText(value: unknown): string | undefined {
   }
 }
 
+/**
+ * Reads a count. `a + b` adds several paths up, for a CLI that reports the
+ * parts of one figure (uncached and cached input, say) on their own. A part
+ * that is absent adds nothing; `undefined` when every part is.
+ */
+export function readCount(root: unknown, path: string): number | undefined {
+  const parts = path
+    .split("+")
+    .map((part) => asCount(readPath(root, part.trim())))
+    .filter((part) => part !== undefined);
+  return parts.length === 0 ? undefined : parts.reduce((sum, part) => sum + part, 0);
+}
+
 /** A finite, non-negative number, or `undefined`. Usage figures are never guessed from other types. */
 export function asCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
