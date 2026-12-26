@@ -85,6 +85,7 @@ const GOES: readonly string[] = [
   "queue-reviewer-role",
   "reconcile-planned",
   "request-not-counted",
+  "review-check",
   "review-cleared",
   "review-post",
   "scan-ended",
