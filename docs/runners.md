@@ -401,6 +401,12 @@ A new CLI needs no code: name a spec file as the agent's `adapter`, by its path 
 
 Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription, in the same way as the bundled adapters. Set `GROK_HOME` in the worker's environment.
 
+**A trial that has only this CLI** ([try shadow mode](try-shadow-mode.md)). Copy the example to sit next to `hail.config.yaml` and set `adapter` to that file's name (`grok.yaml` when the copy is beside the config). `hail config check` includes the worker's start check. It does not look at `fix.enabled`. It does look up a program for every agent a role still names.
+
+- **With the fixer.** Point `checker` and `writer` at that file. Both profiles are `prompt-only`, below `sandboxed`, so remove `min_enforcement: sandboxed` from `roles.fix` and set `workspace.accept_detection_only: true`. Left in place, the minimum means this CLI is never assigned to the fixer, and without `accept_detection_only` the worker refuses to start. The fixer is held to its directory by its instructions only.
+- **Reviews only.** Set `defaults.fix.enabled: false`. Leave `roles.fix` with `min_enforcement: sandboxed` and point its agents at this file (the `grok` program must be on `PATH`; the fixer is not started), or remove the `roles.fix` entry and any agent only it used. Do not leave `agents` empty. With the role removed, `accept_detection_only` is not required.
+- **`GROK_HOME`.** `hail config check --here` warns when it is unset and still accepts the file. Export it in the same shell as the worker, to the directory `grok login` uses. There is no default directory in this repository. The agent is started with an empty home, and the variable is passed through only when it is set.
+
 | Role   | Result                                                                                                                               |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Review | Works. The answer, the model and the token counts are read.                                                                          |

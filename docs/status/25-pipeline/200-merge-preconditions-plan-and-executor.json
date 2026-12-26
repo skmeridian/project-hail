@@ -9,5 +9,5 @@
     "test/pipeline/merge/result.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "No merge has ever been requested from a real code host."
+  "limits": "The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host."
 }
