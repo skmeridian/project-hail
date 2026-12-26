@@ -6,6 +6,7 @@ import { holdWords } from "../../../src/util/holdTag.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const COMMIT = "c".repeat(40);
 const MONA = { id: "u-mona", login: "mona" };
@@ -24,7 +25,7 @@ async function ready(): Promise<World> {
   } as const;
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 0 },
-    detail: verdictDetail("Reviewed.", [finding], false),
+    detail: { ...verdictDetail("Reviewed.", [finding], false), ...ON_MAIN },
   });
   return w;
 }

@@ -16,6 +16,31 @@ describe("evictionText", () => {
     assert.match(text, /may be in one of them/u);
   });
 
+  it("names the place, and a file that did not load", () => {
+    const told = (line: FailedInQueue["line"]): string =>
+      evictionText({ reason: "checks-failed", failed: [{ name: "unit", line }] });
+    const file = "test/cart.test.ts";
+    assert.match(
+      told({ test: "adds", error: "boom", file, line: 9 }),
+      /`adds`: `boom` at `[^`]+:9`/u,
+    );
+    assert.match(told({ error: "boom", file, line: 9 }), /\(`boom` at `[^`]+:9`\)/u);
+    assert.match(told({ file, line: 9 }), /\(at `[^`]+:9`\)/u);
+    assert.match(told({ loadFailed: true, file, error: "no x" }), /ts` did not load: `no x`\)/u);
+    assert.match(told({ loadFailed: true }), /\(a test file did not load\)/u);
+    const name = "tests/test_a.py::test_total";
+    assert.match(told({ test: name, file: "tests/test_a.py" }), /\(`[^`]+total`\)/u);
+  });
+
+  it("leaves out the error before the place when there is no room for both", () => {
+    const text = (n: number): string => String(n).repeat(200);
+    const line = { test: text(1), error: text(2), file: "a.ts", line: 9 };
+    const failed = Array<FailedInQueue>(2).fill({ name: "unit", line });
+    const said = evictionText({ reason: "checks-failed", failed });
+    assert.equal(said.split("`a.ts:9`").length - 1, 2);
+    assert.equal(said.split("`222").length - 1, 1);
+  });
+
   it("says what could not be read", () => {
     assert.match(
       evictionText({ reason: "unknown", failed: null }),

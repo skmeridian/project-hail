@@ -22,6 +22,7 @@ import type { Pushed } from "./fixPush.js";
 import { gateDepsOf } from "./gateFacts.js";
 import type { AgentStepDeps } from "./ports.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
+import { countsOnBase } from "./reviewedBase.js";
 import { afterVerdict, personStop } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
 import { storedFindings } from "./reviewPrompt.js";
@@ -69,12 +70,20 @@ export function unpushedFixJob(threadKey: string, remoteSha: string, commit: str
   return unpushedJob("run.fixer", threadKey, remoteSha, commit);
 }
 
-/** The newest review of a commit of shadow mode, or null. No gate may ask this. Pure. */
+/**
+ * The newest review of a commit of shadow mode while the pull request points
+ * at `branch`, or null. No gate may ask this. The diff of such a commit is not
+ * on the code host, so only the branch can match. Pure.
+ */
 export function newestUnpushedAt(
   history: readonly VerdictRecord[],
   commit: string,
+  branch: string,
 ): VerdictRecord | null {
-  const rows = history.filter((row) => row.source === UNPUSHED_SOURCE && row.headSha === commit);
+  const present = { branch, diff: null };
+  const rows = history.filter(
+    (row) => row.source === UNPUSHED_SOURCE && row.headSha === commit && countsOnBase(row, present),
+  );
   return rows.at(-1) ?? null;
 }
 

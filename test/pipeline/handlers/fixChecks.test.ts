@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { RunnersPausedError } from "../../../src/core/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
@@ -11,6 +12,7 @@ import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const COMMIT = "c".repeat(40);
 const FAILED: CheckRun = { kind: "failed", name: "unit-tests", output: "expected 2, got 3" };
@@ -36,11 +38,14 @@ async function fix(
 ) {
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-    detail: verdictDetail(
-      "Problems found.",
-      [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
-      false,
-    ),
+    detail: {
+      ...verdictDetail(
+        "Problems found.",
+        [{ id: "F1", severity: "MAJOR", title: "Off by one", body: "The loop stops early." }],
+        false,
+      ),
+      ...ON_MAIN,
+    },
   });
   w.fixCheckouts.checkRuns = checkRuns;
   w.agents.script(fixed, fixed, fixed, fixed);
@@ -164,6 +169,38 @@ test("the round limit ends the corrections with one notice that names the check"
   assert.doesNotMatch(JSON.stringify(notice), /expected 2/u, "no output in public text");
   assert.ok(w.fixCheckouts.calls.includes("preserve"));
   assert.equal(w.fixCheckouts.released, 1);
+});
+
+test("a correction that no longer fits into the time limit goes back to the queue, still counted", async () => {
+  const w = world();
+  const head = w.head();
+  const late = { ...w.deps, agentStep: { ...w.deps.agentStep, anotherFixRoundFits: () => false } };
+  await assert.rejects(
+    fix([FAILED], {}, undefined, { ...w, deps: late }),
+    (error) => error instanceof RunnersPausedError && /time limit/u.test(error.message),
+  );
+  assert.equal(w.agents.calls.length, 1, "the round it was claimed for ran");
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: ROUND_STEPS.fix }), 1);
+  assert.ok(w.fixCheckouts.calls.includes("preserve"));
+  assert.equal(w.fixCheckouts.released, 1);
+  assert.equal(w.budget.settled.length, 1);
+
+  // The next worker has time: a new round, and the governor sees both.
+  w.fixCheckouts.checkRuns = [PASSED];
+  const next = await createFixHandler(w.deps)(w.context("run.fixer"));
+  assert.equal(next.reason, "fix-pushed");
+  assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: ROUND_STEPS.fix }), 2);
+});
+
+test("a loop that is over ends with its notice, also when no time is left", async () => {
+  const w = world();
+  w.harness.governor = () =>
+    w.agents.calls.length < 1
+      ? { action: "continue" }
+      : { action: "stop", reason: "max-fix-rounds", detail: "1 of 1 rounds." };
+  const late = { ...w.deps, agentStep: { ...w.deps.agentStep, anotherFixRoundFits: () => false } };
+  const { outcome } = await fix([FAILED], {}, undefined, { ...w, deps: late });
+  assert.match(JSON.stringify(notices(outcome)), /unit-tests.*1 of 1 rounds/u);
 });
 
 for (const why of ["not-started", "stopped", "setup-failed", "link-leads-out"] as const) {
@@ -317,6 +354,21 @@ test("a fix that adds no failure is pushed, and the summary names what fails wit
   assert.doesNotMatch(text, /(?:^|\s|")@octocat|<!-- hail -->/u, "a name of a test cannot act");
   const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head);
   assert.deepEqual(row?.detail?.["old"], [{ command: "unit", count: 2 }], "no name is stored");
+});
+
+test("a test the fix may have made unreliable is named on its own line, and its count is recorded", async () => {
+  const w = world();
+  const head = w.head();
+  const old = [{ command: "unit", names: ["red"], count: 1 }];
+  const unreliable = [{ command: "unit", names: ["shaky", "@octocat"], count: 2 }];
+  const { pushes } = await fix([{ kind: "passed", old, unreliable }], {}, undefined, w);
+  assert.deepEqual(pushes, ["push:send"], "it holds nothing back");
+  const text = w.posted().join("\n");
+  assert.doesNotMatch(text, /adds no failure/u, "nobody knows that here");
+  assert.match(text, /may have made them unreliable:\n- "unit": 2 tests\. .*shaky/u);
+  assert.doesNotMatch(text, /(?:^|\s|")@octocat/u);
+  const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head);
+  assert.deepEqual(row?.detail?.["unreliable"], [{ command: "unit", count: 2 }]);
 });
 
 test("the checks are told which test proves each fix", async () => {
