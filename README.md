@@ -159,6 +159,7 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 | [docs/concepts.md](docs/concepts.md)               | The vocabulary: thread, head, round, consent, verdict, gate, notice and the rest.   |
 | [docs/architecture.md](docs/architecture.md)       | Components, data flow, stores, job lifecycle and invariants.                        |
 | [docs/consent.md](docs/consent.md)                 | The consent policy and its four modes.                                              |
+| [docs/ask-hail.md](docs/ask-hail.md)               | How the pull requests stand: `hail status`, and a skill for your own AI assistant.  |
 | [docs/recommendations.md](docs/recommendations.md) | How to set Hail up well: sizes, limits, reviews, scaling, starting configurations.  |
 | [docs/reviewers.md](docs/reviewers.md)             | External reviewers: a second opinion from a person, a check or a hosted service.    |
 | [docs/deployment.md](docs/deployment.md)           | Topologies: a VM, containers, serverless ingest.                                    |

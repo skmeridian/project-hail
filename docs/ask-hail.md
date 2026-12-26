@@ -44,14 +44,25 @@ What an assistant reads goes to its vendor: names of repositories, numbers of pu
 
 [`skills/hail-status`](../skills/hail-status/SKILL.md) is a skill in the open Agent Skills format: a file that tells an assistant to run `hail status` and how to read it. Copy the folder:
 
-| Assistant   | For you             | For one repository |
-| ----------- | ------------------- | ------------------ |
-| Claude Code | `~/.claude/skills/` | `.claude/skills/`  |
-| Codex       | `~/.agents/skills/` | `.agents/skills/`  |
-| Grok Build  | `~/.agents/skills/` | `.agents/skills/`  |
+| Assistant                                      | For you                                    | For one repository                     |
+| ---------------------------------------------- | ------------------------------------------ | -------------------------------------- |
+| Claude Code                                    | `~/.claude/skills/`                        | `.claude/skills/`                      |
+| Codex                                          | `~/.agents/skills/`                        | `.agents/skills/`                      |
+| Grok Build                                     | `~/.agents/skills/`                        | `.agents/skills/`                      |
+| Gemini CLI (from its documentation, not tried) | `~/.gemini/skills/` or `~/.agents/skills/` | `.gemini/skills/` or `.agents/skills/` |
 
 Then ask, for example, "Where are we with the pull requests in Hail?" or "Why has octo-org/widgets#12 not merged?".
 
 Tried once by hand on Linux on 2026-12-25, with the skill in the repository and an invented database: Claude Code 2.1.358, codex-cli 0.180.0 and Grok 1.0.116. Codex runs commands in a sandbox without a network, so it needs `sandbox_workspace_write.network_access = true` to reach the database.
+
+### Why a skill and not an MCP server
+
+This is a choice. Hail has no MCP server today.
+
+- A skill is one text file, and `hail status` is an ordinary command. Nothing runs all the time and no port is open.
+- It works with any assistant that can run commands. One that does not read skills can be given the text of the file.
+- An assistant without a shell, such as a chat app on a phone, cannot use the skill. Those apps connect only to a remote server, through a connector (MCP underneath). Hail does not offer that yet.
+
+### What the skill does not protect
 
 The skill tells the assistant to show commands and never to run them. That is an instruction and no protection; the reader account is the protection.
