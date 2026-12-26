@@ -451,6 +451,7 @@ export async function composeWorker(
             excludeRepos: foreignReposReader(db, {
               ...{ config, instanceId },
               leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+              instanceOf: (id) => (forges.ids().includes(id) ? forges.get(id).instance : null),
             }),
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
             // A full disk and the end of the time are asked together: either leaves a kind in the queue.
