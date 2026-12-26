@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { MERGE_EFFECT, MERGE_WAIT_MS } from "../../../src/pipeline/handlers/mergeIo.js";
+import { MERGE_EFFECT, mergeWaitLimit } from "../../../src/pipeline/handlers/mergeIo.js";
 import { postOnce } from "../../../src/pipeline/handlers/post.js";
 import type { PostResult } from "../../../src/pipeline/handlers/post.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
@@ -43,7 +43,7 @@ const CHANGES: readonly (readonly [string, string, (s: Waiting) => unknown])[] =
   ["a full stop", "no-consent", (s) => s.h.holds.place(s.key, "stop:9", "off by command", by)],
   ["the end of the opt-in", "no-consent", (s) => s.h.host.editPr(s.pr.ref, { labels: [] })],
   ["the kill switch", "kill-switch", (s) => (s.h.world.killSwitch = true)],
-  ["a long wait", "merge-waited", (s) => s.h.clock.advance(MERGE_WAIT_MS + 1)],
+  ["a long wait", "merge-waited", (s) => s.h.clock.advance(mergeWaitLimit(0) + 1)],
 ];
 
 describe("a merge that waits for its turn", () => {
@@ -95,6 +95,48 @@ describe("a merge that waits for its turn", () => {
     });
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
     assert.equal(s.sent(), 1);
+  });
+
+  for (const [name, change] of [
+    ["the spacing in force", () => undefined],
+    ["a spacing that narrows meanwhile", (s: Waiting) => (s.h.host.spacing = 1_000)],
+  ] as const) {
+    it(`may wait for ${name}, and not much longer`, async () => {
+      for (const [ms, reason] of [
+        [60_000, "merged"],
+        [mergeWaitLimit(60_000) + 1, "merge-waited"],
+      ] as const) {
+        const s = waiting();
+        s.h.host.spacing = 60_000;
+        s.whileWaiting(() => {
+          s.h.clock.advance(ms);
+          change(s);
+        });
+        assert.equal((await s.merge()).job.outcome?.reason, reason);
+      }
+    });
+  }
+
+  it("is planned again a little later, and ends in one notice when it always waits too long", async () => {
+    const s = waiting();
+    const late = async () => {
+      s.whileWaiting(() => s.h.clock.advance(mergeWaitLimit(0) + 1));
+      return (await s.merge()).queued;
+    };
+    for (let time = 1; time < 5; time += 1) {
+      const next = await late();
+      assert.deepEqual(
+        next.map(({ kind }) => kind),
+        ["run.merge"],
+      );
+      assert.equal(next[0]?.availableAt.getTime(), s.h.clock.now().getTime() + 60_000);
+    }
+    const last = await late();
+    assert.deepEqual(
+      last.map(({ kind }) => kind),
+      ["run.notice"],
+    );
+    assert.deepEqual([s.sent(), await s.row()], [0, null]);
   });
 
   it("is settled by reading when the code host merged and the answer never came", async () => {

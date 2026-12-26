@@ -87,6 +87,9 @@ export class FakeCodeHost implements CodeHost {
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
   readonly permissionLookup?: PermissionLookup;
+  /** What `writeSpacing` answers. */
+  spacing = 0;
+  readonly writeSpacing = (): number => this.spacing;
   private readonly world: World;
 
   constructor(options: FakeCodeHostOptions = {}) {

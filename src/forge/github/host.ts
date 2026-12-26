@@ -183,6 +183,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     forgeId: options.forgeId,
     instance: webUrl,
     capabilities: githubCapabilities(botAccount),
+    writeSpacing: () => pacer.spacing(undefined),
     prs: {
       ...pullReads,
       lastPusher: createLastPusher(api),

@@ -17,7 +17,8 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, MERGE_WAITED_EFFECT } from "./mergeIo.js";
+import { QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -40,6 +41,8 @@ const EVENT = "merge.skipped";
 export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
+/** Merges of one head that may wait too long for their turn before a person is told. */
+const MAX_WAITS = 5;
 
 /**
  * The facts of the gate. When they cannot be read while Hail follows an entry
@@ -395,7 +398,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     await release();
     ctx.log.event("merge.not-sent", { head, mode, reason: call.kind });
     if (call.kind === "unread") throw call.error;
-    return call.kind === "stopped" ? call.outcome : replan(run, head, "merge-waited");
+    return call.kind === "stopped" ? call.outcome : waitedTooLong(run);
   }
   const reads = countIn(await deps.effects.get(threadKey, MERGE_READ_EFFECT, rowKey), "reads");
   const after = await readAfter(run.scope);
@@ -474,6 +477,30 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     tell(run, outcome.reason, "The code host refused to merge the pull request.", [
       `Check the merge requirements on the code host, or merge by hand. When they hold, comment \`${run.scope.settings.tags.retry}\`.`,
     ]),
+  ]);
+}
+
+/**
+ * The merge was not sent, because its turn came too late. The gate looks again
+ * a little later, when fewer writes may be waiting. Out of tries, the one
+ * notice says so, and only a person's `retry` starts the count again.
+ */
+async function waitedTooLong(run: MergeRun): Promise<StageOutcome> {
+  const { deps, threadKey, head } = run;
+  const waits = countIn(await deps.effects.get(threadKey, MERGE_WAITED_EFFECT, head), "waits") + 1;
+  await deps.effects.reserve(threadKey, MERGE_WAITED_EFFECT, head, head);
+  await deps.effects.confirm(threadKey, MERGE_WAITED_EFFECT, head, { waits });
+  if (waits < MAX_WAITS) return replan(run, head, "merge-waited", RECHECK_MS);
+  return ended("merge-waited-often", "the merge waited too long each time", [
+    tell(
+      run,
+      "merge-waited-often",
+      `The merge had to wait too long behind other requests of the same account, ${String(MAX_WAITS)} times. Nothing was sent.`,
+      [
+        `Merge by hand, or comment \`${run.scope.settings.tags.retry}\` when there is less to do.`,
+        "If it happens often, set a shorter `pacing.write_spacing` for this code host.",
+      ],
+    ),
   ]);
 }
 

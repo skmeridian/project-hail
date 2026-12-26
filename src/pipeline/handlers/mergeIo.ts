@@ -27,6 +27,8 @@ import type { StageOutcome } from "./stageKit.js";
 export const MERGE_EFFECT = "merge";
 /** Effect kind counting the confirmation reads of an unconfirmed merge: key = the head, detail `{ reads }`. */
 export const MERGE_READ_EFFECT = "merge-read";
+/** Effect kind counting the merges of a head that waited too long for their turn: key = the head, detail `{ waits }`. */
+export const MERGE_WAITED_EFFECT = "merge-waited";
 /** Effect kind of the base branch a head was queued for: key = the head, detail `{ branch }`. */
 export const QUEUED_BASE_EFFECT = "merge-queue-base";
 /** Effect kind of a merge-queue failure: key = the head it happened at, detail `{ reason }`. */
@@ -185,12 +187,18 @@ class NotWantedError extends Error {
   }
 }
 
+const MERGE_WAIT_MS = 10_000;
+
 /**
- * How long a merge may wait for its turn after the last look. Writes of one
- * account go out one by one, usually a second apart, so a merge seldom waits
- * as long. After it the checks, the reviews and the threads count as old too.
+ * How long a merge may wait for its turn after the last look, in
+ * milliseconds. Writes of one account go out one by one, `spacing` apart. A
+ * merge right after another write always waits that long, so two gaps are
+ * allowed on top of a fixed time. After it the checks, the reviews and the
+ * threads count as old too.
  */
-export const MERGE_WAIT_MS = 10_000;
+export function mergeWaitLimit(spacing: number): number {
+  return MERGE_WAIT_MS + 2 * spacing;
+}
 
 type RejectedCode = Extract<MergeCallOutcome, { kind: "rejected" }>["code"];
 
@@ -231,7 +239,7 @@ function refusedBy(error: unknown): Sent {
  *
  * The call may wait behind other writes. When its turn comes `lookAgain` is
  * asked, right before the request leaves: anything but null stops it, and so
- * does a wait longer than {@link MERGE_WAIT_MS}.
+ * does a wait longer than {@link mergeWaitLimit} of the widest spacing seen.
  */
 export async function sendMerge(
   deps: Pick<GateDeps, "clock">,
@@ -244,11 +252,14 @@ export async function sendMerge(
   const mode = (): WriteMode => writeModeOf(host, scope.repo);
   if (mode() !== planned) return { kind: "mode-changed" };
   const from = deps.clock.now().getTime();
+  const spacing = (): number => host.writeSpacing?.() ?? 0;
+  // The gap narrows some time after a pause, and may do so while the merge waits.
+  const before = spacing();
   let left = false;
   const lastCheck = async (leaving: boolean): Promise<void> => {
     if (!leaving) return;
-    if (deps.clock.now().getTime() - from > MERGE_WAIT_MS)
-      throw new NotWantedError({ kind: "waited" });
+    const limit = mergeWaitLimit(Math.max(before, spacing()));
+    if (deps.clock.now().getTime() - from > limit) throw new NotWantedError({ kind: "waited" });
     const outcome = await lookAgain().catch((error: unknown) => {
       throw new NotWantedError({ kind: "unread", error });
     });

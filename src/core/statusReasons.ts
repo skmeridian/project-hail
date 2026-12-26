@@ -85,6 +85,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-turn": "Another pull request for the same base branch was ready first and goes first.",
   "mergeability-unknown": "The code host is still computing whether it can be merged.",
   "merge-waited": "The merge had to wait behind other requests, so Hail checks everything again.",
+  "merge-waited-often": "The merge had to wait too long behind other requests each time.",
   merged: "It was merged.",
   "new-comments": "New comments came, and Hail reads them before it goes on.",
   "no-change": "The fixer changed nothing.",

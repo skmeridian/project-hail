@@ -603,6 +603,7 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
   const queue = host.mergeQueue;
   const leaveQueue = queue === undefined ? undefined : (pr: PrRef) => queue.dequeue(pr);
   const state: GuardState = { forgeId: host.forgeId, decide, deps, context, leaveQueue };
+  const { writeSpacing } = host;
   const services: Record<string, object> = {};
   for (const name of Object.keys(FORGE_METHOD_ACCESS) as ServiceKey[]) {
     const service = host[name];
@@ -613,6 +614,7 @@ export function guardWrites(host: CodeHost, decide: WriteDecider, deps: WriteGua
     forgeId: host.forgeId,
     instance: host.instance,
     capabilities: host.capabilities,
+    ...(writeSpacing === undefined ? {} : { writeSpacing }),
     ...services,
   } as unknown as CodeHost;
   guards.set(guarded, state);
