@@ -187,6 +187,22 @@ describe("a hold on a pull request in the merge queue", () => {
       }
     });
 
+    it("takes the entry out when an app nobody configured, or an account without an id, opened it or wrote in it", async () => {
+      const app: Actor = { login: "octo-scanner[bot]", id: "u-octo-scanner", isBot: true };
+      const said = { author: app, body: "One finding.", published: true };
+      for (const thread of [
+        { author: app },
+        { author: BOB, replies: [said] },
+        { author: { login: "someone" } },
+      ]) {
+        const s = scene();
+        await s.merge();
+        s.h.host.addThread(s.pr.ref, thread);
+        assert.equal((await s.merge()).job.outcome?.reason, "threads-unresolved");
+        assert.equal(await s.queue(), null);
+      }
+    });
+
     it("of strangers alone leaves the entry and is logged, while the gate still blocks on it", async () => {
       const s = scene();
       await s.merge();

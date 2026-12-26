@@ -17,7 +17,7 @@ import { isFixRecorded } from "./verifiedFix.js";
  * answer, or had its answer ended by a reviewer's remark.
  *
  * Invariants:
- * - Only a thread in which somebody whose word counts takes part
+ * - Not a thread in which only known strangers and Hail take part
  *   (`takesPart`). Otherwise any stranger could take a pull request out of the
  *   queue. A thread left out for that reason is logged. The gate still blocks
  *   on it, so the entry was made before it was opened.

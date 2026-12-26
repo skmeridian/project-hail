@@ -51,6 +51,9 @@ interface Weight {
   readonly failure?: Error;
 }
 
+const isBot = (scope: Scope, actor: Actor): boolean =>
+  actor.isBot === true || isBotIdentity(accountOf(actor), scope.settings.authz.sources);
+
 /**
  * Judges a person by the rule for requests for changes (`requestCounts`): an
  * account that can write to the repository or holds a role counts, and so does
@@ -65,9 +68,7 @@ async function weigh(
   actor: Actor,
   kept?: KeptRoles,
 ): Promise<Weight> {
-  if (actor.isBot === true || isBotIdentity(accountOf(actor), scope.settings.authz.sources)) {
-    return { counts: false };
-  }
+  if (isBot(scope, actor)) return { counts: false };
   const asked = { actor, reviewId: "thread", kept };
   const { failure, ...read } = await accountRole(deps, scope, asked);
   const role = { ...read, writes: read.writes ?? "unread" };
@@ -125,10 +126,11 @@ export async function readObjections(
 }
 
 /**
- * Whether somebody whose word counts opened the thread or wrote in it: a
- * configured external reviewer, a person (`weigh`), or an account the code
- * host cannot name any more, unless a stranger is on record for that comment.
- * Hail itself does not count.
+ * Whether anybody but Hail and known strangers opened the thread or wrote in
+ * it: a person whose word counts (`weigh`), a bot, or an account the code host
+ * does not name or gives no id for, unless a stranger is on record for that
+ * comment. A bot counts here also when nobody configured it, such as a scanner
+ * that reports late: somebody who administers the repository let it in.
  *
  * Invariant: when somebody counts only because of a failure that may pass, and
  * nobody else does, that failure is thrown, so the caller reads again.
@@ -149,8 +151,10 @@ export async function takesPart(
     authors.push(reply.author);
   }
   for (const one of authors) {
-    if (one === null || idListed(one.id ?? "", scope.settings.externalReviewerIds)) return true;
-    if (idListed(one.id ?? "", selfIds)) continue;
+    const id = one?.id ?? "";
+    if (idListed(id, selfIds)) continue;
+    if (one === null || id === "" || isBot(scope, one)) return true;
+    if (idListed(id, scope.settings.externalReviewerIds)) return true;
     const { counts, failure } = await weigh(deps, scope, one, kept);
     if (counts && failure === undefined) return true;
     failed ??= failure;
