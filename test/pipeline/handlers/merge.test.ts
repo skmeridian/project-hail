@@ -776,11 +776,18 @@ describe("run.merge handler: the merge executor", () => {
       it("is followed; when it leaves without a merge, one notice says so and Hail does not queue the head", async () => {
         const s = await foreign();
         drop(s);
+        const at = s.h.clock.now().toISOString();
+        s.h.host.setQueueRemoval(s.pr.ref, { at, reason: "conflict" });
         const once = await s.merge();
         assert.equal(once.job.outcome?.reason, "merge-queue-unknown");
         assert.deepEqual(notices(once.queued), []);
         s.h.clock.advance(60_000);
-        assert.deepEqual(notices((await s.merge()).queued), ["queue-entry-gone"]);
+        const told = (await s.merge()).queued;
+        assert.deepEqual(notices(told), ["queue-entry-gone"]);
+        assert.match(
+          JSON.stringify(told),
+          /conflict.*No request on Hail's record had put it there/,
+        );
         assert.deepEqual((await s.row(QUEUE_FAILURE_EFFECT))?.detail, {
           reason: "queue-entry-gone",
         });
