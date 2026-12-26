@@ -214,6 +214,7 @@ async function tryLook<T>(read: () => Promise<T>): Promise<Readable<T>> {
 export async function trackQueue(
   run: MergeRun,
   settle: () => Promise<StageOutcome>,
+  lookMs: number,
 ): Promise<StageOutcome> {
   const { deps, ctx, scope, setup, threadKey, head } = run;
   const row = await deps.effects.get(threadKey, MERGE_EFFECT, run.rowKey);
@@ -249,7 +250,7 @@ export async function trackQueue(
     case "waiting":
       if (absentBefore > 0) await storeMergeState(run, "queue", "requested", seen(0));
       return ended("merge-queued", "still in the merge queue", [
-        followQueue(deps, threadKey, head, QUEUE_POLL_MS),
+        followQueue(deps, threadKey, head, lookMs),
       ]);
     case "unknown":
       if (step.absentObservations !== undefined) {

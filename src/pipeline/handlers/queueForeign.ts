@@ -2,7 +2,7 @@ import { standingRow } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
 import { finishMerged } from "./mergeAfter.js";
 import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
-import { QUEUE_POLL_MS, RECHECK_MS, ended, later, storeMergeState, tell } from "./mergeRun.js";
+import { RECHECK_MS, ended, followQueue, later, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { UNREADABLE_CLOCK, clockOf, stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
@@ -31,11 +31,16 @@ export async function followsForeign(run: MergeJob): Promise<boolean> {
  * queue may drop the pull request without telling anybody. An entry that
  * stays longer than `queueStuckAfterMs` is told of once, like Hail's own.
  */
-export async function followForeign(run: MergeRun, reason: string): Promise<StageOutcome> {
+export async function followForeign(
+  run: MergeRun,
+  reason: string,
+  lookMs: number,
+): Promise<StageOutcome> {
   const lasted = await clockOf(run, FOREIGN_ENTRY, "");
   await stopClock(run, FOREIGN_GONE_CLOCK);
   await stopClock(run, UNREADABLE_CLOCK);
-  const next = later(run, QUEUE_POLL_MS);
+  // Named as a look at an entry, so that a hold, a stop or the kill switch wakes it.
+  const next = followQueue(run.deps, run.threadKey, run.head, lookMs);
   if (lasted < run.setup.merge.queueStuckAfterMs) {
     return ended(reason, "somebody else queued it; looking again later", [next]);
   }

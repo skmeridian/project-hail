@@ -9,6 +9,7 @@ import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
+import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
 
 /** Counts required checks that have not reported yet as waited for. Pure. */
 function awaitUnreported(result: ChecksVerdict): ChecksVerdict {
@@ -130,7 +131,11 @@ export async function failingChecksAt(
     ? await host.checks.requiredFor?.(pull.ref.repo, pull.baseBranch)
     : undefined;
   const required = stated === undefined ? null : ({ ok: true, value: stated } as const);
-  const verdict = requiredChecksOf(repo, headSha, { ok: true, value: runs }, required);
+  const left = withoutOwnCheck(await ownCheckOf(host, repo), {
+    ...{ repo, runs: { ok: true, value: runs } },
+    host: required,
+  });
+  const verdict = requiredChecksOf(left.repo, headSha, left.runs, left.host);
   if (verdict.verdict === "unreadable") {
     const text = `the required checks could not be judged (${verdict.reason})`;
     throw verdict.transient === true ? new TransientError(text) : new Error(text);
@@ -171,11 +176,15 @@ export async function failingQueueChecks(
     : undefined;
   const known = stated === undefined || (stated !== null && stated.unread === null);
   const rules = known && stated !== undefined ? ({ ok: true, value: stated } as const) : null;
-  const required = requiredChecksOf(repo, commit, { ok: true, value: runs }, rules).failing.filter(
+  // A review that asks for changes is no failed test.
+  const left = withoutOwnCheck(await ownCheckOf(host, repo), {
+    ...{ repo, runs: { ok: true, value: runs }, host: rules },
+  });
+  const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
   );
   if (known && required.length > 0) return required.map(toFailing);
-  return runs
+  return (left.runs.ok ? left.runs.value : [])
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);
 }

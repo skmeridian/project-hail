@@ -1,12 +1,11 @@
 import { z } from "zod";
 import { argv, count, duration, glob, globs, namedCommand, size, text } from "./primitives.js";
 
-/** Check names Hail publishes on a pull request, so branch protection can require them. */
+/** The check Hail publishes for its reviews, so that branch protection can require it. */
 const publish = z
   .strictObject({
-    enabled: z.boolean().default(true),
+    enabled: z.boolean().default(false),
     review: text.default("hail/review"),
-    gate: text.default("hail/gate"),
   })
   .prefault({});
 

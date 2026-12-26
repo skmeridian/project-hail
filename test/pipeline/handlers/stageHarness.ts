@@ -4,6 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
+import { reviewCheckHandler } from "../../../src/pipeline/handlers/reviewLook.js";
 import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
 import type {
   GateAdvisory,
@@ -89,6 +90,7 @@ function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
     "run.external-review": () => externalReviewHandler(stage()),
     "run.scan": () => scanHandler(stage()),
     "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
+    "run.review-check": () => reviewCheckHandler(stage()),
   };
 }
 

@@ -136,14 +136,53 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
-## Hail's own statuses
+## Hail's own check
 
-**Not built yet.** Hail publishes no status today, whatever `checks.publish` says, so do not require either of these on the code host: every pull request would wait for it. The design is two statuses on the head commit, so branch protection can require them and people can see the state at a glance:
+Hail can publish the result of its reviews as a check on the head commit, so that a rule of the code host can require it. This is off unless `checks.publish.enabled` is `true`, and it works on GitHub with a GitHub App only: nobody else can create a check run there. It was never run against GitHub yet; the calls are tested against stubs.
 
-- `hail/review`: `pending` while a review is queued or running, `success` for a recorded pass at this head (or when a rule decided no review was needed), `failure` when changes were requested, `error` when the review produced no usable result.
-- `hail/gate`: `success` when every merge condition holds for this head, `pending` while waiting, `failure` when blocked, `error` when the conditions could not be evaluated.
+The check is named `hail/review` (`checks.publish.review`) and says one of three things about one commit:
 
-The prefix is configurable. Descriptions are built from fixed words, counts and validated reason codes only: no pull request text, check name or model output is ever published in a status.
+| State   | When                                                                                                                                                  |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| success | The internal review passed at exactly this commit, and the external one is clear at exactly this commit where `review.external` is `required`.        |
+| failure | The internal review, or a required external one, asks for changes at this commit.                                                                     |
+| pending | Anything else: a review is missing, still running, or belongs to an older commit. A review that could not be read just now leaves the check as it is. |
+
+- **It is about reviews and nothing else.** Tests, holds, approvals, scans, open review threads and an instruction that still waits for an answer are not in it. The merge gate checks those itself, but the gate only decides what Hail merges.
+- **A person can merge past a hold.** When the check is green and nothing else stands in the way on the code host, its merge button works, whatever Hail still waits for. Pair the check with the code host's own rules: your tests as required checks, required approvals where people review, and on GitHub "Require conversation resolution before merging" for open threads. No rule of the code host knows a hold of Hail.
+- **The gate's settings do not change what a pass means.** The internal review always counts, and the external one where `review.external` is `required`. The merge mode, waiting times, optional rules and `merge.allow_unreviewed` have no influence.
+- **A pass can be taken back.** When a later review of the same commit asks for changes, the check fails, also when the gate had passed, waits for something else, or a person was told a stop. Hail looks again after a review on the code host at once, and two minutes after a comment or a check, because some reviewers answer that way. However many arrive, it looks at most once in two minutes, and it starts no agent for it. It needs the event for that: a lost event is made up for by the hourly look of a waiting gate, but not after a stop. A merge that happened before the answer stays.
+- **Fixed words only.** No text from the pull request and no model output is published in it.
+- **Consent holds here too.** Nothing is published in shadow mode, or on a pull request that did not opt in or lost its consent. One exception takes a success back [in a merge queue](#in-a-merge-queue).
+- **Hail does not wait for its own check.** It is left out of the checks Hail requires, also when the code host or `checks.required` names it, because the gate asks for the same reviews itself. A failed one is never given to the fixer as a failed test. If it is the only required check, no check is left, and `checks.allow_no_checks` decides what that means.
+
+To use it on GitHub:
+
+1. Give the App the repository permission "Checks: write" and accept the change in the installation. **Without it** reviews and fixes go on as before, but nothing is published, and Hail does not merge: where it would have merged, it stops with one notice (`review-check-not-published`) that names the permission.
+2. Set `review.internal: required` and `checks.publish.enabled: true`. `hail config check` refuses the setting without the first one or without an App. It cannot see which permissions the App has.
+3. Let Hail publish the check once. Then require it in the branch protection or the ruleset, and **select the App as the expected source**. A rule that takes the name from any source accepts it from everybody who can write a status. GitHub offers an App as a source only when it also has the permission "Commit statuses: write" and has published a check recently; Hail itself does not use that permission.
+
+Know this before you require it:
+
+- **It is required for every pull request to that branch,** also for those Hail does not act on. Nobody publishes the check there, so they wait.
+- **In a merge queue** the same holds for every pull request ahead; see [below](#in-a-merge-queue).
+
+### In a merge queue
+
+A merge queue tests a commit of its own. It holds the base, the pull request and every pull request ahead of it, and nobody reviewed that commit as such. When the queue has built one, Hail publishes the check there too, for the entries it follows: its own, and those a person made for a pull request that opted in. The text names the pull request and the reviewed head, and says that the commit of the queue itself was not reviewed.
+
+- **It succeeds only for everything in the commit.** The reviews of this pull request must pass, and Hail's own check must be a success at the head of this pull request and of each one ahead. GitHub may merge a whole group on the last green commit, so an answer about one of them would not be enough. Right before the write Hail reads the reviews and the entries again; when anything changed, it publishes nothing and looks again.
+- **It also needs that nothing is in the way.** For this pull request the author must be trusted, the opt-in given, no hold in force, no standing request for changes by a person, every review thread resolved and answered, and the kill switch off. These are the gate's own conditions, and what cannot be read counts as in the way. The check on the pull request's own head stays about the reviews only.
+- **A hold on a pull request ahead is not seen by those behind it.** Of those Hail asks only for the check at their own head. Hail takes its own entries out of the queue when they are put on hold; one that a person queued has to be taken out by a person.
+- **One pull request without a success holds those behind it.** A pull request that did not opt in never gets the check, so the ones behind it wait until it leaves the queue. The same goes for one whose reviews ask for changes.
+- **A long queue may have to shrink first.** Hail reads up to 100 entries at once. When the code host says that there are more, it does not know what is ahead and publishes no success.
+- **It takes up to a minute,** because Hail looks every minute while the commit has no answer, and every five minutes after that. Set the time limit of the queue's checks accordingly.
+- **A success goes back to pending** when the reviews no longer pass, when one ahead lost its own, or when a hold, a person's request for changes, an open thread or the kill switch is in the way. An approval by the same person or a dismissal lifts the request, a plain comment does not. After a hold or the kill switch Hail looks at once, after a comment or a review within about two minutes, otherwise within five. The check says what is in the way and what lifts it, and one notice on the pull request says it too: the usual one for a hold, one of its own for a request for changes or an open thread, none under the kill switch. When nothing is in the way any more, the same commit gets its success again. A merge that happened before stays, and so does a success from before a switch to shadow mode, where Hail writes no check.
+- **A removed label takes nothing back.** It says that Hail must not drive the pull request, not that it must not merge. Hail then publishes nothing new, on this or a later commit of the queue. A hold, a request for changes, an open thread and the kill switch still take the success back ([ADR 0011](decisions/0011-taking-back-the-check-on-a-queue-commit.md)).
+- **A waiting entry leaves the queue in the end.** GitHub waits for the checks of a queue only for the time set as "Status check timeout", and then takes them as failed. The pull request is removed, and the commits of those behind it are built again.
+- **The queue builds a new commit whenever its order changes.** Each is decided anew.
+
+This too was tested against stubs and in-memory fakes only, never in a real merge queue.
 
 ## Configuration keys
 

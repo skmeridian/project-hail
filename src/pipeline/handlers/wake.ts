@@ -7,6 +7,7 @@ import { ignore, ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import type { HandlerFactory } from "./registry.js";
+import { lookAtReviewCheck, REVIEW_LOOK_MS } from "./reviewLook.js";
 import { routeHandler, WORK_KINDS } from "./route.js";
 import type { StageOutcome } from "./stageKit.js";
 
@@ -41,7 +42,8 @@ async function inTheLoop(deps: HandlerDeps, threadKey: string): Promise<boolean>
  * - However many checks report, one event is queued per pull request, and
  *   the wait it wakes is handed over once.
  * - No request goes to the code host here. A pull request that is closed,
- *   finished or was told a stop costs none later either.
+ *   finished or was told a stop costs none later either, unless Hail publishes
+ *   its own check with a required external review: then one look follows.
  */
 export const checksHandler: HandlerFactory = (deps) => {
   const route = routeHandler(deps);
@@ -56,7 +58,8 @@ export const checksHandler: HandlerFactory = (deps) => {
     if (repo === null || typeof headSha !== "string" || headSha === "") {
       return skip("no-thread", "the event names neither a pull request nor a commit");
     }
-    if (!deps.forges.ids().includes(repo.forgeId) || deps.settingsFor(repo) === null) {
+    const settings = deps.forges.ids().includes(repo.forgeId) ? deps.settingsFor(repo) : null;
+    if (settings === null) {
       deps.metrics.inc("hail_unconfigured_repo_events_total");
       log.event("repo.unconfigured.warn", { forge: repo.forgeId, repo: repo.slug });
       return skip("repo-not-configured", "the repository is not configured");
@@ -74,8 +77,13 @@ export const checksHandler: HandlerFactory = (deps) => {
     })) {
       // The same path can exist on two code hosts.
       const of = prRefFromThreadKey(threadKey, defaultForgeId);
-      if (of?.repo.forgeId !== repo.forgeId || !(await inTheLoop(deps, threadKey))) continue;
-      followUps.push(checksJob(threadKey, headSha));
+      if (of?.repo.forgeId !== repo.forgeId) continue;
+      if (await inTheLoop(deps, threadKey)) followUps.push(checksJob(threadKey, headSha));
+      // The check may be an external reviewer's answer, and the published pass stands after a stop.
+      else
+        followUps.push(
+          ...(await lookAtReviewCheck(deps, { repo, settings }, threadKey, REVIEW_LOOK_MS)),
+        );
     }
     log.event(CHECKS_EVENT, { head: headSha, threads: followUps.length });
     return {
@@ -92,12 +100,13 @@ export const checksHandler: HandlerFactory = (deps) => {
  * written in between is read by the same look, so a chatty pull request
  * costs at most 30 looks an hour, however many comments it gets.
  */
-export const COMMENT_LOOK_MS = 2 * 60_000;
+export const COMMENT_LOOK_MS = REVIEW_LOOK_MS;
 
 /**
  * The look a new or edited comment causes: the job that a wait for comments
  * names, a little later. Empty when nothing waits for a comment, when a look
- * is queued already, and for Hail's own comments, which answer nothing.
+ * is queued already, and for Hail's own comments, which answer nothing. Where
+ * Hail publishes its own check, the comment also causes a look at that.
  *
  * Invariants:
  * - Only a wake. Who wrote the comment and what it says is judged by the step
@@ -110,9 +119,9 @@ export const COMMENT_LOOK_MS = 2 * 60_000;
  *   steady comments would put it off for ever.
  */
 export async function lookAfterComment(
-  deps: Pick<HandlerDeps, "waits" | "jobs" | "self" | "clock">,
+  deps: Pick<HandlerDeps, "waits" | "jobs" | "self" | "clock" | "stages">,
   ctx: Pick<HandlerContext, "job" | "log">,
-  scope: Pick<Scope, "repo">,
+  scope: Pick<Scope, "repo" | "settings">,
   comment: Pick<Comment, "author">,
 ): Promise<NewJob[]> {
   const { threadKey } = ctx.job;
@@ -123,7 +132,8 @@ export async function lookAfterComment(
     wait.resumeOn.includes("comment"),
   );
   const looks = waiting.map(followUpJob).filter((job): job is NewJob => job !== null);
-  if (looks.length === 0) return [];
+  const check = await lookAtReviewCheck(deps, scope, threadKey, COMMENT_LOOK_MS);
+  if (looks.length === 0) return check;
   const queued = await deps.jobs.list({ threadKey, states: ["queued"] });
   const isQueued = (job: NewJob): boolean =>
     queued.some((other: Job) => other.dedupeKey === job.dedupeKey);
@@ -133,5 +143,5 @@ export async function lookAfterComment(
     .map((job) => ({ ...job, availableAt }));
   if (due.length > 0)
     ctx.log.event("comment.look", { kinds: due.map((job) => job.kind).join(",") });
-  return due;
+  return [...due, ...check];
 }

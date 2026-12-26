@@ -27,6 +27,8 @@ export interface WorldOptions extends AgentFakeOptions {
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
   readonly markerNamespace?: string | null;
+  /** The check Hail publishes for its reviews; none unless stated. */
+  readonly reviewCheck?: string;
   /** Whom a notice mentions; nobody unless stated. */
   readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
@@ -41,6 +43,7 @@ export function world(options: WorldOptions = {}) {
       ...(options.markerNamespace === undefined
         ? {}
         : { markerNamespace: options.markerNamespace }),
+      ...(options.reviewCheck === undefined ? {} : { reviewCheck: options.reviewCheck }),
       ...(options.mentions === undefined ? {} : { mentions: options.mentions }),
     },
   });

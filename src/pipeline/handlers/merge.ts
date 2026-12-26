@@ -1,6 +1,6 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
-import type { Handler, HandlerContext } from "../../core/types.js";
+import type { Handler, HandlerContext, NewJob } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
@@ -22,6 +22,9 @@ import { noticeOf, stopNotice, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeJob, MergeRun } from "./mergeRun.js";
 import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
+import { isHostFailure, queueLookMs, showAtQueue } from "./queueCheck.js";
+import { takeBackAtQueue, tellOnce } from "./queueCheck.js";
+import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
@@ -49,8 +52,10 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
     if (error instanceof LeaseLostError) throw error;
     const merge = { threadKey, kind: MERGE_EFFECT, key: head, head };
     const row = await deps.effects.get(threadKey, MERGE_EFFECT, await liveKeyOf(deps, merge));
-    if (row !== null && isFollowed(row)) return entryUnknown(run, row);
-    if (await followsForeign(run)) return entryUnknown(run, null);
+    if (row !== null && isFollowed(row)) {
+      return withoutSuccess(run, await entryUnknown(run, row), null);
+    }
+    if (await followsForeign(run)) return withoutSuccess(run, await entryUnknown(run, null), null);
     throw error;
   }
 }
@@ -97,14 +102,47 @@ export function mergeHandler(deps: GateDeps): Handler {
     // Before anything else: an entry already in the merge queue would merge after the stop.
     await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
-    if (stopped !== null) return stopped;
+    if (stopped !== null) return withoutSuccess({ deps, ctx, scope, threadKey, head }, stopped);
     if (writes === "off") return writesOff(ctx, EVENT, threadKey, head);
     const outOfQueue = await leaveQueueWhenHeld({ deps, ctx, scope, threadKey, head });
-    if (outOfQueue !== null) return outOfQueue;
+    if (outOfQueue !== null) {
+      return withoutSuccess({ deps, ctx, scope, threadKey, head }, outOfQueue);
+    }
     return orUndecided({ deps, ctx, scope, threadKey, head }, () =>
       mergeHead(deps, ctx, scope, head, writes),
     );
   };
+}
+
+/**
+ * Ends a look that a stop or a hold decided, or that could not read the facts (`facts` null). Where
+ * the entry is still in the queue, Hail's own success on the queue's commit goes back to pending
+ * when it must (`takeBackAtQueue`).
+ *
+ * Invariants:
+ * - A failure of that never costs the job that follows the entry, which tries again; without such
+ *   a job this one is retried.
+ * - While a success stands, somebody looks at the entry again. Whoever ended the look tells people.
+ */
+async function withoutSuccess(
+  look: MergeJob,
+  outcome: StageOutcome,
+  facts?: null,
+): Promise<StageOutcome> {
+  const followed = (outcome.followUps ?? []).length > 0;
+  try {
+    const { success } = await takeBackAtQueue(look, facts);
+    return success && !followed ? { ...outcome, followUps: [watchQueue(look)] } : outcome;
+  } catch (error) {
+    if (!isHostFailure(error) || !followed) throw error;
+    look.ctx.log.event("checks.queue-unread", { repo: look.scope.repo.slug, reason: "stopped" });
+    return outcome;
+  }
+}
+
+/** The usual look at an entry in the queue. */
+function watchQueue({ deps, threadKey, head }: MergeJob, ms = QUEUE_POLL_MS): NewJob {
+  return followQueue(deps, threadKey, head, ms);
 }
 
 /** Plans the merge of `head` and carries it out. */
@@ -141,7 +179,15 @@ async function mergeHead(
       }
       if (state === "merged") return finishMerged(run, "merge-already-done");
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
-        return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
+        const { answered, told } = await showAtQueue(run, fresh);
+        const outcome = await trackQueue(
+          run,
+          () => settle(run, "queue", { kind: "unknown" }),
+          queueLookMs(scope, answered),
+        );
+        return told.length === 0
+          ? outcome
+          : { ...outcome, followUps: [...told, ...(outcome.followUps ?? [])] };
       }
       return ended("merge-already-done", "this head was already handled");
     }
@@ -325,7 +371,9 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
       return ended(
         `merge-${outcome.what}`,
         `the merge was requested (${outcome.what})`,
-        outcome.what === "enqueued" ? [followQueue(deps, threadKey, head, QUEUE_POLL_MS)] : [],
+        outcome.what === "enqueued"
+          ? [followQueue(deps, threadKey, head, queueLookMs(run.scope))]
+          : [],
       );
     case "unconfirmed":
       await deps.effects.reserve(threadKey, MERGE_READ_EFFECT, rowKey, head);
@@ -394,16 +442,22 @@ async function refused(
   run: MergeRun,
   refusal: MergeRefusal,
   byGate: boolean,
-  { snapshot }: GateFacts,
+  facts: GateFacts,
 ): Promise<StageOutcome> {
+  const { snapshot } = facts;
   const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
-  if (reason === "already-queued") return followForeign(run, reason);
-  if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
-  if (stop === "retry") {
-    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+  if (reason === "already-queued") {
+    const { answered } = await showAtQueue(run, facts);
+    return followForeign(run, reason, queueLookMs(run.scope, answered));
   }
-  if (byGate) return replan(run, run.head, reason, RECHECK_MS);
+  const { blocked, success, explained, told } = await takeBackAtQueue(run, facts);
+  // While a success stands somebody looks whether it must go, also when Hail does nothing else here.
+  const watch = success ? [watchQueue(run)] : [];
+  if (stop === "skip") {
+    const next = success ? { followUps: watch } : {};
+    return { kind: "ignored", reason, summary: "nothing to merge", ...next };
+  }
   const said = noticeOf(
     run,
     notice ??
@@ -411,6 +465,23 @@ async function refused(
         `Resolve the condition, then comment \`${run.scope.settings.tags.retry}\`.`,
       ]),
   );
+  if (blocked) {
+    // The entry waits for Hail's check, and is looked at until nothing is in the way. A request for
+    // changes and an open thread have a notice of their own. Otherwise the gate's stands, for a hold; an operator's stop is not told on every pull request.
+    const gates = !explained && stop === "refuse" && reason !== KILL_SWITCH_REASON;
+    return ended(QUEUE_CHECK_PENDING, "in the merge queue, with something in the way", [
+      ...(gates ? await tellOnce(run, said) : told),
+      watchQueue(run, RECHECK_MS),
+    ]);
+  }
+  if (stop === "retry") {
+    if (success) return ended(reason, "could not be read just now", [watchQueue(run, RECHECK_MS)]);
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+  }
+  if (byGate) {
+    const again = replan(run, run.head, reason, RECHECK_MS);
+    return { ...again, followUps: [...(again.followUps ?? []), ...watch] };
+  }
   // An operator's stop of all merging has no known end, so it is a "no" and not an "if".
   const opens = (stop === "wait" || stop === "park") && reason !== KILL_SWITCH_REASON;
   await recordDecision(run, {
@@ -427,7 +498,8 @@ async function refused(
     return ended(reason, "waiting for a known time", [
       stopJob(said),
       { ...next, payload: { ...next.payload, waitsFor: reason } },
+      ...watch,
     ]);
   }
-  return ended(reason, "refused", [stopJob(said)]);
+  return ended(reason, "refused", [stopJob(said), ...watch]);
 }

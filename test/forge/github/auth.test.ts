@@ -330,9 +330,11 @@ describe("GitHubAppTokens", () => {
       const writes = Object.entries(permissions).flatMap(([name, v]) =>
         v === "write" ? name : [],
       );
-      // `ci-rerun` is asked for only where an operator turned re-runs on.
-      if (use === "ci-rerun") assert.deepEqual(writes, ["actions"]);
-      else if (use !== "write") assert.deepEqual(writes, use === "git-push" ? ["contents"] : []);
+      // `ci-rerun` and `checks` are asked for only where an operator turned the feature on.
+      const only: Readonly<Record<string, readonly string[]>> = {
+        ...{ "ci-rerun": ["actions"], checks: ["checks"], "git-push": ["contents"] },
+      };
+      if (use !== "write") assert.deepEqual(writes, only[use] ?? [], use);
       if (use !== "ci-rerun") assert.equal(writes.includes("actions"), false);
     }
     assert.equal(Object.values(GITHUB_TOKEN_PERMISSIONS.read).includes("write"), false);

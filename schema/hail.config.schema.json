@@ -1807,9 +1807,8 @@
           "default": {},
           "type": "object",
           "properties": {
-            "enabled": { "default": true, "type": "boolean" },
-            "review": { "default": "hail/review", "$ref": "#/$defs/__schema2" },
-            "gate": { "default": "hail/gate", "$ref": "#/$defs/__schema2" }
+            "enabled": { "default": false, "type": "boolean" },
+            "review": { "default": "hail/review", "$ref": "#/$defs/__schema2" }
           },
           "additionalProperties": false
         },

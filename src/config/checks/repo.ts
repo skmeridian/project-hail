@@ -116,6 +116,25 @@ function checkReviewStages(settings: Settings, report: RepoIssueSink): void {
   }
 }
 
+/**
+ * What publishing the check of the reviews needs. An error and not a
+ * warning: where a rule asks for the check, no pull request could ever merge.
+ */
+function checkPublishing(
+  settings: Settings,
+  forge: Root["forges"][string] | undefined,
+  report: RepoIssueSink,
+): void {
+  if (!settings.checks.publish.enabled || forge === undefined) return;
+  const at = ["checks", "publish", "enabled"];
+  if (forge.kind !== "github" || forge.auth.type !== "app") {
+    report(at, "needs a GitHub App (forges.<id>.auth.type: app); nobody else can publish a check");
+  }
+  if (reviewStagesOf(settings).internal !== "required") {
+    report(at, "needs review.internal: required; the check says that this review passed");
+  }
+}
+
 /** Names that the repository's code host could not turn into a mention. */
 function checkMentions(
   settings: Settings,
@@ -174,6 +193,7 @@ export function checkRepo(
   }
   checkRoles(settings, config, report);
   checkReviewStages(settings, report);
+  checkPublishing(settings, forge, report);
   checkExternalReview(settings, config, forge, report);
   checkMentions(settings, forge, report);
 
