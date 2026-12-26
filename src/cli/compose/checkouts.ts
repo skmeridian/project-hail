@@ -19,7 +19,7 @@ import type {
   UnpushedCheckoutPort,
   UnpushedCheckoutRequest,
 } from "../../pipeline/handlers/ports.js";
-import type { SyncCheckout, SyncStepPorts } from "../../pipeline/handlers/syncPorts.js";
+import type { ConflictCheckout, ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
@@ -122,8 +122,8 @@ export interface CheckoutPortOptions {
 export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
-  /** Checkouts for a branch update: only host git works in them. */
-  readonly syncCheckouts: Pick<SyncStepPorts, "acquire">;
+  /** Checkouts for a merge of the base branch. An agent works in one only on a conflict the host laid out. */
+  readonly syncCheckouts: Pick<ResolvePorts, "acquire">;
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Null when no way to run tests is composed. */
   readonly loneRuns: LoneRunPort | null;
@@ -180,7 +180,8 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
  * - A commit of shadow mode is checked out only when the stored one was built
  *   on the requested head and passes every check of `unbundleCommit`.
  * - A base merge is pushed as the merge of the tip this checkout fetched, so
- *   the push policy never judges what the base branch brought in.
+ *   the push policy never judges what the base branch brought in. After an
+ *   agent worked on a conflict, only the commit the host made of its files is.
  */
 export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts {
   const { forges, workspaces, git, artifacts, clock } = options;
@@ -258,15 +259,28 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   const syncCheckout = (
     request: Omit<CheckoutRequest, "profile">,
     lease: WorkspaceLease,
-  ): SyncCheckout => {
+  ): ConflictCheckout => {
     const { workspace } = lease;
     const { signal, pull } = request;
     const { repo } = pull.ref;
     const hostGit = options.hostGitFor(repo);
+    /** The tip of the base branch that `mergeBase` fetched. */
+    let theirs: string | null = null;
+    const fetched = (): string => {
+      if (theirs === null) throw new Error("the base branch was not merged yet");
+      return theirs;
+    };
     /** The merge this checkout made: the only commit it pushes. */
     let made: { readonly mergedBase: string; readonly commit: string } | null = null;
+    const { jobId, onActivity } = request;
+    const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
     return {
-      release: () => lease.release(),
+      cwd: workspace.path,
+      scratchDir: workspace.tempDir,
+      workspaceId: workspace.resourceId,
+      // No command that makes a lockfile again is composed yet.
+      regenerates: false,
+      release: (given) => lease.release(given),
       mergeBase: async () => {
         const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
         const auth = {
@@ -276,9 +290,25 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         made = null;
         const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, { signal });
         const { kind, theirs: baseSha } = merged;
+        theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
         made = { mergedBase: baseSha, commit: merged.head };
         return { kind, baseSha, head: merged.head };
+      },
+      openConflict: () => hostGit.openConflict(workspace, fetched(), signal),
+      conclude: async () => {
+        const mergedBase = fetched();
+        made = null;
+        const done = await hostGit.concludeMerge(workspace, { signal });
+        if (done.kind === "unresolved") return done;
+        made = { mergedBase, commit: done.head };
+        return { kind: "merged", head: done.head, untouched: done.untouched };
+      },
+      runChecks: async (commit, signal) => {
+        const { runFixChecks } = options;
+        if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
+        const compareWith = fetched();
+        return runFixChecks({ workspace, commit, proofs: [], compareWith, signal, ...forJob });
       },
       push: async (mode) => {
         if (made === null) throw new Error("there is no base merge to push");

@@ -67,6 +67,12 @@ export function fixChecksFor(config: HailConfig, repo: RepoRef): FixCheckSetting
 /** One commit to check, and the tests that are said to prove it. */
 export interface CheckRequest extends CheckedCommit {
   readonly proofs: readonly ProvingTest[];
+  /**
+   * The commit a command that failed is compared with. Absent: the one the
+   * checkout began at. For a merge of the base it is the merged commit of the
+   * base, so that a base that fails by itself is told apart.
+   */
+  readonly compareWith?: string;
 }
 
 /** Runs the repository's checks on one commit. */
@@ -129,7 +135,7 @@ interface Attempt {
  *   many of each as there are commands.
  */
 export function createFixChecks(options: FixCheckOptions): RunFixChecks {
-  return async ({ proofs, ...request }) => {
+  return async ({ proofs, compareWith, ...request }) => {
     const { workspace } = request;
     const { setup, commands, maxOutputChars, recheckMs, knownFailures } = options.settingsFor(
       workspace.repo,
@@ -242,7 +248,7 @@ export function createFixChecks(options: FixCheckOptions): RunFixChecks {
           ...(count === 0 ? {} : { notItsFault: { names, count } }),
         };
       };
-      const at = { ...request, commit: workspace.headSha };
+      const at = { ...request, commit: compareWith ?? workspace.headSha };
       const refused = undecided(name, first.name, "link-leads-out");
       return withCheckCopy<CheckRun | null>(options, at, limits, refused, async ({ compare }) => {
         const without = (command: CheckCommand) => compare(command, "fix.check.without");
