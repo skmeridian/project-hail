@@ -78,6 +78,44 @@ describe("buildGitEnv", () => {
 });
 
 describe("GitRunner", () => {
+  it("switches off what a repository could add to a call, and local paths for a remote with a URL", async () => {
+    const exec = new ScriptedExec({});
+    const git = new GitRunner({ exec, hostEnv: {} });
+    const settingsFor = async (url: string): Promise<Set<string>> => {
+      await git.run(["fetch", "--", url], { cwd: ".", auth: { url }, transfer: true });
+      const args = exec.calls.at(-1)?.args ?? [];
+      assert.deepEqual(args.slice(-4), ["fetch", "--recurse-submodules=no", "--", url]);
+      return new Set(args.filter((_, at) => args[at - 1] === "-c"));
+    };
+    const remote = await settingsFor(AUTH.url);
+    for (const setting of [
+      ...[
+        "core.fsmonitor=false",
+        "core.untrackedCache=false",
+        "submodule.recurse=false",
+        "merge.renormalize=false",
+      ],
+      ...["fetch.recurseSubmodules=false", "push.recurseSubmodules=no"],
+      "protocol.file.allow=never",
+    ]) {
+      assert.ok(remote.has(setting), setting);
+    }
+    for (const url of [path.resolve("mirror.git"), "file:///srv/git/widgets.git"]) {
+      assert.ok((await settingsFor(url)).has("protocol.file.allow=user"), url);
+    }
+  });
+
+  it("refuses to start a command that must not have a working tree", async () => {
+    const exec = new ScriptedExec({});
+    const git = new GitRunner({ exec, hostEnv: {} });
+    const tree = { cwd: ".", gitDir: "git", workTree: "tree" };
+    await assert.rejects(git.run(["add", "--all"], tree), TypeError);
+    await assert.rejects(git.run(["checkout", "main"], { ...tree, transfer: true }), TypeError);
+    assert.equal(exec.calls.length, 0);
+    await git.run(["add", "--all"], { ...tree, hostWorkTree: true });
+    assert.equal(exec.calls.length, 1);
+  });
+
   it("never places a credential in the arguments", async () => {
     const exec = new ScriptedExec({});
     const git = new GitRunner({ exec, hostEnv: {} });

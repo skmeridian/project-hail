@@ -84,7 +84,12 @@ export function nodeScriptOfShim(content: string): string | null {
 
 /** Quotes one argument by the C runtime's rules, so the program receives it unchanged. */
 export function quoteArgument(arg: string): string {
-  const escaped = arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\*)$/u, "$1$1");
+  // Backslashes count double before a quote and at the end, and as themselves elsewhere.
+  const escaped = arg.replace(/\\+|"/gu, (run, at: number) => {
+    if (run === '"') return '\\"';
+    const next = arg.charAt(at + run.length);
+    return next === "" || next === '"' ? run + run : run;
+  });
   return `"${escaped}"`;
 }
 
