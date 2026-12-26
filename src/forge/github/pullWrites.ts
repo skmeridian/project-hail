@@ -30,7 +30,7 @@ export interface PullWriteDeps {
   readonly reads: GitHubPullRequestReads;
   readonly pacer: WritePacer;
   /** Deletes a branch; used only after a merge that asked for it. */
-  readonly deleteBranch: (repo: RepoRef, branch: string) => Promise<void>;
+  readonly deleteBranch: (repo: RepoRef, branch: string, expectedHead: Sha) => Promise<void>;
 }
 
 const READY = `mutation($id: ID!) {
@@ -82,7 +82,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
     );
   }
 
-  async function deleteHeadBranch(pull: GitHubPullRequest): Promise<boolean> {
+  async function deleteHeadBranch(pull: GitHubPullRequest, merged: Sha): Promise<boolean> {
     if (pull.headIsFork) return false;
     try {
       const dependants = await reads.list(pull.ref.repo, {
@@ -90,7 +90,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         baseBranch: pull.headBranch,
       });
       if (dependants.length > 0) return false;
-      await deps.deleteBranch(pull.ref.repo, pull.headBranch);
+      await deps.deleteBranch(pull.ref.repo, pull.headBranch, merged);
       return true;
     } catch {
       // The merge stands; a branch that could not be checked or removed stays.
@@ -176,7 +176,9 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         }
       }
       const branchDeleted =
-        options.deleteBranch === true ? await deleteHeadBranch(await reads.get(pr)) : false;
+        options.deleteBranch === true
+          ? await deleteHeadBranch(await reads.get(pr), expectedHead)
+          : false;
       return { ...(mergeCommit === undefined ? {} : { mergeCommit }), branchDeleted };
     },
   };
