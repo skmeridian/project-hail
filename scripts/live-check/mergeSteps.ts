@@ -1,6 +1,6 @@
 /** The steps that move commits: branch update, merge and deletion of a branch. */
 import type { MergeOptions } from "../../src/forge/types.js";
-import { branchesOf, draftStep, need, yes } from "./steps.js";
+import { TITLE, branchesOf, draftStep, need, yes } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
 const MESSAGE = { commitTitle: "test: merge an invented change", commitBody: "An invented text." };
@@ -35,6 +35,7 @@ const updateStep = (what: string, expected: string, right: boolean): Step => ({
       ({ headSha }) => headSha !== before,
     );
     context.headSha = now.headSha;
+    if (now.headSha !== before) context.hostCommits.set("update", now.headSha);
     return yes(now.headSha !== before, "a new head");
   },
 });
@@ -53,6 +54,7 @@ const mergeStep = (what: string, expected: string, right: boolean): Step => ({
     );
     const options: MergeOptions = { method: "merge", expectedHead, ...MESSAGE };
     const { mergeCommit } = await host.prs.merge(pr, options);
+    if (mergeCommit !== undefined) context.hostCommits.set("merge", mergeCommit);
     const tip = await host.repo.branchHead(repo, branchesOf(run).base);
     return [
       yes((await host.prs.get(pr)).state === "merged", "merged"),
@@ -87,7 +89,71 @@ const commitStep = (what: string, branch: "base" | "head", keep: "baseSha" | "mo
   },
 });
 
-/** They follow the first steps and use their pull request. */
+/** A second pull request, whose two branches change one file differently. */
+const CONFLICT_STEPS: readonly Step[] = [
+  {
+    ...{ op: "set-up", what: "a pull request that conflicts", expected: "ok" },
+    run: async (context) => {
+      const { bench, host, repo, run } = context;
+      const branches = branchesOf(`${run}/conflict`);
+      await bench.makeBranch(branches.base, null);
+      await bench.makeBranch(branches.head, null);
+      const input = { title: TITLE, body: "A text.", ...branches, draft: false };
+      const pr = (await host.prs.create(repo, input)).ref;
+      context.conflict = { pr, head: await bench.makeConflict(pr, branches) };
+      const { conflicts } = await settle(
+        context,
+        () => host.prs.mergeability(pr),
+        (state) => state.conflicts === "conflicting",
+      );
+      return yes(conflicts === "conflicting", "seen as conflicting");
+    },
+  },
+  {
+    ...{ op: "branchSync.updateFromBase", what: "take in a base that conflicts" },
+    expected: "conflict",
+    run: async ({ host, conflict }) => {
+      const { pr, head } = need(conflict);
+      await need(host.branchSync).updateFromBase(pr, head);
+      return "accepted";
+    },
+  },
+  {
+    ...{ op: "prs.merge", what: "merge a pull request that conflicts", expected: "conflict" },
+    run: async ({ host, conflict }) => {
+      const { pr, head } = need(conflict);
+      await host.prs.merge(pr, { method: "merge", expectedHead: head, ...MESSAGE });
+      return "merged";
+    },
+  },
+];
+
+/** The account GitHub itself writes commits as (`web-flow`). */
+const GITHUB_ID = "19864447";
+
+/**
+ * Says in fixed words who the code host names as the author of the commits it
+ * wrote itself. Whether a cleanup may know an older run's branches by their
+ * last commit depends on it.
+ */
+export async function describeAuthors(context: RunContext): Promise<string[]> {
+  const lines: string[] = [];
+  for (const [what, commit] of context.hostCommits) {
+    let who = "could not be read";
+    try {
+      const id = await context.bench.authorOf(commit);
+      if (id === null) who = "no account";
+      else if (id === context.selfId) who = "the App's own account";
+      else who = id === GITHUB_ID ? "GitHub's own account" : "another account";
+    } catch {
+      // Only a note: the steps and the cleanup do not depend on it.
+    }
+    lines.push(`Author of the ${what} commit: ${who}`);
+  }
+  return lines;
+}
+
+/** They follow the first steps; all but the last three use their pull request. */
 export const MERGE_STEPS: readonly Step[] = [
   commitStep("a new commit on the base", "base", "baseSha"),
   updateStep("take in the base, naming another head", "head_moved", false),
@@ -101,4 +167,5 @@ export const MERGE_STEPS: readonly Step[] = [
   ),
   deleteStep("delete the branch", "ok", ({ movedSha }) => movedSha),
   deleteStep("delete it again", "ok", ({ movedSha }) => movedSha),
+  ...CONFLICT_STEPS,
 ];

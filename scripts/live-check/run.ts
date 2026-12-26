@@ -14,6 +14,7 @@ import type { FetchGate } from "./fetchGate.js";
 import { buildHost } from "./host.js";
 import type { LiveHost } from "./host.js";
 import { readInventory } from "./inventory.js";
+import { describeAuthors } from "./mergeSteps.js";
 import {
   KEY_FILE_VARIABLE,
   MARKER_PATH,
@@ -23,6 +24,7 @@ import {
   refusals,
 } from "./safety.js";
 import type { Inventory, Request } from "./safety.js";
+import type { RunContext } from "./steps.js";
 
 /** The tool's ways to the outside. */
 export interface LiveCheckIo {
@@ -67,17 +69,15 @@ async function writeAndClean(
   gate.openWrites();
   try {
     if (mode === "write") {
-      const real = await runSteps(
-        STEPS,
-        {
-          ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer) },
-          selfId: String(selfId),
-          ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
-        },
-        () => stopped,
-      );
+      const context: RunContext = {
+        ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer) },
+        ...{ selfId: String(selfId), hostCommits: new Map() },
+        ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
+      };
+      const real = await runSteps(STEPS, context, () => stopped);
       const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
       io.write(formatTable(rows));
+      for (const line of await describeAuthors(context)) io.write(line);
       good = rows.every(({ verdict }) => verdict === "as expected");
     }
   } finally {

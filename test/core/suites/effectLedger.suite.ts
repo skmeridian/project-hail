@@ -278,6 +278,22 @@ export function effectLedgerSuite(
       assert.equal(!unknown.reserved && unknown.existing.state, "attempted");
     });
 
+    it("lists the effects of one kind, of a thread or by key in any thread", async () => {
+      const { ledger } = await make();
+      const T2 = "octo-org/widgets#2";
+      await ledger.record(T1, KIND, "a", { n: 1 });
+      await ledger.record(T1, KIND, "b");
+      await ledger.record(T1, "other", "a");
+      await ledger.reserve(T2, KIND, "a");
+      const names = async (where: Parameters<EffectLedger["list"]>[1]): Promise<string[]> =>
+        (await ledger.list(KIND, where)).map((row) => `${row.threadKey} ${row.key}`).sort();
+      assert.deepEqual(await names({ threadKey: T1 }), [`${T1} a`, `${T1} b`]);
+      assert.deepEqual(await names({ keys: ["a", "missing"] }), [`${T1} a`, `${T2} a`]);
+      assert.deepEqual(await names({ keys: [] }), []);
+      const [first] = await ledger.list(KIND, { threadKey: T2 });
+      assert.equal(first?.state, "reserved");
+    });
+
     it("records an effect that happened elsewhere, once", async () => {
       const { ledger } = await make();
       assert.equal(await ledger.record(T1, KIND, "imported", { from: "marker" }), true);

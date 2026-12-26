@@ -52,7 +52,7 @@ export interface AgentReviewRecord {
   readonly runner: string;
   /** Whose turn in the rotation it used, when that runner stood in for another. Kept for the host. */
   readonly turnOf?: string;
-  /** Who wrote the head commit under review, as the host established it. */
+  /** Who wrote the commits under review, as the host established it. */
   readonly author: ReviewedAuthor;
   readonly result:
     | { readonly kind: "approved" }
@@ -66,17 +66,18 @@ export interface AgentReviewRecord {
  * Who wrote the head commit an agent reviewer was given.
  *
  * - `runner`: Hail pushed the head, and this runner's fixer run wrote it.
- * - `human`: the host has evidence that a person's account pushed the head.
- *   That Hail has no record of a push is not such evidence.
+ * - `not-hail`: the host looked at every commit under review and none is by an
+ *   agent of Hail's. It does not say who wrote them, and no text may turn it
+ *   into "a person": an agent somebody ran by hand looks the same.
  * - `unknown`: the host could not establish either. Under `different-runner`
  *   that is not independence: the verdict is `unavailable`.
  *
- * There is deliberately no "nothing recorded means a person wrote it": the
- * host states `human` explicitly or the answer is `unknown`.
+ * There is deliberately no "nothing recorded means nobody of ours": the host
+ * states `not-hail` explicitly or the answer is `unknown`.
  */
 export type ReviewedAuthor =
   | { readonly kind: "runner"; readonly runner: string }
-  | { readonly kind: "human" }
+  | { readonly kind: "not-hail" }
   | { readonly kind: "unknown" };
 
 /** Whether an agent reviewer may be the same runner that wrote the change it reviews. */

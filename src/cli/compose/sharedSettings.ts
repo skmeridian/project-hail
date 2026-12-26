@@ -1,8 +1,7 @@
 import type { HailConfig } from "../../config/types.js";
 import { sha256Hex } from "../../core/artifacts.js";
-import type { Queryable } from "../../core/db.js";
-import { sharedWithOther } from "../../core/ownershipPg.js";
-import type { JsonValue, Logger, RuntimeConfigStore } from "../../core/types.js";
+import type { JsonValue, Logger } from "../../core/types.js";
+import type { WorkerPresenceStore, WorkerSelf } from "../../core/workerPresence.js";
 
 /** The settings of a repository that every worker of an instance must share. */
 const OF_A_REPO = ["mode", "consent", "commands"] as const;
@@ -66,50 +65,34 @@ export function differingSettings(stored: JsonValue | null, own: SharedSettings)
 }
 
 /**
- * Says at the start of a worker when its file differs from that of the worker
- * of the same instance that started last, in a setting all of them must share.
- *
- * It compares with that one worker only, so a third one with an older file is not noticed.
+ * Names every other running worker of the instance whose file differs from
+ * this one's in a setting all of them must share. Asked once, after this
+ * worker has signed in: of two that start together, at least one sees the other.
  *
  * Invariants:
- * - Only while another worker of the instance serves something: one that starts
- *   alone with a changed file is an ordinary change.
+ * - Each worker's hashes stand in its own row and go with it, so neither a
+ *   restart nor a third worker hides a difference that is still there.
+ * - Only workers that are alive count: one that starts alone with a changed
+ *   file is an ordinary change.
  * - Only names are logged, and only hashes are stored.
  * - It is a warning and decides nothing, so a failure is logged and no more.
  */
 export async function compareSharedSettings(
-  deps: {
-    readonly db: Queryable;
-    readonly store: Pick<RuntimeConfigStore, "get" | "set">;
-    readonly log: Logger;
-  },
-  config: HailConfig,
-  worker: { readonly instanceId: string; readonly workerId: string },
+  deps: { readonly presence: Pick<WorkerPresenceStore, "list">; readonly log: Logger },
+  own: SharedSettings,
+  { instanceId, workerId }: Pick<WorkerSelf, "instanceId" | "workerId">,
 ): Promise<void> {
-  const { db, store, log } = deps;
-  const { instanceId, workerId } = worker;
-  const key = `worker.shared_settings:${instanceId}`;
+  const { presence, log } = deps;
   try {
-    const own = sharedSettingsOf(config);
-    const stored = await store.get(key);
-    if (stored !== null && hashOf(stored) === hashOf(own)) return;
-    const { rows } = await db.query(
-      `SELECT 1 FROM repo_ownership
-        WHERE instance_id = $1 AND expires_at > now() AND ${sharedWithOther("$2::text")} LIMIT 1`,
-      [instanceId, workerId],
-    );
-    const settings = rows.length > 0 ? differingSettings(stored, own) : [];
-    if (settings.length > 0) {
+    for (const other of await presence.list()) {
+      if (!other.alive || other.instanceId !== instanceId || other.workerId === workerId) continue;
+      const settings = differingSettings(other.settings ?? null, own);
+      if (settings.length === 0) continue;
       log.event("worker.settings.differ.warn", {
-        settings,
+        ...{ settings, other_worker: other.workerId },
         todo: "Give every worker of this instance the same configuration, and restart those that still have the old one.",
       });
     }
-    await store.set(
-      key,
-      { general: { ...own.general }, repos: { ...own.repos } },
-      `worker ${workerId}`,
-    );
   } catch (error) {
     log.event("worker.settings.error", { error: error instanceof Error ? error.name : "unknown" });
   }

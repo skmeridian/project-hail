@@ -55,16 +55,24 @@ describe("the commits of a pull request, for the rules about them", () => {
   const commit = (id: string, message: unknown, ...parents: string[]) => ({
     ...{ sha: id, commit: { message } },
     parents: parents.map((parent) => ({ sha: parent })),
+    ...{ author: { id: 7 }, committer: id === sha("1") ? null : { id: 9 } },
   });
 
-  it("are named with their message and their parents, oldest first", async () => {
+  it("are named with their message, parents and accounts, oldest first", async () => {
     const merge = commit(pull.headSha, "Merge\r\n\r\nmain", sha("1"), sha("2"));
     assert.deepEqual(await read([commit(sha("1"), "Add a widget", sha("0")), merge]), [
-      { sha: sha("1"), message: "Add a widget", parents: [sha("0")], emails: [] },
+      {
+        sha: sha("1"),
+        message: "Add a widget",
+        parents: [sha("0")],
+        accountIds: ["7"],
+        emails: [],
+      },
       {
         sha: pull.headSha,
         message: "Merge\r\n\r\nmain",
         parents: [sha("1"), sha("2")],
+        accountIds: ["7", "9"],
         emails: [],
       },
     ]);
