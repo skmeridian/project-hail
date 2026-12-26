@@ -323,6 +323,21 @@ test("a fix that adds no failure is pushed, and the summary names what fails wit
   assert.deepEqual(row?.detail?.["old"], [{ command: "unit", count: 2 }], "no name is stored");
 });
 
+test("a test the fix may have made unreliable is named on its own line, and its count is recorded", async () => {
+  const w = world();
+  const head = w.head();
+  const old = [{ command: "unit", names: ["red"], count: 1 }];
+  const unreliable = [{ command: "unit", names: ["shaky", "@octocat"], count: 2 }];
+  const { pushes } = await fix([{ kind: "passed", old, unreliable }], {}, undefined, w);
+  assert.deepEqual(pushes, ["push:send"], "it holds nothing back");
+  const text = w.posted().join("\n");
+  assert.doesNotMatch(text, /adds no failure/u, "nobody knows that here");
+  assert.match(text, /may have made them unreliable:\n- "unit": 2 tests\. .*shaky/u);
+  assert.doesNotMatch(text, /(?:^|\s|")@octocat/u);
+  const row = await w.effects.get(THREAD, FIX_CLAIMS_EFFECT, head);
+  assert.deepEqual(row?.detail?.["unreliable"], [{ command: "unit", count: 2 }]);
+});
+
 test("the checks are told which test proves each fix", async () => {
   const { w } = await fix([PASSED]);
   assert.deepEqual(
