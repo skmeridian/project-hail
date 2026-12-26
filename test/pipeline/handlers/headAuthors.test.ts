@@ -13,7 +13,7 @@ import { THREAD, world } from "./support.js";
 
 const HAIL = "u-bot";
 const commit = (sha: string, parents: string[], ...accountIds: string[]): PullCommit => ({
-  ...{ sha, message: "Change", parents, accountIds },
+  ...{ sha, message: "Change", parents, accountIds, emails: [] },
 });
 const row = (key: string, detail: JsonObject): EffectRecord => ({
   ...{ threadKey: THREAD, kind: FIX_AUTHOR_EFFECT, key, state: "confirmed", head: key, detail },
