@@ -7,6 +7,7 @@ import type { NewJob } from "../../core/types.js";
 import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { openPush } from "../gate/hostRules.js";
 import { DEFAULT_WAIT_EXPIRY_MS } from "../gate/inputs.js";
 import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
@@ -72,6 +73,8 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
 const CHECKS_BY_RULE: readonly string[] = [
   ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
   ...["required-unread", "required-workflow", "unknown-rule"],
+  // Hail pushes no change to a workflow file, so its commit would run the same version.
+  "checks-other-workflow",
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
@@ -345,7 +348,9 @@ export async function decideUnpushed(
       return { kind: "ignored", reason: skip.reason, summary: skip.message };
     }
     const stopped = await deps.facts.killSwitch();
+    const push = openPush(facts.inputs.checks.hostRules);
     const blockers = [
+      ...(push === null ? [] : [push]),
       ...found.map((blocker) => standing(blocker, facts.missing)),
       ...undecidedConditions(found),
       ...mergeBlockers(stopped, setup.merge.mode),
