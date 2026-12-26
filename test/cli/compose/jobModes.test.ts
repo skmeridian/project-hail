@@ -438,12 +438,14 @@ async function queued() {
       .slice(before)
       .map(({ op }) => op);
   /** What the worker decides before a job. */
-  const decide = decideForJob(m.input, m.modes, isLastLook);
+  const decide = decideForJob(m.input, m.modes, isLastLook, () => Promise.resolve(elsewhere.now));
+  /** Whether another worker still serves the repository. */
+  const elsewhere = { now: false };
   const taken = async (kind: JobKind, payload: JsonObject = {}): Promise<boolean> => {
     const { payload: full, threadKey } = job(kind, payload);
     return (await decide(REPO, { kind, payload: full ?? {}, threadKey } as Job)).allowed;
   };
-  return { ...m, h, pr, key, run, look, inQueue, row, sent, taken };
+  return { ...m, h, pr, key, run, look, inQueue, row, sent, taken, elsewhere };
 }
 
 describe("Hail's own entry in the merge queue when the file stops the repository", () => {
@@ -546,6 +548,15 @@ describe("Hail's own entry in the merge queue when the file stops the repository
       s.h.clock.advance(60_000);
     }
     assert.ok(!s.sent().slice(from).includes("comments.post"));
+  });
+
+  it("leaves the entry alone while another worker of the instance still serves the repository", async () => {
+    const s = await queued();
+    s.set("off");
+    s.elsewhere.now = true;
+    assert.equal(await s.taken("run.merge"), false);
+    s.elsewhere.now = false;
+    assert.equal(await s.taken("run.merge"), true);
   });
 
   it("an instance that lost the lease leaves the entry to the one that has it", async () => {

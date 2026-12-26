@@ -253,13 +253,13 @@ Hail makes no branches of its own, and it deletes none of a pull request that so
 Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`), asked by the gate's `mergeable` predicate:
 
 - If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
-- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update (no step does that yet, so it ends in a notice), `require-human` and `never` ask a person.
+- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
 - "Could not find out" is never read as "up to date": it is a wait with an expiry, and a refusal with a notice after it.
 
 Two rules keep this safe:
 
 - **A branch update is a merge of the base into the head. Never a rebase, never a force-push.** A review binds to a commit, and history that was reviewed is not rewritten.
-- **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again.
+- **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again. **Carrying is not built yet:** today every update needs a new review and a new approval, whatever `approval.carry_on_base_merge` says.
 
 ## Carrying out a plan
 

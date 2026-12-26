@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { GateRefusedError, createFetchGate } from "../../../scripts/live-check/fetchGate.js";
+import { isListedMutation } from "../../../scripts/live-check/writeRules.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
 
 const API = "https://api.github.com";
 const REPO = `${API}/repos/octo-org/widgets-testbed`;
 
-function setup() {
+function setup(writes = false) {
   const sent: { url: string; redirect: string }[] = [];
   const fetch: FetchFn = (url, init) => {
     sent.push({ url, redirect: init.redirect });
@@ -18,6 +20,7 @@ function setup() {
     });
   };
   const gate = createFetchGate(fetch, "octo-org/widgets-testbed");
+  if (writes) gate.openWrites();
   const send = (method: string, url: string, body?: object) =>
     gate.fetch(url, {
       ...{ method, headers: {}, redirect: "follow" as const },
@@ -90,5 +93,90 @@ describe("live check: the gate before the network", () => {
     await send("GET", `${API}/repositories/5001/tags?page=2`);
     await assert.rejects(send("GET", `${API}/repositories/50012/tags`), GateRefusedError);
     assert.equal(sent.length, 1);
+  });
+});
+
+describe("live check: the writes the gate lets out", () => {
+  const own = "live-check/r1/head";
+  const pull = { title: "Live check: x", body: "", head: own, base: "live-check/r1/base" };
+  const ready =
+    "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { x } }";
+  const listed: [string, string, object?][] = [
+    ["POST", "/git/refs", { ref: `refs/heads/${own}`, sha: "a" }],
+    ["PUT", `/contents/${own}.txt`, { branch: own, content: "" }],
+    ["DELETE", `/git/refs/heads/${own}`],
+    ["POST", "/pulls", pull],
+    ["PATCH", "/pulls/1", { title: "x" }],
+    ["POST", "/pulls/1/comments", {}],
+    ["POST", "/pulls/1/reviews", {}],
+    ["POST", "/issues/1/comments", {}],
+    ["DELETE", "/issues/comments/1"],
+    ["POST", "/issues/1/labels", { labels: ["live-check/r1"] }],
+    ["DELETE", "/issues/1/labels/live-check%2Fr1"],
+    ["POST", "/labels", { name: "live-check/r1" }],
+  ];
+  it("are the listed ones, and only when writing was asked for", async () => {
+    for (const [method, path, body] of listed) {
+      await setup(true).send(method, `${REPO}${path}`, body);
+      await assert.rejects(setup().send(method, `${REPO}${path}`, body), GateRefusedError);
+    }
+    await setup(true).send("POST", `${API}/graphql`, { query: ready });
+    await assert.rejects(setup().send("POST", `${API}/graphql`, { query: ready }));
+  });
+
+  const others: [string, string, string, object?][] = [
+    ["a new branch with a foreign name", "POST", "/git/refs", { ref: "refs/heads/main" }],
+    ["a tag", "POST", "/git/refs", { ref: "refs/tags/live-check/r1" }],
+    ["a file on the default branch", "PUT", `/contents/${own}.txt`, { branch: "main" }],
+    ["a file without a branch, which is the default one", "PUT", `/contents/${own}.txt`, {}],
+    ["a workflow file", "PUT", "/contents/.github/workflows/a.txt", { branch: own }],
+    ["the deletion of the default branch", "DELETE", "/git/refs/heads/main"],
+    ["the deletion of the protected branch", "DELETE", "/git/refs/heads/live-check-rules"],
+    ["the deletion of all its branches at once", "DELETE", "/git/refs/heads/live-check/"],
+    ["a moved branch", "PATCH", `/git/refs/heads/${own}`, { sha: "a", force: true }],
+    ["a pull request into the default branch", "POST", "/pulls", { ...pull, base: "main" }],
+    ["a pull request from a fork", "POST", "/pulls", { ...pull, head: `mallory:${own}` }],
+    ["a new base that is the default branch", "PATCH", "/pulls/1", { base: "main" }],
+    ["a foreign label", "POST", "/issues/1/labels", { labels: ["live-check/r1", "bug"] }],
+    ["the deletion of a foreign label", "DELETE", "/labels/bug"],
+    ["the deletion of the repository", "DELETE", ""],
+    ["a change of its settings", "PATCH", "", { private: false }],
+    ["a merge, which no step makes yet", "PUT", "/pulls/1/merge", {}],
+  ];
+  for (const [what, method, path, body] of others) {
+    it(`are not ${what}`, async () => {
+      const { send, sent } = setup(true);
+      await assert.rejects(send(method, `${REPO}${path}`, body), GateRefusedError);
+      assert.deepEqual(sent, []);
+    });
+  }
+
+  it("are none elsewhere, no other mutation and no second one behind a listed one", async () => {
+    const { send, sent } = setup(true);
+    const elsewhere = `${API}/repos/octo-org/widgets/issues/1/comments`;
+    await assert.rejects(send("POST", elsewhere, {}), GateRefusedError);
+    for (const query of [
+      ready.replace("markPullRequestReadyForReview", "deleteRef"),
+      ready.replace(/ \}$/u, " deleteRef(input: { refId: $id }) { x } }"),
+      ready.replace(/ \}$/u, " deleteRef(input: $input) { x } }"),
+      `${ready} ${ready.replace("mutation(", "mutation b(")}`,
+    ]) {
+      await assert.rejects(send("POST", `${API}/graphql`, { query }), GateRefusedError);
+    }
+    assert.deepEqual(sent, []);
+  });
+});
+
+describe("live check: the mutations of the adapter", () => {
+  it("pass the gate, but for the merge queue's", async () => {
+    const passed: string[] = [];
+    for (const file of ["pullWrites", "threads", "mergeQueue"]) {
+      const source = await readFile(`src/forge/github/${file}.ts`, "utf8");
+      for (const [, query = ""] of source.matchAll(/`(mutation[^`]*)`/gu)) {
+        if (isListedMutation(query)) passed.push(/\{\s*(\w+)/u.exec(query)?.[1] ?? "");
+        else assert.equal(file, "mergeQueue", query);
+      }
+    }
+    assert.equal(passed.length, 6, passed.join(", "));
   });
 });
