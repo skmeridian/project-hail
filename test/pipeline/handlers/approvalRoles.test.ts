@@ -6,7 +6,7 @@ import { NO_ROLE_SOURCES } from "../../../src/authz/roles.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { executeJob } from "../../../src/pipeline/handlers/gate.js";
+import { executeJob, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { GateRuleFacts } from "../../../src/pipeline/handlers/gateFacts.js";
 import { composeGate } from "../../../src/policy/compose.js";
 import { riskyChangePredicate } from "../../../src/policy/rules.js";
@@ -139,6 +139,45 @@ for (const rule of Object.keys(RULES)) {
     });
   });
 }
+
+describe("waiting for the approval a rule asks for", () => {
+  const DAY = 24 * 60 * 60_000;
+  const stops = async ({ h }: Scene): Promise<unknown[]> =>
+    (await h.store.list({ states: ["queued"], kinds: ["run.notice"] })).map(
+      ({ payload }) => payload["reason"],
+    );
+
+  for (const rule of ["human-approvals", "dependency-added-needs-approval"] as const) {
+    it(`${rule}: quiet for 14 days, an approval wakes the gate, and its end is told once`, async () => {
+      const s = scene(rule);
+      const start = s.h.clock.now().getTime();
+      assert.equal(await s.gate(), `rule-${rule}`);
+      const [wait] = await s.h.waits.list(s.h.threadKey(s.pr.ref));
+      assert.equal(wait?.reason, `rule-${rule}`);
+      assert.equal(wait.expiresAt?.getTime(), start + PARK_LOOK_MS, "looks again by itself");
+      assert.ok(wait.resumeOn.includes("review"), "an approval wakes the gate");
+      s.h.clock.advance(14 * DAY - 1);
+      assert.equal(await s.gate(), `rule-${rule}`);
+      assert.deepEqual(await stops(s), []);
+      s.h.clock.advance(1);
+      assert.equal(await s.gate(), `rule-${rule}-expired`);
+      assert.deepEqual(await stops(s), [`rule-${rule}-expired`]);
+
+      s.approve(MONA);
+      assert.equal(await s.gate(), "gate-pass", "an approval after the end still counts");
+    });
+  }
+
+  it("reads the changed files only when a rule asks for them", async () => {
+    const s = scene("human-approvals");
+    s.h.stage.facts.rulesReadFiles = () => false;
+    await s.gate();
+    assert.deepEqual(s.h.host.callsTo("prs.files"), []);
+    s.h.stage.facts.rulesReadFiles = () => true;
+    await s.gate();
+    assert.equal(s.h.host.callsTo("prs.files").length, 1);
+  });
+});
 
 describe("reading the roles of approvers", () => {
   const RULE = "human-approvals";

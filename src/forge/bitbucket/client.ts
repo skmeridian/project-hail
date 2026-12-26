@@ -1,6 +1,7 @@
 import { HostError, RateLimited } from "../types.js";
 import type { ForgeIdentity, HttpMethod, HttpResponse, HttpTransport } from "../types.js";
 import type { RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { commitId, parseBitbucketSlug } from "./config.js";
 import type { ResolvedBitbucketOptions } from "./config.js";
 import { asString, digString, needRecord, unexpected } from "./wire.js";
@@ -9,7 +10,6 @@ import type { Wire } from "./wire.js";
 /** How long to stay away after a 429 that names no retry time. Bitbucket's quota is a rolling hour and it documents no reset header. */
 export const DEFAULT_RATE_LIMIT_WAIT_MS = 5 * 60 * 1000;
 
-const FULL_SHA = /^[0-9a-f]{40}$/u;
 const SHA_CACHE_LIMIT = 2000;
 
 /**
@@ -129,14 +129,14 @@ export class BitbucketClient {
   }
 
   /**
-   * The full 40-digit id for a commit id Bitbucket abbreviated. Pull request
+   * The full id for a commit id Bitbucket abbreviated. Pull request
    * objects carry short hashes, while a review, an approval and a merge must
    * name an exact commit. The mapping is immutable, so it is cached in memory
    * (a cache only: losing it costs one request).
    */
   async fullSha(slug: string, hash: string, forgeId: string): Promise<Sha> {
     const short = commitId(hash);
-    if (FULL_SHA.test(short)) return short;
+    if (isFullCommitId(short)) return short;
     const key = `${slug.toLowerCase()} ${short}`;
     const cached = this.shaCache.get(key);
     if (cached !== undefined) return cached;
@@ -144,7 +144,7 @@ export class BitbucketClient {
     const path = `/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(repo)}/commit/${short}`;
     const commit = await this.getObject(path, { forgeId, slug });
     const full = (asString(commit["hash"]) ?? "").toLowerCase();
-    if (!FULL_SHA.test(full) || !full.startsWith(short)) {
+    if (!isFullCommitId(full) || !full.startsWith(short)) {
       throw unexpected("commit.hash is not the full id of the requested commit");
     }
     if (this.shaCache.size >= SHA_CACHE_LIMIT) this.shaCache.clear();

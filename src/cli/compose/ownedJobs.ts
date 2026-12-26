@@ -1,4 +1,5 @@
 import type { OwnershipDecision } from "../../core/ownership.js";
+import { REPOSITORY_NOT_LISTED, RepositoryNotListedError } from "../../core/types.js";
 import type { ClaimedJob, ClassifiedError, Logger, Outcome } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
@@ -36,8 +37,15 @@ export interface OwnedJobsDeps {
    * throws goes to the job runner as it is, so it can put the job back for a while.
    */
   readonly beforeStart?: (job: ClaimedJob["job"]) => Promise<void>;
+  readonly now: () => Date;
   readonly log: Logger;
 }
+
+/** How often a job of a dropped repository is looked at again. */
+const DROPPED_LOOK_MS = 5 * 60 * 1000;
+
+/** How long such a job waits for its repository, from the first job this worker met. */
+const DROPPED_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * The check the worker makes on every claimed job before its handler runs.
@@ -48,8 +56,14 @@ export interface OwnedJobsDeps {
  * failed read all put the job back in the queue with its attempt refunded
  * (`ownership.not-now`); the instance that does hold the repository, or this
  * one after it has taken the lease, runs it later. Only a repository this
- * configuration does not list or has switched off goes on to the handler,
- * which ends the job as ignored: nobody here will ever do that work.
+ * worker's own configuration does not list or has switched off goes on to the
+ * handler, which ends the job as ignored: nobody here will ever do that work.
+ *
+ * A repository that the configuration FILE dropped since the start is not
+ * gone for good: a file read while it was being written looks the same, and a
+ * person may put the repository back. Its jobs wait, uncounted, and go on by
+ * themselves when it is back. They end after two weeks, or when a worker
+ * starts without the repository.
  *
  * An event about a whole repository (a check at a commit, a push) is held to
  * the same rule. A job that names neither goes on.
@@ -57,6 +71,8 @@ export interface OwnedJobsDeps {
 export function ownedOrNotNow(
   deps: OwnedJobsDeps,
 ): (claimed: ClaimedJob) => Promise<Outcome | null> {
+  /** Since when each dropped repository is known to be so. */
+  const droppedSince = new Map<string, number>();
   return async (claimed) => {
     const { job } = claimed;
     const repo =
@@ -66,6 +82,8 @@ export function ownedOrNotNow(
     let reason: string | null;
     try {
       const decision = await deps.decide(repo);
+      const dropped = !decision.allowed && decision.reason === "dropped";
+      if (!dropped) droppedSince.delete(keyOf(repo));
       if (decision.allowed) {
         await deps.onOwned?.(claimed, repo, decision.epoch);
         reason = null;
@@ -81,6 +99,20 @@ export function ownedOrNotNow(
       return null;
     }
     deps.log.event("ownership.not-now", { job_id: job.id, kind: job.kind, reason });
+    if (reason === "dropped") {
+      const at = deps.now().getTime();
+      const until = (droppedSince.get(keyOf(repo)) ?? at) + DROPPED_WAIT_MS;
+      droppedSince.set(keyOf(repo), until - DROPPED_WAIT_MS);
+      if (at >= until) {
+        const summary = "the repository has been out of the configuration file for two weeks";
+        return { kind: "ignored", reason: REPOSITORY_NOT_LISTED, summary };
+      }
+      throw new RepositoryNotListedError(new Date(at + DROPPED_LOOK_MS), new Date(until));
+    }
     throw new NotOwnedNowError(reason, deps.retryAt());
   };
+}
+
+function keyOf({ forgeId, slug }: RepoRef): string {
+  return `${forgeId} ${slug}`;
 }

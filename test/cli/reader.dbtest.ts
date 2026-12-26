@@ -83,7 +83,9 @@ describe("the reader account", () => {
     const bad = JSON.stringify({
       why: HIDDEN,
       detail: HIDDEN,
-      reason: "size-limit",
+      reason: "no-result",
+      retryLimit: "limit-max-elapsed",
+      retryAtCeiling: true,
       kind: HIDDEN,
       state: HIDDEN,
     });
@@ -150,6 +152,11 @@ describe("the reader account", () => {
        VALUES ($2, '1', $1, false, $2, $2, $2, 'running', $2)`,
       ...[KEY, HIDDEN],
     );
+    await run(
+      `INSERT INTO limit_grant (thread_key, shadow, comment_id, head, granted_by_id, granted_by_login, granted_at, write_id)
+       VALUES ($1, false, $3, $2, $3, $3, now() - interval '1 hour', gen_random_uuid())`,
+      ...[KEY, HEAD, HIDDEN],
+    );
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.notEqual(text, "[]", view);
@@ -182,7 +189,13 @@ describe("the reader account", () => {
   it("lets no word pass that only looks like a code", async () => {
     const word = "secret-launch";
     const key = "octo-org/gadgets#13";
-    const json = JSON.stringify({ kind: word, reason: word, state: word, headSha: word });
+    const json = JSON.stringify({
+      kind: word,
+      reason: word,
+      retryLimit: word,
+      state: word,
+      headSha: word,
+    });
     const blockers = JSON.stringify({
       ...{ kind: "done", reason: word },
       blockers: [

@@ -1,0 +1,14 @@
+{
+  "item": "Optional rules and required approvals in the merge gate",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": [
+    "src/cli/compose/gateRules.ts",
+    "test/cli/compose/gateRules.test.ts",
+    "test/cli/compose/gateStep.test.ts",
+    "test/pipeline/handlers/approvalRoles.test.ts",
+    "test/policy/rules/predicates.test.ts"
+  ],
+  "limits": "Tested with invented pull requests and approvals only. `commit-signoff` is not checked: as `required` it refuses every merge by its name, as `advisory` it says nothing. Nothing grants or stores a waiver. The wait for approvals is fixed at 14 days."
+}

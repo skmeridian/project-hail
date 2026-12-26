@@ -1,0 +1,1 @@
+Fixed: when a command such as `bot:on` is the first thing Hail hears about a pull request, the next event no longer starts a second review of the same commit, and finished checks wake the pull request at once. With consent by command, a `bot:off` that is edited into another command starts the pull request again also when Hail had stopped at its commit before.

@@ -666,6 +666,10 @@ describe("decideLoop", () => {
     const verdict = toLoopVerdict(decideLoop(state({ roundsAtHead: 2 }), CONFIG), T0, 1000);
     assert.ok(verdict.action === "stop");
     assert.match(verdict.detail, /Push a commit.*bot:extend/u);
+    assert.equal(verdict.atCeiling, undefined);
+    const over = toLoopVerdict(decideLoop(state({ roundsAtHead: 99 }), CONFIG), T0, 1000);
+    assert.ok(over.action === "stop");
+    assert.equal(over.atCeiling, true, "no extension lifts it");
   });
 
   it("a passed limit that only warns gives one text, without files that were too long before", () => {
