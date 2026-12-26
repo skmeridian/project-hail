@@ -11,6 +11,7 @@ import {
   isShadowed,
   leaveQueueAfterStop,
   onceWhenLive,
+  sendWhenLive,
   writeModeOf,
 } from "../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../src/forge/writeGuard.js";
@@ -311,6 +312,37 @@ describe("onceWhenLive", () => {
       );
       const row = await effects.get(effect.threadKey, effect.kind, effect.key);
       assert.equal(row?.state, state);
+    }
+  });
+
+  it("counts a push as sent, and asks for it at the last moment", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    // The check that fails: the one of the push itself, or that of the comment after it.
+    for (const [failing, pushes, state] of [
+      [1, 0, undefined],
+      [2, 1, "attempted"],
+    ] as const) {
+      const { fake, host, world } = setup(() => "live");
+      const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+      let asked = 0;
+      const check = (leaving: boolean): Promise<void> =>
+        leaving && (asked += 1) === failing
+          ? Promise.reject(new LeaseLostError())
+          : Promise.resolve();
+      let pushed = 0;
+      const push = { op: "git.push", target: "octo-org/widgets@feature/x", detail: {} };
+      const write = async (): Promise<void> => {
+        await sendWhenLive(host, world.repo, push, () => Promise.resolve((pushed += 1)));
+        await host.comments.post({ kind: "pr", ...world.pr }, "x");
+      };
+      const target = { host, repo: world.repo, effects };
+      await assert.rejects(
+        withSendCheck(check, () => onceWhenLive(target, effect, write, { lease })),
+        LeaseLostError,
+      );
+      assert.deepEqual([pushed, fake.writes().length], [pushes, 0]);
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      assert.equal(row?.state, state, "taken back only when nothing left");
     }
   });
 

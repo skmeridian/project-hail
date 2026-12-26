@@ -87,6 +87,8 @@ async function ask(leaving: boolean): Promise<void> {
 /**
  * {@link assertMaySend} for the last moment: call it directly before the
  * request, after every wait. When it returns, the request counts as sent.
+ * Whatever sends must call it, by HTTP or not: "nothing left" is concluded
+ * from its silence. Two places do, `FetchTransport` and `sendWhenLive`.
  */
 export async function assertMayLeave(): Promise<void> {
   await ask(true);

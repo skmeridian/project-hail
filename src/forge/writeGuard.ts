@@ -10,7 +10,7 @@ import type {
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import { assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
+import { assertMayLeave, assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
 import { storable } from "../util/storable.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
@@ -161,8 +161,9 @@ export type SendResult<T> =
  * the same decider that guards the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
- *   The job's lease is checked first (`assertMaySend`): a job that was taken
- *   back sends nothing.
+ *   The job's checks are asked first, and once more with the mode directly
+ *   before `send` (`assertMayLeave`): a job that was taken back sends nothing,
+ *   and from then on the write counts as one that left.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
  *   sink) exactly as for a guarded forge write.
  * - `off`, an undecidable mode, or a host that was never wrapped by
@@ -174,8 +175,16 @@ export async function sendWhenLive<T>(
   write: OutboundWrite,
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
-  const mode = await modeToSendIn(() => assertWritable(host, repo, write.op));
-  if (mode === "live") return { sent: true, value: await send() };
+  const decide = (): "live" | "shadow" => assertWritable(host, repo, write.op);
+  if ((await modeToSendIn(decide)) === "live") {
+    const result = await whileAllowed(decide, (mode) => mode === "live").send(async () => {
+      await assertMayLeave();
+      return send();
+    });
+    if (result.sent) return result;
+    // Not live any more. Off, or not to be decided, is thrown here.
+    decide();
+  }
   const state = guards.get(host);
   if (state !== undefined) {
     await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
