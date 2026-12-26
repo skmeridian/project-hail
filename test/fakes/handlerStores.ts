@@ -1,4 +1,4 @@
-import { EffectNotSentError } from "../../src/core/types.js";
+import { EffectNotSentError, LEFT_FIELD, neverLeft } from "../../src/core/types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject } from "../../src/core/types.js";
 import type { Lease, NewJob, OnceOptions, OnceResult } from "../../src/core/types.js";
 import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase } from "../../src/core/types.js";
@@ -94,11 +94,26 @@ export class MemoryEffectLedger implements EffectLedger {
     kind: string,
     key: string,
     lease?: Lease,
+    saysWhenLeaving = false,
   ): Promise<boolean> {
     const row = await this.get(threadKey, kind, key);
     if (row?.state !== "reserved" || (lease !== undefined && this.leaseLost)) return false;
-    this.put(threadKey, kind, key, { state: "attempted" });
+    const detail = saysWhenLeaving ? { [LEFT_FIELD]: false } : row.detail;
+    this.put(threadKey, kind, key, { state: "attempted", detail });
     return true;
+  }
+
+  async markLeaving(threadKey: string, kind: string, key: string): Promise<boolean> {
+    const row = await this.get(threadKey, kind, key);
+    if (row?.state !== "attempted" || this.leaseLost) return false;
+    const id = this.id(threadKey, kind, key);
+    this.rows.set(id, { ...row, detail: { ...row.detail, [LEFT_FIELD]: true } });
+    return true;
+  }
+
+  async takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean> {
+    const row = await this.get(threadKey, kind, key);
+    return neverLeft(row) && this.rows.delete(this.id(threadKey, kind, key));
   }
 
   confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void> {

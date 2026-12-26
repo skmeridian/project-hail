@@ -149,6 +149,10 @@ const parked = (s: Stores): Promise<unknown> =>
 const ALICE = { id: "1001", login: "alice" };
 const EFFECT = [KEY, "comment.post", "k1"] as const;
 const reserved = (s: Stores): Promise<unknown> => s.effects.reserve(...EFFECT, HEAD);
+const attempted = async (s: Stores): Promise<unknown> => {
+  await reserved(s);
+  return s.effects.markAttempted(...EFFECT, undefined, true);
+};
 const held = (s: Stores): Promise<unknown> => s.holds.place(KEY, "h1", "freeze", ALICE);
 const MERGE: NewJob = {
   kind: "run.merge",
@@ -212,6 +216,17 @@ const CASES: Readonly<Record<string, Case>> = {
   "waits.clear": { seed: parked, write: (s) => s.waits.clear(KEY) },
   "effects.reserve": { write: reserved },
   "effects.markAttempted": { seed: reserved, write: (s) => s.effects.markAttempted(...EFFECT) },
+  "effects.markLeaving": {
+    seed: async (s) => {
+      await claimedJob(s);
+      await attempted(s);
+    },
+    write: (s) => s.effects.markLeaving(...EFFECT, claimed()),
+  },
+  "effects.takeBackNeverLeft": {
+    seed: attempted,
+    write: (s) => s.effects.takeBackNeverLeft(...EFFECT),
+  },
   "effects.confirm": { seed: reserved, write: (s) => s.effects.confirm(...EFFECT) },
   "effects.record": { write: (s) => s.effects.record(...EFFECT) },
   "effects.release": { seed: reserved, write: (s) => s.effects.release(...EFFECT) },

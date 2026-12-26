@@ -3,7 +3,7 @@ import { asJsonObject, fenceParams } from "./jobRow.js";
 import { fencedWrite } from "./ownershipFence.js";
 import type { FencedStoreOptions, WriteFence } from "./ownershipFence.js";
 import { FENCE } from "./queueSql.js";
-import { EffectNotSentError } from "./types.js";
+import { EffectNotSentError, LEFT_FIELD } from "./types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject, Lease } from "./types.js";
 import type { OnceOptions, OnceResult } from "./types.js";
 
@@ -227,28 +227,49 @@ export class PgEffectLedger implements EffectLedger {
     kind: string,
     key: string,
     lease?: Lease,
+    saysWhenLeaving = false,
   ): Promise<boolean> {
-    if (lease === undefined) {
-      const plain = await this.write(threadKey, "replay-safe", (tx) =>
-        tx.query(
-          `UPDATE effect SET state = 'attempted', updated_at = now()
-           WHERE thread_key = $1 AND kind = $2 AND key = $3 AND state = 'reserved'`,
-          [threadKey, kind, key],
-        ),
-      );
-      return plain.rowCount > 0;
-    }
-    const fence = fenceParams(lease);
+    const fence = lease === undefined ? [] : fenceParams(lease);
     if (fence === null) return false;
-    const fenced = await this.write(threadKey, "replay-safe", (tx) =>
+    const [thread, of, name, detail] = [1, 2, 3, 4].map((n) => `$${String(fence.length + n)}`);
+    const held = lease === undefined ? "" : `AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`;
+    const marked = await this.write(threadKey, "replay-safe", (tx) =>
       tx.query(
-        `UPDATE effect SET state = 'attempted', updated_at = now()
-         WHERE thread_key = $4 AND kind = $5 AND key = $6 AND state = 'reserved'
-           AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`,
-        [...fence, threadKey, kind, key],
+        `UPDATE effect SET state = 'attempted', detail = COALESCE(${detail}::jsonb, detail),
+           updated_at = now()
+         WHERE thread_key = ${thread} AND kind = ${of} AND key = ${name} AND state = 'reserved' ${held}`,
+        [
+          ...[...fence, threadKey, kind, key],
+          saysWhenLeaving ? JSON.stringify({ [LEFT_FIELD]: false }) : null,
+        ],
       ),
     );
-    return fenced.rowCount > 0;
+    return marked.rowCount > 0;
+  }
+
+  async markLeaving(threadKey: string, kind: string, key: string, lease: Lease): Promise<boolean> {
+    const fence = fenceParams(lease);
+    if (fence === null) return false;
+    const marked = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
+        `UPDATE effect SET detail = COALESCE(detail, '{}') || $7::jsonb
+         WHERE thread_key = $4 AND kind = $5 AND key = $6 AND state = 'attempted'
+           AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`,
+        [...fence, threadKey, kind, key, JSON.stringify({ [LEFT_FIELD]: true })],
+      ),
+    );
+    return marked.rowCount > 0;
+  }
+
+  async takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean> {
+    const result = await this.write(threadKey, "replay-safe", (tx) =>
+      tx.query(
+        `DELETE FROM effect WHERE thread_key = $1 AND kind = $2 AND key = $3
+           AND state = 'attempted' AND detail->'${LEFT_FIELD}' = 'false'`,
+        [threadKey, kind, key],
+      ),
+    );
+    return result.rowCount > 0;
   }
 
   async confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void> {

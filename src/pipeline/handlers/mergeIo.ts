@@ -1,4 +1,4 @@
-import { TransientError, isLeaseNotHeld } from "../../core/types.js";
+import { LeaseLostError, TransientError, isLeaseNotHeld } from "../../core/types.js";
 import type { Clock, EffectRecord } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { HostErrorKind, PullRequest } from "../../forge/types.js";
@@ -252,7 +252,10 @@ function refusedBy(error: unknown): Sent {
  * asked, right before the request leaves: anything but null stops it, and so
  * does a wait longer than {@link mergeWaitLimit} of the widest spacing seen,
  * measured before that look and after it, and a look that takes longer than
- * {@link LAST_LOOK_MS}. The claim of the job is asked last.
+ * {@link LAST_LOOK_MS}. The claim of the job is asked last, and then
+ * `markLeaving` puts on record under that claim that the request leaves. When
+ * it cannot, nothing is sent. A crash between that record and the request
+ * leaves an outcome nobody knows, which is settled by reading.
  *
  * An error before the request left is `unread`, unless it is a definite answer:
  * nothing was sent, so nothing has to be settled and the job is tried again.
@@ -263,6 +266,7 @@ export async function sendMerge(
   plan: MergePlan,
   planned: Exclude<WriteMode, "off">,
   lookAgain: () => Promise<StageOutcome | null>,
+  markLeaving: () => Promise<boolean>,
 ): Promise<Sent> {
   const { host, pr } = scope;
   const mode = (): WriteMode => writeModeOf(host, scope.repo);
@@ -285,6 +289,11 @@ export async function sendMerge(
     if (outcome !== null) throw new NotWantedError({ kind: "stopped", outcome });
     inTime();
     await around();
+    const marked = await markLeaving().catch((error: unknown) => {
+      if (isLeaseNotHeld(error)) throw error;
+      throw new NotWantedError({ kind: "unread", error });
+    });
+    if (!marked) throw new LeaseLostError();
   };
   const call = <T>(write: () => Promise<T>): Promise<T> =>
     withFurtherSendCheck(lastCheck, write, () => {

@@ -25,6 +25,14 @@ export interface EffectRecord {
   readonly readAt: Date;
 }
 
+/** The field of an attempt's detail that says whether its request left. Absent: nobody can say. */
+export const LEFT_FIELD = "left";
+
+/** True when it is certain that the request of this attempt never left. A row without the field may have left. Pure. */
+export function neverLeft(row: Pick<EffectRecord, "state" | "detail"> | null): boolean {
+  return row?.state === "attempted" && row.detail?.[LEFT_FIELD] === false;
+}
+
 /** What a read of the source of truth says about an effect whose outcome is unknown. */
 export type EffectProbe<T> =
   { readonly happened: true; readonly value?: T } | { readonly happened: false };
@@ -153,8 +161,31 @@ export interface EffectLedger extends EffectStore {
    * `reserved` -> `attempted`, written before the request is sent. With a
    * `lease` the transition applies only while the lease still matches.
    * @returns false when the row is not `reserved` or the lease is lost; the caller then sends nothing.
+   *
+   * `saysWhenLeaving`: the caller promises to call {@link markLeaving} directly
+   * before the request. The row then tells an attempt that never left from one
+   * that may have; without the promise every attempt may have.
    */
-  markAttempted(threadKey: string, kind: string, key: string, lease?: Lease): Promise<boolean>;
+  markAttempted(
+    threadKey: string,
+    kind: string,
+    key: string,
+    lease?: Lease,
+    saysWhenLeaving?: boolean,
+  ): Promise<boolean>;
+  /**
+   * Records on an `attempted` row that its request leaves now, while the lease
+   * still matches. May be repeated. @returns false when the lease or the row is
+   * gone; the caller then sends nothing, and neither when it throws.
+   */
+  markLeaving(threadKey: string, kind: string, key: string, lease: Lease): Promise<boolean>;
+  /**
+   * Removes an `attempted` row whose caller promised to say when its request
+   * leaves and never did ({@link neverLeft}). One statement, so of this and
+   * {@link markLeaving} only one can win. Needs no lease: whoever lost the row sends nothing.
+   * @returns whether it was removed.
+   */
+  takeBackNeverLeft(threadKey: string, kind: string, key: string): Promise<boolean>;
   /** -> `confirmed`, after the write returned or a read proved it. Idempotent. */
   confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void>;
   /**

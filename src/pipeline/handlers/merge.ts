@@ -1,4 +1,4 @@
-import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
+import { LeaseLostError, RateLimitedError, TransientError, neverLeft } from "../../core/types.js";
 import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { releaseUnsent, writeModeOf } from "../../forge/writeGuard.js";
@@ -74,7 +74,9 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
  *   verdict read again; then ownership, consent and the holds in force are
  *   read, in that order. A read that fails there means no merge.
  * - One merge call per (thread, head): the effect is reserved, marked
- *   attempted under the job's lease, and an attempt whose outcome is unknown
+ *   attempted under the job's lease, and marked once more when its request
+ *   leaves. An attempt without that mark never left and is taken back by the
+ *   next job; one whose outcome is unknown
  *   is settled by reading the pull request. It is never sent again: when the
  *   reads run out the attempt stays on record and a person is told.
  * - The call carries the expected head. A head that moved goes back to the
@@ -101,6 +103,7 @@ export function mergeHandler(deps: GateDeps): Handler {
     if (typeof head !== "string" || head === "") {
       return ignore(ctx, EVENT, "head-unknown", "the job names no commit");
     }
+    await takeBack(deps, ctx, threadKey, head);
     // Before anything else: an entry already in the merge queue would merge after the stop.
     await claimUnanswered(deps, scope, threadKey, head);
     const stopped = await leaveQueueWhenStopped(deps, ctx, scope, head);
@@ -112,6 +115,26 @@ export function mergeHandler(deps: GateDeps): Handler {
       mergeHead(deps, ctx, scope, head, writes),
     );
   };
+}
+
+/**
+ * Takes back an attempt of an earlier job whose request never left, for
+ * example because that job had lost its claim and could write nothing any
+ * more. The merge is then planned anew. An attempt that left, or that does
+ * not say, stays and is settled by reading.
+ */
+async function takeBack(
+  { effects }: GateDeps,
+  { log }: HandlerContext,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const key = await liveKeyOf({ effects }, { threadKey, kind: MERGE_EFFECT, key: head });
+  if (!neverLeft(await effects.get(threadKey, MERGE_EFFECT, key))) return;
+  if (await effects.takeBackNeverLeft(threadKey, MERGE_EFFECT, key)) {
+    await effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
+    log.event("merge.attempt-taken-back", { head });
+  }
 }
 
 /** Plans the merge of `head` and carries it out. */
@@ -205,15 +228,18 @@ async function mergeHead(
     await deps.effects.confirm(threadKey, QUEUED_BASE_EFFECT, head, { branch: last.baseBranch });
   }
   // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
-  if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
+  if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease, true))) {
     throw new LeaseLostError();
   }
-  const sent = await sendMerge(deps, scope, last, writes, async () => {
+  const lookAgain = async (): Promise<StageOutcome | null> => {
     const stop = await finalReads(run, last.baseBranch);
     // Again after those reads, which may take long.
     if (stop === null) await stillOwned(run);
     return stop;
-  });
+  };
+  const sent = await sendMerge(deps, scope, last, writes, lookAgain, () =>
+    deps.effects.markLeaving(threadKey, MERGE_EFFECT, rowKey, ctx.lease),
+  );
   if (sent.kind !== "held-back") return settle(run, last.mode, sent);
   return shadowMerged(run, last, fresh);
 }
