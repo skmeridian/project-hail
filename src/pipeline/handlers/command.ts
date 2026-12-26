@@ -1,15 +1,12 @@
 import { recordDecision } from "../../authz/audit.js";
-import { authorizeCommand } from "../../authz/command.js";
 import {
   DENIAL_NOTICE_EFFECT,
   decideDenialNotice,
   denialNoticeKey,
 } from "../../authz/denialNotice.js";
 import { checkCommandRate } from "../../authz/rateLimit.js";
-import { readRoleFacts } from "../../authz/roleReader.js";
 import { isBotIdentity } from "../../authz/roles.js";
-import { editStateOf } from "../../authz/types.js";
-import type { Action, Decision, DenyReason, EditState } from "../../authz/types.js";
+import type { Decision, DenyReason } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
@@ -17,9 +14,6 @@ import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfE
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
-import type { Comment } from "../../forge/types.js";
-import { holdMarks, holdWords } from "../../util/holdTag.js";
-import { mentionsTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
@@ -36,8 +30,10 @@ import {
 import type { Scope } from "./common.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
-import { headBefore, writtenAt } from "./commandTime.js";
-import type { CommandTagSet, HandlerDeps } from "./deps.js";
+import { headBefore, liftedAlready, writtenAt } from "./commandTime.js";
+import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./commandRead.js";
+import type { CommandName } from "./commandRead.js";
+import type { HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
@@ -56,38 +52,6 @@ import { lookAfterComment } from "./wake.js";
 /** The attempt that answers a command although its giver's role still cannot be read. */
 const LAST_TRY = DEFAULT_RETRY_POLICY.maxAttempts;
 
-/** A command a human can give in a comment. */
-export type CommandName = keyof CommandTagSet;
-
-/**
- * The order commands in one comment run in. Stopping comes first and ends the
- * comment: a text that says both "off" and "fix" means off.
- */
-export const COMMAND_ORDER: readonly CommandName[] = [
-  "off",
-  "hold",
-  "unhold",
-  "on",
-  "approve",
-  "extend",
-  "retry",
-  "review",
-  "fix",
-];
-
-/** The permission each command needs. `extend` raises a limit, so it has a permission of its own, never lower than `maintainer`. */
-export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
-  off: "consent.off",
-  hold: "hold",
-  unhold: "unhold",
-  on: "consent.on",
-  approve: "approve-merge",
-  extend: "extend",
-  retry: "retry",
-  review: "command.review",
-  fix: "command.fix",
-};
-
 /** The effect kind of a human approval for merge, bound to the head it was given at (key `<head>:<account id>`). */
 export const APPROVAL_EFFECT = "approval";
 
@@ -103,19 +67,6 @@ const REFUSALS: Readonly<Partial<Record<DenyReason, string>>> = {
   "before-opt-in": "the comment is older than this pull request's opt-in",
   "rate-limited": "too many commands were given recently",
 };
-
-/**
- * What is known about edits to a comment. `never-edited` only on a positive
- * statement from the forge: its `edited: false` with no editor named, or
- * equal timestamps. Everything else is as `editStateOf` reads it.
- */
-function editOf(comment: Comment): EditState {
-  const editor = comment.lastEditor;
-  if (comment.edited === false && (editor === undefined || editor === null)) {
-    return { kind: "never-edited" };
-  }
-  return editStateOf(comment);
-}
 
 /** The effect kind of the answer that a retry does not repeat a merge: key = the comment's id. */
 export const MERGE_NOT_RETRIED_EFFECT = "command.merge-not-retried";
@@ -233,6 +184,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return tryAgain({ ...a, sawHead: true });
     }
     case "hold":
+      // An `unhold` that was written later and handled first has lifted it.
+      if (await liftedAlready(deps, threadKey, comment)) return [];
       await deps.holds.place(
         threadKey,
         `comment:${comment.id}`,
@@ -255,6 +208,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       // Consent itself was refreshed from the comments above; this only starts the loop when it now stands.
       if (!(await deps.readConsent(scope.pr)).granted) return [];
       await deps.optIns.open(threadKey, comment.createdAt, actor.id === "" ? undefined : actor.id);
+      ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       return tryAgain(a);
     }
     case "off":
@@ -277,6 +231,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
  * - A command is refused only on facts that were read. While the role, the
  *   consent or the opt-in cannot be read, the job is tried again; nothing
  *   runs meanwhile. The last try answers that the role could not be read.
+ * - A hold is recorded on a pull request that is not opted in, too, and
+ *   nothing else happens there. Otherwise it would be lost at the opt-in.
  * - A refused command costs nothing: no agent job, and at most one terse
  *   answer per account per pull request, never on a pull request that is not
  *   opted in. Every decision but "not a command" is audited before acting.
@@ -344,10 +300,12 @@ async function runComment(
     await refreshCommandConsent(
       {
         ...settings.consentContext,
+        ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
         policy: settings.consent,
         store: deps.commandConsent,
         listComments: (of) => host.comments.list(of),
         threadKeyOf: () => threadKey,
+        log: ctx.log,
       },
       scope.pr,
     );
@@ -364,12 +322,7 @@ async function runComment(
   if (comment === null)
     return ignore(ctx, "command.ignored", "comment-gone", "the comment is gone");
   // People write the tag of the description in a comment too. Both hold, in every form.
-  const holdTags = [settings.tags.hold, ...holdWords(settings.holdMarker)];
-  const named = COMMAND_ORDER.filter(
-    (name) =>
-      mentionsTag(comment.body, settings.tags[name]) ||
-      (name === "hold" && holdTags.some((tag) => holdMarks(comment.body, tag).length > 0)),
-  );
+  const named = commandsIn(comment.body, settings);
   // Whatever else it is, the comment may be the answer that an external reviewer was asked for.
   const look = async (outcome: Outcome): Promise<OutcomeWithFollowUps> => ({
     ...outcome,
@@ -406,13 +359,7 @@ async function runComment(
 
   const actor = accountOf(comment.author);
   const { sources } = settings.authz;
-  const lookup = deps.permissions(scope.repo.forgeId);
-  const authorFacts = await readRoleFacts(lookup, sources, { actor, repo: scope.repo });
-  const edit = editOf(comment);
-  const editorFacts =
-    edit.kind === "edited" && settings.authz.edited === "trusted-editor"
-      ? await readRoleFacts(lookup, sources, { actor: edit.editor, repo: scope.repo })
-      : null;
+  const facts = await commandFacts(scope, comment);
   // A fact nobody could read refuses nothing yet: the job runs again, or the command would be lost.
   const { granted } = await readConsentOrRetry(deps, scope.pr);
   const optedIn = { ok: true, value: granted } as const;
@@ -428,23 +375,7 @@ async function runComment(
   const ran: CommandName[] = [];
   for (const name of named) {
     const action = COMMAND_ACTIONS[name];
-    let decision: Decision = authorizeCommand({
-      action,
-      tag: settings.tags[name],
-      holdTags,
-      comment: {
-        id: comment.id,
-        author: actor,
-        body: comment.body,
-        createdAt: comment.createdAt,
-        edit,
-        ...(comment.minimized === undefined ? {} : { minimized: comment.minimized }),
-      },
-      authorFacts,
-      editorFacts,
-      optIn,
-      policy: settings.authz,
-    });
+    let decision: Decision = judgeCommand(name, comment, facts, optIn, settings);
     if (decision.allowed) {
       const subject = {
         forgeId: scope.repo.forgeId,
@@ -459,7 +390,8 @@ async function runComment(
         subject,
         settings.rateLimits,
       );
-      if (!rate.allowed) {
+      // A hold counts against the rate, and is never refused for it: the next look would find it.
+      if (!rate.allowed && name !== "hold") {
         decision = { allowed: false, action, role: decision.role, reason: rate.reason };
       }
     }
@@ -468,7 +400,7 @@ async function runComment(
         decision.reason === "role-unreadable" ||
         decision.reason === "rate-unreadable" ||
         // Without facts the forge does not say who edited: reading again would not help.
-        (decision.reason === "editor-unreadable" && editorFacts !== null);
+        (decision.reason === "editor-unreadable" && facts.editorFacts !== null);
       if (unread) throw new TransientError(`the command cannot be judged (${decision.reason})`);
     }
     // Audited before acting: a command that cannot be audited does not run.
@@ -505,8 +437,9 @@ async function runComment(
     }
     try {
       // Consent is re-read immediately before the command changes anything. `on` and `off`
-      // are the commands that decide consent and read it themselves.
-      if (name !== "on" && name !== "off") await allowed();
+      // are the commands that decide consent and read it themselves. A hold is only written
+      // down: a later opt-in must find it.
+      if (name !== "on" && name !== "off" && name !== "hold") await allowed();
       followUps.push(...(await act(name, a)));
     } catch (error) {
       if (!(error instanceof ConsentWithdrawnError)) throw error;

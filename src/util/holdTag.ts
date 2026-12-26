@@ -68,7 +68,8 @@ export const DEFAULT_HOLD_WORD = "bot:hold-merge";
 
 /** The words that hold in a description: the configured one, and the default when it was renamed. */
 export function holdWords(configured: string): string[] {
-  return [...new Set([configured, DEFAULT_HOLD_WORD])];
+  const renamed = configured.toLowerCase() !== DEFAULT_HOLD_WORD;
+  return renamed ? [configured, DEFAULT_HOLD_WORD] : [configured];
 }
 
 /**

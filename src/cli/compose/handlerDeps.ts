@@ -7,7 +7,13 @@ import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
+import {
+  externalReviewerIds,
+  optInByRole,
+  ownAccountIds,
+  toAuthzOptions,
+  trustedPeople,
+} from "./access.js";
 import { listedRepo } from "./forges.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
@@ -86,11 +92,11 @@ export async function ownershipOf(
  *   done for it.
  * - Consent is read fresh on every call, through the guarded code host.
  * - Identity is account ids: the trusted-author list, the bot's own accounts
- *   and who may opt in are compared by id, never by login.
- *
- * Not composed yet, and therefore closed: there is no live permission lookup
- * (`permissions` answers undefined, so a role comes only from the configured
- * account lists).
+ *   and who may opt in are compared by id, never by login. Who else may opt in
+ *   by a role on the code host is asked there on every read of the consent.
+ * - The permission lookup is the forge's own and is there whatever the
+ *   configuration says. Whether its answers grant a role is decided by
+ *   `authz.forge_permission` and the configured teams.
  */
 export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   const { config, forges, stores, clock, log } = input;
@@ -103,14 +109,16 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);
     const authz = toAuthzOptions(config, settings);
-    const trusted = new Set(settings.authz.roles.maintainer.users.map((account) => account.id));
+    const trusted = trustedPeople(config, settings);
+    const byRole = optInByRole(authz.command, host.permissionLookup);
     return {
       consent: toConsentPolicy(settings, host.capabilities),
       consentContext: {
-        isTrustedAuthor: (actor) => trusted.has(actor.id),
+        isTrustedAuthor: trusted,
         selfAccountIds: ownAccountIds(forge),
-        mayOptIn: (actor) => trusted.has(actor.id),
+        mayOptIn: trusted,
       },
+      ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),
       rateLimits: authz.rateLimits,
@@ -125,6 +133,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         approve: settings.commands.approve,
       },
       holdMarker: settings.commands.hold,
+      holdEndsWithLine: settings.trust.body_trust !== "none",
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
     };
@@ -133,7 +142,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
   return {
     forges,
     ...stores,
-    permissions: () => undefined,
+    permissions: (forgeId) => forges.get(forgeId).permissionLookup,
     readConsent: (pr) => {
       const settings = settingsFor(pr.repo);
       if (settings === null) {
@@ -150,6 +159,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       return createConsentReader({
         ...settings.consentContext,
+        ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
         policy: settings.consent,
         getPr: (ref) => host.prs.get(ref),
         threadKeyOf,

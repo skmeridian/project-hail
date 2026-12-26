@@ -1,0 +1,1 @@
+Changed: An agent may be silent for 20 minutes by default before its run is ended (`agents.<id>.idle_timeout`, was 10), so that a long quiet test or install is not taken for a hang. After its final answer the limit stays 2 minutes.

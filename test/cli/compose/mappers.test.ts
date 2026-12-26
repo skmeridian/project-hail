@@ -9,6 +9,8 @@ import {
   externalReviewerIds,
   toAuthzOptions,
   toTrustPolicy,
+  trustedPeople,
+  trustedPeopleIds,
 } from "../../../src/cli/compose/access.js";
 import {
   toJanitorPolicy,
@@ -129,6 +131,44 @@ describe("toAuthzOptions", () => {
     });
     // Every forge has a bot id, so the bot is always among the accounts that never command.
     assert.deepEqual(sources.botIds, ["4000"]);
+  });
+});
+
+describe("trustedPeople", () => {
+  const base = minimal();
+  const loaded = parseConfig({
+    ...base,
+    forges: {
+      main: {
+        ...(base["forges"] as Record<string, object>)["main"],
+        bot_login: "hail-bot[bot]",
+        foreign_bots: [{ id: "1002", login: "old-bot" }, "4242"],
+      },
+    },
+    defaults: {
+      ...(base["defaults"] as object),
+      trust: { maintainers: ["1001", "1002", "1003"] },
+    },
+  });
+  const repo = configFor(loaded, "octo-org/widgets");
+  assert.ok(repo);
+
+  it("leaves out a maintainer whose account another bot works from", () => {
+    assert.deepEqual(trustedPeopleIds(loaded, repo), ["1001", "1003"]);
+    const trusted = trustedPeople(loaded, repo);
+    assert.equal(trusted({ id: "1001", login: "alice" }), true);
+    assert.equal(trusted({ id: "1002", login: "bob" }), false);
+    assert.equal(trusted({ id: "1003", login: "Old-Bot" }), false, "the login is a second net");
+    assert.equal(trusted({ login: "alice" }), false);
+  });
+
+  it("gives that account no role either", () => {
+    const { sources } = toAuthzOptions(loaded, repo).command;
+    assert.deepEqual(sources.botLogins, ["hail-bot[bot]", "old-bot"]);
+    const role = (id: string, login: string) => resolveRole({ id, login }, sources, NO_FACTS).role;
+    assert.equal(role("1001", "alice"), "maintainer");
+    assert.equal(role("1002", "bob"), "none");
+    assert.equal(role("1003", "old-bot"), "none");
   });
 });
 
@@ -298,7 +338,7 @@ describe("host mappers", () => {
     assert.deepEqual(janitor.disk, { maxBytes: 40 * 1024 ** 3, minFreeBytes: 5 * 1024 ** 3 });
     const retention = toRetentionDays(set);
     assert.deepEqual([retention.delivery, retention.job, retention.effect], [7, 30, 90]);
-    assert.equal(retention.shadowCommit, 7);
+    assert.deepEqual([retention.shadowCommit, retention.shadowPatch], [7, 14]);
     const retry = toRetryPolicy(config);
     assert.deepEqual(
       [
