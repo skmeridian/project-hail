@@ -769,11 +769,11 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default   | Meaning                                                                                                                                                                                                               |
-| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                       |
-| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
+| Key                   | Default   | Meaning                                                                                                                                                                                                                                  |
+| --------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting.                    |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks), and whose [open comment thread](merging.md#whose-comment-thread-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`. |
+| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                                               |
 
 ### `gate`
 
@@ -863,7 +863,7 @@ A name is never looked for in the working directory, and an entry of `PATH` that
 **What an `unproven` claim means for the merge.**
 
 - **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
-- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+- **A review thread of a person or an external reviewer** that [counts](merging.md#whose-comment-thread-blocks) stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
 
 `hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
