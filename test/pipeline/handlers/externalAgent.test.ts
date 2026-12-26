@@ -12,6 +12,7 @@ import {
 import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
 import type { AgentAccount } from "../../../src/pipeline/handlers/ports.js";
 import type { ExternalAgentSettings } from "../../../src/pipeline/handlers/stageKit.js";
+import { BUDGET_PAUSE } from "../../../src/pipeline/exhaustion.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
 import { createAgentReviewer } from "../../../src/reviewers/agent.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
@@ -303,6 +304,63 @@ describe("run.external-agent handler", () => {
     const ended = await s.external();
     assert.equal(ended.job.outcome?.reason, "external-pending-expired");
     s.only(ended, "run.notice");
+  });
+
+  /** Pauses all agent work for a used-up budget, from now for `minutes`, and lets the job meet it. */
+  async function pausedFor(s: ReturnType<typeof scene>, minutes: number): Promise<RunReport> {
+    const now = s.h.clock.now().getTime();
+    await s.h.agent.breakers.open({
+      ...{ scope: "global", scopeId: "", reason: BUDGET_PAUSE, nextProbeAt: null, detail: {} },
+      until: new Date(now + minutes * MINUTE),
+    });
+    return s.agentRun();
+  }
+
+  it("the third pause at one commit posts one notice, and the review goes on waiting", async () => {
+    const s = scene({ runners: ["alpha"] });
+    await s.external();
+    const since = new Date(s.h.clock.now().getTime() + MINUTE).toISOString();
+    for (const [pause, notices] of [0, 0, 1, 1].entries()) {
+      const ran = await pausedFor(s, 60);
+      assert.equal(ran.job.state, "queued", "it waits");
+      assert.equal(s.comments().length, notices, `after pause ${String(pause + 1)}`);
+      s.h.clock.advance(60 * MINUTE);
+    }
+    const [notice = ""] = s.comments();
+    assert.match(notice, /still waiting for a budget that is used up/u);
+    assert.ok(notice.includes(since), "since when");
+    assert.match(notice, /paused 3 times/u);
+
+    // Another commit starts from nothing.
+    s.h.host.pushHead(s.pr.ref);
+    await s.external();
+    for (const notices of [1, 1, 2]) {
+      await pausedFor(s, 60);
+      assert.equal(s.comments().length, notices, "a new commit");
+      s.h.clock.advance(60 * MINUTE);
+    }
+
+    // Nothing was refused: the review still comes.
+    s.h.agent.agents.script(reviewed("pass"));
+    assert.equal((await s.agentRun()).job.outcome?.reason, "external-agent-approved");
+  });
+
+  it("one long pause posts the notice after 48 hours, however often the job looked before", async () => {
+    const s = scene({ runners: ["alpha"] });
+    await s.external();
+    await pausedFor(s, 100 * 60);
+    for (const [hours, notices] of [
+      [20, 0],
+      [27, 0],
+      [7, 1],
+      [7, 1],
+    ] as const) {
+      s.h.clock.advance(hours * 60 * MINUTE);
+      // The pause was made longer before it was over: still the same one.
+      assert.equal((await pausedFor(s, 60 * 60)).job.state, "queued");
+      assert.equal(s.comments().length, notices, `${String(hours)} hours later`);
+    }
+    assert.match(s.comments()[0] ?? "", /was paused once/u);
   });
 
   it("a budget that never opens again ends the review at once with one notice, until a person asks again", async () => {

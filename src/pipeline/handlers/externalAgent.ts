@@ -19,7 +19,7 @@ import {
   recordAgentReview,
 } from "./externalAgentRecord.js";
 import type { AgentReviewKey, StoredAgentReview } from "./externalAgentRecord.js";
-import { noteAgentWait } from "./externalAgentWait.js";
+import { isLongWait, noteAgentWait } from "./externalAgentWait.js";
 import { headAuthors } from "./headAuthors.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { waitNotices } from "./pausedNotice.js";
@@ -94,7 +94,7 @@ async function runOnce(
   deps: AgentStepDeps,
   turn: TurnInput,
   run: (input: TurnInput, ticket: Ticket) => Promise<ReviewRan | TicketRefusal>,
-  onWait: (until: Date) => Promise<void>,
+  onWait: (until: Date, budget: boolean) => Promise<void>,
 ): Promise<ReviewRan | StoredAgentReview["outcome"]> {
   let forPerson = false;
   const input: TurnInput = {
@@ -111,7 +111,7 @@ async function runOnce(
   } catch (error) {
     if (!(error instanceof NoAgentNowError)) throw error;
     if (forPerson) return declined(AGENT_REASONS.paused, false);
-    if (error.retryAt !== undefined) await onWait(error.retryAt);
+    if (error.retryAt !== undefined) await onWait(error.retryAt, error.untilReset === true);
     throw error;
   }
 }
@@ -132,7 +132,9 @@ async function runOnce(
  * - A crash, a timeout, an unusable answer, or a budget or a pause that does
  *   not end by itself is recorded as "no review happened", never as a pass.
  * - While a pause that ends by itself lasts, nothing is recorded as a result:
- *   the job waits, and the same request is reviewed afterwards.
+ *   the job waits, and the same request is reviewed afterwards. The third
+ *   pause at a commit, or two days of paused time, posts one notice; the job
+ *   goes on waiting.
  * - Every agent of Hail's that wrote a commit of the pull request is an author
  *   (`headAuthors`). Under `notFixer: require` a change whose authors are not
  *   known is not reviewed at all: no agent could be shown to be independent.
@@ -207,6 +209,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         ...{ baseChanges: null, taken: [] },
         settings: settings.role,
       });
+      const waits = waitNotices(deps, ctx, target, { threadKey, head });
       const turn: TurnInput = {
         jobId: job.id,
         threadKey,
@@ -221,7 +224,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         ],
         repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
         // A pause that only a person can end is told in the notice of the stage.
-        onCheckoutsLeft: waitNotices(deps, ctx, target, { threadKey, head }).onCheckoutsLeft,
+        onCheckoutsLeft: waits.onCheckoutsLeft,
         now: clock.now(),
         queuedAt: job.createdAt,
         log,
@@ -242,7 +245,11 @@ export function externalAgentHandler(deps: StageDeps): Handler {
                       ...{ profile: "read-only", signal: ctx.signal },
                     }),
                 }),
-              (until) => noteAgentWait(deps, target, { threadKey, head, ...request }, until),
+              async (until, budget) => {
+                const at = { threadKey, head, ...request };
+                const tally = await noteAgentWait(deps, target, at, until);
+                if (isLongWait(tally)) await waits.onLongWait({ ...tally, until, budget });
+              },
             );
       // Before the read below: a change of the base after it is newer than the result, so the stage drops it.
       const at = clock.now().toISOString();
