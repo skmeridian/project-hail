@@ -83,6 +83,20 @@ describe("node process host", () => {
     assert.equal(out.stdin, "line one\nline two");
   });
 
+  it("starts a program by its name from PATH, never one of the working directory", async () => {
+    const cwd = path.join(work.dir, "checkout");
+    mkdirSync(cwd);
+    const planted = path.join(cwd, path.basename(process.execPath));
+    writeFileSync(planted, windows ? "not a program" : "#!/bin/sh\nexit 77\n", { mode: 0o755 });
+    const PATH = ["", ".", path.dirname(process.execPath)].join(path.delimiter);
+    const child = host.spawn({
+      ...{ command: path.basename(process.execPath, ".exe"), args: ["-p", "1"], cwd },
+      env: { ...minimalEnv(), PATH },
+    });
+    note(child.pid);
+    assert.equal((await child.exited).exitCode, 0);
+  });
+
   it("gives the child exactly the environment in the spec", async () => {
     process.env["HAIL_TEST_HOST_ONLY"] = "must-not-leak";
     try {
