@@ -31,7 +31,7 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 - `level` is `info`, `warn` or `error` and is derived from the last segment of the event name, so it cannot disagree with it.
 - Every value is redacted before any sink sees it. Secret-shaped text is replaced by `[REDACTED:<kind>]`, and a string stored under a field whose name says it holds a credential (`token`, `password`, `authorization`, `api_key` and similar) is replaced whatever it looks like.
 
-**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged once as `repo.unconfigured.warn` with `forge` and `repo`. `hail serve` answers such a delivery with 200 and stores nothing; it takes the event in only when the code host's id of the repository is known from before, as after a rename, and leaves the decision to the worker. An event that the worker drops is also counted in `hail_unconfigured_repo_events_total`; `hail serve` counts nothing, so alert on the log event. It means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
+**A repository that sends events but is not in the configuration** is never acted on, and never silent: each event is logged once as `repo.unconfigured.warn` with `forge` and `repo`. `hail serve` first looks the repository up in the configuration file as it is now (`config.reread` says that the list changed, `config.reread-failed.warn` that the file cannot be used, and then the answer is 503). A repository that is not there either is answered with 200, and nothing is stored; it takes the event in only when the code host's id of the repository is known from before, as after a rename, and leaves the decision to the worker. An event that the worker drops is also counted in `hail_unconfigured_repo_events_total`; `hail serve` counts nothing, so alert on the log event. It means a missing or misspelt entry under `repos`, or a webhook set for more repositories than intended.
 
 **A notice that could not be posted** gets no notice of its own, so the pull request stopped and says nothing. It is logged as `notice.failed` with `thread_key`, `job_id`, `reason` (why the notice job failed), `notice` and `stopped_because` (what it would have said), and counted in `hail_notices_failed_total`. Alert on that counter, and tell the people on that pull request yourself.
 
@@ -212,16 +212,17 @@ The path is in the database (`agent_run.transcript_path`):
 
 **What it holds.** Every line starts with the time.
 
-| Line                  | Meaning                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `# hail transcript`   | The run, pull request, runner, role, model, effort, head commit, workspace and a hash of the prompt. Never the prompt itself                                             |
-| `say`, `think`        | What the agent said, shortened                                                                                                                                           |
-| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took. The output is shortened                                                                              |
-| `usage`               | Tokens, as the agent reports them                                                                                                                                        |
-| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                          |
-| `answer`              | The final answer                                                                                                                                                         |
-| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                         |
-| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration and the tokens |
+| Line                  | Meaning                                                                                                                                                                                                        |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `# hail transcript`   | The run, job, pull request, runner, role, model, effort, head commit, workspace, a hash of the prompt, and the free disk and memory at the start. Never the prompt itself                                      |
+| `say`, `think`        | What the agent said, shortened                                                                                                                                                                                 |
+| `tool`, `tool-result` | A tool call when it starts, and when it ends with how long it took, the size of its output and, where the agent reports it, the exit code. The output is shortened                                             |
+| `usage`               | Tokens, as the agent reports them                                                                                                                                                                              |
+| `stdout`, `stderr`    | Output Hail does not understand                                                                                                                                                                                |
+| `answer`              | The final answer                                                                                                                                                                                               |
+| `process`             | Only when Hail ended the run for its silence: each process of the agent with its name and the processor time it had used, children indented. Never a command line. On Windows it can be 30 seconds old         |
+| `still-open`          | The tool call the agent was still waiting for when the run ended                                                                                                                                               |
+| `# end`               | How the run ended: `ended=` with `exited`, `time-limit`, `silent`, `silent-after-answer`, `loop`, `stopped` or `not-started`, the exit code, the duration, the tokens, and the free disk and memory at the end |
 
 A log without an `# end` line belongs to a run that is still going, or whose worker was killed. What was written until then stays.
 

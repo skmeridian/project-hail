@@ -126,8 +126,8 @@ export interface WorkerDeps {
    */
   readonly hostWorkerIds?: () => Promise<readonly string[]>;
   /**
-   * Hands over the waits that ran out (`WaitStore.takeExpired`) and answers
-   * how many. Without it a parked thread that nobody answers stays parked.
+   * Hands over the waits that ran out (`WaitStore.takeExpired`, and steps that
+   * no worker has started in time) and answers how many. Without it a parked thread that nobody answers stays parked.
    */
   readonly takeExpiredWaits?: () => Promise<number>;
   /**

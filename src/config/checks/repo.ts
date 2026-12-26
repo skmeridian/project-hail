@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { consentWords } from "../consentWords.js";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
 import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
@@ -7,6 +8,10 @@ import type { repoSettings, root } from "../schema/root.js";
 
 type Root = z.output<typeof root>;
 type Settings = z.output<typeof repoSettings>;
+
+/** Whether a word is one that holds by default. No other command may be one, also where they are switched off. */
+const isDefaultHoldWord = (word: string): boolean =>
+  [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(word.toLowerCase());
 
 /** Records a problem at a path inside one repository's settings. */
 export type RepoIssueSink = (path: readonly PropertyKey[], message: string) => void;
@@ -187,7 +192,11 @@ export function checkRepo(
   }
 
   const { commands, consent } = settings;
+  // `off` is heard whatever gives consent, `on` only where a command gives it.
+  const { on, off } = consentWords(consent);
   const tags: [string, string][] = [
+    ["consent.off", off],
+    ...(consent.mode === "command" ? [["consent.on", on] satisfies [string, string]] : []),
     ["commands.fix", commands.fix],
     ["commands.review", commands.review],
     ["commands.retry", commands.retry],
@@ -195,25 +204,28 @@ export function checkRepo(
     ["commands.approve", commands.approve],
     ["commands.hold", commands.hold],
     ["commands.unhold", commands.unhold],
+    ["commands.clear_review", commands.clear_review],
     ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];
-  if (consent.mode === "command")
-    tags.push(["consent.on", consent.on], ["consent.off", consent.off]);
   const firstUse = new Map<string, string>();
   for (const [name, value] of tags) {
     const earlier = firstUse.get(value.toLowerCase());
     if (earlier === undefined) firstUse.set(value.toLowerCase(), name);
     else report(name.split("."), `uses the same tag as ${earlier}; every tag must be distinct`);
-    if (
-      name !== "commands.hold" &&
-      [COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD].includes(value.toLowerCase())
-    ) {
+    if (name !== "commands.hold" && isDefaultHoldWord(value)) {
       report(
         name.split("."),
-        `is ${value}, which always holds a pull request; choose another word`,
+        `is ${value}, a word that holds a pull request by default; choose another word`,
       );
     }
+  }
+
+  if (!commands.default_hold_words && isDefaultHoldWord(commands.hold)) {
+    report(
+      ["commands", "default_hold_words"],
+      `can be false only when commands.hold is another word than ${COMMENT_HOLD_WORD} and ${DEFAULT_HOLD_WORD}`,
+    );
   }
 
   settings.security.vulnerabilities.sources.forEach((source, index) => {

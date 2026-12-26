@@ -340,7 +340,9 @@
         "max_attempts": { "default": 6, "$ref": "#/$defs/__schema9" },
         "max_deferrals": { "default": 200, "$ref": "#/$defs/__schema9" },
         "backoff_base": { "default": "45s", "$ref": "#/$defs/__schema3" },
-        "backoff_max": { "default": "5m", "$ref": "#/$defs/__schema3" }
+        "backoff_max": { "default": "5m", "$ref": "#/$defs/__schema3" },
+        "notify_no_worker_after": { "default": "30m", "$ref": "#/$defs/__schema3" },
+        "notify_busy_after": { "default": "2h", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
     },
@@ -1003,7 +1005,9 @@
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema41" },
         "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema41" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema41" },
+        "default_hold_words": { "default": true, "type": "boolean" },
         "unhold": { "default": "bot:unhold", "$ref": "#/$defs/__schema41" },
+        "clear_review": { "default": "bot:clear-review", "$ref": "#/$defs/__schema41" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema41" }
       },
       "additionalProperties": false

@@ -2,12 +2,12 @@ import { formatPath, type ConfigIssue } from "../errors.js";
 import { commands, consent } from "../schema/policy.js";
 import type { HailConfig, RepoConfig } from "../types.js";
 
-const USUAL_WORDS: Readonly<Record<string, string>> = commands.parse({});
+const USUAL_WORDS: Readonly<Record<string, string | boolean>> = commands.parse({});
 
 /** The settings of a repository that still have Hail's own default word, as `commands.fix`. */
 function usualWords(repo: RepoConfig): string[] {
   const words = Object.entries(repo.commands)
-    .filter(([name, word]) => word === USUAL_WORDS[name])
+    .filter(([name, word]) => typeof word === "string" && word === USUAL_WORDS[name])
     .map(([name]) => `commands.${name}`);
   const usual: Readonly<Record<string, unknown>> = consent.parse({ mode: repo.consent.mode });
   const consents = Object.entries(repo.consent)

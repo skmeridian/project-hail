@@ -6,6 +6,7 @@ import {
   DEFAULT_GATE_CONFIG,
   NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
+  checksGreen,
   decideStop,
   evaluateGate,
   universalGate,
@@ -122,10 +123,17 @@ describe("universalGate", () => {
     [
       "a human who requested changes",
       {
-        approval: readable({
-          state: "changes_requested",
-          approvers: [
-            { approver: { login: "bob" }, state: "changes_requested", at: "2026-01-01T00:00:00Z" },
+        changeRequests: readable({
+          clearTag: "bot:clear-review",
+          standing: [
+            {
+              reviewId: "7",
+              accountId: "42",
+              trusted: false,
+              noWriteAccess: true,
+              unread: false,
+              submittedAt: "2026-01-01T12:00:00Z",
+            },
           ],
         }),
       },
@@ -324,38 +332,6 @@ describe("universalGate", () => {
     );
   });
 
-  it("ignores a bot's change request here and a human's approval elsewhere", () => {
-    const approvers = [
-      { approver: { login: "lint-bot[bot]", isBot: true }, state: "changes_requested", at: "t" },
-      { approver: { login: "bob" }, state: "approved", at: "t" },
-    ] as const;
-    assert.equal(gate({ approval: readable({ state: "approved", approvers }) }), "merge");
-  });
-
-  it("ignores a change request by a listed bot that the host does not flag, and by Hail itself", () => {
-    const asks = (login: string, id: string) =>
-      gate(
-        {
-          approval: readable({
-            state: "changes_requested",
-            approvers: [
-              { approver: { login, id, isBot: false }, state: "changes_requested", at: "t" },
-            ],
-          }),
-        },
-        {
-          replyAuthors: {
-            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
-            bots: { ids: [BOT_ID, "9100"], logins: ["helper"] },
-          },
-        },
-      );
-    assert.equal(asks("hail-bot", BOT_ID), "merge");
-    assert.equal(asks("renamed", "9100"), "merge");
-    assert.equal(asks("Helper", "9200"), "merge");
-    assert.equal(asks("bob", "1002"), "refuse:changes-requested");
-  });
-
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
       gate(
@@ -544,7 +520,7 @@ describe("unreadable inputs", () => {
     ["consent", "wait:unreadable"],
     ["pr", "wait:unreadable"],
     ["bodyTrust", "wait:unreadable"],
-    ["approval", "wait:unreadable"],
+    ["changeRequests", "wait:unreadable"],
     ["internalVerdict", "wait:unreadable"],
     ["externalVerdict", "wait:unreadable"],
     ["threads", "wait:unreadable"],
@@ -1037,5 +1013,41 @@ describe("a rate limit is a wait until the stated time", () => {
     );
     assert.ok(inCheck.kind === "blocked");
     assert.deepEqual(inCheck.blockers[0]?.retryAt, retryAt);
+  });
+});
+
+describe("the notice for a required check that names no producer", () => {
+  const messageFor = (unbound?: GateInputs["checks"]["unbound"]): string => {
+    const checks: GateInputs["checks"] = {
+      ...{ head: HEAD, verdict: "missing", reason: "required-unbound", hostRules: NO_HOST_RULES },
+      ...(unbound === undefined ? {} : { unbound }),
+    };
+    const result = checksGreen.check(passingSnapshot(), context({ ...passingInputs(), checks }));
+    assert.ok(result !== "pass" && "message" in result);
+    return result.message;
+  };
+
+  it("says who reported it, without advising to trust them", () => {
+    const text = messageFor([
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.match(text, /`build`: reported at this commit by `app:4242`, `user:77`\./u);
+    assert.match(text, /`deploy`: nothing with an id has reported it/u);
+    assert.match(text, /Anyone who can post a check can choose its name/u);
+    assert.doesNotMatch(messageFor([{ name: "deploy", reportedBy: [] }]), /Anyone/u);
+    assert.doesNotMatch(messageFor(), /reported/u);
+  });
+
+  it("quotes names and ids as data and keeps the list short", () => {
+    const text = messageFor([
+      { name: "a`@octo-org/all <b>\n# hi", reportedBy: ["app:1:workflow:x`](https://e.test)"] },
+      { name: "many", reportedBy: Array.from({ length: 8 }, (_, i) => `app:${String(i)}`) },
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `c${String(i)}`, reportedBy: [] })),
+    ]);
+    assert.doesNotMatch(text, /[@<>()[\]#\n]/u);
+    assert.equal((text.match(/`/gu) ?? []).length % 2, 0);
+    assert.match(text, /`app:4`, 3 more\./u);
+    assert.match(text, /`c2`: .* 3 more\. Anyone/u);
   });
 });

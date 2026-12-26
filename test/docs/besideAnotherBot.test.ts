@@ -70,9 +70,11 @@ describe("docs/coexistence.md, beside another bot", () => {
   it("renames every command word there is, and names every default", async () => {
     const page = await read("docs", "coexistence.md");
     const { commands } = (await combined())["defaults"] as { commands: Tree };
-    const usual = commandWords.parse({});
-    assert.deepEqual(Object.keys(commands).sort(), Object.keys(usual).sort());
-    for (const [name, word] of Object.entries(usual)) {
+    const usual = Object.entries(commandWords.parse({})).flatMap(([name, word]) =>
+      typeof word === "string" ? [{ name, word }] : [],
+    );
+    assert.deepEqual(Object.keys(commands).sort(), usual.map(({ name }) => name).sort());
+    for (const { name, word } of usual) {
       assert.notEqual(commands[name], word);
       assert.ok(page.includes(`\`${word}\``), word);
     }
@@ -102,7 +104,7 @@ describe("docs/coexistence.md, beside another bot", () => {
     const words = [fix, review, retry, extend, unhold];
     const own = ["hail:fix", "hail:review", "hail:retry", "hail:extend", "hail:unhold"];
     assert.deepEqual(words, own);
-    assert.equal(settings.holdMarker, "hail:hold-merge");
+    assert.deepEqual(settings.holdMarkers, ["hail:hold-merge", "bot:hold-merge"]);
     assert.deepEqual(settings.externalReviewerIds, ["1002"]);
     assert.deepEqual(composed.stages({ forgeId: "main", slug: SLUG }), {
       internal: "required",

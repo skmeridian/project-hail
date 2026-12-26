@@ -179,7 +179,10 @@ defaults:
     retry: hail:retry
     extend: hail:extend
     hold: hail:hold-merge
+    # false: `bot:hold` and `bot:hold-merge` hold Hail no more. See docs/coexistence.md.
+    default_hold_words: true
     unhold: hail:unhold
+    clear_review: hail:clear-review
     approve: hail:approve
     waive: hail:waive
     require_evidence: hail:require-evidence

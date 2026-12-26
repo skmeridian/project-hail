@@ -205,6 +205,8 @@ export interface CommandTagSet {
   readonly extend: string;
   readonly hold: string;
   readonly unhold: string;
+  /** Clears one person's "Request changes" review: the tag, then the review id. */
+  readonly clearReview: string;
   readonly on: string;
   readonly off: string;
   readonly approve: string;
@@ -218,6 +220,7 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   extend: "bot:extend",
   hold: COMMENT_HOLD_WORD,
   unhold: "bot:unhold",
+  clearReview: "bot:clear-review",
   on: "bot:on",
   off: "bot:off",
   approve: "bot:approve",
@@ -245,8 +248,8 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
-  /** The configured word that holds the merge, in the description and in comments. The default word holds as well. */
-  readonly holdMarker: string;
+  /** The words that hold the merge, in the description and in comments: the configured one first. */
+  readonly holdMarkers: readonly string[];
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
   readonly holdEndsWithLine: boolean;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */

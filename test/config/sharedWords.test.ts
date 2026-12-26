@@ -5,7 +5,9 @@ import { checkConfig } from "../../src/config/check.js";
 import { commands as commandWords } from "../../src/config/schema/policy.js";
 import { minimal } from "./fixtures.js";
 
-const NAMES = Object.keys(commandWords.parse({}));
+const NAMES = Object.entries(commandWords.parse({})).flatMap(([name, word]) =>
+  typeof word === "string" ? [name] : [],
+);
 const OWN = Object.fromEntries(NAMES.map((name) => [name, `hail:${name.replace("_", "-")}`]));
 
 describe("hail config check, beside another bot", () => {

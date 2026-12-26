@@ -197,7 +197,7 @@ An event rule has `when` (conditions on the event), optionally `each` (a path to
 | `text`        | `text`                                                                 |
 | `thinking`    | `text`                                                                 |
 | `tool`        | `id`, `name`, `input`                                                  |
-| `tool-result` | `id`, `ok`, `output`                                                   |
+| `tool-result` | `id`, `ok`, `exitCode`, `output`                                       |
 | `usage`       | `inputTokens`, `outputTokens`, `cachedInputTokens`, `costUsd`, `turns` |
 | `final`       | `text`, `isError`                                                      |
 | `error`       | `text` (kept for failure classification)                               |
