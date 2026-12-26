@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { ChecksConfig, Readable, RequiredSpec } from "../../../src/pipeline/checks/index.js";
 import { resolveRequired } from "../../../src/pipeline/checks/index.js";
+import type { RequiredInput } from "../../../src/pipeline/checks/required.js";
 import { ok, UNREADABLE } from "./fixtures.js";
 
 interface Cfg {
@@ -22,7 +23,7 @@ function spec(value: string | RequiredSpec): RequiredSpec {
 function names(
   forgeRequired: Readable<readonly RequiredSpec[]> | null,
   config: Cfg,
-  seen: readonly { name: string; sourceId?: string }[] = reported,
+  seen: RequiredInput["reported"] = reported,
 ): readonly string[] | "unreadable" {
   const result = resolveRequired({
     forgeRequired,
@@ -157,7 +158,30 @@ describe("resolveRequired", () => {
     );
   });
 
+  it("names the producer of a result that its workflow file keeps from counting", () => {
+    const otherWorkflow = { withheldSourceId: "ci:workflow:a.yml", path: "a.yml" };
+    const seen = [{ name: "build", otherWorkflow }];
+    const bound = { name: "bui*", sourceId: "ci:workflow:a.yml" };
+    // Never without a producer: that would ask the operator to name one.
+    assert.deepEqual(names(ok([]), { scope: "all" }, seen), ["build@ci:workflow:a.yml"]);
+    assert.deepEqual(names(ok([]), { required: [bound] }, seen), ["build@ci:workflow:a.yml"]);
+  });
+
   it("scope required leaves unrequired reported checks out", () => {
     assert.deepEqual(names(null, { required: ["build"] }), ["build"]);
+  });
+});
+
+describe("a pattern of the code host itself", () => {
+  const ci = { name: "ci/*", byHost: true, pattern: true } as const;
+  const seen = (...all: string[]) => all.map((name) => ({ name, sourceId: "user:7" }));
+
+  it("requires every identified result that matches, and stays when nothing does", () => {
+    assert.deepEqual(names(ok([ci]), {}, seen("ci/a", "ci/b", "docs")), ["ci/a", "ci/b"]);
+    assert.deepEqual(names(ok([ci]), {}, seen("docs")), ["ci/*"]);
+  });
+
+  it("cannot be switched off by an ignored name", () => {
+    assert.deepEqual(names(ok([ci]), { ignore: ["*"] }, seen("ci/a")), ["ci/a"]);
   });
 });

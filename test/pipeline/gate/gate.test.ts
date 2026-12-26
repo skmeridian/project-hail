@@ -888,10 +888,11 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
 
   it("accepts the bot's own reply and a trusted account's", () => {
     const bot = { login: "hail-bot[bot]", id: BOT_ID };
-    const declined = thread(true, [by(bot, "Declined. Spec: caching is opt-in")]);
-    const settledThreads = [declined.id];
+    const reply = { ...(by(bot, "Declined. Spec: caching is opt-in") as object), id: "r1" };
+    const declined = thread(true, [reply as never]);
+    const settledReplies = [{ thread: declined.id, reply: "r1", at: "measured" as const }];
     const replyAuthors = { botId: BOT_ID, trustedIds: [ALICE_ID] };
-    const recorded = { replyAuthors: { ...replyAuthors, settledThreads } };
+    const recorded = { replyAuthors: { ...replyAuthors, settledReplies } };
     assert.equal(gate({ threads: readable([declined]) }, recorded), "merge");
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })]), "merge");
   });

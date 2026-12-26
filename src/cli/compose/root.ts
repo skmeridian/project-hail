@@ -1,6 +1,7 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
 import { workerStartProblems } from "../../config/checks/workerStart.js";
 import { issueLines } from "../../config/errors.js";
+import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
@@ -18,7 +19,7 @@ import { PgJobStore } from "../../core/queue.js";
 import { agreeToRepoId } from "../../core/repoAgreements.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
-import type { JobNeed, Logger, WorkerMode } from "../../core/types.js";
+import type { JobKind, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
@@ -41,6 +42,7 @@ import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { composeMetrics } from "./metrics.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
+import { followRemovals } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
 import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
@@ -50,6 +52,8 @@ import { assertGitVersion, assertRootIsolation, warnUncheckedFixes } from "./sta
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { warnLeftBehind } from "./queueLeftBehind.js";
+import { claimWindow } from "./timeLimit.js";
+import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
 
 /** How one worker process is asked to run. */
@@ -61,12 +65,16 @@ export interface ComposeWorkerOptions {
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
+  /** Where the configuration was read from. A repository taken out of that file is no longer served. Absent: not followed. */
+  readonly configOrigin?: ConfigOrigin;
   /** The version of this build, as this process states it to the others. Default: `unknown`. */
   readonly version?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
   readonly warn: (text: string) => void;
+  /** The host ends this process after a time: claim only what still fits, then end. Default: no limit. */
+  readonly timeLimit?: TimeLimit;
   /** After a stop request, in-flight jobs get this long before their signal is aborted. */
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
@@ -142,6 +150,10 @@ export async function composeWorker(
     throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }
   const served = requireServed(config);
+  const window =
+    options.timeLimit === undefined
+      ? undefined
+      : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
   await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
@@ -174,8 +186,13 @@ export async function composeWorker(
   const noteHeld = (): void => {
     metrics.set("hail_repositories_held", identities.held());
   };
+  const { configOrigin: origin, warn } = options;
+  const following =
+    origin === undefined
+      ? {}
+      : { configNow: followRemovals(config, { origin, files: runtime.files }, { log, warn }) };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> =>
-    ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
+    ownershipOf({ config, ...following, forges, ownership, identities, instanceId }, repo);
   const state = createStateStores(db, forges, fence);
   const effects = new PgEffectLedger(db, { fence });
   const closeAndThrow = async (error: unknown): Promise<never> => {
@@ -209,6 +226,7 @@ export async function composeWorker(
   const runtimeConfig = new PgRuntimeConfigStore(db);
   const deps = composeHandlerDeps({
     config,
+    ...following,
     forges,
     stores: {
       jobs,
@@ -249,6 +267,16 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  /** What no longer fits before the host ends this process. Said once for each kind. */
+  const closing = (limited: ClaimWindow) => {
+    let said = 0;
+    return (): readonly JobKind[] => {
+      const kinds = limited.excluded(now());
+      if (kinds.length > said) log.event("worker.claim.closing", { kinds });
+      said = kinds.length;
+      return kinds;
+    };
+  };
   const held = {
     ...{ decisions, repos, instanceId, decide, now },
     defaultForgeId: forges.defaultForgeId,
@@ -305,9 +333,10 @@ export async function composeWorker(
           }, retryAfterMs);
         };
         renew();
-        const excludeKinds = options.capabilities.has("workspace")
+        const diskGate = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        const outOfTime = window === undefined ? undefined : closing(window);
         const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
@@ -325,7 +354,8 @@ export async function composeWorker(
             headReader: { headOf: async (key) => (await threads.get(key))?.headSha ?? null },
             runtimeConfig,
             holdLongClaims: createMemoryGate(systemMemoryProbe(), toMemoryGate(config)),
-            ...(excludeKinds === undefined ? {} : { excludeKinds }),
+            // A full disk and the end of the time are asked together: either leaves a kind in the queue.
+            excludeKinds: async () => [...((await diskGate?.()) ?? []), ...(outOfTime?.() ?? [])],
             preflight: ownedOrNotNow({
               defaultForgeId: forges.defaultForgeId,
               decide,
@@ -339,6 +369,7 @@ export async function composeWorker(
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
+              now,
               beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),
@@ -356,6 +387,7 @@ export async function composeWorker(
           {
             workerId,
             mode: options.mode,
+            ...(window === undefined ? {} : { claimUntil: window.claimUntil }),
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),
             caps: toWorkerCaps(config),
@@ -376,6 +408,7 @@ export async function composeWorker(
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
           ...{ capabilities: options.capabilities, host: runtime.hostname },
+          ...(window === undefined ? {} : { endsAt: window.endsAt }),
         });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));
         return { ...summary, failed };

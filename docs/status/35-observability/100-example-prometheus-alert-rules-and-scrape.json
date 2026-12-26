@@ -2,7 +2,7 @@
   "item": "Example Prometheus alert rules and scrape job",
   "level": "unit",
   "wired": "no",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": ["test/observability/examples.test.ts"],
-  "limits": "A test checks metric names, labels and annotations. Never run through `promtool` or loaded into a real Prometheus."
+  "limits": "A test checks metric names, labels and annotations. `promtool` and a running Prometheus 3.17.0 accept the files. No alert has been seen firing."
 }

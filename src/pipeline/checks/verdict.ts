@@ -60,6 +60,10 @@ function passes(read: { readonly why: "unreadable" | "rate-limited" | "transient
  *   satisfied (the verdict is `missing` with reason `required-unbound`); one
  *   the code host states without a producer takes any producer, as the host
  *   does. A result with no producer id satisfies nothing.
+ * - A requirement that only a result with another version of the workflow file
+ *   answers is `missing` with reason `checks-other-workflow`. The result counts
+ *   for nothing, whatever it says and whether it still runs: only another
+ *   commit or another file on the default branch can change that.
  * - A result that names no commit is not for this head.
  * - An unreadable input that should pass by itself (a rate limit, a transient
  *   error) is marked `transient`: still unreadable, but a retry, not a stop.
@@ -93,9 +97,18 @@ export function checksVerdict(
     const candidates = reported.filter(
       (c) => c.name === spec.name && acceptsProducer(spec, c.sourceId),
     );
+    const withheld = reported.find(
+      (c) =>
+        c.name === spec.name &&
+        c.state !== "stale" &&
+        acceptsProducer(spec, c.otherWorkflow?.withheldSourceId),
+    )?.otherWorkflow;
     const absent = {
       ...{ name: spec.name, state: "missing" as const },
       ...(sourceId === undefined ? {} : { sourceId }),
+      ...(withheld === undefined
+        ? {}
+        : { detail: "other-workflow" as const, otherWorkflow: withheld }),
     };
     const found = worstOf(candidates) ?? absent;
     // The host and the configuration may name one check: list its result once.
@@ -117,6 +130,10 @@ export function checksVerdict(
   // An unbound requirement will not resolve by waiting: say so before "pending".
   if (absent.some((c) => c.detail === "unbound")) {
     return { ...result, verdict: "missing", reason: "required-unbound" };
+  }
+  // Nor does this one, and waiting for the others first would only say it later.
+  if (absent.some((c) => c.detail === "other-workflow")) {
+    return { ...result, verdict: "missing", reason: "checks-other-workflow" };
   }
   if (waiting.length > 0) return { ...result, verdict: "pending", reason: "checks-pending" };
   if (absent.length > 0) return { ...result, verdict: "missing", reason: "checks-missing" };

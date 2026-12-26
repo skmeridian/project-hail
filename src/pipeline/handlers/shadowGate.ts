@@ -73,6 +73,8 @@ export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
 const CHECKS_BY_RULE: readonly string[] = [
   ...["no-checks-allowed", "no-checks-configured", "required-unbound"],
   ...["required-unread", "required-workflow", "unknown-rule"],
+  // Hail pushes no change to a workflow file, so its commit would run the same version.
+  "checks-other-workflow",
 ];
 
 /** What the gate is asked about a commit of shadow mode. */
@@ -154,7 +156,7 @@ async function factsAt(
 ): Promise<UnpushedFacts> {
   const { deps, scope, threadKey } = at;
   const { snapshot, inputs } = read;
-  const { verifiedFixes, ...replyAuthors } = inputs.replyAuthors;
+  const { verifiedFixes, settledReplies, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
   const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
@@ -203,6 +205,11 @@ async function factsAt(
         ...(verifiedFixes === undefined
           ? {}
           : { verifiedFixes: verifiedFixes.map((fix) => ({ ...fix, at: "contained" as const })) }),
+        ...(settledReplies === undefined
+          ? {}
+          : {
+              settledReplies: settledReplies.map((one) => ({ ...one, at: "contained" as const })),
+            }),
       },
       checks: {
         ...(checksHold ? inputs.checks : { verdict: "unreadable" }),
