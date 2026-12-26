@@ -113,6 +113,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "re-read-failed": "The result of the merge could not be read. Hail looks again.",
   "read-transient": "The code host could not be read just now. Hail tries again.",
   resumed: "A pause ended, and the work goes on.",
+  "request-gone": "The request for changes that started the fixer no longer stands. Hail goes on.",
   "review-advisory": "The review only gives advice here. Hail goes on.",
   "review-advisory-unusable": "The review, which only gives advice here, did not succeed.",
   "review-changes": "The review of this commit asks for changes. A fix is due.",
