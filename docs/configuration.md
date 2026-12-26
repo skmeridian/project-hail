@@ -990,11 +990,13 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                |
-| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human`: one notice asks a human. `never`: leave it.                                    |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                            |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                 |
-| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice.                                                                           |
-| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                   |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). |
+| Key                  | Default      | Meaning                                                                                                                                                   |
+| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch; not built yet, see below. `require-human` and `never`: a person updates it, and one notice says so.                |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
+| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                                    |
+| `max_attempts`       | `3`          | Attempts to update a branch before stopping with one notice. **No effect yet.**                                                                           |
+| `backoff`            | `10m`        | The delay between those attempts. **No effect yet.**                                                                                                      |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+
+**Hail updates no branch yet.** The merge gate looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. With `merge-base` the step that would update the branch then fails with one notice, and so does the step that would resolve a conflict. Update the branch yourself; Hail then reviews the new commit. Nothing looks for a conflict before a review.
