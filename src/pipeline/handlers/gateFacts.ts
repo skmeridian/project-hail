@@ -24,6 +24,7 @@ import type { Scope } from "./common.js";
 import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { THREAD_SETTLED_EFFECT } from "./fixAfter.js";
+import { baseChange } from "./baseSeen.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -393,6 +394,7 @@ export async function readGateFacts(
       threadKey,
       activity: activity.value,
       headSince: since,
+      baseChange: await baseChange(deps, scope, threadKey, pull),
     });
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;

@@ -19,7 +19,6 @@ import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
 import { REVIEW_CLEARED_EFFECT, readChangeRequests } from "./changeRequests.js";
-import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import {
   accountOf,
   baseTipOf,
@@ -28,6 +27,7 @@ import {
   otherLiveJobs,
   readPr,
   scopeOf,
+  TERMINAL_NOTICE_EFFECT,
 } from "./common.js";
 import type { Scope } from "./common.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
@@ -37,18 +37,15 @@ import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./comma
 import type { CommandName } from "./commandRead.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
-import { retryExternal } from "./externalChain.js";
 import { askedFor } from "./fixAnswer.js";
-import { GATE_WAIT_EFFECT, SCAN_WAIT_EFFECT } from "./gate.js";
-import { SCAN_ENDED_EFFECT, SCAN_TRY_EFFECT } from "./scan.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { isLoopStep, optInFacts, planStep, standDown } from "./route.js";
-import { FOREIGN_ENTRY, FOREIGN_GONE_CLOCK } from "./queueForeign.js";
 import { lookAtQueueNow } from "./queueHold.js";
 import { firstStage } from "./stages.js";
+import { voidStops } from "./startOver.js";
 import { lookAfterComment } from "./wake.js";
 
 /** The attempt that answers a command although its giver's role still cannot be read. */
@@ -123,15 +120,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
       await deps.effects.clearHead(threadKey, kind, head);
     }
   }
-  await deps.effects.clearHead(threadKey, FOREIGN_ENTRY, head);
-  await deps.effects.clearHead(threadKey, FOREIGN_GONE_CLOCK, head);
-  await deps.effects.clearHead(threadKey, NOTICE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
-  await deps.effects.clearHead(threadKey, GATE_WAIT_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
-  await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
-  await retryExternal(deps, threadKey, head);
+  await voidStops(deps, threadKey, head, true);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
