@@ -4,6 +4,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { ownershipWriteFence } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { runTick } from "../../src/core/tick.js";
+import type { JobNeed } from "../../src/core/types.js";
 import { HOLD_REMINDER_EFFECT } from "../../src/pipeline/handlers/holdReminder.js";
 import { createHoldReminderTask, dueReminders } from "../../src/pipeline/holdReminderTask.js";
 import { openTestDb } from "../core/support/testDb.js";
@@ -85,7 +86,10 @@ describe("the look for forgotten holds", () => {
   it("queues one job for a hold, however often it runs", async () => {
     await optIn();
     await hold("comment:21", 4);
-    const jobs = new PgJobStore(scratch.db, { fence: ownershipWriteFence(() => null) });
+    const jobs = new PgJobStore(scratch.db, {
+      fence: ownershipWriteFence(() => null),
+      onExhausted: () => [],
+    });
     const task = createHoldReminderTask({
       due: () => dueReminders(scratch.db, [WIDGETS], "main", AFTER_SECONDS),
       jobs,
@@ -94,7 +98,7 @@ describe("the look for forgotten holds", () => {
     const clock = new FakeClock();
     for (let i = 0; i < 2; i += 1) {
       const log = new MemoryLogger();
-      const options = { capabilities: new Set<string>(), clock, log };
+      const options = { capabilities: new Set<JobNeed>(), clock, log };
       const report = await runTick([task], { ...options, signal: new AbortController().signal });
       assert.equal(report.ok, true);
       clock.advance(3_600_000);
