@@ -176,6 +176,19 @@ export const review = z
     distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
+    /**
+     * When the base branch changed files of the pull request since the two parted, the reviewer
+     * also gets the base's diffs of them and is asked whether the change is still needed.
+     */
+    base_changes: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** Files shown; the others are only named. */
+        max_files: count.default(20),
+        /** Lines of those diffs in all, the hunks nearest to the pull request's own first. */
+        max_lines: count.default(200),
+      })
+      .prefault({}),
   })
   .prefault({});
 
