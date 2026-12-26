@@ -61,15 +61,19 @@ function hiddenReasons(line: string, tag: string): string[] {
  * Words that hold whatever `commands.hold` says: the first in a comment, the
  * second in a comment and in the description. A hold only stops, so a word
  * that people know from the documentation or from another bot is never missed.
+ * Only `commands.default_hold_words: false` switches them off.
  * The word that lifts a hold has no such second form.
  */
 export const COMMENT_HOLD_WORD = "bot:hold";
 export const DEFAULT_HOLD_WORD = "bot:hold-merge";
 
-/** The words that hold in a description: the configured one, and the default when it was renamed. */
-export function holdWords(configured: string): string[] {
+/**
+ * The words that hold in a description, the configured one first. The default
+ * word holds after a rename too, unless `withDefault` is false.
+ */
+export function holdWords(configured: string, withDefault: boolean): string[] {
   const renamed = configured.toLowerCase() !== DEFAULT_HOLD_WORD;
-  return renamed ? [configured, DEFAULT_HOLD_WORD] : [configured];
+  return renamed && withDefault ? [configured, DEFAULT_HOLD_WORD] : [configured];
 }
 
 /**

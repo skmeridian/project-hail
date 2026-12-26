@@ -1,4 +1,4 @@
-import { wasEdited } from "../types.js";
+import { sameActor, wasEdited } from "../types.js";
 import type { ApprovalRecord, ApprovalSummary, EditState, PrRef, Review } from "../types.js";
 import type { ReviewThread, ReviewThreads, Reviews } from "../types.js";
 import { assertOwnRepo } from "./context.js";
@@ -98,9 +98,11 @@ export function groupThreads(reviews: readonly ReviewWithComments[]): ReviewThre
     );
     const first = group[0];
     if (first === undefined) continue;
+    const resolved = group.every((entry) => entry.comment.resolved);
     threads.push({
       id: String(first.comment.id),
-      resolved: group.every((entry) => entry.comment.resolved),
+      resolved,
+      ...(resolved ? { resolvedBy: sameActor(group.map(({ comment }) => comment.resolver)) } : {}),
       path: first.comment.path === "" ? null : first.comment.path,
       line: first.comment.line,
       author: first.comment.author,
@@ -110,10 +112,12 @@ export function groupThreads(reviews: readonly ReviewWithComments[]): ReviewThre
       reviewId: first.review.id,
       ...(first.review.commit === undefined ? {} : { reviewCommit: first.review.commit }),
       replies: group.slice(1).map((entry) => ({
+        id: String(entry.comment.id),
         author: entry.comment.author,
         body: entry.comment.body,
         // Comments of a pending review are visible to their author only.
         published: entry.review.state !== "pending",
+        ...(entry.comment.createdAt === null ? {} : { createdAt: entry.comment.createdAt }),
         ...editState(entry.comment),
       })),
     });

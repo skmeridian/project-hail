@@ -56,6 +56,8 @@ export interface OwnershipConfig {
 /** Why an instance may not act on a repository. */
 export type OwnershipRefusal =
   | "not-listed"
+  /** Served when this process started; its configuration file no longer says so. */
+  | "dropped"
   | "not-routed-here"
   | "off"
   | "no-stable-id"
