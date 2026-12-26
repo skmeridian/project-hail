@@ -105,21 +105,35 @@ octo-org/widgets#11  91bc03aa417f  pushed head              would-not-merge     
 octo-org/widgets#10  c07d5518e2ab  stored fix 66ab09d1f3c4  would-merge-if (not a yes)  open: checks-green: not-available-for-an-unpushed-commit  2031-03-04 07:05 UTC
 octo-org/widgets#9   5d04e7721cc8  -                        no decision yet             waits: external-pending, until 2031-03-05 07:00 UTC
 octo-org/widgets#8   e19a6b30f7d2  -                        outdated                    next is run.internal-review, due 2031-03-04 06:58 UTC; would-merge was for 0b8f4c2d91aa (pushed head)  2031-03-04 06:31 UTC
-5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 where nothing is due
+5 pull request(s), 1 would-merge, 1 would-merge-if (not a yes), 1 would-not-merge, 0 undecided, 1 outdated, 0 with an unknown head, 1 without a decision, 0 stuck
 ```
 
 - **An outcome is always about the current head.** The third column says what was judged there: the `pushed head`, or a `stored fix` that Hail made on top of it and did not push. Nobody can see a stored fix on the code host, so there is nothing to compare it with at that commit.
-- **`would-merge-if` is not a yes.** What follows `open:` is not answered.
+- **`would-merge-if` is not a yes.** What follows `open:` is not answered. One case reads `would-merge-if (a person merges)`: everything passed, and `merge.mode: manual` leaves the merge to you.
+- **A row is about the configuration of its time.** Nothing marks a row that was made before you changed the configuration. Comment `bot:retry` on the pull request to have it decided again.
 - **`outdated`** is a pull request whose only decisions are about earlier heads. It is counted apart, and `--outcome` never finds it. The same holds for `head unknown`: Hail has a decision, but no current head on record to compare it with.
 - `--outcome <outcome>` shows one outcome; `--missing` shows only pull requests whose current head has no decision, those that are `outdated` or `head unknown` included. The two cannot be combined.
 - `--since` takes days, hours or a UTC date, and counts from the decision or from the last change Hail stored about the pull request. Omitted, it is 30 days, so look further back for one that got stuck long ago. All times are UTC.
-- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all that match the filters, shown or not.
-- **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `left` is not a fault: the pull request was closed or is no longer opted in.
-- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `wait`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
+- `--limit` is the most lines to show, 100 when omitted. When lines were left out, one line says how many. The last line counts all pull requests of that repository and time, also with `--outcome` and `--missing`, and then says how many the filter found.
+- **`NOTHING IS DUE` is a fault:** no job, no wait and no decision, so nobody goes on with that pull request. Please report it. `WAIT IS OVER` means that a wait has ended and nobody has taken the pull request up yet. For a moment that is normal; when it stays, no worker and no `hail tick` is running. The last line counts both as `stuck`.
+- `NO SIGN OF LIFE` means that a worker took the step and was then probably killed. Nothing is lost: another worker, or the same one after a restart, takes the step again when `jobs.lease` is over, 5 minutes unless you configured it.
+- `left` is not a fault: the pull request was closed or is no longer opted in.
+- `closed` and a time at the end of a line: since when the pull request has been closed, as Hail last read it (`closedAt` in `--json`). Hail does not record whether it was merged or only closed, so look at the pull request for that.
+- `--json` prints an array with every field of the row. `judged` is `pushed-head` or `stored-fix`. `outcome` and `judged` are null when the current head has no decision; an earlier one is then in `outdated`, and `due` has the `kind` `job`, `running`, `wait`, `overdue`, `ended` or `nothing`. The line about `--limit` goes to standard error, and the counts are not printed.
 - The command ends with 0 whatever it finds, and not with 0 only when the database cannot be read or an option is wrong.
 
-**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted.
+**One pull request in full:** `hail decisions show octo-org/widgets#10` prints, for the current commit, the decision in plain words, each review with all its findings, each fix with its files, and the whole text of every comment Hail would have posted. One line names what else it would have done, such as a push or a merge.
 
+- `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
+  - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added. `closedAt` and `due` are as in `hail decisions --json`.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, and `writes`.
+  - **`writes` is what Hail would have done on the code host besides posting a comment,** in the order of time, each with `kind`, `at` and `target`. `push` has the commit as its `target`, and `ask-reviewer` the configured name of the reviewer. For `answer-thread`, `resolve-thread`, `merge`, `enqueue` and `dequeue` (the merge queue) and `delete-branch` the `target` is null. The text of an `answer-thread`, and of a request that is a comment, is in `comments` too.
+  - Hail sets no label and no check itself, so there is no kind for them. Taking its own entry out of the merge queue after a stop is not in the list, because Hail [really does that](decisions/0010-leaving-the-merge-queue-after-a-stop.md) in shadow mode too.
+  - Each write stands once, in the entry of its commit, with the time when it was first due. A `merge` stays in the list when a later decision about the same commit is another one. `bot:retry` clears some of them for the current commit, so that they can be due again.
+  - A few comments name no commit, such as the refusal of a command. They are shown with the current commit, although they may be older than it.
+  - **Texts of agents and of people are values, whole and unchanged.** Treat them as untrusted in your script.
+  - The patch is not in it. `patchCommand` names the command that writes it.
+  - A comment that a version before the stored texts held back is missing, so do not count comments across that change.
 - `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
 - `--all` also shows the earlier commits of the pull request.
 - Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.

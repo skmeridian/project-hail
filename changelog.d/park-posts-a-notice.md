@@ -1,0 +1,1 @@
+Fixed: when the loop governor parks a pull request at a limit, the external review step and the merge gate now post the one notice that says so, as the router and the review and fix steps already did (library code). Before, the pull request waited without telling anybody.

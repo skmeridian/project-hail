@@ -73,6 +73,12 @@ function grantedPolicy(reviewer: ExternalReviewer, retries: number): ReviewerPol
 const summonKey = (reviewerId: string, head: string, attempt: number): string =>
   `${reviewerId}:${head}:${String(attempt)}`;
 
+/** The configured name of the reviewer in the key of a {@link SUMMON_EFFECT} row, or null. */
+export function reviewerOfSummon(key: string, head: string | null): string | null {
+  const end = head === null ? -1 : key.lastIndexOf(`:${head}:`);
+  return end < 1 ? null : key.slice(0, end);
+}
+
 /**
  * Reviews with the text and its edit state as the code host has them now.
  * Both come from one read, so the state is about exactly the text beside it.
