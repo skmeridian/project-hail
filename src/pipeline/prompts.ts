@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { quoteUntrusted } from "../util/quote.js";
+import { isFullCommitId } from "../util/commitId.js";
 import type { SpecLine } from "./protocol/claims.js";
 import { beginLine, endLine } from "./protocol/extract.js";
 
@@ -31,7 +32,8 @@ export type DataKind =
   | "check-output"
   | "failed-host-check"
   | "conflicts"
-  | "preserved-patch";
+  | "preserved-patch"
+  | "base-diff";
 
 const HEADINGS: Readonly<Record<DataKind, string>> = {
   "pr-title": "Pull request title",
@@ -47,6 +49,7 @@ const HEADINGS: Readonly<Record<DataKind, string>> = {
   "failed-host-check": "Failed check of your commits",
   conflicts: "Conflicted files",
   "preserved-patch": "Preserved patch",
+  "base-diff": "Changes on the base branch",
 };
 
 /** One piece of untrusted text for the "Data" section. */
@@ -77,6 +80,11 @@ export interface PromptRequest {
   readonly overlay?: PromptOverlay;
   /** Instruction lines from a trusted pull request body. */
   readonly specLines?: readonly SpecLine[];
+  /**
+   * A further question of this run: a section of host text, never of anything
+   * read from the repository. It follows the stable part and is in the version.
+   */
+  readonly question?: string;
   /** Untrusted material, most important first: when the total cap is reached, later blocks are cut first. */
   readonly data: readonly DataBlock[];
   /** Total cap for all data text, in characters. */
@@ -112,9 +120,6 @@ export interface PromptOverlay {
   readonly source: OverlaySource;
 }
 
-/** A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256). An abbreviation names no single commit. */
-const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-
 /** The run parameter with the tip a base-branch overlay must have been read at. Not always the pull request's own base. */
 export const RUN_RULES_KEY = "instructions-commit";
 
@@ -145,7 +150,7 @@ function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run
     );
   }
   const sha = typeof source.sha === "string" ? source.sha.toLowerCase() : "";
-  if (!FULL_COMMIT_ID.test(sha)) {
+  if (!isFullCommitId(sha)) {
     throw new TypeError("a base-branch prompt overlay must name the full commit id it was read at");
   }
   const stated = (key: string): string => {
@@ -153,7 +158,7 @@ function overlayText(overlay: PromptOverlay | undefined, run: PromptRequest["run
     return typeof value === "string" ? value.toLowerCase() : "";
   };
   const tip = stated(RUN_RULES_KEY);
-  if (!FULL_COMMIT_ID.test(tip)) {
+  if (!isFullCommitId(tip)) {
     throw new TypeError(
       "a base-branch prompt overlay needs the tip it was read at as run.instructions-commit",
     );
@@ -302,6 +307,9 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
     );
   }
 
+  const question = normalise(request.question ?? "");
+  if (question !== "") parts.push(question);
+
   let remaining = request.maxDataChars;
   let truncated = false;
   const omitted = new Set<string>();
@@ -373,7 +381,7 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
   return {
     text: `${parts.join("\n\n")}\n`,
     stablePrefixChars: stable.length,
-    version: promptVersion(template, overlay),
+    version: promptVersion(question === "" ? template : `${template}\n\n${question}`, overlay),
     coverage: {
       // A file cut or left out anywhere is not shown whole, even if another block shows it.
       suppliedInFull: [...shownWhole].filter((file) => !omitted.has(file)),

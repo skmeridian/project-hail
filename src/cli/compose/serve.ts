@@ -124,6 +124,9 @@ async function serveUntilStopped(
       serves: servesRepo(current, db),
       store: ingestQueueOf(current.known(), db),
       processedEvents: processedEventsOn(db),
+      onDelivery: (forge, result) => {
+        reporting.metrics.inc("hail_webhook_deliveries_total", { forge, result });
+      },
     }),
     health: createHealthMonitor({
       ...{ ...PROBE, clock, log },
@@ -175,14 +178,15 @@ export async function runServe(
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const sources = await composeWebhookSources(config, secrets);
+  const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
   const reporting = composeMetrics({
     ...{ config, log, secrets, command: "serve", staysUp: true },
     ...{ fetch: runtime.fetch, clock: runtime.clock },
     ...(options.metricsPort === undefined ? {} : { port: options.metricsPort }),
+    configNow: () => current.known(),
   });
   const db = await logging.openDb();
   try {
-    const current = followConfig(config, { origin: options.origin, files: runtime.files }, log);
     await serveUntilStopped({ sources, db, log, current, reporting }, runtime, options);
   } finally {
     await db.close().catch(() => undefined);

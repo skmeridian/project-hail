@@ -10,6 +10,10 @@ import { makeHostRig } from "./support/rig.js";
 
 const text = (count: number, word = "line"): string =>
   Array.from({ length: count }, (_, i) => `${word} ${String(i)}\n`).join("");
+const known = (found: BaseChanges | "unknown" | null): BaseChanges | null => {
+  assert.ok(found !== "unknown");
+  return found;
+};
 const ROOMY: BaseChangeLimits = { maxFiles: 20, maxLines: 200 };
 
 describe("readBaseChanges", () => {
@@ -55,7 +59,7 @@ describe("readBaseChanges", () => {
     try {
       const { workspace } = lease;
       const tip = await rig.host.fetchBranch(workspace, target, { url: origin.url });
-      return await readBaseChanges(root.git, workspace, tip, limits);
+      return known(await readBaseChanges(root.git, workspace, tip, limits));
     } finally {
       await lease.release();
     }
@@ -102,6 +106,45 @@ describe("readBaseChanges", () => {
     );
   });
 
+  it("keeps the files in which the base worked nearest to the change, not those with the smallest diffs", async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `row ${String(i)}`);
+    const put = (at: number, ...words: string[]) =>
+      `${[...lines.slice(0, at), ...words, ...lines.slice(at + 1)].join("\n")}\n`;
+    const plain = put(0, "row 0");
+    await origin.commit("main", { "src/far.txt": plain, "src/near.txt": plain }, "two files");
+    const found = await read(
+      { "src/far.txt": put(0, "mine"), "src/near.txt": put(30, "mine") },
+      { "src/far.txt": put(39, "x"), "src/near.txt": put(31, "a", "b", "c", "d") },
+      { maxFiles: 1, maxLines: 200 },
+    );
+    assert.deepEqual(
+      found?.files.map(({ path, diff }) => [path, diff !== null]),
+      [
+        ["src/far.txt", false],
+        ["src/near.txt", true],
+      ],
+    );
+  });
+
+  it("answers unknown, not null, when the two have no commit in common", async () => {
+    await root.git.run(["checkout", "--quiet", "--orphan", "base-alone"], { cwd: origin.seed });
+    await origin.commit("base-alone", { "src/a.txt": "another history\n" }, "a new root");
+    const head = await originHead();
+    const lease = await rig.checkout("work-alone", head);
+    try {
+      const auth = { url: origin.url };
+      const tip = await rig.host.fetchBranch(lease.workspace, "base-alone", auth);
+      assert.equal(await readBaseChanges(root.git, lease.workspace, tip, ROOMY), "unknown");
+    } finally {
+      await lease.release();
+    }
+  });
+
+  async function originHead(): Promise<string> {
+    await origin.branch("work-alone", "main");
+    return origin.commit("work-alone", { "src/a.txt": "mine\n" }, "work");
+  }
+
   it("only names a file that is too large for one git command to print", async () => {
     const large = `${"x".repeat(1024 * 1024)}\n`;
     const found = await read({ "src/a.txt": "mine\n" }, { "src/a.txt": large });
@@ -130,7 +173,7 @@ describe("readBaseChanges", () => {
     try {
       const auth = { url: origin.url };
       const tip = await rig.host.fetchBranch(lease.workspace, "base-gone", auth);
-      return await readBaseChanges(root.git, lease.workspace, tip, ROOMY);
+      return known(await readBaseChanges(root.git, lease.workspace, tip, ROOMY));
     } finally {
       await lease.release();
     }
