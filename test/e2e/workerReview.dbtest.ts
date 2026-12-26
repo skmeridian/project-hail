@@ -68,6 +68,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   let pull: Record<string, unknown>;
   /** What git must send; undefined while the repository is public. */
   let gitPassword: string | undefined;
+  /** How many requests the code host says are left; undefined: nearly all. */
+  let requestsLeft: number | undefined;
 
   before(async () => {
     root = await makeTempRoot();
@@ -107,6 +109,9 @@ describe("hail worker with an agent, in shadow mode", () => {
       gitDir: origin.url,
       get gitPassword() {
         return gitPassword;
+      },
+      get requestsLeft() {
+        return requestsLeft;
       },
       rest: (requested, accept) =>
         ({
@@ -375,6 +380,30 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(await agentRuns(), []);
       assertNothingWritten(text);
     });
+  });
+
+  it("starts no review and no poll while few requests of the hour are left", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    requestsLeft = 200;
+    try {
+      const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal(code, 0, text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const wait = await scratch.db.query(
+        "SELECT available_at > now() + interval '20 minutes' AS long FROM job WHERE state = 'queued'",
+      );
+      assert.deepEqual(wait.rows, [{ long: true }]);
+      assert.match(text, /"event":"forge\.budget-low\.warn"/u);
+      github.seen.splice(0);
+      await hail("poll", "--once");
+      assert.ok(!github.seen.some(({ path: asked }) => asked.endsWith("/pulls")));
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      requestsLeft = undefined;
+    }
   });
 
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {

@@ -61,14 +61,21 @@ describe("LoopGuard", () => {
     ]);
   });
 
+  it("takes calls that do not say what they do for no repetition, and counts them apart", () => {
+    const guard = new LoopGuard({ maxTurns: 20, maxRepeatedToolCalls: 3 });
+    const wrapped = Array.from({ length: 20 }, (_, n) => [tool("exec"), tool("shell", n)]).flat();
+    assert.equal(firstReason(guard, wrapped), null);
+    assert.equal(guard.observe(tool("exec")), "more than 20 tool calls in one run");
+  });
+
   it("reports once, and a zero limit is off", () => {
     const guard = new LoopGuard({ maxRepeatedToolCalls: 2 });
-    assert.equal(guard.observe(tool("a")), null);
-    assert.notEqual(guard.observe(tool("a")), null);
-    assert.equal(guard.observe(tool("a")), null);
+    assert.equal(guard.observe(tool("a", {})), null);
+    assert.notEqual(guard.observe(tool("a", {})), null);
+    assert.equal(guard.observe(tool("a", {})), null);
 
     const off = new LoopGuard({ maxTurns: 0, maxRepeatedToolCalls: 0, maxRepeatedOutput: 0 });
-    const many = Array.from({ length: 1_000 }, () => tool("a"));
+    const many = Array.from({ length: 1_000 }, () => tool("a", {}));
     assert.equal(firstReason(off, many), null);
   });
 });

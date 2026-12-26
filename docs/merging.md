@@ -25,7 +25,7 @@ The first one that does not pass decides.
 | 2   | `consent`             | The pull request is opted in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Stop silently. Unreadable consent waits and never counts as consent.                                                                                          |
 | 3   | `open`                | It is open and not a draft.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Stop silently (closed, merged); park (draft).                                                                                                                 |
 | 4   | `hold`                | No hold marker is in force.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Refuse.                                                                                                                                                       |
-| 5   | `human-review`        | No review by a person that requests changes [still stands](#when-a-person-requests-changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Refuse.                                                                                                                                                       |
+| 5   | `human-review`        | No review by a person that requests changes and [blocks](#whose-request-blocks) [still stands](#when-a-person-requests-changes).                                                                                                                                                                                                                                                                                                                                                                                                                         | Refuse.                                                                                                                                                       |
 | 6   | `budget`              | No budget stop is in force.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Refuse.                                                                                                                                                       |
 | 7   | `review-policy`       | At least one review stage is `required`, or `merge.allow_unreviewed` is set, or a person merges (`manual`, `dry-run`).                                                                                                                                                                                                                                                                                                                                                                                                                                   | Refuse.                                                                                                                                                       |
 | 8   | `approval-at-head`    | The internal review is not `required` by configuration, or a passing review is recorded for exactly this head.                                                                                                                                                                                                                                                                                                                                                                                                                                           | Route to a review (none, or another head) or to the fixer (changes).                                                                                          |
@@ -124,7 +124,7 @@ Code hosts sometimes get stuck. Each known case has an age limit and ends in one
 
 ### When a person requests changes
 
-A review with "Request changes" by any person blocks the merge. It stands until one of these happens:
+A review with "Request changes" blocks the merge when the person can write to the repository or has a role in Hail ([whose request blocks](#whose-request-blocks)). It stands until one of these happens:
 
 - the same account approves (matched by account id);
 - somebody who may use `bot:unhold` dismisses the review on the code host;
@@ -134,15 +134,37 @@ The person who wrote the pull request can clear a request on it too, when they m
 
 When the pull request is already in the merge queue, a request takes Hail's entry out, like a hold.
 
-New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. **An approval that was dismissed lifts nothing any more,** whether the code host dismissed it because of a push or a person did: the reviewer approves again, or somebody clears the request. When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
+New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. **An approval that was dismissed lifts nothing any more,** whether the code host dismissed it because of a push or a person did: the reviewer approves again, or somebody clears the request.
 
-The notice names each such reviewer by account id (the first five), says whether the account is trusted and, when the code host told Hail, that it cannot write to the repository. It shows the command ready to copy. It never repeats what the review says.
+**Does your code host dismiss approvals after a push?** Then a request that its reviewer had lifted by approving stands again after every push, also after a push by Hail, until that reviewer approves once more. A request cleared with `bot:clear-review` stays cleared.
 
-**On a public repository anybody can cause such a stop,** because anybody can submit a review there. That is on purpose: Hail stops too often rather than too seldom. The access of the reviewer never decides; a maintainer clears the review.
+When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
+
+The notice names each such reviewer by account id (the first five) and says whether the account is trusted. It shows the command ready to copy. It never repeats what the review says.
+
+#### Whose request blocks
+
+| Who requested changes                                                          | Does it block?                                                            |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| An account with write access or more on the code host                          | Yes.                                                                      |
+| An account with a role in Hail ([authorization](authorization.md))             | Yes.                                                                      |
+| An account whose role or access cannot be read, or not asked on this code host | Yes. The notice says so, so an outage does not stop the merge in silence. |
+| Anybody else                                                                   | No. One comment for each such account tells people, before Hail merges.   |
+
+**A fault that may pass is no answer.** After a rate limit or an error of the code host Hail reads the role again and merges nothing until it knows; nobody gets a notice about a request then. In the merge queue the entry stays during that time, [but not for long](#the-merge-queue).
+
+On a public repository anybody can submit a review, so a stranger's request alone does not stop your merges. The comment gives the id of the account and of the review, mentions the people in [`mentions`](configuration.md#mentions), and says how to stop the merge. It never repeats the review, and the text of the review never reaches the fixer. Only the request does not block: Hail starts no merge while a comment thread is open, whoever opened it. **Hail does not wait for an answer to that comment.** If a person has to look first, use the setting below or a [merge mode](#strategy-and-mode) in which a person merges.
+
+To let every person's request block, set this for the repository:
+
+```yaml
+approval:
+  change_requests: everyone
+```
 
 If the code host itself requires reviews, clearing a review in Hail does not change its state there. Dismiss it on the code host instead.
 
-Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md), are judged by the [external review](reviewers.md), not here: a request for changes by a bot that is no configured reviewer blocks nothing. Only the GitHub adapter reports who dismissed a review; elsewhere use the command.
+Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md), are judged by the [external review](reviewers.md), not here: a request for changes by a bot that is no configured reviewer blocks nothing, and Hail does not mention it. Only the GitHub adapter reports who dismissed a review; elsewhere use the command.
 
 ## Strategy and mode
 

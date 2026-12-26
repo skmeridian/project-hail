@@ -13,6 +13,7 @@ import { mergeHandler } from "./merge.js";
 import { noticeHandler } from "./notice.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
+import { stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
 import { checksHandler } from "./wake.js";
 
@@ -63,9 +64,9 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   check_suite: checksHandler,
   workflow_run: checksHandler,
 
-  "run.fixer": createFixHandler,
+  "run.fixer": stoppableStep(createFixHandler),
 
-  "run.internal-review": createReviewHandler,
+  "run.internal-review": stoppableStep(createReviewHandler),
 
   "run.measure": measureHandler,
   "run.external-review": (deps) => externalReviewHandler(gateDepsOf(deps)),
