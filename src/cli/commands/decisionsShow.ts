@@ -4,7 +4,7 @@ import { findThreads, readStories } from "../../pipeline/stores/shadowStory.js";
 import { quoteArg } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
-import { lastFix, NO_PATCH, storyText } from "../shadowStoryText.js";
+import { lastFix, NO_PATCH, olderFix, storyText } from "../shadowStoryText.js";
 import { visible } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { describeFailure, ENV_DATABASE_URL } from "./migrate.js";
@@ -75,7 +75,7 @@ export const decisionsShowCommand: Command = {
         );
       }
       if (found.length > 1) {
-        const names = found.map(({ repo, number }) => visible(`${repo}#${String(number)}`));
+        const names = found.map((one) => visible(one.threadKey));
         return refuse(`several pull requests have this number: ${names.join(", ")}`);
       }
       const { threadKey } = thread;
@@ -100,6 +100,8 @@ export const decisionsShowCommand: Command = {
       if (stored.kind !== "patch") {
         return refuse(`the fix ${commit.slice(0, 12)} was not written. ${NO_PATCH[stored.kind]}`);
       }
+      const older = olderFix(stored.remoteSha, entry.currentHead);
+      if (older !== null) context.stdout(`  WARNING: ${older}\n`);
       context.stdout(`${scanLines(stored.patch).map(visible).join("\n")}\n`);
       try {
         if (!(await context.createFile(target, stored.patch))) {
@@ -111,7 +113,7 @@ export const decisionsShowCommand: Command = {
       context.stdout(
         [
           `wrote ${visible(target)}`,
-          `  Everything Hail fixed on top of commit ${stored.remoteSha}, the one on the code host.`,
+          `  Everything Hail fixed on top of commit ${stored.remoteSha}${older === null ? ", the current one of the pull request" : ""}.`,
           "  An agent wrote it and nobody has reviewed it. Read it before you apply it.",
           "",
         ].join("\n"),

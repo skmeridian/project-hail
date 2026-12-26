@@ -116,6 +116,14 @@ export function lastFix(story: HeadStory): StoryFix | null {
   return fixes.findLast(({ commit }) => commit !== null) ?? null;
 }
 
+/** Said with a fix whose commit is not the current one of the pull request, or may not be. */
+export function olderFix(remoteSha: string, currentHead: string | null): string | null {
+  if (remoteSha === currentHead) return null;
+  return currentHead === null
+    ? "Hail does not know the current commit of the pull request, so this fix may be for an earlier one."
+    : `The pull request has a newer commit, ${short(currentHead)}. This fix is for the earlier commit ${short(remoteSha)} and may not fit the newer one.`;
+}
+
 const LEGEND = [
   'Every line that begins with "  | " is text of an AI agent or of a comment, not a',
   "statement of Hail. Long lines are folded, and nothing is cut.",
@@ -182,7 +190,8 @@ export function storyText(
     intro.push("");
   }
   if (shown.length === 0) return `${intro.join("\n")}`;
-  const hint = `hail decisions show ${pr} --fix fix.patch`;
+  const older = shown[0] === undefined ? null : olderFix(shown[0].head, currentHead);
+  const hint = `hail decisions show ${pr} --fix fix.patch${older === null ? "" : `\n  ${older}`}`;
   const body = shown.flatMap((story, index) => {
     const title = `${pr}, commit ${short(story.head)}`;
     // After the first decision, before the first text of somebody else.
@@ -195,6 +204,6 @@ export function storyText(
           "only the fix of the first commit here can be written to a file",
         );
   });
-  const older = rest === 0 ? [] : [`${some(rest, "other commit")} not shown; use --all`, ""];
-  return [...intro, ...body, ...older].join("\n");
+  const hidden = rest === 0 ? [] : [`${some(rest, "other commit")} not shown; use --all`, ""];
+  return [...intro, ...body, ...hidden].join("\n");
 }

@@ -167,7 +167,8 @@ describe("hail decisions show against Postgres and real files", () => {
     const { code, out } = await hail("10", "--fix", target);
     assert.equal(code, EXIT_OK);
     assert.match(out, /^ {2}The secret scan found nothing[\s\S]*wrote [\s\S]*nobody has reviewed/u);
-    assert.ok(out.includes(HEAD));
+    assert.ok(out.includes(`on top of commit ${HEAD}, the current one of the pull request.`));
+    assert.doesNotMatch(out, /newer commit/u);
     assert.deepEqual(new Uint8Array(await fs.readFile(target)), PATCH);
 
     const link = path.join(dir, "link.patch");
@@ -272,6 +273,14 @@ describe("hail decisions show against Postgres and real files", () => {
       /no decision yet about the current commit 999999999999\.[\s\S]*earlier commit/u,
     );
     assert.match(out, /commit c07dc07dc07d\nHail would merge this once/u);
+    const newer =
+      /newer commit, 999999999999\. This fix is for the earlier commit c07dc07dc07d and may not fit/u;
+    assert.match(out, newer);
+    const written = await hail("10", "--fix", path.join(dir, "older.patch"));
+    assert.equal(written.code, EXIT_OK);
+    assert.match(written.out, newer);
+    assert.ok(written.out.startsWith("  WARNING: The pull request has a newer commit"));
+    assert.doesNotMatch(written.out, /the current one of the pull request/u);
     await review("9".repeat(40), "internal", "New");
     const now = await hail("10");
     assert.match(now.out, /So far:[\s\S]*1 other commit not shown; use --all/u);
