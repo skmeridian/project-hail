@@ -11,6 +11,7 @@ import { decode, identitySchema } from "./wire.js";
 import type { WireIdentity } from "./wire.js";
 import { assertWebhookSecrets, verifyAdoWebhook } from "./webhookAuth.js";
 import type { AdoWebhookSecrets } from "./webhookAuth.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /** Configuration of the Azure DevOps service-hook source for one forge instance. */
 export interface AdoWebhookConfig {
@@ -219,7 +220,8 @@ export class AdoWebhookSource implements WebhookSource {
     if (pr.status === "abandoned") {
       return this.prEvent(base, pr, "pr.closed", "abandoned", { merged: false });
     }
-    const hinted = hint === undefined ? undefined : NOTIFICATION_HINTS[hint.trim().toLowerCase()];
+    const hinted =
+      hint === undefined ? undefined : ownValue(NOTIFICATION_HINTS, hint.trim().toLowerCase());
     const kind = hinted ?? "pr.synchronize";
     const action = hinted === undefined ? "updated" : (hint ?? "updated").trim().toLowerCase();
     // A vote is a discrete event; every other update describes the current state, so the newest wins.

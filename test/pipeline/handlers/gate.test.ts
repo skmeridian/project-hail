@@ -6,6 +6,7 @@ import { TransientError } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
 import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
@@ -531,6 +532,24 @@ describe("run.merge handler: the gate", () => {
     assert.equal(await blind.reason(), "threads-unanswered", "not looked up is not verified");
   });
 
+  it("refuse: the bot's decline counts only by Hail's record, whatever the reply says now", async () => {
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [{ author: BOT, body: "Declined. Spec: caching is opt-in", published: true }],
+    });
+    const { queued } = await s.run();
+    assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
+    const record = async (id: string): Promise<void> => {
+      await s.h.effects.reserve(s.key, THREAD_SETTLED_EFFECT, id, s.pr.headSha);
+      await s.h.effects.confirm(s.key, THREAD_SETTLED_EFFECT, id, {});
+    };
+    await record("another-thread");
+    assert.notEqual((await s.run()).job.outcome?.reason, "gate-pass");
+    await record(thread.id);
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
     const { s, record, checkouts } = answered({}, true);
     await record("d".repeat(40));
@@ -705,7 +724,10 @@ describe("run.merge handler: the gate", () => {
     } as const;
     const s = scene();
     s.h.composeRules = (facts) => {
-      const built = toRulePredicates(rules, { ...facts, botLogins: [BOT.login] } as RuleFacts);
+      const built = toRulePredicates(rules, {
+        ...facts,
+        bots: { ids: [], logins: [BOT.login] },
+      } as RuleFacts);
       const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
       return {
         predicates: composeGate(

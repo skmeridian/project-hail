@@ -2,6 +2,7 @@
 import type { BreakerRecord, HandlerContext } from "../../core/types.js";
 import { scopeKey } from "../budget.js";
 import { buildNotice } from "../notices.js";
+import type { SignInHelp } from "../../runners/types.js";
 import type { Notice } from "../types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -14,6 +15,27 @@ const WHY: Readonly<Record<string, string>> = {
   outdated: "its program is too old",
 };
 
+/** What the notice knows about how an agent gets its credential. */
+export type SignInLookup = (runnerId: string) => {
+  readonly help?: SignInHelp;
+  readonly key: boolean;
+};
+
+/** What a person does about a signed-out agent, with the command of its tool where one is known. */
+function signInAction(runnerId: string, lookup: SignInLookup): string {
+  const { help, key } = lookup(runnerId);
+  if (key) return `Give ${runnerId} a valid API key.`;
+  if (help === undefined) return `Sign ${runnerId} in again on the machine where Hail runs it.`;
+  const token =
+    help.tokenCommand === undefined
+      ? ""
+      : ` If Hail is given this sign-in as a token, make a new one with \`${help.tokenCommand}\` instead.`;
+  return (
+    `Sign ${runnerId} in again: run \`${help.command}\` on the machine where Hail runs it, ` +
+    `as the same user and with the same sign-in directory.${token}`
+  );
+}
+
 /**
  * Builds the notice. Pure.
  *
@@ -25,7 +47,9 @@ export function pausedNotice(
   threadKey: string,
   head: string,
   held: readonly BreakerRecord[],
+  signIn: SignInLookup = () => ({ key: false }),
 ): Notice {
+  const signedOut = held.filter(({ scope, reason }) => scope === "runner" && reason === "auth");
   const names = held.map(({ scope, scopeId }) => scopeKey(scope, scopeId));
   const why = held.map(({ scope, scopeId, reason, openedAt }) => {
     const cause = WHY[reason] ?? reason;
@@ -39,7 +63,10 @@ export function pausedNotice(
     what: "This pull request waits: every agent that could take the next step is paused until a person resumes one.",
     why: why.join(" "),
     actions: [
-      "Fix the cause, or wait until the allowance is back.",
+      ...signedOut.map(({ scopeId }) => signInAction(scopeId, signIn)),
+      ...(signedOut.length === held.length
+        ? []
+        : ["Fix the cause, or wait until the allowance is back."]),
       `Then run ${names.map((name) => `\`hail breaker clear ${name}\``).join(" or ")} where Hail runs. ` +
         "Work resumes by itself afterwards.",
     ],
@@ -64,7 +91,14 @@ export async function announcePause(
   at: { readonly threadKey: string; readonly head: string },
   held: readonly BreakerRecord[],
 ): Promise<void> {
-  const notice = pausedNotice(at.threadKey, at.head, held);
+  const { agentStep } = deps;
+  const notice = pausedNotice(at.threadKey, at.head, held, (id) => {
+    const runner = agentStep.runners.get(id);
+    if (runner === undefined) return { key: false };
+    const { mode } = agentStep.runnerAuth(id);
+    const help = runner.signIn?.[mode];
+    return { key: mode === "api-key", ...(help === undefined ? {} : { help }) };
+  });
   try {
     const result = await postNotice(deps, ctx, scope, notice);
     ctx.log.event("notice.waiting", { notice: notice.kind, head: at.head, result });

@@ -174,6 +174,7 @@ export function createStageHarness(
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
     trustedIds: () => ["u-alice", "u-mona"],
+    bots: () => ({ ids: ["u-bot"], logins: [] }),
     killSwitch: () => Promise.resolve(harness.world.killSwitch),
   };
   const stage: GateDeps = {

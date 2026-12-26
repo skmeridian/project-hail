@@ -2,6 +2,7 @@ import { TransientError } from "../../core/types.js";
 import type { BudgetStatus, HandlerContext } from "../../core/types.js";
 import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type {
+  BotAccounts,
   ChangedFile,
   CheckRun,
   PullRequest,
@@ -17,8 +18,11 @@ import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
+import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
+import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { THREAD_SETTLED_EFFECT } from "./fixAfter.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -103,8 +107,15 @@ export interface GateFactSources {
   budget(threadKey: string): Promise<{ stopped: boolean; statuses: readonly BudgetStatus[] }>;
   /** Trust of the pull request body by its last editor, with its `Spec:` lines. The gate reads the holds itself. */
   body(pr: PullRequest): Promise<Omit<BodyTrust, "holds">>;
+  /**
+   * Whether anything configured for the repository can ask for a human
+   * approval. False saves reading the roles of approvers. Absent: true.
+   */
+  asksForApproval?(repo: RepoRef): boolean;
   /** Stable account ids whose reply answers a review thread. */
   trustedIds(repo: RepoRef): readonly string[];
+  /** Hail and the other bots the installation lists. None of them counts as a person. */
+  bots(repo: RepoRef): BotAccounts;
   /** True when a trusted instruction is newer than the review. Queued fix work is checked by the handler. */
   pendingInstruction?(threadKey: string, head: string): Promise<boolean>;
   /** The commits of the pull request at its head, for the optional rules. Absent: unreadable. */
@@ -224,6 +235,24 @@ async function readVerifiedFixes(
   return verified;
 }
 
+/** The threads with a reply of the bot's that the host recorded as a decline or a deferral. A failed read throws. */
+async function readSettledThreads(
+  deps: GateDeps,
+  scope: Scope,
+  threadKey: string,
+  threads: Readable<readonly ReviewThread[]>,
+  botId: string | null,
+): Promise<readonly string[]> {
+  if (!threads.ok || botId === null) return [];
+  const settled: string[] = [];
+  for (const { id, replies } of threads.value) {
+    if (!replies.some(({ author }) => author?.id === botId)) continue;
+    const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: id };
+    if (await isDone(deps, scope, row)) settled.push(id);
+  }
+  return settled;
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -267,7 +296,9 @@ export async function readGateFacts(
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
   const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
-  const replyAuthors = { botId, selfIds, trustedIds: deps.facts.trustedIds(repo) };
+  const { facts } = deps;
+  const people = { trustedIds: facts.trustedIds(repo), bots: facts.bots(repo) };
+  const replyAuthors = { botId, selfIds, ...people };
   const budget = await attempt(() => deps.facts.budget(threadKey));
   const budgetInput = { stopped: !budget.ok || budget.value.stopped };
   const budgets: Readable<readonly BudgetStatus[]> = budget.ok
@@ -287,6 +318,7 @@ export async function readGateFacts(
         consent,
         bodyTrust: none,
         approval: none,
+        approverRoles: none,
         mergeability: none,
         checks: none,
         threads: none,
@@ -356,6 +388,9 @@ export async function readGateFacts(
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
 
+  const asked = deps.facts.asksForApproval?.(repo) ?? true;
+  const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
+
   const wired = async <T>(read: (() => Promise<T>) | undefined): Promise<Readable<T>> =>
     read === undefined ? unreadable("unreadable", "not-wired") : attempt(read);
   const sources = deps.facts;
@@ -375,7 +410,7 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
+  const [checksInput, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
     deps.facts.checks(pull, checks),
     attempt(async () => {
       const fixing = await deps.jobs.list({
@@ -396,6 +431,7 @@ export async function readGateFacts(
       },
       stages.internal === "required" || stages.external === "required",
     ),
+    readSettledThreads(deps, scope, threadKey, threads, botId),
   ]);
 
   return {
@@ -408,6 +444,7 @@ export async function readGateFacts(
       consent,
       bodyTrust,
       approval,
+      approverRoles: roles,
       mergeability,
       checks,
       threads,
@@ -423,7 +460,11 @@ export async function readGateFacts(
       budget: budgetInput,
       pendingInstruction,
       waitingSince: null,
-      replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
+      replyAuthors: {
+        ...replyAuthors,
+        settledThreads,
+        ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
+      },
       headSince: since,
     },
     rules,

@@ -6,6 +6,8 @@ Project Hail is one codebase that runs in three shapes: on a virtual machine, as
 
 ## The simplest set-up
 
+**For a first trial follow [Try Hail in shadow mode](try-shadow-mode.md).** It has every step and a complete configuration.
+
 One worker and a Postgres database are a whole installation:
 
 1. Set `routing.instance_id` and `forges.<id>.polling.enabled: true` in the configuration, and the connection string in `HAIL_DATABASE_URL`.
@@ -14,7 +16,40 @@ One worker and a Postgres database are a whole installation:
 
 By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** It also cleans the disk of its own host. In this build it runs in shadow mode only.
 
-Add a part when you need it:
+### A private repository
+
+In shadow mode Hail clones only with a credential that cannot write. On GitHub there are two ways.
+
+A GitHub App (recommended). Hail asks for a short-lived read-only token for each clone by itself:
+
+```yaml
+forges:
+  main:
+    kind: github
+    auth: { type: app, app_id: 12345, private_key: "${env:HAIL_APP_KEY}" }
+```
+
+Or a token, with a second one of the same account that can only read. Hail reads and clones with the second one:
+
+```yaml
+forges:
+  main:
+    kind: github
+    auth:
+      type: token
+      token: ${env:HAIL_TOKEN}
+      read_token: ${env:HAIL_READ_TOKEN}
+      # Only after you checked in the token's settings that every permission is a read one.
+      accept_unproven_read_token: true
+```
+
+The read token must be a fine-grained one, because a classic token that can read a private repository can write to it too. According to GitHub's documentation a fine-grained token cannot read the check runs of a private repository, because there is no such permission for it. Hail then cannot see that a required check is green, so use an App where checks count. [The permissions](forges/github.md#app-permissions-by-operation) of an App are listed there.
+
+**With `token` alone a private repository cannot be cloned in shadow mode.** The log then says `credential.withheld`, and no review starts.
+
+GitHub does not tell Hail what a fine-grained token may do, so a worker starts with one as `read_token` only when you [accept that](forges/github.md#a-token-that-can-only-read) with `accept_unproven_read_token`. An App needs no such trust.
+
+### When to add a part
 
 | Add                      | When                                                                                              |
 | ------------------------ | ------------------------------------------------------------------------------------------------- |
@@ -83,8 +118,6 @@ What it is not yet:
 - It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 
-The manifests under `deploy/` still show the target command lines (`--loop`, `--once`, `--drain`); they are marked as not runnable yet.
-
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue. `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
 
 | Capability | Jobs                                                                                       | Needs                                                                                 | Time                                                                                      |
@@ -98,17 +131,23 @@ The merge gate is a short job, but the security scans it waits for (`run.scan`) 
 
 Where each can run:
 
-| Platform                                                                               |        ingest         |          `short` worker           |                                     `agent` worker                                     |             tick              |
-| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :------------------------------------------------------------------------------------: | :---------------------------: |
-| VM (systemd)                                                                           |          yes          |                yes                |                                          yes                                           |              yes              |
-| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                          yes                                           |   yes (as a scheduled job)    |
-| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |    yes (`--drain` or `--once`)    | yes (`--once` or `--drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
-| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |       no: needs a workspace, agent CLIs and more time than function limits allow       | by design; no wrapper shipped |
+| Platform                                                                               |        ingest         |          `short` worker           |                                      `agent` worker                                       |             tick              |
+| -------------------------------------------------------------------------------------- | :-------------------: | :-------------------------------: | :---------------------------------------------------------------------------------------: | :---------------------------: |
+| VM (systemd)                                                                           |          yes          |                yes                |                                            yes                                            |              yes              |
+| Long-running container (Compose, Kubernetes Deployment)                                |          yes          |                yes                |                                            yes                                            |   yes (as a scheduled job)    |
+| Scheduled or on-demand container job (Kubernetes Job or CronJob, cloud container jobs) |          no           |  yes (`--mode drain` or `once`)   | yes (`--mode once` or `drain`), if the job's time limit is longer than `agents.*.timeout` |              yes              |
+| Function platform (AWS Lambda, Azure Functions)                                        | yes: wrappers shipped | by design; **no wrapper shipped** |        no: needs a workspace, agent CLIs and more time than function limits allow         | by design; no wrapper shipped |
 
 Two notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+
+### A host name that stays
+
+Hail knows a machine by its host name. A container gets a new one each time it is made, unless you set it. **When the workspace is on a volume that outlives the container, give the container a fixed host name**: `hostname:` in Compose, a StatefulSet in Kubernetes. Otherwise the new container takes what the old one left for the property of another machine, and keeps it for a week ([cleanup.md](cleanup.md#a-host-that-is-gone)). With an `emptyDir` or a `tmpfs` it does not matter, because the files go with the container.
+
+**Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
 
 ### Memory
 
@@ -153,14 +192,14 @@ Everything on one machine (or a few), supervised by systemd. Files: [`deploy/sys
 ```
 code host --HTTPS--> reverse proxy --> hail-ingest.service ----+
                                                                v
-hail-tick.timer --> hail-tick.service ---------------------> Postgres
+                                                            Postgres
                                                                ^
 hail-worker@short, hail-worker@agent (worker services) --------+
 ```
 
 - `hail-ingest.service` runs `hail serve` behind a TLS-terminating reverse proxy.
-- The template unit `hail-worker@.service` is started once per capability, as `hail-worker@short` and `hail-worker@agent`; each runs `hail worker --loop --capabilities <name>`. The queue guarantees one job in flight per pull request however many workers run.
-- `hail-tick.timer` starts `hail-tick.service` every minute. You need it only where no worker runs in loop mode.
+- The template unit `hail-worker@.service` is started once per capability, as `hail-worker@short` and `hail-worker@agent`; each runs `hail worker --mode loop --capabilities <name>`. `hail-worker@agent` alone is enough: it takes short jobs as well. The queue guarantees one job in flight per pull request however many workers run.
+- There is no timer: the workers do the [scheduled work](#scheduled-work-hail-tick).
 - Settings live in `/etc/hail/hail.env` (mode 0600). The `hail` user owns only `/var/lib/hail`, which is scratch.
 - Native Windows is a supported worker host; the units here are Linux-only, and a Windows service definition is not shipped yet.
 
@@ -178,17 +217,15 @@ docker run --rm hail --version
 - **Health check.** The image's `HEALTHCHECK` probes the URL in `HAIL_HEALTHCHECK_URL` and is healthy only on a 2xx answer. Set it on ingest containers (for example `http://127.0.0.1:8080/health`). When it is unset, as on workers and one-shot jobs that have no listener, the check only proves that the runtime starts. It never reads a local file. Kubernetes ignores the image health check; the manifests use HTTP probes instead.
 - **Read-only root.** The container runs with a read-only root file system. Agent workers mount scratch space at `/var/lib/hail` and `/tmp`.
 - **Agent CLIs are not in the image.** Build your own image `FROM` the Hail image and install the CLIs your configuration names.
-- **Compose** runs Postgres, a one-shot `migrate`, `ingest`, `worker-short` and `worker-agent`; the `tick` service is run from a host scheduler with `docker compose run --rm tick`.
-- **Kubernetes** uses a Deployment and Service for ingest, a Deployment for the agent worker, a CronJob for the short worker in drain mode, a CronJob for the tick and a Job for migrations.
+- **Compose** runs Postgres, a one-shot `migrate`, `ingest`, `worker-short` and `worker-agent`.
+- **Kubernetes** uses a Deployment and Service for ingest, a Deployment for the agent worker, a CronJob for the short worker in drain mode and a Job for migrations.
 
 ## Topology 3: serverless ingest, container workers
 
-The webhook endpoint is a function; workers and the tick run as containers or on a VM. This suits installations that do not want an always-on public endpoint. Files: [`deploy/aws-lambda/`](../deploy/aws-lambda/README.md), [`deploy/azure-functions/`](../deploy/azure-functions/README.md).
+The webhook endpoint is a function; workers run as containers or on a VM. This suits installations that do not want an always-on public endpoint. Files: [`deploy/aws-lambda/`](../deploy/aws-lambda/README.md), [`deploy/azure-functions/`](../deploy/azure-functions/README.md).
 
 ```
 code host --HTTPS--> function (ingest wrapper) --insert--> Postgres <--claim-- container or VM workers
-                                                              ^
-                              cloud scheduler --> tick -------+
 ```
 
 Ingest can be a function because it is stateless and exposed as a framework-free function:
@@ -206,7 +243,7 @@ The `node:http` server is one adapter around it; the wrappers in [`src/deploy`](
 
 Each wrapper's README lists exactly what was checked against the vendor's documentation, on which date, and what was not verified. Neither has been deployed to a live account.
 
-Things this topology leaves to you: network reachability from the function to Postgres, connection pooling for many short-lived function instances, and a scheduler for the tick.
+Things this topology leaves to you: network reachability from the function to Postgres and connection pooling for many short-lived function instances.
 
 ### Installations without inbound webhooks
 

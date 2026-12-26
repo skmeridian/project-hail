@@ -27,6 +27,12 @@ export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
+/**
+ * The record that the host's reply on a review thread declines or defers the
+ * finding in the canonical form, keyed by the thread. The merge gate goes by
+ * this and not by the words, which others can change on the code host.
+ */
+export const THREAD_SETTLED_EFFECT = "thread-settled";
 
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
@@ -319,6 +325,10 @@ export async function answerThreads(
       async () => ({ happened: (await readBack()) === true }),
     );
     if (replied.status === "not-owned") throw ownershipLost();
+    if (claim?.answer !== undefined && claim.claimed !== "fixed") {
+      const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: thread.id, head: newHead };
+      await markDone(deps.kit, scope, row, { claimed: claim.claimed });
+    }
     // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
     const shadow = replied.status === "shadowed";
     const decision = decideThreadResolution({

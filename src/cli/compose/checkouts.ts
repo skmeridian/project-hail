@@ -293,14 +293,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           return { shaOnBranch: null, testExists: null, run: { kind: "not-run" } };
         }
         const tip = await baseTip();
+        const full = await hostGit.resolveCommit(workspace, sha, signal);
         // A commit the base already has is not this pull request's work.
         const shaOnBranch =
-          (await hostGit.contains(workspace, landed, sha, signal)) &&
-          !(await hostGit.contains(workspace, tip, sha, signal));
+          full !== null &&
+          (await hostGit.contains(workspace, landed, full, signal)) &&
+          !(await hostGit.contains(workspace, tip, full, signal));
         const testExists =
           test === undefined || !isRepoPath(test)
             ? null
-            : await hostGit.hasFile(workspace, sha, test, signal);
+            : full !== null && (await hostGit.hasFile(workspace, full, test, signal));
         const { runClaimedTest } = options;
         const run: FixClaimObservation["run"] =
           runClaimedTest !== undefined &&
@@ -309,7 +311,15 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           test !== undefined &&
           testName !== undefined
             ? await runClaimedTest({
-                ...{ workspace, sha, base: tip, test, testName, signal, jobId: request.jobId },
+                ...{
+                  workspace,
+                  sha: full,
+                  base: tip,
+                  test,
+                  testName,
+                  signal,
+                  jobId: request.jobId,
+                },
                 startHead: workspace.headSha,
                 ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
               })

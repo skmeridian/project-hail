@@ -9,6 +9,7 @@
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type {
+  AccountPlace,
   AgentRunStore,
   BreakerStore,
   BudgetLedger,
@@ -203,6 +204,8 @@ export interface AgentStepPorts {
   readonly breakers: BreakerStore;
   readonly runners: RunnerRegistry;
   runnerAuth(runnerId: string): RunnerAuth;
+  /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
+  accountOf(runnerId: string): AgentAccount | null;
   /**
    * Applies the exhaustion policy to a provider-side exhaustion event. It
    * must open the breaker the policy names before it resolves: assignment
@@ -213,7 +216,7 @@ export interface AgentStepPorts {
     event: ExhaustionEvent,
     subject: { readonly threadKey: string; readonly role: string },
   ): Promise<void>;
-  readonly runs: Pick<AgentRunStore, "start" | "finish">;
+  readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
   /** Checkouts of the commits shadow mode keeps. */
@@ -222,8 +225,18 @@ export interface AgentStepPorts {
   readonly fixCheckouts: FixCheckoutPort;
   /** This host's name, for the agent-run row. */
   readonly hostName: string;
+  /**
+   * A new file for the log of one agent run, where only the host writes. It
+   * is named, not made: the executor registers it before it exists.
+   */
+  transcriptFor(run: { readonly threadKey: string; readonly role: string }): string;
   /** A fresh, unguessable result nonce: 16 to 64 letters, digits, `_` or `-`. */
   newNonce(): string;
+}
+
+/** The account behind a runner's sign-in, and what to do when it has no free place. */
+export interface AgentAccount extends AccountPlace {
+  readonly whenBusy: "wait" | "failover";
 }
 
 /** What the review and fix handlers work with: their own ports and the kit they came in. */

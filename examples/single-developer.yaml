@@ -43,6 +43,19 @@ jobs:
   # Memory runs out first. Raise this by one at a time.
   concurrency: 2
 
+# Where a worker keeps its checkouts, and what agents must never write. Two existing directories.
+workspace:
+  root: /var/lib/hail/work
+  host_root: /var/lib/hail/host
+  # For a trial in shadow mode only. The agent that fixes runs as the same user as the worker, so it
+  # could change what Hail keeps in host_root. With `true` Hail notices that afterwards and does not
+  # prevent it. The safer way: an agent with a sandbox, and `min_enforcement: sandboxed` in roles.fix.
+  accept_detection_only: true
+
+# This instance's name: the same after every restart.
+routing:
+  instance_id: hail-main
+
 defaults:
   trust:
     maintainers:
@@ -60,6 +73,11 @@ defaults:
     # Hail marks the pull request ready; you merge it.
     mode: manual
   checks:
+    # What must be green before Hail calls a pull request ready. Without a required check here
+    # or in the branch's rules, nothing ever gets that far. `app:15368` is GitHub Actions; `name`
+    # is the name of the job as the pull request shows it.
+    required:
+      - { name: test, source: "app:15368" }
     # Run before a fix is pushed. Without `commands`, fixes are pushed without any test.
     setup:
       - { name: install, run: [pnpm, install, --frozen-lockfile] }
