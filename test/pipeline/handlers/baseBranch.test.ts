@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { PullRequest } from "../../../src/forge/types.js";
-import { evaluateGate } from "../../../src/pipeline/gate/index.js";
-import { baseBranch } from "../../../src/pipeline/gate/index.js";
+import { baseBranch, evaluateGate } from "../../../src/pipeline/gate/index.js";
+import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { context, passingSnapshot } from "../gate/fixtures.js";
 import type { RunReport } from "./harness.js";
@@ -24,8 +24,8 @@ interface Scene {
 }
 
 /** A pull request that every other condition lets through, on the branch of another open one. */
-function stacked(baseBranch = PARENT): Scene {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+function stacked(baseBranch = PARENT, extra?: (h: StageHarness) => Partial<GateDeps>): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" } }, extra);
   const parent = h.host.addPr({ headBranch: PARENT });
   const pr = h.addOptedInPr({ baseBranch, headBranch: "feature/child" });
   const key = h.threadKey(pr.ref);
@@ -67,12 +67,15 @@ describe("the base branch of a pull request", () => {
     assert.equal(notice?.["reason"], "base-stacked");
     const text = JSON.stringify(notice);
     assert.ok(text.includes(`\`${PARENT}\``) && text.includes(String(s.parent.ref.number)), text);
+    await s.h.store.supersedeQueued(s.key, "test");
     await s.h.run(s.h.jobFor("run.notice", s.pr.ref, { ...notice }));
     assert.equal(s.h.host.callsTo("comments.post").length, 1);
 
     // Far beyond every limit of a wait: still a wait, and nothing more is said.
     for (let day = 0; day < 40; day += 13) {
       s.h.clock.advance(13 * DAY);
+      // The wait ran out long ago: the tick takes it and starts this look.
+      await s.h.waits.clear(s.key);
       const later = await s.gate();
       assert.equal(reason(later), "base-stacked");
       assert.deepEqual(told(later), []);
@@ -106,32 +109,33 @@ describe("the base branch of a pull request", () => {
   });
 
   it("is read again right before the write, twice", async () => {
-    for (const moment of ["the last facts", "the last read of the pull request"]) {
-      const s = stacked("main");
-      const reserve = s.h.effects.reserve.bind(s.h.effects);
-      let reads = moment === "the last facts" ? 0 : 1;
-      const retarget = () => s.h.host.editPr(s.pr.ref, { baseBranch: PARENT });
-      const get = s.h.host.prs.get.bind(s.h.host.prs);
+    // Before the last facts are read, and after them: at the ownership read, which follows them.
+    for (const [moment, expected] of [
+      ["planned", "base-stacked"],
+      ["judged", "base-changed"],
+    ] as const) {
       let planned = false;
-      s.h.host.prs.get = async (ref) => {
-        // The first read after the plan is for the facts, the next ones come after them.
-        if (planned && ref.number === s.pr.ref.number && reads-- === 0) retarget();
-        return get(ref);
-      };
+      const retarget = (): unknown => s.h.host.editPr(s.pr.ref, { baseBranch: PARENT });
+      const s: Scene = stacked("main", (h) => ({
+        mayAct: () => {
+          if (planned && moment === "judged") retarget();
+          return Promise.resolve({ allowed: true, epoch: h.epoch });
+        },
+      }));
+      const reserve = s.h.effects.reserve.bind(s.h.effects);
       s.h.effects.reserve = async (...args) => {
         const held = await reserve(...args);
-        if (args[1] === MERGE_EFFECT) planned = true;
+        if (args[1] === MERGE_EFFECT) {
+          planned = true;
+          if (moment === "planned") retarget();
+        }
         return held;
       };
-      const expected = moment === "the last facts" ? "base-stacked" : "base-changed";
       const { job, queued } = await s.merge();
       assert.equal(job.outcome?.reason, expected, moment);
       assert.equal(merged(s), 0, moment);
-      assert.deepEqual(
-        queued.map(({ kind }) => kind),
-        ["run.merge"],
-        "the gate decides again",
-      );
+      const next = queued.map(({ kind }) => kind);
+      assert.deepEqual(next, ["run.merge"], "the gate decides again");
     }
   });
 
