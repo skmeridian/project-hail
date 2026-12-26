@@ -76,8 +76,12 @@ it("a character that only some take for a line end begins no line of the reviewe
       `Look:${soft}> A title\n${WORDS}`,
       `Look:${soft}\`\`\`\n${WORDS}`,
       `> A title${soft}\n${WORDS}`,
+      // Indented code, too, after a blank line that is made of such a character.
+      `${soft}    ${WORDS}`,
+      `Code:${soft}${soft}\t${WORDS}`,
     ]) {
       assert.equal(speaks(text), false, JSON.stringify(text));
     }
+    assert.equal(speaks(`Code:${soft}    x = 1\n${WORDS}`), true, `${name}, and prose after code`);
   }
 });

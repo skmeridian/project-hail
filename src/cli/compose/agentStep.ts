@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -8,6 +8,7 @@ import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
@@ -44,9 +45,11 @@ import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { failingChecksAt } from "./requiredChecks.js";
+import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
 
 const HOUR_MS = 3_600_000;
@@ -78,14 +81,14 @@ export interface AgentStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
-  /** The platform the commands that check a fix claim run on. */
+  /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
   /** The host's environment. An agent sees only the names its own policy allows. */
   readonly env: ConfigEnv;
   /** Registers a credential for redaction; see `composeSecrets`. */
   readonly protect: (value: string) => void;
-  /** The registry `protect` writes to: finds known credentials in text an agent is about to get. */
-  readonly registry: Pick<SecretValueRegistry, "spans">;
+  /** The registry `protect` writes to: finds known credentials in text an agent is about to get, and removes them from its log. */
+  readonly registry: Pick<SecretValueRegistry, "spans" | "scrub">;
   /** Where agents work. Must exist. */
   readonly workRoot: string;
   /** Where only the host writes; outside `workRoot`. Must exist. */
@@ -214,6 +217,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const runners = await composeRunners(config, {
     files: input.files,
     configDir: input.configDir,
+    platform: input.platform,
     processHost: host,
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
@@ -300,6 +304,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
     hostScratchRoot: layout.hostRuns,
+    transcriptRoot: layout.transcripts,
+    scrub: (text) => input.registry.scrub(text),
+    transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
@@ -351,6 +358,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
+    leftCheckouts: (threadKey) =>
+      countLeftCheckouts(db, { host: hostname, threadKey, now: clock.now() }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),
@@ -379,6 +388,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     hostName: hostname,
+    transcriptFor: (run) => runLogPath(layout.transcripts, run, clock.now(), randomUUID()),
     newNonce: () => randomBytes(24).toString("base64url"),
   };
 }

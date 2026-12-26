@@ -188,13 +188,13 @@ If your set-up differs:
 | Your project needs no install step   | Remove `setup`.                                                                                                                                                                                                                                                     |
 | You want reviews only, and no fixes  | Add `fix: { enabled: false }` under `defaults`. This saves the most tokens.                                                                                                                                                                                         |
 
-Then let Hail check the file:
+Create a label named exactly `bot` in the repository. Then let Hail check the file, and ask GitHub about it:
 
 ```sh
-hail config check
+hail config check --online
 ```
 
-It must say `configuration is valid`. It does not ask GitHub, so a wrong number shows only later.
+It must say `configuration is valid` at the top and `nothing found that keeps Hail from working` near the end. Otherwise it lists what is wrong: a wrong App ID or repository name, a missing label, a number that is no account. It only reads. A warning about the rules of the branch does not matter here, because in shadow mode Hail does not merge.
 
 ## 6. Start Hail
 
@@ -231,9 +231,8 @@ If it stops at once, its last lines say why:
 
 Hail touches nothing until you say so, for each pull request.
 
-1. Create a label named exactly `bot` in the repository.
-2. Choose a small, open pull request that **you** wrote, from a branch in the same repository. Hail ignores forks, and authors who are not listed under `maintainers`.
-3. Add the label, **while Hail is running**. A label from before the first start is found only if the pull request changed within the last hour.
+1. Choose a small, open pull request that **you** wrote, from a branch in the same repository. Hail ignores forks, and authors who are not listed under `maintainers`.
+2. Add the label, **while Hail is running**. A label from before the first start is found only if the pull request changed within the last hour.
 
 Within two minutes the log shows `agent.start`. A review and a fix take as long as your agents need, often several minutes each.
 

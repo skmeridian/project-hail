@@ -253,6 +253,8 @@ export class SwitchBudget {
 export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
+  /** For each release: whether a process was left in the checkout. */
+  readonly left: boolean[] = [];
   failWith: Error | null = null;
 
   acquire(request: CheckoutRequest): Promise<Checkout> {
@@ -261,8 +263,10 @@ export class FakeCheckouts {
     return Promise.resolve({
       cwd: `checkout-${String(this.acquired.length)}`,
       scratchDir: `scratch-${String(this.acquired.length)}`,
-      release: () => {
+      workspaceId: `res-${String(this.acquired.length)}`,
+      release: ({ processLeft = false } = {}) => {
         this.released += 1;
+        this.left.push(processLeft);
         return Promise.resolve();
       },
     });
@@ -301,7 +305,12 @@ export class FakeUnpushedCheckouts {
       found === undefined
         ? null
         : {
-            ...{ cwd: "unpushed-checkout", scratchDir: "unpushed-scratch", ...found },
+            ...{
+              cwd: "unpushed-checkout",
+              scratchDir: "unpushed-scratch",
+              workspaceId: "res-2",
+              ...found,
+            },
             release: () => {
               if (held) this.released += 1;
               held = false;
@@ -317,6 +326,8 @@ export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   readonly calls: string[] = [];
   released = 0;
+  /** For each release: whether a process was left in the checkout. */
+  readonly left: boolean[] = [];
   /** What the diff of the agent's commits looks like. */
   diff = "diff --git a/src/widget.ts b/src/widget.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n";
   /** What `push` answers; a function is called at push time. */
@@ -343,8 +354,10 @@ export class FakeFixCheckouts {
     return Promise.resolve({
       cwd: "checkout",
       scratchDir: "scratch",
-      release: () => {
+      workspaceId: "res-1",
+      release: ({ processLeft = false } = {}) => {
         this.released += 1;
+        this.left.push(processLeft);
         return Promise.resolve();
       },
       commitLeftovers: () => note("commitLeftovers", true),
@@ -439,6 +452,8 @@ export interface AgentFakes {
   readonly runs: { readonly started: NewAgentRun[]; readonly finished: Map<string, AgentRunEnd> };
   /** Accounts without a free place. */
   readonly fullAccounts: Set<string>;
+  /** Checkouts of the pull request that are still there. */
+  leftCheckouts: number;
   /** Provider exhaustions the handlers reported, as `runner:reason`. */
   readonly exhaustions: string[];
 }
@@ -507,6 +522,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     fixCheckouts,
     runs,
     fullAccounts: new Set(),
+    leftCheckouts: 0,
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
@@ -531,6 +547,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
         });
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
+      leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),
       runs: {
         startWithin: async (run, { account }) =>
           fakes.fullAccounts.has(account) ? null : fakes.ports.runs.start(run),
@@ -544,7 +561,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
             state: "starting",
             startedAt: at,
             heartbeatAt: at,
-            lastActivityAt: null,
+            ...{ lastActivityAt: null, tool: null, idleLimitMs: null, ended: null },
             finishedAt: null,
             exitCode: null,
             failure: null,
@@ -560,6 +577,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
+      transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {
         nonces += 1;
         return `nonce-${String(nonces).padStart(12, "0")}`;

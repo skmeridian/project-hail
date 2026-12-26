@@ -42,7 +42,7 @@ A forge permission or a membership that cannot be read grants nothing. Reading t
 
 ### Bots
 
-An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other.
+An account the forge marks as a bot, app or service account never holds a role, and neither does any account on the configured bot list. Put on that list: Hail's own account, the human account Hail posts as (if you use one), and any other bot active on your repositories. This is what stops Hail from obeying text it posted itself, and stops two bots from driving each other. A listed bot is no person even when it works from an ordinary user's account that is also listed as a maintainer: it opts nothing in, its approval counts for nothing, and its reply answers no review thread.
 
 ## What each role may do
 
@@ -94,7 +94,7 @@ Commands are plain-text tags such as `bot:fix`. A comment is a command only if a
 3. The author is not a bot.
 4. The forge positively reports that the comment was never edited. Fix a typo by posting a new comment. If the forge does not say whether or when the comment changed, or reports an edit without naming who made it, Hail assumes an unknown party edited it and ignores it. (An installation may instead accept an edited command when its last editor is named and holds the role too.)
 5. The author holds the required role **now**. Hail reads the role when it is about to act, not when the comment was written, so removing someone's access takes effect at once.
-6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is the one exception.
+6. The comment was posted after the pull request's current opt-in. A command left on a pull request before it was opted in does not wake up later. The command that itself opts in is an exception, and so is what only stops: `hold` and `off` count whenever they were written. (The newest `on` or `off` decides about consent, so an old `off` does not end what a newer `on` started.) A hold is recorded before the opt-in too, and is in force once the pull request is opted in. An `unhold` from before the opt-in does not count: give it again.
 
 Anything that fails a rule is ignored and costs zero tokens. These rules are one function, `authorizeCommand`; no other part of Hail decides whether comment text is a command.
 
@@ -105,7 +105,8 @@ On a public repository anybody can write a review comment, and some of them will
 - A comment reaches the fixer when its author may use `bot:fix`, or is an account of an external reviewer listed for the repository in `external_review.reviewers`. For such a reviewer it does not matter whether the stage is required, advisory or off, or at which commit the comment was made.
 - This is decided by account id, never by login, and read just before the run. An account without an id, any other bot, a blocked account and a role that cannot be read do not count.
 - Every comment is judged by its own author. In a maintainer's thread, a stranger's reply is left out. In a stranger's thread, a maintainer's reply is passed on.
-- An account with write access can change somebody else's comment. A comment that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account; on the other code hosts a changed comment is always left out.
+- An account with write access can change somebody else's comment or the text of their review. A text that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account. On the other code hosts a changed comment is always left out, and so is the text of every review, because they do not say whether it was changed. What each host can tell: [GitLab](forges/gitlab.md#text-that-the-fixer-may-read), [Gitea and Forgejo](forges/gitea.md#text-that-the-fixer-may-read), [Bitbucket](forges/bitbucket.md#text-that-the-fixer-may-read), [Azure DevOps](forges/azure-devops.md#text-that-the-fixer-may-read).
+- A comment or a review that somebody hid on GitHub is left out as well.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
 - A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
 - A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
@@ -134,7 +135,7 @@ A comment can be handled long after it was written: polling, a worker that was d
 
 - `approve` counts for the commit it names: `bot:approve <commit>`, with at least 7 characters. Without a commit, or with one that is not the current one, nothing is recorded. One answer per comment names the current commit and holds the line to copy. Look at that commit before you copy it.
 - `extend` counts for one commit too, and may name it in the same way. Without a commit it counts only when Hail knows that the pull request was at the current one before the comment was written; otherwise it is answered like an approval. It never lets a merge through.
-- `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so.
+- `unhold` lifts only holds that are older than it. A newer hold stays, and so does one whose time is not known; one answer says so. A hold that Hail finds only after the `unhold` was handled follows the same rule: an older one is over, a newer one or one from the same second holds.
 - `retry`, `unhold` and `on` void the notice of a stop only at a commit that was there when they were written. At a newer commit they still start the next step when nothing else does.
 - With consent by command, the newest of `on` and `off` counts. An `off` that was edited counts from its edit, an `on` always from its creation: to start again after an `off`, write a new comment.
 
