@@ -4,8 +4,10 @@ import { describe, it } from "node:test";
 
 import type { PullRequest } from "../../../src/forge/types.js";
 import { baseBranch, evaluateGate } from "../../../src/pipeline/gate/index.js";
+import { readActivity } from "../../../src/pipeline/handlers/externalChain.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { context, passingSnapshot } from "../gate/fixtures.js";
 import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
@@ -57,6 +59,25 @@ describe("the base branch of a pull request", () => {
     near.h.world.baseBranches = ["feature", "Feature/Parent", "feature/*"];
     assert.equal(reason(await near.merge()), "base-stacked");
     assert.equal(merged(near), 0);
+  });
+
+  it("is the one the gate compares workflow files with only when it is listed", async () => {
+    for (const [baseBranches, compared] of [
+      [[PARENT], [PARENT]],
+      [[], []],
+    ] as const) {
+      const s = stacked();
+      s.h.world.baseBranches = baseBranches;
+      await s.gate();
+      const read = () => s.h.host.callsTo("checks.atCommit").map(({ args }) => args.slice(2));
+      assert.deepEqual(read()[0], compared);
+      // The reviewers see the same checks as the gate.
+      const chain = { mode: "all", reviewers: [] } as const;
+      s.h.setup = { chain, reviewers: createReviewerRegistry([]), waitMs: 0, baseBranches };
+      s.h.host.clearCalls();
+      await readActivity(s.h.stage, s.h.host, s.pr, s.key);
+      assert.deepEqual(read(), [compared]);
+    }
   });
 
   it("stacked: says once which base and which pull request, and waits as long as that one is open", async () => {

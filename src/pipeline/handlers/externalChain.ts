@@ -10,6 +10,7 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { comparedBase } from "./baseFacts.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import {
@@ -112,18 +113,19 @@ async function reviewsWithTexts(host: CodeHost, pr: PrRef): Promise<PrActivity["
  * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
-  deps: Pick<StageDeps, "agentReviews">,
+  deps: Pick<StageDeps, "agentReviews" | "externalReview">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
   listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
+  const listedBases = deps.externalReview(pr.ref.repo)?.baseBranches ?? [];
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
     listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
     reviewsWithTexts(host, pr.ref),
     host.threads.list(pr.ref),
-    host.checks.atCommit(pr.ref.repo, head),
+    host.checks.atCommit(pr.ref.repo, head, comparedBase(pr.baseBranch, listedBases)),
     deps.agentReviews?.(threadKey, head),
   ]);
   return {

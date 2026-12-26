@@ -445,16 +445,16 @@ describe("planMerge: a check that ran with another version of its workflow file"
     for (const [why, helps] of [
       ["outdated", /^Merge the base branch into this branch \(do not rebase\)/u],
       ["changed", /^Look at the change to the workflow file/u],
-      ["differs", /^Bring the default branch's version/u],
+      ["differs", /^Bring the version of the workflow file/u],
     ] as const) {
-      const otherWorkflow = { paths: ["ci/`x`.yml"], branch: "main", why };
+      const otherWorkflow = { paths: ["ci/`x`.yml"], branch: "main", ownBase: true, why };
       const r = refused(plan({ checks: { ...checks("missing"), otherWorkflow } }));
       assert.deepEqual(
         [r.reason, r.stop, r.expiresAt],
         [`checks-workflow-${why}`, "refuse", undefined],
       );
       assert.match(r.notice?.actions[0] ?? "", helps);
-      assert.match(r.notice?.why ?? "", /than the default branch \(`main`\) has now/u);
+      assert.match(r.notice?.why ?? "", /than the base branch \(`main`\) has now/u);
     }
   });
 });

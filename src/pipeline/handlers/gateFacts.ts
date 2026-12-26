@@ -20,7 +20,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.j
 
 import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
-import { readBase } from "./baseFacts.js";
+import { comparedBase, readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { reviewAtHead } from "./reviewAtHead.js";
@@ -360,7 +360,10 @@ export async function readGateFacts(
       attempt(() => host.reviews.approvals(ref)),
       attempt(() => readChangeRequests(deps, scope, threadKey)),
       attempt(() => host.prs.mergeability(ref)),
-      attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
+      attempt(async () => {
+        const compared = comparedBase(pull.baseBranch, facts.baseBranches(repo));
+        return currentChecks(await host.checks.atCommit(repo, head, compared), head);
+      }),
       attempt(async () => {
         const list = await host.threads.list(ref);
         return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
