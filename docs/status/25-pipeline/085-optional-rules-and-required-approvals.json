@@ -5,6 +5,7 @@
   "date": "2026-12-25",
   "evidence": [
     "src/cli/compose/gateRules.ts",
+    "src/pipeline/handlers/approvalNotice.ts",
     "test/cli/compose/gateRules.test.ts",
     "test/cli/compose/gateStep.test.ts",
     "test/pipeline/handlers/approvalRoles.test.ts",

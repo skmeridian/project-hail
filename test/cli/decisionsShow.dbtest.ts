@@ -61,7 +61,7 @@ describe("hail decisions show against Postgres and real files", () => {
   beforeEach(async () => {
     dir = await temp.dir("files");
     await scratch.db.query(
-      "TRUNCATE job, thread, thread_wait, opt_in, effect, verdict, shadow_decision, shadow_commit, shadow_patch",
+      "TRUNCATE job, thread, thread_wait, opt_in, effect, verdict, shadow_decision, shadow_commit, shadow_patch, preserved_work",
     );
   });
 
@@ -290,6 +290,48 @@ describe("hail decisions show against Postgres and real files", () => {
     await scratch.db.query("UPDATE shadow_patch SET patch = '\\x00', sha256 = 'x'");
     assert.match((await hail("10", "--fix", target)).err, /damaged/u);
     await assert.rejects(fs.readFile(target), "nothing was written");
+  });
+
+  const keep = (id: string, base: string) =>
+    scratch.db.query(
+      `INSERT INTO preserved_work (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
+       VALUES ($1, $2, $3, $3, $1, 3, 'digest', $4, $5)`,
+      [id, KEY, base, Buffer.from("abc"), AT],
+    );
+
+  it("names the work of a run that ended without a fix, and how to get it", async () => {
+    await whole();
+    assert.doesNotMatch((await hail("10")).out, /WORK HAIL KEPT/u);
+    await keep("work-1", HEAD);
+    // Made on the stored fix, so it belongs to the same commit on the code host.
+    await keep("work-2", FIX);
+    // Made on a commit that shadow mode knows nothing about.
+    await keep("work-3", "e".repeat(40));
+    const { out } = await hail("10", "--all");
+    assert.match(
+      out,
+      /WORK HAIL KEPT[^\n]*\n {2}made on c07dc07dc07d, 3 bytes, 2031-03-04 06:52 UTC\.[^\n]*hail patch export work-1\n {2}made on 66ab66ab66ab,[^\n]*hail patch export work-2\n\n/u,
+    );
+    assert.doesNotMatch(out, /work-3/u);
+    const { heads } = JSON.parse((await hail("10", "--json")).out) as {
+      heads: { keptWork: unknown }[];
+    };
+    const at = AT.toISOString();
+    assert.deepEqual(
+      heads.map(({ keptWork }) => keptWork),
+      [
+        [
+          { id: "work-1", commit: HEAD, bytes: 3, at },
+          { id: "work-2", commit: FIX, bytes: 3, at },
+        ],
+      ],
+    );
+  });
+
+  it("shows kept work of the current commit also when nothing else is known about it", async () => {
+    await thread();
+    await keep("work-1", HEAD);
+    assert.match((await hail("10")).out, /hail patch export work-1/u);
   });
 
   it("tells a stop in Hail's words, and what a person can do", async () => {

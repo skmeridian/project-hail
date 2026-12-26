@@ -30,7 +30,7 @@ function jsonFix({ commit, change, at }: StoryFix): Record<string, unknown> {
 }
 
 function jsonHead(story: HeadStory, currentHead: string | null): Record<string, unknown> {
-  const { head, decision, steps, comments, writes } = story;
+  const { head, decision, steps, comments, writes, kept } = story;
   return {
     ...{ head, current: head === currentHead },
     decision: decision === null ? null : jsonDecision(decision),
@@ -39,6 +39,8 @@ function jsonHead(story: HeadStory, currentHead: string | null): Record<string, 
     comments: comments.map(({ kind, at, text }) => ({ kind, at, text })),
     /** What else Hail would have done on the code host. The text of an answer is in `comments`. */
     writes: writes.map(({ kind, at, target }) => ({ kind, at, target })),
+    /** Work of runs that ended without a fix. `hail patch export <id>` writes one to a file. */
+    keptWork: kept.map(({ id, commit, bytes, at }) => ({ id, commit, bytes, at })),
   };
 }
 

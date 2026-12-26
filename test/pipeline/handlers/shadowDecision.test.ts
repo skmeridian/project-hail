@@ -411,8 +411,8 @@ describe("a stop before the gate", () => {
       const s = scene();
       await stop(s, kind, "some-reason");
       const row = await s.row();
-      // While its agents are paused the pull request waits: no stop, though a person has to act.
-      const noStop = INFORMATIONAL_NOTICES.includes(kind) || kind === "runner-paused";
+      // While its agents are paused, or an approval is missing, it waits: no stop, though a person has to act.
+      const noStop = INFORMATIONAL_NOTICES.includes(kind) || STOP_OUTCOME[kind] === null;
       assert.equal(row === null, noStop, kind);
       if (row === null) continue;
       assert.equal(row.outcome, STOP_OUTCOME[kind]);
@@ -427,8 +427,10 @@ describe("a stop before the gate", () => {
     const callers = readdirSync(dir).filter((file) =>
       /(?<!function )\bpostNotice\(/u.test(readFileSync(new URL(file, dir), "utf8")),
     );
-    // The recovery of a lost answer and a paused agent are told, and the pull request goes on: no stop.
-    assert.deepEqual(callers, ["fixRecovery.ts", "notice.ts", "pausedNotice.ts"]);
+    // A missing approval, the recovery of a lost answer and a paused agent are told, and the pull
+    // request goes on: no stop.
+    const noStop = ["approvalNotice.ts", "fixRecovery.ts", "pausedNotice.ts"];
+    assert.deepEqual(callers, [...noStop, "notice.ts"].sort());
   });
 
   it("keeps the row of the gate, which knows every reason", async () => {
