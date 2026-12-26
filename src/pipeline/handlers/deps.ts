@@ -10,7 +10,12 @@ import type { Logger, ThreadStore, WaitStore } from "../../core/types.js";
 import type { ConsentPolicy, ForgeRegistry, IsoTime, RepoRef } from "../../forge/types.js";
 import type { MergeStepPorts } from "./gateFacts.js";
 import type { AgentStepPorts } from "./ports.js";
-import type { CommandConsentStore, ConsentContext, ConsentReader } from "../consent/index.js";
+import type {
+  CommandConsentStore,
+  ConsentContext,
+  ConsentReader,
+  OptInByRole,
+} from "../consent/index.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -212,6 +217,8 @@ export interface RepoSettings {
   readonly consent: ConsentPolicy;
   /** The identity questions consent asks; used when command consent is refreshed. */
   readonly consentContext: ConsentContext;
+  /** Who else may opt in, by the role the code host states now. Absent: only the listed people. */
+  readonly optInByRole?: OptInByRole;
   /** Role sources, the permission matrix and the edited-comment rule. */
   readonly authz: CommandPolicy;
   /**
