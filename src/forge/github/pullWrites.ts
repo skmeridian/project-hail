@@ -30,7 +30,7 @@ export interface PullWriteDeps {
   readonly reads: GitHubPullRequestReads;
   readonly pacer: WritePacer;
   /** Deletes a branch; used only after a merge that asked for it. */
-  readonly deleteBranch: (repo: RepoRef, branch: string) => Promise<void>;
+  readonly deleteBranch: (repo: RepoRef, branch: string, expectedHead: Sha) => Promise<void>;
 }
 
 const READY = `mutation($id: ID!) {
@@ -39,6 +39,15 @@ const READY = `mutation($id: ID!) {
 const TO_DRAFT = `mutation($id: ID!) {
   convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
 }`;
+
+/** The commit message in GitHub's names. A rebase writes no commit of its own, so it gets none. */
+function messageOf({ method, commitTitle, commitBody }: MergeOptions): Record<string, string> {
+  if (method === "rebase") return {};
+  return {
+    ...(commitTitle === undefined ? {} : { commit_title: commitTitle }),
+    ...(commitBody === undefined ? {} : { commit_message: commitBody }),
+  };
+}
 
 /**
  * Builds the pull request writes.
@@ -82,7 +91,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
     );
   }
 
-  async function deleteHeadBranch(pull: GitHubPullRequest): Promise<boolean> {
+  async function deleteHeadBranch(pull: GitHubPullRequest, merged: Sha): Promise<boolean> {
     if (pull.headIsFork) return false;
     try {
       const dependants = await reads.list(pull.ref.repo, {
@@ -90,7 +99,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         baseBranch: pull.headBranch,
       });
       if (dependants.length > 0) return false;
-      await deps.deleteBranch(pull.ref.repo, pull.headBranch);
+      await deps.deleteBranch(pull.ref.repo, pull.headBranch, merged);
       return true;
     } catch {
       // The merge stands; a branch that could not be checked or removed stays.
@@ -150,7 +159,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
             method: "PUT",
             path: `${pullPath(pr)}/merge`,
             repo: pr.repo,
-            body: { sha: expectedHead, merge_method: options.method },
+            body: { sha: expectedHead, merge_method: options.method, ...messageOf(options) },
           }),
         );
         if (optBool(json, "merged", "GitHub response") !== true) {
@@ -176,7 +185,9 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         }
       }
       const branchDeleted =
-        options.deleteBranch === true ? await deleteHeadBranch(await reads.get(pr)) : false;
+        options.deleteBranch === true
+          ? await deleteHeadBranch(await reads.get(pr), expectedHead)
+          : false;
       return { ...(mergeCommit === undefined ? {} : { mergeCommit }), branchDeleted };
     },
   };

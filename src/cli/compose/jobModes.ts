@@ -48,6 +48,7 @@ interface Job {
  * - That can only make a job stricter. Once the file is stricter than what
  *   the job was told, the job sends nothing more: {@link outlived} ends it at
  *   its next look, and the check before every request refuses what is left.
+ *   An agent at work is ended too, a few seconds later ({@link holds}).
  *   The job goes back to the queue and starts over in the mode that holds.
  * - For a repository that the file gave up, one kind of job still runs
  *   ({@link lastLookOf}, ADR 0012): the look that takes Hail's entry out of
@@ -110,6 +111,12 @@ export class JobModes {
       this.log.event("repo.mode-changed", { repo: repo.slug, from, to });
     }
     return true;
+  }
+
+  /** Reads the file again; false when the running job was told more than it allows now. */
+  async holds(repo: RepoRef): Promise<boolean> {
+    await this.current.reread();
+    return !this.outlived(repo);
   }
 
   /** The handler, run as one job. `isLastLook` tells the jobs that a given-up repository still gets. */
