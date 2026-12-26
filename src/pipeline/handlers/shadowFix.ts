@@ -125,7 +125,7 @@ export async function runShadowFix(
     if ("kind" in ticket) return refusalStop(ticket, at);
     const round: FixScene = {
       ...{ ...scene, fix, pull, findings, startSha: commit },
-      ...{ specLines: instructions.specLines, threadIds: [], lineAllowance },
+      ...{ specLines: instructions.specLines, threadIds: [], shown: {}, lineAllowance },
       internalIds: findings.map(({ id }) => id),
     };
     const ended = await runFixRound(deps, round, input, turn, ticket, () =>

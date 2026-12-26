@@ -35,6 +35,8 @@ const STATSD_EVERY_MS = 15_000;
 /** What a process needs to report its metrics. */
 export interface MetricsInput {
   readonly config: HailConfig;
+  /** The configuration as the process knows it now, where it reads the file again. Default: `config`. */
+  readonly configNow?: () => HailConfig;
   /** The command, such as `worker`: tells the processes of one installation apart. */
   readonly command: string;
   /** False for a process that ends by itself within a run: it opens no endpoint, because no scrape would find it. */
@@ -189,8 +191,8 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     ...{ definitions: METRIC_CATALOGUE, now, rejectedMetric: REJECTED_METRIC },
     ...(statsdExporter === null ? {} : { onSample: statsdExporter.onSample }),
   });
-  const modes = repositoriesByMode(config);
   const setModes = (): void => {
+    const modes = repositoriesByMode(input.configNow?.() ?? config);
     registry.replace("hail_repositories", [
       { labels: { write_mode: "live" }, value: modes.live },
       { labels: { write_mode: "shadow" }, value: modes.shadow },
@@ -202,7 +204,13 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
       ? { exporter: statsdExporter, everyMs: STATSD_EVERY_MS }
       : settings.exporter === "otlp"
         ? {
-            exporter: otlpExporter(input, settings, registry, modes, stop.signal),
+            exporter: otlpExporter(
+              input,
+              settings,
+              registry,
+              repositoriesByMode(config),
+              stop.signal,
+            ),
             everyMs: parseDuration(settings.interval),
           }
         : null;
@@ -284,7 +292,10 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     const port = input.port ?? settings.port;
     const handler = createMetricsHandler({
       ...{ reader: registry, path, log },
-      refresh: () => refresh(db),
+      refresh: () => {
+        setModes();
+        return refresh(db);
+      },
     });
     const outage = outageLog(log, {
       failed: "metrics.listen.failed",

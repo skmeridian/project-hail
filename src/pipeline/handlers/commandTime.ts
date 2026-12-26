@@ -1,3 +1,4 @@
+import { TransientError } from "../../core/types.js";
 import type { HoldRecord } from "../../core/types.js";
 import type { Comment, PullRequest } from "../../forge/types.js";
 import { wordsAfterTag } from "../../util/tags.js";
@@ -46,12 +47,37 @@ export function writtenAt(
  * moves there: a head that comes back after another one starts anew, and a
  * crash in between can only lose the record, never keep an old one.
  */
-export async function forgetHead(
-  deps: HandlerDeps,
-  threadKey: string,
-  head: string,
-): Promise<void> {
+async function forgetHead(deps: HandlerDeps, threadKey: string, head: string): Promise<void> {
   await deps.effects.clearHead(threadKey, HEAD_AT_EFFECT, head);
+}
+
+/**
+ * Moves the thread to the head of `pr` and records since when it is there.
+ * `recorded` is the head the thread has now, null before the first one.
+ * `allowed` re-reads consent before each write. Returns whether the head is new.
+ *
+ * Invariant: throws when somebody else moved the thread in between.
+ */
+export async function arriveAtHead(
+  deps: HandlerDeps,
+  scope: Pick<Scope, "host" | "repo">,
+  threadKey: string,
+  recorded: string | null,
+  pr: Pick<PullRequest, "headSha" | "updatedAt">,
+  allowed: () => Promise<void>,
+): Promise<boolean> {
+  const head = pr.headSha;
+  const moved = recorded !== head;
+  if (moved) {
+    await allowed();
+    await forgetHead(deps, threadKey, head);
+    if (!(await deps.threads.setHead(threadKey, head, recorded))) {
+      throw new TransientError("the recorded head changed meanwhile");
+    }
+  }
+  // A command given later can then be placed after this head.
+  await noteHead(deps, scope, threadKey, pr, allowed);
+  return moved;
 }
 
 /**
@@ -63,7 +89,7 @@ export async function forgetHead(
  *   pushed after that time is another head.
  * - The first time stands while the head stays.
  */
-export async function noteHead(
+async function noteHead(
   deps: HandlerDeps,
   scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
