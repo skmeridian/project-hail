@@ -195,6 +195,10 @@ To set it up:
 What to know when running it:
 
 - **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
+- **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
+- **A repository you remove from the file** may be taken in until `hail serve` restarts, because a known repository is not looked up again. That does no harm: a worker that does not serve it ends the job without doing anything.
+- **`hail worker` reads the file at start only.** Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
+- **What was missed before a repository was in the file** comes back only through polling. With `polling.enabled` for its forge a worker looks at the open pull requests by itself. Without polling, the next event of each pull request brings it in.
 - **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
 - **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
 - **`GET /health`** answers 200 while the process runs. **`GET /ready`** answers 200 only while the database answers and no stop was requested.
