@@ -5,7 +5,7 @@ import type { RunRequest, RunResult } from "./run.js";
 export interface ProcessLimits {
   /** Kill the tree after this long. */
   readonly wallClockMs?: number;
-  /** Kill the tree after this long without any output. */
+  /** Kill the tree after this long without output and without a child of the process working. */
   readonly idleMs?: number;
   /** After `markFinal`, kill the tree once silent for this long; the run still completes. */
   readonly postFinalMs?: number;
@@ -36,6 +36,13 @@ export interface SpawnSpec {
   readonly limits?: ProcessLimits;
   /** Aborting kills the whole tree. */
   readonly signal?: AbortSignal;
+  /** Called when children of the process were seen working: a sign of life without output. */
+  readonly onWork?: () => void;
+  /**
+   * When the tool call that is open longest began (epoch milliseconds), or null.
+   * Asked only where the system does not say whether the children work.
+   */
+  readonly openCallSince?: () => number | null;
 }
 
 /**

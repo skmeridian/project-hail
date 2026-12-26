@@ -37,6 +37,12 @@ const forgeAuth = z.discriminatedUnion("type", [
      * every read and every clone uses it, and `token` is used for writes only.
      */
     read_token: secretRef.optional(),
+    /**
+     * True: a worker clones with `read_token` although nothing proves that
+     * it cannot write. GitHub does not tell what a fine-grained token may do.
+     * Off by default; a token that is seen to write is refused all the same.
+     */
+    accept_unproven_read_token: z.boolean().default(false),
     username: text.optional(),
   }),
   z.strictObject({
@@ -94,7 +100,7 @@ export const forge = z.strictObject({
   operator_token: secretRef.optional(),
   /**
    * Accounts of other bots on this forge (a co-tenant bot, a dependency
-   * updater). Their writes never start work, their comments are never
+   * updater). They count as bots by id or by login, their comments are never
    * commands, and nothing they post is trusted.
    */
   foreign_bots: z.array(account).default([]),

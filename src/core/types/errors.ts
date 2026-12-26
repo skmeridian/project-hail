@@ -99,6 +99,21 @@ export class AccountBusyError extends RunnersPausedError {
   }
 }
 
+/** The `wait_reason` of a job that waits for the cleanup of its pull request's checkouts. */
+export const CHECKOUTS_LEFT = "checkouts-left";
+
+/**
+ * Too many checkouts of the pull request are still on this machine. The job
+ * goes on by itself once the cleanup has removed one.
+ */
+export class CheckoutsLeftError extends RunnersPausedError {
+  readonly waitReason = CHECKOUTS_LEFT;
+  constructor(message: string, retryAt: Date, options?: ErrorOptions) {
+    super(message, retryAt, options);
+    this.name = "CheckoutsLeftError";
+  }
+}
+
 /** Newer work replaced this job while it ran. Not a failure; posts no notice. */
 export class SupersededError extends Error implements ClassifiedError {
   readonly retryClass = "superseded" as const;

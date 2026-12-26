@@ -1,6 +1,8 @@
 import { chmod, lstat, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 
+import { TransientError } from "../core/types.js";
+
 import { isInside } from "./paths.js";
 
 /** How hard to try when a file is briefly held by another process. */
@@ -48,6 +50,36 @@ export async function removeTree(
     await makeWritable(target);
     await attempt();
   }
+}
+
+/** Removes one file or directory, trying again for a few seconds while the platform reports it busy. */
+export function removeHeld(target: string): Promise<void> {
+  // Without `recursive` Node.js ignores the retries.
+  return rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+}
+
+/**
+ * Does some work and removes its scratch files afterwards. The work's own
+ * error comes first. When only the removal fails, that is a transient error.
+ */
+export async function withScratch<T>(
+  scratch: readonly string[],
+  work: () => Promise<T>,
+  remove: (target: string) => Promise<void> = removeHeld,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await work();
+  } catch (error) {
+    for (const target of scratch) await remove(target).catch(() => undefined);
+    throw error;
+  }
+  try {
+    for (const target of scratch) await remove(target);
+  } catch (error) {
+    throw new TransientError("scratch files could not be removed", { cause: error });
+  }
+  return result;
 }
 
 /**

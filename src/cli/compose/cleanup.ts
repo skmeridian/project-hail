@@ -208,7 +208,7 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
   }
 }
 
-// Only runs are ended with it, which is not fenced; starting a run from here is refused.
+// Runs are only ended and looked up with it, which is not fenced; starting a run from here is refused.
 const runsOf = (db: Db): PgAgentRunStore =>
   new PgAgentRunStore(db, { fence: ownershipWriteFence(() => null), isShadow: () => true });
 

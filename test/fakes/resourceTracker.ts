@@ -74,11 +74,15 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker {
     return Promise.resolve();
   }
 
-  extend(resourceId: string, expiresAt: Date): Promise<void> {
+  extend(resourceId: string, expiresAt: Date): Promise<boolean> {
     const row = this.rows.get(resourceId);
     if (row !== undefined) this.rows.set(resourceId, { ...row, expiresAt });
     this.journal.push(`extend:${resourceId}`);
-    return Promise.resolve();
+    return Promise.resolve(row?.state === "active");
+  }
+
+  isNeeded(resourceId: string): Promise<boolean> {
+    return Promise.resolve(this.active().some((row) => row.dependsOn === resourceId));
   }
 
   /** Rows not yet released. Empty at the end of a test means nothing leaked. */
