@@ -27,6 +27,16 @@ export type BaseMergeOutcome =
   | { readonly kind: "merged"; readonly baseSha: string; readonly head: string }
   | { readonly kind: "conflict"; readonly baseSha: string };
 
+/** A conflicted merge, laid out in the checkout. Paths, texts and messages are untrusted. */
+export interface LaidOutConflict {
+  /** `text` is what git left: both sides between its markers, or a file without any; null when it is not text. */
+  readonly files: readonly { readonly path: string; readonly text: string | null }[];
+  /** Lockfiles the host regenerates with a command: nobody merges them by hand. */
+  readonly lockfiles: readonly string[];
+  /** Git's own account of each conflict. */
+  readonly account: readonly string[];
+}
+
 /** A checkout for merging the base branch. No agent ever runs in it. */
 export interface SyncCheckout {
   /** Fetches the base branch and merges it: one merge commit, never a rebase. */

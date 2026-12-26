@@ -199,10 +199,13 @@ export interface FixResult {
 export interface ResolveResult {
   readonly resolved: boolean;
   readonly summary: string;
-  /** The merge commit the resolver made, when `resolved`. */
-  readonly commit?: string;
   /** Files whose conflicts were resolved by judgment (not regenerated). */
   readonly files: readonly string[];
+  /**
+   * What it chose for a conflict without markers, such as a file only one
+   * side deleted. The files alone do not show that somebody chose.
+   */
+  readonly choices: readonly { readonly path: string; readonly choice: "keep" | "delete" }[];
   /** Why it could not resolve, when not `resolved`. */
   readonly reason?: string;
 }
