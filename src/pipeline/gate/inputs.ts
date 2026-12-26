@@ -88,15 +88,17 @@ export interface ChecksInput {
   readonly unread?: readonly UnreadRules[];
   /**
    * With `checks-other-workflow`: the workflow files the branch holds in
-   * another version than the default branch has now, and why. `outdated`: only that
+   * another version than the compared branch has now, and why. `outdated`: only that
    * branch changed them, and the pull request goes into it. `changed`: the
    * pull request changes one of them. `differs`: neither is known.
    */
   readonly otherWorkflow?: {
     /** Untrusted text. */
     readonly paths: readonly string[];
-    /** The default branch. */
+    /** The branch they were compared with. */
     readonly branch?: string;
+    /** Whether that is the branch the pull request goes into. If not, it is the default branch. */
+    readonly ownBase: boolean;
     readonly why: "outdated" | "changed" | "differs";
   };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */

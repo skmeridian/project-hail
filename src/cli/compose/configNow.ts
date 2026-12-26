@@ -1,7 +1,9 @@
 import type { ConfigFiles, ConfigOrigin } from "../../config/load.js";
 import { parseConfigText } from "../../config/parse.js";
+import { stopsIn, withStops } from "../../config/stops.js";
+import type { Stops } from "../../config/stops.js";
 import type { HailConfig } from "../../config/types.js";
-import type { Clock, Logger } from "../../core/types.js";
+import type { Clock, LogFields, Logger } from "../../core/types.js";
 import { writeModeFor } from "./forges.js";
 import { stricterMode } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
@@ -21,7 +23,7 @@ export interface ConfigNow {
   readonly reread: () => Promise<HailConfig>;
 }
 
-/** How long a text that takes something away must stay the same before it counts. */
+/** How long a text that takes something away, or cannot be used, must stay the same before it counts. */
 const SETTLE_MS = 500;
 
 /** Where the configuration comes from, and how to read it again. */
@@ -53,8 +55,9 @@ export function takesAway(now: HailConfig, next: HailConfig): boolean {
  *   one is not taken over by a running process; it needs a restart.
  * - A configuration from the environment cannot change while the process runs.
  * - A file that is only half written can be valid and list fewer
- *   repositories. So a text that takes something away ({@link takesAway})
- *   counts only when a second read, half a second later, finds the same text.
+ *   repositories, or be broken only for now. So a text that takes something
+ *   away ({@link takesAway}) or cannot be used counts only when a second read,
+ *   half a second later, finds the same text.
  * - The text decides whether the file changed, not its size and time: those
  *   can stay the same when a mounted file is replaced, and the repository
  *   that was added would be ignored for good.
@@ -62,8 +65,8 @@ export function takesAway(now: HailConfig, next: HailConfig): boolean {
 export function followConfig(
   first: HailConfig,
   source: ConfigSource & {
-    /** Told once for each text that cannot be used, for a person who reads no log. */
-    readonly onUnusable?: (reason: string) => void;
+    /** Told once for each text that cannot be used, null when there is none. The answer joins the log line. */
+    readonly onUnusable?: (reason: string, text: string | null) => LogFields;
   },
   log: Logger,
 ): ConfigNow {
@@ -73,30 +76,33 @@ export function followConfig(
   let seen: { readonly text: string | null; readonly reason?: string } | undefined;
   const refuse = (text: string | null, reason: string): never => {
     if (seen?.reason !== reason || seen.text !== text) {
-      log.event("config.reread-failed.warn", { reason });
-      source.onUnusable?.(reason);
+      log.event("config.reread-failed.warn", { reason, ...source.onUnusable?.(reason, text) });
     }
     seen = { text, reason };
     throw new ComposeError(`the configuration file cannot be used (${reason})`);
   };
-  /** `before`: the text a read half a second ago found, when that one takes something away. */
-  const read = async (path: string, before?: string): Promise<HailConfig> => {
+  /** The configuration in a text, or why it cannot be used. */
+  const judge = (text: string | null): HailConfig | string => {
+    if (text === null) return "unreadable";
+    try {
+      const next = parseConfigText(text);
+      return next.default_forge === first.default_forge ? next : "default-forge-changed";
+    } catch {
+      return "invalid";
+    }
+  };
+  /** `before`: the text a read half a second ago found, when that one has to settle. */
+  const read = async (path: string, before?: string | null): Promise<HailConfig> => {
     const text = await files.readText(path).catch(() => null);
-    if (text === null) return refuse(null, "unreadable");
     if (seen !== undefined && text === seen.text) {
       return seen.reason === undefined ? config : refuse(text, seen.reason);
     }
-    let next: HailConfig;
-    try {
-      next = parseConfigText(text);
-    } catch {
-      return refuse(text, "invalid");
-    }
-    if (next.default_forge !== first.default_forge) return refuse(text, "default-forge-changed");
-    if (text !== before && takesAway(config, next)) {
+    const next = judge(text);
+    if (text !== before && (typeof next === "string" || takesAway(config, next))) {
       await clock.sleep(SETTLE_MS);
       return read(path, text);
     }
+    if (typeof next === "string") return refuse(text, next);
     const names = (of: HailConfig): string => Object.keys(of.repos).sort().join("\n");
     if (names(next) !== names(config)) {
       log.event("config.reread", { repos: Object.keys(next.repos).length });
@@ -123,33 +129,55 @@ export function fixedConfig(config: HailConfig): ConfigNow {
   return { known: () => config, reread: () => Promise.resolve(config) };
 }
 
+/** The warning about a file that cannot be used. It names repositories of the configuration in use only. */
+function unusable(reason: string, { off, shadow, handedOver }: Stops): string {
+  const taken = [
+    ...(off.length === 0 ? [] : [`${off.join(", ")}: stopped`]),
+    ...(shadow.length === 0 ? [] : [`${shadow.join(", ")}: shadow mode only`]),
+    ...(handedOver.length === 0 ? [] : [`${handedOver.join(", ")}: left to another instance`]),
+  ];
+  const start = `WARNING: the configuration file cannot be used (${reason}), so this worker goes on with what it read before`;
+  return taken.length === 0
+    ? `${start}. It found nothing in the file that stops a repository, so every one is STILL SERVED as before, ` +
+        "also one that you meant to stop. Repair the file, or stop the worker.\n"
+    : `${start}, except for what the file stops: ${taken.join("; ")}. ` +
+        "Every other repository is STILL SERVED as before. Repair the file.\n";
+}
+
 /**
  * What the file says now, for the two questions whether a repository is still
- * to be served and whether it is still `live`. While the file cannot be used
- * it is what was read last, and `reread` does not throw: a typing mistake must
- * not stop every repository. That keeps serving one that was taken out in the
- * same edit, so the warning says exactly this.
+ * to be served and whether it is still `live`.
+ *
+ * Invariants:
+ * - `reread` does not throw. While the file cannot be used, it is what was
+ *   read last: a typing mistake must not stop every repository.
+ * - Only the stops that such a file still says clearly are taken from it
+ *   ({@link stopsIn}). They hold until the file can be used again: a second
+ *   mistake does not take them back.
  */
 export function followStops(
   first: HailConfig,
   source: ConfigSource,
   { log, warn }: { readonly log: Logger; readonly warn: (text: string) => void },
 ): ConfigNow {
-  const current = followConfig(
-    first,
-    {
-      ...source,
-      onUnusable: (reason) => {
-        warn(
-          `WARNING: the configuration file cannot be used (${reason}), so this worker goes on with ` +
-            "what it read before. A repository that you took out of the file, or set to off or " +
-            "shadow, in the same edit is STILL SERVED as before. Repair the file, or stop the " +
-            "worker.\n",
-        );
-      },
-    },
-    log,
-  );
-  const { known } = current;
-  return { known, reread: () => current.reread().catch(known) };
+  let stopped: HailConfig | undefined;
+  const known = (): HailConfig => stopped ?? current.known();
+  const onUnusable = (reason: string, text: string | null): LogFields => {
+    const stops = stopsIn(text ?? "", known());
+    stopped = withStops(known(), stops);
+    warn(unusable(reason, stops));
+    const { off, shadow, handedOver } = stops;
+    return { off: [...off], shadow: [...shadow], handedOver: [...handedOver] };
+  };
+  const current = followConfig(first, { ...source, onUnusable }, log);
+  const reread = async (): Promise<HailConfig> => {
+    try {
+      const config = await current.reread();
+      stopped = undefined;
+      return config;
+    } catch {
+      return known();
+    }
+  };
+  return { known, reread };
 }
