@@ -3,6 +3,7 @@
  * redact, trim, cut, in that order. Pure.
  */
 import { findSecrets } from "../../util/redact.js";
+import { startOfLastRun } from "../../util/textEnd.js";
 import { DEFAULT_LOG_TRIM, trimFailureLog } from "./log.js";
 
 /** Half-open range of UTF-16 offsets. */
@@ -117,9 +118,8 @@ function keyRemains(text: string): TextSpan[] {
     const close = KEY_END.exec(line);
     if (close !== null) {
       // On the line itself, what stands directly before the marker belongs to the key as well.
-      const run = /[A-Za-z0-9+/=\\]*$/u.exec(line.slice(0, close.index))?.[0].length ?? 0;
-      const whole = close.index === run;
-      const first = whole && from !== null ? from : start + close.index - run;
+      const run = startOfLastRun(line.slice(0, close.index), /[A-Za-z0-9+/=\\]/u);
+      const first = run === 0 && from !== null ? from : start + run;
       spans.push({ start: first, end: start + close.index + close[0].length });
     } else if (KEY_LINE.test(line)) {
       from ??= start;
@@ -178,7 +178,7 @@ const CUT = "\n[... cut ...]";
 function hardCut(text: string, maxBytes: number): string {
   const room = Math.max(0, maxBytes - CUT.length);
   const kept = Buffer.from(text, "utf8").subarray(0, room).toString("utf8");
-  return (kept.replace(/\uFFFD+$/u, "") + CUT).slice(0, Math.max(0, maxBytes));
+  return (kept.slice(0, startOfLastRun(kept, /\uFFFD/u)) + CUT).slice(0, Math.max(0, maxBytes));
 }
 
 /**
