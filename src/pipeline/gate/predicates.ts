@@ -423,6 +423,9 @@ export const threadsResolved: Predicate = {
   recheckAtMerge: true,
 };
 
+const ROLE_UNREAD =
+  "The role of an account that wrote an `on` or `off` command could not be read on the code host. While that is so, its `off` counts and its `on` does not. A maintainer named in the configuration can decide with a newer `on` or `off` command.";
+
 /**
  * No trusted instruction is newer than the review: no fix work is queued,
  * and every comment that could change the decision was handled. Merging past
@@ -452,6 +455,9 @@ export const noPendingInstruction: Predicate = {
     if (!newComments.ok) {
       const message = "Could not determine whether a comment holds a new command.";
       return unread("pending-instruction", newComments, message);
+    }
+    if (newComments.value === "role-unread") {
+      return block("pending-instruction", "command-role-unread", ROLE_UNREAD, "wait");
     }
     return newComments.value
       ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
