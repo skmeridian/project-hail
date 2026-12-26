@@ -13,6 +13,7 @@ import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
 import type { ShadowDecision } from "../../src/core/shadowDecisions.js";
 import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { shadowText } from "../../src/forge/writeGuard.js";
+import { TERMINAL_NOTICE_EFFECT } from "../../src/pipeline/handlers/common.js";
 import { verdictDetail } from "../../src/pipeline/handlers/reviewPrompt.js";
 import { createNewFile } from "../../src/util/newFile.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
@@ -337,6 +338,23 @@ describe("hail decisions show against Postgres and real files", () => {
       /A CONFLICT WITH THE BASE BRANCH[^\n]*\n {2}made on[^\n]*export settled-1\n/u,
     );
     assert.doesNotMatch(out, /WORK HAIL KEPT/u);
+  });
+
+  it("says that a settled conflict could not be kept, and why, and nothing for any other ending", async () => {
+    await thread();
+    await effect(TERMINAL_NOTICE_EFFECT, "shadowed", HEAD, { reason: "update-shadowed" });
+    assert.doesNotMatch((await hail("10")).out, /could not be kept/u);
+    await effect(TERMINAL_NOTICE_EFFECT, "again", HEAD, {
+      ...{ reason: "update-shadowed", kept: "too-large" },
+    });
+    assert.match((await hail("10")).out, /conflict could not be kept, because it is too large\./u);
+    const { heads } = JSON.parse((await hail("10", "--json")).out) as {
+      heads: { unkeptConflict: unknown }[];
+    };
+    assert.deepEqual(
+      heads.map(({ unkeptConflict }) => unkeptConflict),
+      [[{ why: "too-large", at: AT.toISOString() }]],
+    );
   });
 
   it("shows kept work of the current commit also when nothing else is known about it", async () => {
