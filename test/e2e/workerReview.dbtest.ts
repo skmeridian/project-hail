@@ -343,6 +343,41 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
+  it("a repository taken out of the file during its review is left alone from then on", async () => {
+    const helper = path.join(root.dir, "helper.json");
+    const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
+    const without = path.join(root.dir, "without.yaml");
+    await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
+    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    assert.equal((await hail("poll", "--once")).code, 0);
+    try {
+      await writeFile(
+        helper,
+        runner.replace(/"review",.*?\]/u, () => edits),
+      );
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await agentRuns()).length, 1, text);
+      // The review finds the repository gone before it posts, and gives the job back. The decision before
+      // a job (test/cli/compose/configNow.test.ts) ends it when it is taken again.
+      assert.deepEqual(
+        await jobs(),
+        [
+          { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+          { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+        ],
+        text,
+      );
+      // What it had noted before the agent started, and nothing of the review.
+      const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
+      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      assert.doesNotMatch(text, /"event":"effect\.would"/u);
+      assertNothingWritten(text);
+    } finally {
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+    }
+  });
+
   describe("a private repository", () => {
     const review = async (): Promise<string> => {
       gitPassword = READER;

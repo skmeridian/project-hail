@@ -1,0 +1,1 @@
+Changed: `hail worker` stops working on a repository as soon as it is taken out of the configuration file or set to `mode: off` there, without a restart: before the next job and before every write. While the file is not valid the worker goes on with what it read before, and warns that a repository taken out in the same edit is still served.

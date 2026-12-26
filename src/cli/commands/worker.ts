@@ -138,6 +138,7 @@ export const workerCommand: Command = {
         capabilities: new Set(capabilities),
         version: context.version,
         warn: context.stderr,
+        configOrigin: origin,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
         ...metricsPort,
