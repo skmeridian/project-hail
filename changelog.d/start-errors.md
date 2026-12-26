@@ -1,0 +1,1 @@
+Changed: a command that cannot start says what is wrong and names the setting: which workspace directory is missing (all problems at once), which credential setting cannot be read and why, that the database refused the password, or that no database answers at the address in `HAIL_DATABASE_URL`. `hail` stops with a clear message on a Node version older than `engines` asks for.

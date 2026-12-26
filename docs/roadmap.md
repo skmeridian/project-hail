@@ -83,7 +83,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | External review step                                                             | Not started | Chain evaluation exists; no handler                                                                    |
 | Merge gate as ordered predicates over a fresh snapshot; merge with expected head | In progress | Gate predicates and their evaluation, merge preconditions, plan and executor, as libraries. No handler |
 | Approval carry across a clean, disjoint base merge                               | Not started | The carry decision and the reader of its facts exist in `src/workspace`; no handler                    |
-| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started | Host-side base merge, merge prediction and lockfile regeneration exist in `src/workspace`; no handler  |
+| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | Not started | Host-side base merge and lockfile regeneration exist in `src/workspace`; no handler                    |
 | Notices: exactly one per stop that needs a person                                | In progress | Notice building and keys. Nothing posts                                                                |
 | Reconcile after lost webhooks                                                    | In progress | The check that a thread is in a job, a wait or a notice. No reconcile job                              |
 | Outbound guard: secret redaction, length caps, defanging of model-written text   | In progress | Implemented. Nothing posts through it yet                                                              |

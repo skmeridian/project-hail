@@ -133,7 +133,7 @@ These hold in every module. A change that breaks one is wrong even if its tests 
 
 1. **Humans opt in per pull request and can stop it at any time.** Consent is re-read immediately before every side effect. A withdrawal that races a call already in flight is detected by the read after the call and reported with a notice; it cannot be prevented.
 2. **Verdicts come only from posted, structured results.** Never from prose, silence, a timeout or an exit code.
-3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically.
+3. **A review binds to a commit.** When the head moves, approval is void, with one exception (carry): a clean merge of the base whose changed files do not overlap the pull request's, checked mechanically. The exception has no effect yet: no step applies it, so today every new head needs a new review.
 4. **Every side effect is check-then-act and idempotent,** keyed in the effect store.
 5. **Untrusted text is data, never instructions.**
 6. **Agents hold no code-host credentials and never merge.** The host performs every privileged action.
@@ -163,15 +163,15 @@ The contracts encode several of these directly: `Readable<T>` has no default val
 
 ## Trust model
 
-| Source                                                                      | Treated as                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Configuration and the trusted-author allowlist                              | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
-| Comments by trusted authors, and `Spec:` lines of a body last edited by one | Instruction                                                                                       |
-| Pull request titles, bodies, comments, diffs, file contents, branch names   | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
-| Agent output and external reviewer output                                   | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
-| Webhook requests                                                            | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
+| Source                                                                                                | Treated as                                                                                        |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Configuration and the trusted-author allowlist                                                        | Trusted. There is no default allowlist; Hail refuses to start without one.                        |
+| Comments by trusted authors, and `Spec:` lines a trusted account wrote into a body last edited by one | Instruction                                                                                       |
+| Pull request titles, bodies, comments, diffs, file contents, branch names                             | Untrusted data. Quoted in delimited blocks wherever they enter a prompt.                          |
+| Agent output and external reviewer output                                                             | Untrusted data. Validated against a schema; passed through an outbound guard before it is posted. |
+| Webhook requests                                                                                      | Untrusted until verified over the raw bytes. Payload fields are hints; facts are re-read.         |
 
-A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted. If nobody edited it, that is its author. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. They count again when a trusted person edits the description. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
+A `Spec:` line in a pull request description instructs the reviewer and the fixer only when the description's last editor is known for certain and trusted, and so is the account that brought the line in. If nobody edited it, both are its author. Who brought a line in is read from the versions of the description: a line that a stranger wrote does not count because a trusted person corrected something else later. No line of an edited description counts when a version is missing. When Hail itself edited the description last, the lines recorded with the last verdict stay in force and none are added. The lines do not count when the last editor is another app, when that account is deleted or hidden, when the edit history could not be read, or when the code host does not report the last editor at all: today only GitHub does. A line somebody else wrote counts once a trusted person changes its words, or takes it out, saves, and writes it again. When Hail leaves such lines out it says so: the log has `instructions.ignored` with the number of lines and the reason, and the review summary has one sentence.
 
 Agents start with an environment built from an allowlist. In `subscription` mode the agent CLI uses its own signed-in session and API-key variables are stripped; in `api-key` mode only the named variables are passed. In neither mode does an agent receive a code-host credential. An agent's profile (`read-only` or `workspace-write`) never includes pushing; a role can require a minimum enforcement level (`sandboxed`, `tool-policy`, `prompt-only`) and a runner that cannot meet it is not used.
 

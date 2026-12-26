@@ -100,4 +100,4 @@ The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reloa
 
 ## Status today
 
-Pre-alpha. A worker runs the loop in shadow mode, and so far only against a simulated code host; real sessions of Claude Code and Codex have gone through it there. There is no release, and nothing on this page should be read as a description of software you can run today.
+Pre-alpha. A worker runs the loop in shadow mode; real sessions of Claude Code and Codex have gone through it on an invented repository. There is no release, and nothing on this page should be read as a description of software you can run today.

@@ -201,7 +201,9 @@ describe("sendOtlp", () => {
   it("does not retry other failures", async () => {
     for (const status of [400, 401, 403, 404, 500]) {
       const { deps, http, sleeps, log } = otlpDeps([{ status }]);
-      assert.deepEqual(await sendOtlp(deps, TARGET, "metrics", {}), { ok: false, status });
+      assert.deepEqual(await sendOtlp(deps, TARGET, "metrics", {}), {
+        ...{ ok: false, status, attempts: 1 },
+      });
       assert.equal(http.requests.length, 1, String(status));
       assert.deepEqual(sleeps, []);
       assert.deepEqual(log.events, [
@@ -221,7 +223,9 @@ describe("sendOtlp", () => {
       headers: { "x-collector-auth": "private-header" },
       maxAttempts: 3,
     };
-    assert.deepEqual(await sendOtlp(deps, target, "metrics", {}), { ok: false, status: 503 });
+    assert.deepEqual(await sendOtlp(deps, target, "metrics", {}), {
+      ...{ ok: false, status: 503, attempts: 3 },
+    });
     assert.equal(http.requests.length, 3);
     assert.deepEqual(sleeps, [500, 1000]);
     const logged = JSON.stringify(log.events);
@@ -244,6 +248,37 @@ describe("createOtlpMetricsExporter", () => {
     await exporter.flush();
     assert.equal(http.requests.length, 3);
     assert.match(JSON.stringify(http.requests[2]?.body), /"asDouble":2/u);
+  });
+});
+
+describe("otlpUrl", () => {
+  it("takes a base URL or the full URL of the signal", () => {
+    const full = "https://collector.example.test/v1/metrics";
+    for (const url of ["https://collector.example.test", "https://collector.example.test/", full]) {
+      assert.equal(otlpUrl(url, "metrics"), full);
+    }
+  });
+});
+
+describe("the metrics exporter during an outage", () => {
+  it("logs the first failure and the recovery, and a refusal of samples in the same way", async () => {
+    const { registry } = testRegistry();
+    const partial = { status: 200, body: '{"partialSuccess":{"rejectedDataPoints":"3"}}' };
+    const { deps, log } = otlpDeps([
+      ...[{ status: 403 }, { status: 403 }, partial, partial],
+      { status: 200 },
+    ]);
+    const target = { ...TARGET, headers: { "x-api-key": "invented-value" } };
+    const options = { reader: registry, target, resource: RESOURCE };
+    const exporter = createOtlpMetricsExporter(deps, options);
+    for (let round = 0; round < 5; round += 1) await exporter.flush();
+    const signal = "metrics";
+    assert.deepEqual(log.events, [
+      { name: "otlp.export.failed", fields: { signal, status: 403, attempts: 1 } },
+      { name: "otlp.export.recovered", fields: { signal, failures: 2 } },
+      { name: "otlp.export.rejected", fields: { signal, rejected: 3 } },
+      { name: "otlp.export.accepted", fields: { signal, failures: 2 } },
+    ]);
   });
 });
 

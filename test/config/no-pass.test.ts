@@ -77,6 +77,32 @@ describe("hail config check, for an external review that can never pass", () => 
     }
   });
 
+  it("warns about a written approval where the code host does not say who changed a comment", () => {
+    const unbound = { type: "comment-pattern", accounts: ["5150"], approve_pattern: "^ok\\b" };
+    const bound = { ...unbound, commit_pattern: "^Reviewed commit: ([0-9a-f]{7,40})" };
+    const said = (kind: string, service: object, external = "required"): string => {
+      const base = minimal();
+      const auth = { type: "token", token: "${env:HAIL_FORGE_TOKEN}" };
+      const webhook = { secret: "${env:HAIL_WEBHOOK_SECRET}" };
+      const main = { kind, auth, bot_id: "4000", base_url: "https://forge.example", webhook };
+      const chain = { external_review: { reviewers: ["service"] }, review: { external } };
+      const defaults = { ...(base["defaults"] as Record<string, unknown>), ...chain };
+      const check = checkConfig({ ...base, forges: { main }, reviewers: { service }, defaults });
+      assert.equal(check.ok, true, JSON.stringify(check.problems));
+      return check.warnings
+        .filter(({ path }) => path.endsWith("external_review.reviewers"))
+        .map(({ message }) => message)
+        .join();
+    };
+    assert.equal(said("github", bound), "");
+    assert.match(said("gitlab", bound), /gitlab does not tell Hail who changed a comment/u);
+    assert.match(said("gitea", bound), /can never approve/u);
+    assert.equal(said("gitlab", bound, "advisory"), "");
+    // Without a commit in the text nothing it writes there could approve at all.
+    assert.match(said("gitlab", unbound), /^can never pass/u);
+    assert.equal(said("github", unbound), "");
+  });
+
   it("refuses a commit_pattern that could take any link for the reviewed commit", () => {
     const path = "reviewers.service.commit_pattern";
     const refused = (commit_pattern: string, message: RegExp): void => {

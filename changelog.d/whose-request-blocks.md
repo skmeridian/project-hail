@@ -1,0 +1,1 @@
+Added: a "Request changes" review blocks the merge only when its author can write to the repository, has a role in Hail, or cannot be checked. About any other request Hail posts one comment per account and goes on. `approval.change_requests: everyone` lets every person's request block.
