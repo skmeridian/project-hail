@@ -185,7 +185,7 @@ describe("effect and scope helpers", () => {
     assert.deepEqual(harness.host.writes(), []);
     assert.deepEqual(
       harness.effects.all().map((row) => [row.key, row.state, row.detail]),
-      [["k1", "confirmed", { shadow: true }]],
+      [["k1", "confirmed", { shadow: true, text: "Hello from the host." }]],
     );
     assert.ok(harness.log.names().includes("effect.would"));
     harness.mode = "live";
