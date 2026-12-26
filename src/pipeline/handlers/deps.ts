@@ -19,6 +19,7 @@ import type {
   OptInByRole,
 } from "../consent/index.js";
 import type { RequestsFrom } from "../gate/changeRequests.js";
+import type { NamedBranches } from "../merge/ownBranch.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -289,6 +290,8 @@ export interface RepoSettings {
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
   readonly reconcile: ReconcileSettings;
+  /** The branches Hail never pushes to as the branch of a pull request, besides the default branch. */
+  readonly namedBranches: NamedBranches;
 }
 
 /** How `reconcile.repo` tells lost work from work that is only late. */

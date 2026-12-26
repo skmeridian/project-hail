@@ -164,6 +164,8 @@ const AUTHOR: Readonly<Record<string, string>> = {
   conflict: "The branch conflicts with its base branch.",
   draft: "The pull request is still a draft.",
   "fork-head": "The branch is in a fork, and Hail never pushes to a fork.",
+  "shared-branch":
+    "Its branch is one that others work from, such as the default branch, and Hail never pushes to that.",
   "not-open": "The pull request is not open.",
   "pr-closed": "The pull request is closed.",
   "pr-gone": "The pull request does not exist any more.",
