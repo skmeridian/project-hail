@@ -52,6 +52,7 @@ import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
+import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
@@ -365,11 +366,13 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
-      return readInstructions(config, repo, pull, {
-        host: forges.get(pull.ref.repo.forgeId),
+      const from = forges.get(pull.ref.repo.forgeId);
+      const given = await readInstructions(config, repo, pull, {
+        host: from,
         history: (threadKey) => stores.verdicts.history(threadKey),
         defaultForgeId: forges.defaultForgeId,
       });
+      return { ...given, ...(await readRepoInstructions(repo, pull, from)) };
     },
     steps: stores.steps,
     verdicts: stores.verdicts,

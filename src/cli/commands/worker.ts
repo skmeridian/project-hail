@@ -5,6 +5,7 @@ import { ConfigError, formatIssues } from "../../config/errors.js";
 import { loadConfig } from "../../config/load.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
+import { tryParseDuration } from "../../util/duration.js";
 import { SecretError } from "../../secrets/index.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
@@ -71,7 +72,8 @@ export function reportFailure(context: CliContext, command: string, error: unkno
 /**
  * `hail worker`: claims jobs from Postgres and runs them through the
  * composed handlers. `--mode once` claims at most one job and exits, `drain`
- * runs until nothing is runnable, `loop` runs until asked to stop.
+ * runs until nothing is runnable, `loop` runs until asked to stop. With
+ * `--time-limit` each mode also stops claiming what no longer fits.
  *
  * Exit codes: 0 when the worker ended as asked (including "nothing to do"),
  * 1 when it could not be composed or ended on an error.
@@ -98,6 +100,12 @@ export const workerCommand: Command = {
       help: "short (default): jobs that need no workspace. agent: also workspace and agent jobs",
     },
     {
+      name: "time-limit",
+      kind: "value",
+      placeholder: "<duration>",
+      help: "The host ends this process after this time, counted from its start: claim only what fits",
+    },
+    {
       name: "metrics-port",
       kind: "value",
       placeholder: "<number>",
@@ -122,6 +130,12 @@ export const workerCommand: Command = {
       context.stderr("hail: worker needs --mode loop, once or drain\n");
       return EXIT_FAILURE;
     }
+    const limit = args.flags["time-limit"];
+    const limitMs = typeof limit === "string" ? tryParseDuration(limit) : undefined;
+    if (limitMs === null) {
+      context.stderr("hail: --time-limit needs a duration such as 15m, 90m or 6h\n");
+      return EXIT_FAILURE;
+    }
     const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
     if (metricsPort === null) return EXIT_FAILURE;
     const configPath = args.flags["config"];
@@ -138,8 +152,10 @@ export const workerCommand: Command = {
         capabilities: new Set(capabilities),
         version: context.version,
         warn: context.stderr,
+        configOrigin: origin,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
+        ...(limitMs === undefined ? {} : { timeLimit: { startedAt: context.startedAt, limitMs } }),
         ...metricsPort,
       });
       if (!capabilities.includes("agent")) {
