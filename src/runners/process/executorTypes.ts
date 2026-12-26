@@ -82,8 +82,6 @@ export interface ExecutorLimits {
   readonly resultReadTimeoutMs?: number;
   /** How much of each output stream is kept in memory for the adapter (the tail). Default 4 MiB of characters. */
   readonly maxCaptureChars?: number;
-  /** Size cap of one transcript. */
-  readonly transcriptMaxBytes?: number;
   readonly loop?: LoopLimits;
   /** How long past its wall-clock limit a process row stays before the janitor may remove it. Default 1 hour. */
   readonly ledgerSlackMs?: number;
@@ -137,7 +135,9 @@ export interface ExecutorDeps {
    */
   readonly transcriptRoot?: string;
   /** Removes the host's known credentials from a transcript line, whatever their shape. */
-  readonly scrub?: (text: string) => string;
+  readonly scrub: (text: string) => string;
+  /** Size cap of one transcript. */
+  readonly transcriptMaxBytes: number;
   readonly platform?: NodeJS.Platform;
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */
@@ -161,6 +161,8 @@ export interface RunEnding {
   readonly timedOut: boolean;
   readonly idleKilled: boolean;
   readonly postFinalKilled: boolean;
+  /** True when the process was still there after every attempt to end it. */
+  readonly processLeft?: true;
   /** The result file the run was told to write, when there was one. */
   readonly resultPath?: string;
   /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */

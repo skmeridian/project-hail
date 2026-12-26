@@ -6,7 +6,13 @@ import { isStopId } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 
-import { MIN_COMMIT_CHARS, commitsNamed, heldBefore, namesHead } from "./commandTime.js";
+import {
+  MIN_COMMIT_CHARS,
+  commitsNamed,
+  heldBefore,
+  namesHead,
+  noteUnhold,
+} from "./commandTime.js";
 import { holdsInForce } from "./holds.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -117,6 +123,8 @@ export async function liftHolds(act: Act): Promise<boolean> {
       await deps.holds.lift(threadKey, hold.id, { id: actor.id, login: actor.login });
     } else stay += 1;
   }
+  // A hold that Hail finds only later, and that is older than this, is over too.
+  await noteUnhold(deps, threadKey, comment);
   if (stay === 0) return true;
   const tag = tagHint(scope.settings.tags.unhold);
   const sentence = `The pull request stays on hold: ${String(stay)} hold(s) are not older than this ${tag}, or it is not known when they were asked for. To lift a newer one, give the command again.`;

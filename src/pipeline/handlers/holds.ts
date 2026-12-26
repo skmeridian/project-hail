@@ -13,7 +13,7 @@ import { isStopId } from "../consent/index.js";
 import { bodyHolds } from "../trust.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
-import { writtenAt } from "./commandTime.js";
+import { liftedAlready, writtenAt } from "./commandTime.js";
 import type { HandlerDeps } from "./deps.js";
 
 /** What reading and recording holds needs of the handler's dependencies. */
@@ -122,8 +122,11 @@ export async function descriptionHold(
  * those whose author's role cannot be read. A comment event can be late (with
  * polling), or lost.
  *
- * Invariant: `authorizeCommand` judges, as for every command. A comment that
- * was recorded once is not looked at again, so a lifted hold stays lifted.
+ * Invariants:
+ * - `authorizeCommand` judges, as for every command. An edit is on purpose
+ *   irrelevant for a hold, here and when its event is handled: it only stops.
+ * - A comment that was recorded once is not looked at again, and one older
+ *   than an allowed `unhold` is not recorded, so a lifted hold stays lifted.
  */
 async function unhandledHolds(
   deps: HoldDeps,
@@ -139,7 +142,7 @@ async function unhandledHolds(
   const unsure: PlacedHold[] = [];
   for (const comment of asking) {
     const id = `${COMMENT}${comment.id}`;
-    if (known.has(id)) continue;
+    if (known.has(id) || (await liftedAlready(deps, threadKey, comment))) continue;
     const author = accountOf(comment.author);
     const { sources } = settings.authz;
     const authorFacts =
@@ -150,7 +153,7 @@ async function unhandledHolds(
       action: "hold",
       tag: settings.tags.hold,
       holdTags: [settings.tags.hold, settings.holdMarker],
-      // Neither an edit nor the time matters for what only stops.
+      // `authorizeCommand` looks at neither for a hold, so what stands here decides nothing.
       comment: { ...comment, author, edit: { kind: "unknown" } },
       ...{ authorFacts, editorFacts: null },
       optIn: { ok: true, value: null },

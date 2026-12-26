@@ -1,10 +1,11 @@
 import { TransientError } from "../../core/types.js";
+import type { Logger } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { Comment, ConsentGrant, ConsentPolicy } from "../../forge/types.js";
 import type { PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
-import { deriveCommandConsent } from "./command.js";
+import { deriveCommandConsent, unsureText } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
 import { isOutlived } from "./stops.js";
 import type { OffStop } from "./stops.js";
@@ -189,6 +190,21 @@ export interface CommandRefreshDeps extends ConsentContext {
   /** Every comment of the pull request, oldest first, or a thrown `HostError` (`Comments.list`). */
   listComments(target: Target): Promise<Comment[]>;
   threadKeyOf(pr: PrRef): string;
+  /** Says why a comment did not count. */
+  readonly log?: Pick<Logger, "event">;
+}
+
+/** Whether the `off` on record goes on standing although the comments do not say it any more. Pure. */
+function offStands(
+  before: CommandConsentRecord,
+  found: CommandConsentRecord | null,
+  comments: readonly Comment[],
+  ctx: ConsentContext,
+): boolean {
+  if (before.state !== "off" || found?.state === "off") return false;
+  if (found !== null && Date.parse(found.at) > Date.parse(before.at)) return false;
+  const comment = comments.find(({ id }) => id === before.commentId);
+  return comment === undefined || unsureText(comment, ctx) !== null;
 }
 
 /**
@@ -201,6 +217,11 @@ export interface CommandRefreshDeps extends ConsentContext {
  * retry policy) consent stays closed until a later refresh succeeds. Under
  * any other policy this does nothing.
  *
+ * Invariant: an `off` that Hail has on record ends only by a newer `on`, or
+ * when its comment is still there and was surely changed by a trusted account
+ * ({@link unsureText}). Otherwise anybody with write access could bring an
+ * older `on` back by editing or deleting the comment that stopped Hail.
+ *
  * @throws {TransientError} when a newer refresh began meanwhile. Nothing was
  * stored, and the job is retried on what the comments say then.
  */
@@ -212,7 +233,15 @@ export async function refreshCommandConsent(
   const threadKey = deps.threadKeyOf(pr);
   const generation = await deps.store.markStale(threadKey);
   const comments = await deps.listComments({ kind: "pr", ...pr });
-  const record = deriveCommandConsent(deps.policy, threadKey, comments, deps);
+  const before = (await deps.store.get(threadKey)).record;
+  const { record: found, refused } = deriveCommandConsent(deps.policy, threadKey, comments, deps);
+  for (const { commentId, reason } of refused) {
+    deps.log?.event("consent.on-refused", { comment: commentId, reason });
+  }
+  const record = before !== null && offStands(before, found, comments, deps) ? before : found;
+  if (record !== null && record !== found) {
+    deps.log?.event("consent.off-kept", { comment: record.commentId });
+  }
   if (!(await deps.store.set(threadKey, record, generation))) {
     throw new TransientError("a newer consent refresh began while this one ran");
   }
