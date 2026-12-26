@@ -5,7 +5,8 @@ import { quoteArg } from "../args.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { lastFix, NO_PATCH, olderFix, storyText } from "../shadowStoryText.js";
-import { visible } from "../untrustedText.js";
+import { storyJson } from "../shadowStoryJson.js";
+import { safeJson, visible } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { describeFailure, ENV_DATABASE_URL } from "./migrate.js";
 import { scanLines } from "./patch.js";
@@ -20,7 +21,8 @@ export function pullRequestOf(text: string): { repo: string | null; number: numb
  * `hail decisions show <pull request>`: everything Hail did about it in shadow
  * mode, for a person who compares it with their own work: the decision in
  * plain words, each review with its findings, each fix with its files, and
- * the comments Hail would have posted. `--fix` writes the fix to a file.
+ * the comments Hail would have posted. `--fix` writes the fix to a file, and
+ * `--json` prints the same for a script (`storyJson`).
  *
  * Exit codes: 0 when it was shown or written; 1 when Hail knows nothing about
  * the pull request or has no such patch, the file exists or cannot be
@@ -29,7 +31,8 @@ export function pullRequestOf(text: string): { repo: string | null; number: numb
  * Invariants:
  * - It reads the database only: no code host, no model, and nothing changes.
  * - Text of an agent and of people stands in lines of its own, marked, with
- *   every invisible character shown as a code (`quoted`).
+ *   every invisible character shown as a code (`quoted`). In JSON it is only
+ *   ever a value, and such characters are escaped.
  * - `--fix` applies nothing, touches no existing file and follows no link. It
  *   says first what the secret scan found, and that nobody has reviewed it.
  */
@@ -48,6 +51,11 @@ export const decisionsShowCommand: Command = {
       help: "Write the stored fix to this new file as a patch; applies nothing",
     },
     { name: "all", kind: "boolean", help: "Also show the earlier commits of the pull request" },
+    {
+      name: "json",
+      kind: "boolean",
+      help: "Print all of it, with every commit, as one JSON document",
+    },
     SCHEMA,
   ],
   run: async (context, args) => {
@@ -60,6 +68,11 @@ export const decisionsShowCommand: Command = {
     const target = args.flags["fix"];
     if (target === "") {
       context.stderr("hail: --fix takes the name of a new file\n");
+      return EXIT_USAGE;
+    }
+    const json = args.flags["json"] === true;
+    if (json && target !== undefined) {
+      context.stderr("hail: --json does not contain the patch; use --fix without it\n");
       return EXIT_USAGE;
     }
     return withDb(context, args, "decisions show", async (db) => {
@@ -80,7 +93,7 @@ export const decisionsShowCommand: Command = {
       }
       const { threadKey } = thread;
       const { entries } = await listShadowDecisions(db, {
-        ...{ threadKey, since: new Date(0), limit: 1 },
+        ...{ threadKey, since: new Date(0), now: new Date(), limit: 1 },
       });
       const [entry] = entries;
       if (entry === undefined) {
@@ -89,6 +102,10 @@ export const decisionsShowCommand: Command = {
         );
       }
       const stories = await readStories(db, threadKey, entry.currentHead);
+      if (json) {
+        context.stdout(`${safeJson(storyJson(entry, stories))}\n`);
+        return EXIT_OK;
+      }
       if (typeof target !== "string") {
         context.stdout(storyText(entry, stories, args.flags["all"] === true));
         return EXIT_OK;

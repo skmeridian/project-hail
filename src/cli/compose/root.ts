@@ -22,6 +22,7 @@ import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
 import type { HandlerRegistry, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import { makeWorkerId, startWorker } from "../../core/worker.js";
 import type { WorkerSummary } from "../../core/worker.js";
+import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -40,6 +41,7 @@ import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
+import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -52,6 +54,7 @@ import { assertRootIsolation, warnUncheckedFixes } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { warnLeftBehind } from "./queueLeftBehind.js";
+import { requestReserve } from "./requestReserve.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
@@ -62,6 +65,8 @@ export interface ComposeWorkerOptions {
   readonly loopGovernor?: HandlerDeps["loopGovernor"];
   /** The directory of the configuration file, which relative adapter files resolve against. Default: the working directory. */
   readonly configDir?: string;
+  /** The version of this build, as this process states it to the others. Default: `unknown`. */
+  readonly version?: string;
   /** Postgres schema. Omitted: the role's default. */
   readonly schema?: string;
   /** Receives the loud, human-readable warnings (standard error). */
@@ -220,6 +225,7 @@ export async function composeWorker(
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
     leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+    shadowCommits: state.shadowCommits,
     // Only a worker that claims `run.scan` has a workspace; the others read what it stored.
     ...(options.capabilities.has("workspace") && workRoot !== undefined && hostRoot !== undefined
       ? { roots: { workRoot, hostRoot } }
@@ -270,6 +276,20 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  const held = {
+    ...{ decisions, repos, instanceId, decide, now },
+    defaultForgeId: forges.defaultForgeId,
+    leaseKeyOf: (repo: RepoRef) => identities.leaseKeyOf(repo),
+  };
+  const takeExpired = expiredWaitsSweep({ ...held, waits });
+  const presence = new PgWorkerPresenceStore(db);
+  const announceUnstarted = unstartedStepsSweep({
+    ...{ ...held, db, jobs, presence, log },
+    within: {
+      noWorkerMs: parseDuration(config.jobs.notify_no_worker_after),
+      busyMs: parseDuration(config.jobs.notify_busy_after),
+    },
+  });
 
   return {
     deps,
@@ -314,6 +334,11 @@ export async function composeWorker(
         const excludeKinds = options.capabilities.has("workspace")
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
+        const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
+        const self = {
+          ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
+          ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
+        };
         const worker = await startWorker(
           {
             store: jobs,
@@ -340,20 +365,22 @@ export async function composeWorker(
                 await threadStore.settleKey(job.threadKey, repo.slug, pr.number, id);
               },
               retryAt: () => new Date(now().getTime() + retryAfterMs),
+              beforeStart: requestReserve(config, forges, log).beforeJob,
               log,
             }),
-            takeExpiredWaits: expiredWaitsSweep({
-              ...{ decisions, waits, repos, instanceId, decide, now },
-              defaultForgeId: forges.defaultForgeId,
-              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
-            }),
+            takeExpiredWaits: async () =>
+              (await takeExpired()) + (await announceUnstarted(workerId)),
+            presence: {
+              announce: () => presence.announce(self),
+              leave: () => presence.leave(self),
+            },
             onJobError: (...failure) => {
               failed += 1;
               return lostNotices.onJobError(...failure);
             },
           },
           {
-            workerId: makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36)),
+            workerId,
             mode: options.mode,
             capabilities: options.capabilities,
             retryPolicy: toRetryPolicy(config),

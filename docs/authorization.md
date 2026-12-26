@@ -52,7 +52,15 @@ A forge permission or a membership that cannot be read grants nothing. What the 
 - **Membership of a named team is not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. Give the team a role in the repository and turn on `forge_permission.enabled`: its members then have that role in GitHub's answer. Or list the people by account id.
 - An older GitHub Enterprise Server whose answer has no `role_name` counts as "cannot be read", so nobody gets a role from it.
 
-A role from the forge lets an account command Hail and approve a merge. Whose pull requests Hail acts on, and who may opt one in, still comes only from the listed maintainers.
+A role from the forge lets an account command Hail and approve a merge.
+
+**It also decides who may opt a pull request in.** With `forge_permission.enabled`, whoever holds `maintain` or `admin` on the repository may do that as well, by the label or by `bot:on`. **These people can start paid work that may end in a merge.** Turn the setting on only when you trust everybody with that access.
+
+- `write` and less never opt in, whatever role you give those levels. If you map `maintain` or `admin` to less than `maintainer`, or set `opt-in` to `operator`, that level does not opt in either.
+- The role is read each time consent is read, so it ends when the access ends. When it cannot be read, there is no consent. Each such read is one more request to the code host.
+- Whose pull requests Hail acts on still comes only from the listed maintainers. A role never makes the author of a pull request a trusted one.
+- There is no separate switch for this.
+- The log names the account behind every opt-in by its id (`consent.opted-in`, field `by`).
 
 ### Bots
 
@@ -60,22 +68,22 @@ An account the forge marks as a bot, app or service account never holds a role, 
 
 ## What each role may do
 
-| Action             | What it is                                             | Default minimum | Can be lowered to contributor |
-| ------------------ | ------------------------------------------------------ | --------------- | ----------------------------- |
-| `opt-in`           | Opt a pull request in (label, reviewer, branch)        | maintainer      | no                            |
-| `consent.on`       | Opt in by command (`bot:on`)                           | maintainer      | no                            |
-| `consent.off`      | Opt out by command (`bot:off`)                         | maintainer      | yes                           |
-| `command.review`   | `bot:review`                                           | maintainer      | yes                           |
-| `command.fix`      | `bot:fix`                                              | maintainer      | yes                           |
-| `hold`             | Place a merge hold                                     | maintainer      | yes                           |
-| `unhold`           | Lift a merge hold                                      | maintainer      | no                            |
-| `retry`            | Ask for another attempt after a stop                   | maintainer      | yes                           |
-| `extend`           | Raise one limit once for a pull request (`bot:extend`) | maintainer      | no                            |
-| `approve-merge`    | Approve for merge                                      | maintainer      | no                            |
-| `override-finding` | Overrule a review finding                              | maintainer      | no                            |
-| `waive`            | Waive an optional rule for one pull request            | maintainer      | no                            |
-| `change-budget`    | Change a budget                                        | operator        | no                            |
-| `resume-breaker`   | Resume a paused runner or scope                        | operator        | no                            |
+| Action             | What it is                                                                      | Default minimum | Can be lowered to contributor |
+| ------------------ | ------------------------------------------------------------------------------- | --------------- | ----------------------------- |
+| `opt-in`           | Opt a pull request in (label, reviewer, branch)                                 | maintainer      | no                            |
+| `consent.on`       | Opt in by command (`bot:on`)                                                    | maintainer      | no                            |
+| `consent.off`      | Opt out by command (`bot:off`)                                                  | maintainer      | yes                           |
+| `command.review`   | `bot:review`                                                                    | maintainer      | yes                           |
+| `command.fix`      | `bot:fix`                                                                       | maintainer      | yes                           |
+| `hold`             | Place a merge hold                                                              | maintainer      | yes                           |
+| `unhold`           | Lift a merge hold, or clear a review that requests changes (`bot:clear-review`) | maintainer      | no                            |
+| `retry`            | Ask for another attempt after a stop                                            | maintainer      | yes                           |
+| `extend`           | Raise one limit once for a pull request (`bot:extend`)                          | maintainer      | no                            |
+| `approve-merge`    | Approve for merge                                                               | maintainer      | no                            |
+| `override-finding` | Overrule a review finding                                                       | maintainer      | no                            |
+| `waive`            | Waive an optional rule for one pull request                                     | maintainer      | no                            |
+| `change-budget`    | Change a budget                                                                 | operator        | no                            |
+| `resume-breaker`   | Resume a paused runner or scope                                                 | operator        | no                            |
 
 By default only maintainers opt in and command. A pull request author without a role can do nothing except be reviewed, and only after a maintainer opted the pull request in.
 
@@ -97,7 +105,7 @@ A role that cannot be read is never an approval. If it would decide, the gate sa
 
 **Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
 
-A request for changes is judged apart from this. It blocks the merge whatever role the person has. One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
+A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
 An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
 

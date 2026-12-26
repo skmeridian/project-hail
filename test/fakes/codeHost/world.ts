@@ -27,6 +27,7 @@ import type {
   RequiredChecks,
   EditState,
   Review,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -37,7 +38,7 @@ export type FakeOp =
   | `prs.${"get" | "list" | "mergeability" | "size" | "files" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
-  | `reviews.${"list" | "texts" | "approve" | "approvals" | "requestReview"}`
+  | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`
   | `threads.${"list" | "reply" | "setResolved"}`
   | "checks.atCommit"
   | "checks.requiredFor"
@@ -105,6 +106,7 @@ export interface PrRecord {
   reviews: Review[];
   /** Who changed a review's text, by review id. Without an entry nobody did. */
   reviewEdits: Map<string, EditState>;
+  dismissals: ReviewDismissal[];
   threads: ReviewThread[];
   queue: MergeQueueEntry | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
@@ -377,10 +379,11 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     mergeBlock: null,
     reviews: [],
     reviewEdits: new Map(),
+    dismissals: [],
     threads: [],
     queue: null,
     queueRemoval: null,
-    bodies: [{ body: pr.body, editor: pr.author }],
+    bodies: [{ body: pr.body, editor: pr.author, editedAt: at }],
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
     labelAddedBy: new Map(pr.labels.map((label) => [label, pr.author])),

@@ -200,6 +200,29 @@ describe("GitHub labels and reviews", () => {
     ]);
   });
 
+  it("reads who dismissed a review, what it had said, and whether a push did it", async () => {
+    const { transport, api } = setup();
+    const dismissed = (review_id: number, actor: unknown, more: object = {}): unknown => ({
+      event: "review_dismissed",
+      actor,
+      dismissed_review: { review_id, state: "changes_requested", ...more },
+    });
+    transport.on("GET", /\/issues\/7\/events/u, {
+      json: [
+        { event: "labeled", actor: user("bob") },
+        dismissed(1, { login: "alice", id: 5, type: "User" }),
+        dismissed(2, user("bob"), { dismissal_commit_id: HEAD }),
+        dismissed(3, null, { state: "something-new" }),
+      ],
+    });
+    const base = { previous: "changes_requested", stale: false };
+    assert.deepEqual(await createReviewReads(api).dismissals(pr), [
+      { ...base, reviewId: "1", by: { login: "alice", id: "5", isBot: false } },
+      { ...base, reviewId: "2", by: { login: "bob", isBot: false }, stale: true },
+      { ...base, reviewId: "3", by: null, previous: null },
+    ]);
+  });
+
   it("rejects a review state it does not know", async () => {
     const { transport, api } = setup();
     transport.on("GET", /\/reviews/u, {

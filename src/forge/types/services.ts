@@ -21,6 +21,7 @@ import type {
   RepoRef,
   Review,
   ReviewText,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -132,6 +133,11 @@ export interface Reviews {
    * author's.
    */
   texts?(pr: PrRef): Promise<ReviewText[]>;
+  /**
+   * Every dismissal of a review, oldest first, or `truncated`. Optional: where
+   * it is absent nobody can tell who dismissed a review or what it had said.
+   */
+  dismissals?(pr: PrRef): Promise<ReviewDismissal[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an

@@ -118,6 +118,15 @@ describe("hail decisions show against Postgres and real files", () => {
     await review(FIX, "internal-unpushed", "One more");
     await effect("review-post", HEAD, HEAD, shadowText("The whole\r\nreview comment"));
     await effect("fix-post", FIX, FIX, shadowText("The fix comment"));
+    // As the handlers record them: one resolve per round, and one for good.
+    await effect("thread-would-resolve", `${FIX}:T1`, FIX, {});
+    await effect("thread-would-resolve", `${FIX}:T2`, FIX, {});
+    await effect("thread-resolve", "T1", FIX, {});
+    await effect("thread-settled", "T1", FIX, { claimed: "fixed" });
+    await effect("external-summon", `second-opinion:${HEAD}:1`, HEAD, { at: AT.toISOString() });
+    await effect("merge", HEAD, HEAD, { mode: "queue", state: "merged" });
+    // Really sent, so it is no write that was held back.
+    await effect("merge-branch-delete", HEAD, HEAD, { shadow: false });
     await decide();
   };
 
@@ -144,6 +153,7 @@ describe("hail decisions show against Postgres and real files", () => {
         "  To read it: hail decisions show octo-org/widgets#10 --fix fix.patch",
         ...own.filter((line) => /^\d\. REVIEW of 66ab/u.test(line)),
         "  finding 1 of 1, BLOCKER",
+        "HAIL WOULD ALSO HAVE done this, and did not: push a fix, ask an external reviewer, put it into the merge queue, resolve a review thread (2 times).",
         "WHAT HAIL WOULD HAVE POSTED on the pull request. Nothing was posted.",
         "The fix, 2031-03-04 06:52 UTC",
         "The review, 2031-03-04 06:52 UTC",
@@ -159,6 +169,78 @@ describe("hail decisions show against Postgres and real files", () => {
     assert.match(quotedText, /\+12 -4 +src\/cache\.ts binary +logo\\u202e\.png/u);
     assert.match(quotedText, /The whole review comment/u);
     assert.ok(quotedText.includes(FORGED), "a forged line is there, as a text of the agent");
+  });
+
+  it("prints the same as one document for a script, with every commit and every text whole", async () => {
+    await whole();
+    await scratch.db.query("UPDATE thread SET head_sha = $1", ["9".repeat(40)]);
+    await review("9".repeat(40), "internal", "Still there");
+    const { code, out, err } = await hail("10", "--json");
+    assert.deepEqual([code, err], [EXIT_OK, ""]);
+    assert.ok(!/[^\n\P{C}]/u.test(out), "nothing in it acts on a terminal");
+    const { heads, ...top } = JSON.parse(out) as { heads: Record<string, unknown>[] };
+    assert.deepEqual(top, {
+      ...{ version: 1, thread: KEY, repo: "octo-org/widgets", number: 10 },
+      ...{ currentHead: "9".repeat(40), due: { kind: "nothing", lastJob: null } },
+      closedAt: null,
+      patchCommand: "hail decisions show octo-org/widgets#10 --fix <file>",
+    });
+    assert.deepEqual(
+      heads.map(({ head, current }) => [head, current]),
+      [
+        ["9".repeat(40), true],
+        [HEAD, false],
+      ],
+    );
+    assert.equal(heads[0]?.["decision"], null);
+    const { decision, reviews, fixes, comments, writes } = heads[1] as {
+      decision: Record<string, unknown>;
+      reviews: Record<string, unknown>[];
+      fixes: unknown;
+      comments: unknown;
+      writes: unknown;
+    };
+    assert.deepEqual(
+      [decision["commit"], decision["judged"], decision["outcome"], decision["onlyIf"]],
+      [FIX, "stored-fix", "would-merge-if", OPEN.onlyIf],
+    );
+    const { at, ...first } = reviews[0] ?? {};
+    assert.match(String(at), /^\d{4}-\d\d-\d\dT.*Z$/u);
+    assert.deepEqual(first, {
+      ...{ commit: HEAD, judged: "pushed-head", source: "internal", runner: "checker" },
+      ...{ verdict: "changes", summary: `It never forgets.\n${FORGED}` },
+      findings: [
+        {
+          ...{ id: "F1", severity: "BLOCKER", category: null, file: "src/cache.ts", line: 41 },
+          ...{ title: "The cache grows without a limit", body: `${LONG}\u001b[2J` },
+        },
+      ],
+    });
+    assert.deepEqual([reviews.length, reviews[1]?.["judged"]], [2, "stored-fix"]);
+    assert.deepEqual(fixes, [
+      {
+        ...{ commit: FIX, at: AT.toISOString() },
+        ...{ files: CHANGE.files, fileCount: 2, patchStored: true },
+      },
+    ]);
+    assert.deepEqual(comments, [
+      { kind: "fix-post", at: AT.toISOString(), text: "The fix comment" },
+      { kind: "review-post", at: AT.toISOString(), text: "The whole\r\nreview comment" },
+    ]);
+    const at0 = AT.toISOString();
+    assert.deepEqual(writes, [
+      { kind: "push", at: at0, target: FIX },
+      { kind: "ask-reviewer", at: at0, target: "second-opinion" },
+      { kind: "enqueue", at: at0, target: null },
+      { kind: "resolve-thread", at: at0, target: null },
+      { kind: "resolve-thread", at: at0, target: null },
+    ]);
+    assert.deepEqual(heads[0]?.["writes"], []);
+    assert.ok(!out.includes("diff --git"), "the patch is not in it");
+
+    const both = await hail("10", "--json", "--fix", path.join(dir, "no.patch"));
+    assert.deepEqual([both.code, both.out], [EXIT_USAGE, ""]);
+    assert.match(both.err, /--json does not contain the patch/u);
   });
 
   it("writes the fix byte for byte to a new file, and never over one or through a link", async () => {
@@ -229,6 +311,26 @@ describe("hail decisions show against Postgres and real files", () => {
     }
   });
 
+  it("says which commit was searched for known security problems", async () => {
+    await thread();
+    const scanned = (commit: string, outcome: string) =>
+      decide({ vulnerabilities: { commit, outcome } });
+    await scanned(HEAD, "clean");
+    assert.match(
+      (await hail("10")).out,
+      /problems found nothing that counts\. It looked at the pushed commit c07dc07dc07d\. The fix changes no file/u,
+    );
+    await scanned(FIX, "blocked");
+    assert.match(
+      (await hail("10")).out,
+      /problems found something that counts\. It looked at the fix 66ab66ab66ab\./u,
+    );
+    const { heads } = JSON.parse((await hail("10", "--json")).out) as {
+      heads: { decision: Record<string, unknown> }[];
+    };
+    assert.deepEqual(heads[0]?.decision["vulnerabilities"], { commit: FIX, outcome: "blocked" });
+  });
+
   it("says why there is nothing to show, and what to do", async () => {
     const missing = await hail("10");
     assert.equal(missing.code, EXIT_FAILURE);
@@ -257,6 +359,26 @@ describe("hail decisions show against Postgres and real files", () => {
       (await hail("10")).out,
       /still at work on it; next is the review, due 2031-03-04/u,
     );
+
+    await scratch.db.query(
+      "UPDATE job SET state = 'claimed', claimed_at = now(), heartbeat_at = now() WHERE state = 'queued'",
+    );
+    assert.match((await hail("10")).out, /at work on it now: the review, since/u);
+    await scratch.db.query(
+      "UPDATE job SET heartbeat_at = now() - interval '3 minutes' WHERE state = 'claimed'",
+    );
+    assert.match((await hail("10")).out, /took up the review at .* no sign of life since/u);
+    await scratch.db.query("DELETE FROM job");
+    await scratch.db.query(
+      "INSERT INTO thread_wait (thread_key, head, reason, expires_at) VALUES ($1, $2, 'external-pending', now() - interval '1 hour')",
+      [KEY, HEAD],
+    );
+    assert.match(
+      (await hail("10")).out,
+      /waited for something \[external-pending\]\. That wait is over since[\s\S]*bot:retry/u,
+    );
+    await scratch.db.query("UPDATE thread SET closed_at = $1", [AT]);
+    assert.match((await hail("10")).out, /closed or merged before Hail had decided \[closed\]/u);
 
     await thread("octo-org/gadgets");
     const several = await hail("10");

@@ -9,6 +9,7 @@ export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "limit-warning",
   "merged",
   "resumed",
+  "step-waiting",
 ];
 
 /**
@@ -131,6 +132,7 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "wait-expired": "Waiting ended without an answer",
   merged: "Merged",
   resumed: "Work resumed",
+  "step-waiting": "A step waits for a worker",
 };
 
 /**
@@ -291,7 +293,7 @@ export function roundBrakeNotice(
     what: `The review and fix loop was ${parked ? "parked" : "stopped"}.`,
     why: detail,
     actions: [
-      "Decide the open findings yourself: push a fix, or state the decision in the pull request body.",
+      "Decide the open findings yourself, or split the change into smaller pull requests.",
       ...usualActions(kind, context.retryTag),
     ],
   });

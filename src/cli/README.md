@@ -22,7 +22,7 @@
 
 `compose/checkouts.ts` joins the workspace module to the review and fix handlers' checkout ports (`composeCheckouts`). It asks for the push credential inside `push`, every time, and never at checkout time. Without a cross-process lock every checkout is ephemeral and fetched from the remote. Without `claimTests` no fix claim is verified; `composeAgentStep` passes it.
 
-`compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push. It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
+`compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push, and finds out whether a failure is there without the fix too. It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
 
 `compose/claimTests.ts` checks a fix claim by running the one test it names, as `checks.claim_tests` says, in a clean tree of the claimed commit outside everything the agent could write. What decides how tests run (`fix.harness_paths`) is the base branch's version. Only the named test's entry in the runner's report file counts (`compose/testReport.ts`), never the exit code or the console output. The test runs code from the pull request with the worker's account, so a pass is evidence and not proof.
 
@@ -35,6 +35,8 @@
 Not composed yet: the rules catalogue, policy plugins, the janitor, tick tasks, the supervisor heartbeat, metric exporters and log sinks other than standard output, secret providers that need the network, a live permission lookup, and any forge but GitHub.
 
 **Online check (`compose/onlineCheck.ts`):** `hail config check --online` composes the code hosts and the check of the read tokens as the worker does and asks what a trial needs to know. It sends reads only. What the rules of a branch mean for a merge comes from the gate's own `standingRefusal`, so the check and the gate cannot disagree. `cloneProbe.ts` asks a remote with `git ls-remote`.
+
+**This machine (`compose/machineCheck.ts`):** `hail config check --here` asks the functions a worker uses later: `assertRootIsolation` for the directories, `composeRunners` for the agents and `resolveCommand` for their programs. It starts nothing and reads no secret.
 
 **Webhooks (`compose/serve.ts`):** `hail serve` stands on `composeLogging` alone (secrets, logger, database). It builds one webhook source per forge from the webhook secrets and holds no credential for a code host.
 

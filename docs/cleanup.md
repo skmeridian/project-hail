@@ -86,7 +86,7 @@ The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. 
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
 - **It never removes a checkout before the last process in it is gone.** The row of each agent process depends on the row of its checkout. That the run ended, or counts as lost, is not enough: the process itself is looked up by its id and start time, and a process list that cannot be read counts as alive. When the row of the process expires, the process is ended even if its worker still runs, and the checkout follows. A process that survives that too is tried again on later passes (`gc.failed`), and its checkout stays.
-- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
+- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. A kept checkout that is only idle is not counted. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
@@ -97,6 +97,32 @@ The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. 
 - **It never touches another installation's directory.** An installation is one database (`installation`, migration `180`). A worker refuses to start on a directory whose marker names another one, and the janitor neither lists nor deletes anything there, not even what its own ledger names (`root-foreign`). A restored copy of a database has the id of the original: give a copy directories of its own.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
+
+### A new database with old directories
+
+An installation is its database, so a new database is a new installation. When the directories still carry the marker of the old one, a worker refuses to start: "belongs to another Hail installation". Hail cannot tell whether the old installation is gone or still works there, so it never takes the directories over by itself. If you made the database anew:
+
+1. Stop every worker that uses these directories, on every host that shares them, and check that no agent process of theirs is still running.
+2. Make sure that no other installation has the same `workspace.root` or `workspace.host_root` in its configuration. If one does, give this one directories of its own and leave the old ones alone.
+3. Empty both directories, with the hidden `.hail-root` files in their subdirectories, or name two new empty ones in the configuration.
+4. Start the workers. They make the directories they need and mark them as theirs.
+
+What you delete there is checkouts, caches, transcripts and scratch files. The decisions of the old installation were in its database, and no file can bring them back. Do not edit a marker by hand: the files under it are in no ledger of the new database, so an agent that is still running there would lose its checkout.
+
+If you have a backup of the old database, restore that instead: it has the same id, and the directories fit again.
+
+### A lost installation id
+
+There is no way back from migration `180`, and no migration has one ([migrations](../migrations/README.md#rules)). Whoever drops the table `installation` by hand drops the id. Running the migration again makes a new one, and then every directory reads as another installation's, although the database is the same.
+
+The old id is still in the marker files. Because the database is the same, its ledger still knows what lies in the directories, so put the id back instead of emptying them:
+
+1. Stop every worker.
+2. Read the line `installation: <id>` in one of the `.hail-root` files, for example `<workspace.root>/jobs/.hail-root`. Check that the other markers name the same id.
+3. If the table is missing, run the file `migrations/180_installation.sql` on the database by hand: `hail migrate` skips it while its name is still in `schema_migration`. Then run `UPDATE installation SET id = '<id>';`.
+4. Start the workers.
+
+Never do this with a new or a copied database: two databases with one id would each take the other's files for leftovers and delete them.
 
 Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/util/fsConfine.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
 
@@ -185,7 +211,7 @@ hail gc --host-gone <name>
 ```
 
 - **Say it only of a host that will never run again under that name.** Hail cannot check that. If the machine is only cut off, its agent may still be writing in a checkout that another host then deletes.
-- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within 30 minutes. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
+- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
 - It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
 - The log says who was given up and how many rows went (`gc.host-forgotten`).
 
