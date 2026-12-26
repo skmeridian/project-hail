@@ -9,6 +9,7 @@ import {
   MAX_SHADOW_FILES,
   MAX_SHADOW_PATCH_BYTES,
   PgShadowCommitStore,
+  readShadowFiles,
   SHADOW_COMMITS_KEPT,
   SHADOW_PATCHES_KEPT,
 } from "../../src/core/shadowCommits.js";
@@ -256,6 +257,23 @@ describe("the patches beside the commits of shadow mode", () => {
     assert.equal((await prune(null)).length, 3, "an open pull request keeps them");
     assert.equal((await prune(daysAgo(13))).length, 3);
     assert.deepEqual(await prune(daysAgo(15)), []);
+  });
+
+  it("name every changed file, or say that the list is not whole", async () => {
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, n) => ({ path: `f${String(n)}`, added: 1, deleted: 0 }));
+    const names = (head: string, remote = COMMIT.remoteSha) =>
+      readShadowFiles(testDb.db, KEY, head, remote);
+    assert.equal(await names(COMMIT.headSha), null, "nothing is stored");
+    await save(KEY, COMMIT, NOW, { files: files(2), patch: PATCH });
+    assert.deepEqual(await names(COMMIT.headSha), ["f0", "f1"]);
+    assert.equal(await names(COMMIT.headSha, sha("d")), null, "it was built on another head");
+    const large = { ...COMMIT, headSha: sha("d") };
+    await save(KEY, large, NOW, { files: files(MAX_SHADOW_FILES + 1), patch: PATCH });
+    assert.equal(await names(large.headSha), null, "the list was cut");
+    const bare = { ...COMMIT, headSha: sha("e") };
+    await save(KEY, bare, NOW, null);
+    assert.equal(await names(bare.headSha), null, "it was stored without a list");
   });
 
   it("follow a renamed repository", async () => {

@@ -41,6 +41,7 @@ import { workerDueWork } from "./dueWork.js";
 import { exhaustedNotice, failureNotice } from "./exhaustedNotice.js";
 import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
+import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
@@ -223,6 +224,7 @@ export async function composeWorker(
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
     leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
+    shadowCommits: state.shadowCommits,
     // Only a worker that claims `run.scan` has a workspace; the others read what it stored.
     ...(options.capabilities.has("workspace") && workRoot !== undefined && hostRoot !== undefined
       ? { roots: { workRoot, hostRoot } }
@@ -273,6 +275,20 @@ export async function composeWorker(
   const retryAfterMs = Math.max(1000, Math.floor(ttlMs / 3));
   const threads = deps.threads;
   let failed = 0;
+  const held = {
+    ...{ decisions, repos, instanceId, decide, now },
+    defaultForgeId: forges.defaultForgeId,
+    leaseKeyOf: (repo: RepoRef) => identities.leaseKeyOf(repo),
+  };
+  const takeExpired = expiredWaitsSweep({ ...held, waits });
+  const presence = new PgWorkerPresenceStore(db);
+  const announceUnstarted = unstartedStepsSweep({
+    ...{ ...held, db, jobs, presence, log },
+    within: {
+      noWorkerMs: parseDuration(config.jobs.notify_no_worker_after),
+      busyMs: parseDuration(config.jobs.notify_busy_after),
+    },
+  });
 
   return {
     deps,
@@ -318,7 +334,6 @@ export async function composeWorker(
           ? diskGateOf({ config, db, log, clock, host: runtime.hostname })
           : undefined;
         const workerId = makeWorkerId(runtime.hostname, runtime.pid, now().getTime().toString(36));
-        const presence = new PgWorkerPresenceStore(db);
         const self = {
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
           ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
@@ -351,11 +366,8 @@ export async function composeWorker(
               retryAt: () => new Date(now().getTime() + retryAfterMs),
               log,
             }),
-            takeExpiredWaits: expiredWaitsSweep({
-              ...{ decisions, waits, repos, instanceId, decide, now },
-              defaultForgeId: forges.defaultForgeId,
-              leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
-            }),
+            takeExpiredWaits: async () =>
+              (await takeExpired()) + (await announceUnstarted(workerId)),
             presence: {
               announce: () => presence.announce(self),
               leave: () => presence.leave(self),
