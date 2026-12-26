@@ -244,6 +244,14 @@ Access levels map to Hail's permission levels as: Owner (50) `admin`, Maintainer
 
 The permission lookup is exported as `gitlabPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet). It answers for the account id only and never reads a username.
 
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On GitLab:
+
+- **Who changed a comment:** cannot be told. The REST API names no editor, so a changed comment is withheld, even when its author changed it.
+- **Whether the text was changed:** only `updated_at` hints at it, and in GitLab's source code (read on 2026-12-25) resolving or reopening a thread moves that time too. So a comment that nobody changed is withheld once its thread was resolved and reopened. The remedy is a new comment. GitLab's GraphQL API has `lastEditedAt` and `lastEditedBy`; Hail does not use that API yet.
+- **Hidden comments:** the API has no such state for a comment.
+
 ### Webhook events: author id and edit version
 
 Checked against the webhook events page of the GitLab documentation on **2026-12-24**.

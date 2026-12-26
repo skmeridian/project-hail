@@ -1,14 +1,14 @@
 {
   "item": "`codex` adapter (Codex CLI)",
-  "level": "docs",
+  "level": "live",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "docs/runners.md",
     "test/runners/adapters/bundled.test.ts",
     "test/runners/adapters/streams.test.ts",
     "test/cli/compose/agentStep.test.ts"
   ],
-  "limits": "Flags were read from the installed CLI's `--help` (version 0.180.0); no session was started. The JSONL event shapes and the accepted effort values are assumed. The write sandbox may not let the agent run `git commit`.",
+  "limits": "Run with codex-cli 0.180.0 on Linux, signed in with a subscription: reviews and fixes, on an invented repository, with `hail worker` in shadow mode against a fake code host. Not tried: an API key, another version, macOS, Windows, a used-up allowance. The sandbox does not limit reading, so the agent can read the CLI's own sign-in.",
   "covers": ["adapter:codex"]
 }

@@ -61,7 +61,7 @@ export function bodyEditorOf(node: JsonRecord, pull: PullRequest): Actor | null 
 /**
  * Reads who last edited the body of `pull`; the implementation of
  * `EditHistory.bodyEditor`. It costs one GraphQL request, and none when the
- * body has no line that could instruct.
+ * body has no line that could instruct, unless `anyText` asks all the same.
  *
  * Invariant: an answer that is refused, missing or incomplete is undefined.
  * A transient failure and a rate limit are thrown: the job then runs again
@@ -70,8 +70,9 @@ export function bodyEditorOf(node: JsonRecord, pull: PullRequest): Actor | null 
 export async function readBodyEditor(
   api: GitHubApi,
   pull: PullRequest,
+  options: { readonly anyText?: boolean } = {},
 ): Promise<Actor | null | undefined> {
-  if (!hasInstructionLine(pull.body)) return undefined;
+  if (options.anyText !== true && !hasInstructionLine(pull.body)) return undefined;
   try {
     const data = await api.graphql(BODY_EDITOR_QUERY, pullVariables(pull.ref), {
       repo: pull.ref.repo,

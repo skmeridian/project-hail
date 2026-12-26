@@ -6,6 +6,7 @@
   "evidence": [
     "test/workspace/manager.test.ts",
     "test/workspace/hostGit.test.ts",
+    "test/workspace/hostGitMerge.test.ts",
     "test/workspace/git.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],

@@ -28,6 +28,8 @@ export interface WorldOptions extends AgentFakeOptions {
   readonly body?: string;
   readonly files?: readonly { readonly path: string; readonly patch: string }[];
   readonly markerNamespace?: string | null;
+  /** False: a code host that does not say who changed a review's text. */
+  readonly reviewTexts?: boolean;
   /** Whom a notice mentions; nobody unless stated. */
   readonly mentions?: { readonly people: readonly string[]; readonly teams: readonly string[] };
 }
@@ -37,7 +39,10 @@ export function world(options: WorldOptions = {}) {
   const harness = createHarness({
     stages: { internal: "required", external: "required", ...options.stages },
     agent: options,
-    ...(options.head === undefined ? {} : { host: { cloneUrl: options.head.cloneUrl } }),
+    host: {
+      ...(options.head === undefined ? {} : { cloneUrl: options.head.cloneUrl }),
+      services: { reviewTexts: options.reviewTexts ?? true },
+    },
     settings: {
       ...(options.markerNamespace === undefined
         ? {}

@@ -1,4 +1,5 @@
 import type { Vulnerability, VulnSeverity } from "./types.js";
+import { ownValue } from "../../util/ownValue.js";
 
 /**
  * Declarative description of an audit tool's JSON output.
@@ -46,7 +47,7 @@ export function normaliseSeverity(
 ): VulnSeverity {
   if (typeof raw === "string" && raw.trim() !== "") {
     const word = raw.trim().toLowerCase();
-    const mapped = extra[word] ?? SEVERITY_WORDS[word];
+    const mapped = ownValue(extra, word) ?? ownValue(SEVERITY_WORDS, word);
     if (mapped !== undefined) return mapped;
   }
   const score =

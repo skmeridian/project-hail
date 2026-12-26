@@ -79,6 +79,12 @@ export class Planning {
     return row.holder !== null && this.alive(row.holder);
   }
 
+  /** How long the host of a row has given no sign of life. One that never ran a janitor is judged by the row. */
+  silentForMs(row: ResourceRecord): number {
+    const seen = this.input.hosts.find(({ host }) => host === row.host)?.lastSeenAt.getTime();
+    return this.now - (seen ?? Math.max(row.updatedAt.getTime(), row.lastUsedAt.getTime()));
+  }
+
   leaving(id: string): boolean {
     return this.selected.has(id) || this.forgotten.has(id);
   }

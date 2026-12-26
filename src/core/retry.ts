@@ -225,7 +225,10 @@ export function decideAfterError(
 
     case "rate-limited":
     case "paused": {
-      const reason = classified.retryClass === "paused" ? "runners-paused" : "rate-limited";
+      const reason =
+        classified.retryClass === "paused"
+          ? (classified.waitReason ?? "runners-paused")
+          : "rate-limited";
       const nowMs = input.now.getTime();
       const fallbackSeconds =
         classified.retryClass === "paused"

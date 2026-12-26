@@ -220,6 +220,14 @@ Mapping to Hail's permission levels: `owner` and `admin` are `admin`, `write` is
 
 The permission lookup is exported as `createPermissionLookup` and is on the host object as `permissionLookup` (an addition in the adapter: the `CodeHost` interface has no member for it yet).
 
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Gitea and Forgejo:
+
+- **Who changed a comment:** cannot be told. A comment with a newer `updated_at` is withheld, even when its author changed it. In Gitea's source code (read on 2026-12-25), neither resolving a conversation nor a push moves that time. This was not checked for Forgejo.
+- **The text of a review:** the API does not say whether it was changed. Hail never passes it to the fixer: when an external reviewer asks for changes there, Hail posts a notice and a person has to act.
+- **Hidden comments:** the API has no such state.
+
 ### Webhook events: author id and edit version
 
 Checked against the webhooks page of the Gitea documentation on **2026-12-24**.

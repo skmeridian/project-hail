@@ -6,6 +6,7 @@ import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import type { Notice, NoticeKind } from "../types.js";
 
+import type { AccountRole } from "./accountRole.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "./deps.js";
 
 /** What a handler knows after the checks every handler makes before reading anything else. */
@@ -16,6 +17,8 @@ export interface Scope {
   readonly settings: RepoSettings;
   /** The ownership epoch the job started under; `effect()` refuses to write under another. */
   readonly epoch: number;
+  /** Roles known in this job, by account id: only `accountRole()` uses it. */
+  readonly roles: Map<string, AccountRole>;
 }
 
 /**
@@ -103,7 +106,8 @@ export async function scopeOf(
     if (grant.notNow === true) throw ownershipLost();
     return ignore(ctx, event, "not-owned", "this installation may not act on the repository");
   }
-  return { host: deps.forges.get(repo.forgeId), repo, pr, settings, epoch: grant.epoch };
+  const host = deps.forges.get(repo.forgeId);
+  return { host, repo, pr, settings, epoch: grant.epoch, roles: new Map() };
 }
 
 function unconfigured(

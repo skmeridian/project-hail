@@ -54,6 +54,8 @@ const merges = (jobs: readonly Job[]): Job[] => jobs.filter((job) => job.kind ==
 
 const HOLDS: Readonly<Record<string, (s: Scene, round: number) => unknown>> = {
   "by command": (s, round) => s.h.holds.place(s.key, `comment:${String(round)}`, "held", BY),
+  "in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "in the description": (s) => s.h.host.editPr(s.pr.ref, { body: HELD }),
 };
 const lift = async (s: Scene): Promise<void> => {

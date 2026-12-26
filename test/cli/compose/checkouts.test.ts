@@ -4,7 +4,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
-import type { ShadowCommit } from "../../../src/core/shadowCommits.js";
+import type { ShadowChange, ShadowCommit } from "../../../src/core/shadowCommits.js";
 import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
@@ -36,6 +36,8 @@ describe("composeCheckouts", () => {
   let tracker: MemoryTracker;
   let saved: NewPreservedWork[];
   let kept: ShadowCommit[];
+  let changes: (ShadowChange | null)[];
+  let log: MemoryLogger;
   let exec: RecordingExec;
   let branchNo = 0;
 
@@ -55,6 +57,8 @@ describe("composeCheckouts", () => {
     tracker = new MemoryTracker();
     saved = [];
     kept = [];
+    changes = [];
+    log = new MemoryLogger();
     exec = new RecordingExec();
   });
   after(async () => {
@@ -78,15 +82,16 @@ describe("composeCheckouts", () => {
         },
       },
       shadowCommits: {
-        save: (_thread, commit) => {
+        save: (_thread, commit, change) => {
           kept.push(commit);
+          changes.push(change);
           return Promise.resolve();
         },
         read: (_thread, sha) =>
           Promise.resolve(kept.find((commit) => commit.headSha === sha) ?? null),
       },
       clock: systemClock,
-      log: new MemoryLogger(),
+      log,
       hostname: "host-a",
       hostEnv: process.env,
       identity: TEST_IDENTITY,
@@ -148,6 +153,9 @@ describe("composeCheckouts", () => {
         [only?.headSha, only?.parentSha, only?.remoteSha],
         [outcome.head, request.headSha, request.headSha],
       );
+      const [change] = changes;
+      assert.deepEqual(change?.files, [{ path: "src/a.txt", added: 1, deleted: 1 }]);
+      assert.match(new TextDecoder().decode(change.patch ?? undefined), /^\+fixed$/mu);
     });
     await withFix(ports, request, async (checkout) => {
       await writeFile(path.join(checkout.cwd, "hail.config.yaml"), "a: 1\n");
@@ -157,6 +165,28 @@ describe("composeCheckouts", () => {
     });
     assert.equal(kept.length, 1);
     assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("keeps the commit without a patch when git cannot make one, and says so once", async () => {
+    mode = "shadow";
+    const request = await requestFor();
+    const run = exec.run.bind(exec);
+    exec.run = (spec) =>
+      spec.args.some((arg) => arg.startsWith("--output="))
+        ? Promise.reject(new TypeError())
+        : run(spec);
+    await withFix(await compose(), request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n");
+      await checkout.commitLeftovers();
+      const head = await checkout.head();
+      await checkout.push("dry-run", head);
+      assert.equal(await checkout.keepCommit(), "kept");
+      assert.deepEqual([kept.length, changes], [1, [null]]);
+      assert.deepEqual(
+        log.events.filter(({ name }) => name === "fix.shadow-patch-missing"),
+        [{ name: "fix.shadow-patch-missing", fields: { head, reason: "TypeError" } }],
+      );
+    });
   });
 
   it("checks out a kept commit with its own change, and no commit that is not whole", async () => {

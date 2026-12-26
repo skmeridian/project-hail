@@ -1,5 +1,11 @@
-import { sameAccount } from "../../forge/types.js";
-import type { ApprovalRecord, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import { isListedBot, sameAccount } from "../../forge/types.js";
+import type {
+  ApprovalRecord,
+  ApprovalSummary,
+  BotAccounts,
+  PullRequest,
+} from "../../forge/types.js";
+import type { ApproverRole } from "../../pipeline/types.js";
 
 /** Longest pull request text a rule inspects. Beyond it the text is cut, so matching time is bounded. */
 export const MAX_RULE_TEXT = 65_536;
@@ -37,29 +43,57 @@ export function addedLines(patch: string): string[] {
   return lines;
 }
 
+/** The approvals of one head: how many count, and how many might, if the role behind them could be read. */
+export interface HeadApprovals {
+  readonly count: number;
+  readonly unread: number;
+}
+
 /**
- * How many different humans approved exactly `pr`'s head. An approval by a
- * bot, by one of `botLogins`, by the author, of another commit, or one the
- * forge ties to no commit counts for nothing: a review binds to a commit.
+ * The people who approved exactly `pr`'s head and may approve a merge. The one
+ * function every rule that asks for a human approval uses.
+ *
+ * Invariants: anybody can approve on a public repository, so an approval
+ * counts only when the host read, by account id, that the account may
+ * (`roles`). One by the author, by a bot, by one of `bots`, by an account
+ * without an id, of another commit, or one the forge ties to no commit counts
+ * for nothing. A role that was not read is never a yes: it is `unread`.
  */
 export function humanApprovalsAtHead(
   pr: PullRequest,
   approval: ApprovalSummary,
-  botLogins: readonly string[],
-): number {
-  const bots = new Set(botLogins.map((login) => login.toLowerCase()));
+  roles: readonly ApproverRole[],
+  bots: BotAccounts,
+): HeadApprovals {
   // Each person's latest review decides: a later "changes requested" withdraws an approval.
   const latest = new Map<string, ApprovalRecord>();
   for (const record of approval.approvers) {
-    const key = record.approver.id ?? `login:${record.approver.login.toLowerCase()}`;
-    const known = latest.get(key);
-    if (known === undefined || record.at >= known.at) latest.set(key, record);
+    const id = record.approver.id ?? "";
+    if (id === "") continue;
+    const known = latest.get(id);
+    if (known === undefined || record.at >= known.at) latest.set(id, record);
   }
   let count = 0;
-  for (const { approver, state, commit } of latest.values()) {
+  let unread = 0;
+  for (const [id, { approver, state, commit }] of latest) {
     if (state !== "approved" || commit !== pr.headSha) continue;
-    if (approver.isBot === true || bots.has(approver.login.toLowerCase())) continue;
-    if (!sameAccount(approver, pr.author)) count += 1;
+    if (approver.isBot === true || isListedBot(approver, bots)) continue;
+    if (sameAccount(approver, pr.author)) continue;
+    const may = roles.find(({ accountId }) => accountId === id)?.mayApprove ?? "unread";
+    if (may === "yes") count += 1;
+    else if (may === "unread") unread += 1;
   }
-  return count;
+  return { count, unread };
+}
+
+/** What a rule could not read when an approval might count: fixed wording, for `Could not read <what>`. */
+export const APPROVER_ROLE = "the role of an account that approved";
+
+/** What {@link approvalState} finds: enough approvals, a shortfall, or a role that would decide it. */
+export type ApprovalNeed = "met" | "unread" | "missing";
+
+/** Whether `needed` approvals are there. `unread` only when the roles that were not read could make up the rest. */
+export function approvalState(have: HeadApprovals, needed: number): ApprovalNeed {
+  if (have.count >= needed) return "met";
+  return have.count + have.unread >= needed ? "unread" : "missing";
 }
