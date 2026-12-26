@@ -211,6 +211,7 @@ async function runPrepared(
     transcript,
     loop: { ...limits.loop, ...request.loop },
     ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
+    ...(request.onEvent === undefined ? {} : { onEvent: request.onEvent }),
     onFinal: () => markFinal(),
     onLoop: () => kill(),
   });

@@ -58,6 +58,7 @@ const withAgent = (agent: Raw = {}, rest: Raw = {}): HailConfig =>
 const compose = (config: HailConfig, text = JSON.stringify(SPEC)) =>
   composeRunners(config, {
     configDir: "config",
+    platform: process.platform,
     files: { readText: () => Promise.resolve(text) },
     processHost,
   });
@@ -77,6 +78,7 @@ describe("composeRunners", () => {
     for (const adapter of names) {
       const runners = await composeRunners(withAgent({ adapter, auth: { mode: "api-key" } }), {
         configDir: "config",
+        platform: process.platform,
         files: { readText: () => Promise.reject(new Error("no file is read")) },
         processHost,
       });
@@ -112,6 +114,13 @@ describe("composeRunners", () => {
       await assert.rejects(async () => compose(withAgent(agent)), problem);
     });
   }
+
+  it("refuses an adapter file whose program is a relative path", async () => {
+    for (const command of ["./agent", "tools/agent", "tools\\agent", "\\agent", "C:agent"]) {
+      const text = JSON.stringify({ ...SPEC, command });
+      await assert.rejects(compose(withAgent(), text), /name on PATH or a full path/u, command);
+    }
+  });
 
   for (const [how, reference, secrets] of [
     ["directly", "${env:WIDGET_FORGE_SECRET}", {}],
