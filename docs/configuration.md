@@ -412,17 +412,19 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                 | Default | Meaning                                                                                                                                                         |
-| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`       | `2`     | Agent jobs one worker runs at a time.                                                                                                                           |
-| `short_concurrency` | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                           |
-| `min_free_memory`   | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).     |
-| `lease`             | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long. |
-| `heartbeat`         | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                              |
-| `max_attempts`      | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                          |
-| `max_deferrals`     | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                               |
-| `backoff_base`      | `45s`   | The retry delay grows by this much per attempt.                                                                                                                 |
-| `backoff_max`       | `5m`    | The longest retry delay.                                                                                                                                        |
+| Key                      | Default | Meaning                                                                                                                                                                             |
+| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency`            | `2`     | Agent jobs one worker runs at a time.                                                                                                                                               |
+| `short_concurrency`      | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                                               |
+| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                         |
+| `lease`                  | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long.                     |
+| `heartbeat`              | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                                                  |
+| `max_attempts`           | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                                              |
+| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                                                   |
+| `backoff_base`           | `45s`   | The retry delay grows by this much per attempt.                                                                                                                                     |
+| `backoff_max`            | `5m`    | The longest retry delay.                                                                                                                                                            |
+| `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
+| `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                              |
 
 **A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
 
@@ -460,9 +462,11 @@ Structured JSON lines on stdout always work and are the default. Everything else
 | `traces.headers`      | `{}`                 | Extra request headers; a value may be a secret reference. **No effect yet.**                             |
 | `traces.sample_ratio` | `1`                  | The share of new traces that are recorded, from 0 to 1. **No effect yet.**                               |
 
+A header whose name says that it carries a credential (`authorization`, `x-api-key` and the like) must be a secret reference. Text in its place stops loading.
+
 Log sinks: `file` takes `path`, `max_size` (default `50MB`) and `max_files` (default `5`) and rotates; `otlp` takes `endpoint` and `headers`.
 
-Metrics exporters: `prometheus` takes `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
+Metrics exporters: `prometheus` takes `host` (default `127.0.0.1`; the endpoint has no login), `port` (default `9464`) and `path` (default `/metrics`); `otlp` takes `endpoint`, `headers` and `interval` (default `60s`); `statsd` takes `host` (default `127.0.0.1`), `port` (default `8125`), `dialect` (`statsd` or `dogstatsd`) and `prefix` (default `hail`).
 
 ## `policy`
 
@@ -624,7 +628,7 @@ Whom Hail mentions when it stops and needs an answer from a person. Nobody by de
 | `people` | `[]`    | Up to 10 people, written as the table below says.                            |
 | `teams`  | `[]`    | Up to 10 teams, or groups on GitLab, where the code host can mention a team. |
 
-The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do.
+The mentions stand in one line at the end of the notice: `Needs an answer from: ...`. Only notices that wait for a person carry it, such as a stop, a park at a limit or a failed job. A budget warning, the message after a merge and other messages that only inform never do, with one exception: the comment about a [request for changes that does not block](merging.md#whose-request-blocks) ends with `Please look: ...`, because Hail goes on without an answer.
 
 - **Only the names listed here are ever mentioned.** An `@name` in anything else Hail posts is made harmless, so text from a pull request cannot notify anybody.
 - **One stop mentions people once.** A repeated job posts nothing new, and when a retry command ends in the same stop at the same commit, the new notice mentions nobody. A stop at a new commit is a new notice and does mention.
@@ -765,10 +769,11 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 
 ### `approval`
 
-| Key                   | Default | Meaning                                                                                                                                                                                                               |
-| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `human_approvals`     | `0`     | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
-| `carry_on_base_merge` | `true`  | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
+| Key                   | Default   | Meaning                                                                                                                                                                                                               |
+| --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). **Not built yet:** any value above 0 blocks every merge with a notice that names this setting. |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                       |
+| `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                            |
 
 ### `gate`
 

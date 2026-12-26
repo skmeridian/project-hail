@@ -221,13 +221,16 @@ describe("composeAgentStep", () => {
   it("keeps the log of the run where its row says, and in the ledger", async () => {
     const w = await realWorld();
     await review(w, await compose(w, ["review"]));
-    const [run] = await rows("SELECT id, transcript_path FROM agent_run");
+    const [run] = await rows("SELECT id, job_id, transcript_path FROM agent_run");
     const file = String(run?.["transcript_path"]);
     assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
     const text = await readFile(file, "utf8");
     assert.match(
       text,
-      new RegExp(`# hail transcript run=${String(run?.["id"])} .*role=review`, "u"),
+      new RegExp(
+        `# hail transcript run=${String(run?.["id"])} job=${String(run?.["job_id"])} .*role=review .*disk_free=[0-9.]+[KMGT]iB mem_free=[0-9.]+[KMGT]iB`,
+        "u",
+      ),
     );
     assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
     assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [

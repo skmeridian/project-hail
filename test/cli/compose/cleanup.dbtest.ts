@@ -9,6 +9,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import type { HailConfig } from "../../../src/config/types.js";
 import { CHECKOUT_KINDS } from "../../../src/core/diskGate.js";
 import { readInstallationId } from "../../../src/core/installation.js";
+import { readMigrations } from "../../../src/core/migrate.js";
 import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
@@ -80,10 +81,35 @@ describe("claimRoots against Postgres and real directories", () => {
       await assert.rejects(claimRoots(config, other.db, new MemoryLogger()), (error) => {
         assert.ok(error instanceof ComposeError);
         assert.match(error.message, /belongs to another Hail installation/u);
+        // The other installation may be the operator's own old one: say what to do then.
+        assert.match(error.message, /database is new .* stop the workers, empty both/u);
         return true;
       });
       assert.deepEqual(await marked(base), ["work/deps"]);
     });
+  });
+
+  it("takes its directories back when a lost id is restored from a marker", async () => {
+    const lost = await openTestDb();
+    try {
+      await withRoots(async (base, config) => {
+        await claimRoots(config, lost.db, new MemoryLogger());
+        await lost.db.query("DROP TABLE installation");
+        const file = (await readMigrations()).find(({ name }) => name.startsWith("180_"));
+        assert.ok(file);
+        await lost.db.query(file.sql);
+        await assert.rejects(claimRoots(config, lost.db, new MemoryLogger()), ComposeError);
+
+        const marker = await fs.readFile(path.join(base, "work", "jobs", MARKER), "utf8");
+        const id = /^installation: (\S+)$/mu.exec(marker)?.[1];
+        await lost.db.query("UPDATE installation SET id = $1", [id ?? ""]);
+        const log = new MemoryLogger();
+        await claimRoots(config, lost.db, log);
+        assert.deepEqual(log.events, []);
+      });
+    } finally {
+      await lost.close();
+    }
   });
 
   it("uses a directory that already holds things, without a marker, and logs it", async () => {

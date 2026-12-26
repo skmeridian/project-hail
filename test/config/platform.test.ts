@@ -103,6 +103,29 @@ describe("observability, policy and supervisor", () => {
     assert.equal(config.supervisor.enabled, false);
   });
 
+  it("takes a credential for a telemetry receiver by reference only, and names no value", () => {
+    const literal = "invented-literal-value";
+    const endpoint = "https://collector.example.test";
+    const places: [string, (headers: Raw) => Raw][] = [
+      ["metrics", (headers) => ({ metrics: { exporter: "otlp", endpoint, headers } })],
+      ["traces", (headers) => ({ traces: { headers } })],
+      ["logs.sinks[0]", (headers) => ({ logs: { sinks: [{ type: "otlp", endpoint, headers }] } })],
+    ];
+    for (const [at, observability] of places) {
+      const config = (value: string): Raw =>
+        minimal({
+          observability: observability({ "x-team": "widgets", "x-api-key": value }),
+          secrets: { telemetry: "env:HAIL_TELEMETRY_TOKEN" },
+        });
+      assert.doesNotThrow(() => parseConfig(config("${secret:telemetry}")));
+      const issues = issuesOf(config(literal));
+      assert.equal(issues.length, 1);
+      assert.match(JSON.stringify(issues), /must be a secret reference/u);
+      assert.ok(JSON.stringify(issues).includes(`observability.${at}.headers`), at);
+      assert.ok(!JSON.stringify(issues).includes(literal));
+    }
+  });
+
   it("gives each metrics exporter its own options and rejects another's", () => {
     const metrics = (value: Raw): Raw => minimal({ observability: { metrics: value } });
     assert.deepEqual(parseConfig(metrics({ exporter: "statsd" })).observability.metrics, {
@@ -112,9 +135,20 @@ describe("observability, policy and supervisor", () => {
       dialect: "statsd",
       prefix: "hail",
     });
+    assert.deepEqual(parseConfig(metrics({ exporter: "prometheus" })).observability.metrics, {
+      exporter: "prometheus",
+      host: "127.0.0.1",
+      port: 9464,
+      path: "/metrics",
+    });
     assertIssue(
-      metrics({ exporter: "prometheus", port: 9 }),
-      "observability.metrics.port",
+      metrics({ exporter: "prometheus", path: "metrics" }),
+      "observability.metrics.path",
+      /must be a URL path/u,
+    );
+    assertIssue(
+      metrics({ exporter: "prometheus", interval: "60s" }),
+      "observability.metrics.interval",
       /unknown key/u,
     );
     assertIssue(metrics({ exporter: "otlp" }), "observability.metrics.endpoint", /./u);
