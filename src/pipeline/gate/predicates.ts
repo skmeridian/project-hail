@@ -762,7 +762,7 @@ export const baseBranch: Predicate = {
     if (mergesInto) return "pass";
     const base = { branch: cleanName(branch), stackedOn };
     if (stackedOn !== null) {
-      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself.`;
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, and asks for approvals only after that.`;
       return { ...block("base-branch", BASE_STACKED, message, "park"), base };
     }
     const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
@@ -817,7 +817,8 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
-  hostRules,
+  // Before what people are asked for: nobody is asked to approve what is not merged there.
   baseBranch,
+  hostRules,
   mergeable,
 ];

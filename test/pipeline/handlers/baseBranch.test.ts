@@ -7,6 +7,7 @@ import { baseBranch, evaluateGate } from "../../../src/pipeline/gate/index.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { context, passingSnapshot } from "../gate/fixtures.js";
+import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -85,6 +86,37 @@ describe("the base branch of a pull request", () => {
     }
     s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
     assert.equal(reason(await s.gate()), "gate-pass");
+  });
+
+  it("stacked: nobody is asked for an approval before the base is one Hail merges into", async () => {
+    const s = stacked();
+    // The code host wants an approval, and Hail pushed last: on another base that is told at once.
+    const terms = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+    s.h.world.hostRules = {
+      ...{ state: "read", hidden: null, unsigned: null },
+      sources: [
+        {
+          ...{ rules: [], mayBypass: false, confirmable: true },
+          terms: { ...terms, methods: null, queue: false, signed: false },
+        },
+      ],
+      lastPusher: { ok: true, value: BOT },
+    };
+    const waiting = told(await s.gate());
+    assert.deepEqual(
+      waiting.map((notice) => notice["reason"]),
+      ["base-stacked"],
+    );
+    const text = JSON.stringify(waiting);
+    assert.doesNotMatch(text, /requires an approval/u);
+    assert.match(text, /asks for approvals only after that/u);
+
+    s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
+    const after = told(await s.gate());
+    assert.deepEqual(
+      after.map((notice) => notice["reason"]),
+      ["approvals-missing"],
+    );
   });
 
   it("nothing waits for a pull request that is gone: closed or merged, it is a refusal with its notice", async () => {
