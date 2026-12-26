@@ -96,7 +96,11 @@ describe("the checks before a push", () => {
       },
       ...{ log: new MemoryLogger(), hostname: "host-a", identity: TEST_IDENTITY },
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED },
-      ...{ pushPolicyFor: () => TEST_POLICY, maxPatchBytes: 100_000 },
+      ...{
+        sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
+        pushPolicyFor: () => TEST_POLICY,
+        maxPatchBytes: 100_000,
+      },
       fixChecks: {
         ...{ processHost, tracker, platform: process.platform },
         settingsFor: () => ({ setup: [], commands: [], maxOutputChars: 1_000, ...settings }),

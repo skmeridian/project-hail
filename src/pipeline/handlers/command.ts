@@ -371,7 +371,7 @@ async function runComment(
 
   const actor = accountOf(comment.author);
   const { sources } = settings.authz;
-  const facts = await commandFacts(deps, scope, comment);
+  const facts = await commandFacts(scope, comment);
   // A fact nobody could read refuses nothing yet: the job runs again, or the command would be lost.
   const { granted } = await readConsentOrRetry(deps, scope.pr);
   const optedIn = { ok: true, value: granted } as const;

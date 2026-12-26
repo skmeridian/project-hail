@@ -4,7 +4,12 @@ import { describe, it } from "node:test";
 import { HostError } from "../../../src/forge/types.js";
 import type { Actor, Comment } from "../../../src/forge/types.js";
 import type { Scope } from "../../../src/pipeline/handlers/common.js";
-import { asksToHold, describeHolds, holdsInForce } from "../../../src/pipeline/handlers/holds.js";
+import {
+  asksToHold,
+  describeHolds,
+  holdsInForce,
+  removerOf,
+} from "../../../src/pipeline/handlers/holds.js";
 import type { HoldsInForce } from "../../../src/pipeline/handlers/holds.js";
 import { renderNotice, tagHint } from "../../../src/pipeline/notices.js";
 import { ALICE, BOT, MONA, createHarness } from "./harness.js";
@@ -25,7 +30,15 @@ function setup(options: HarnessOptions = {}, body = FREE) {
   const look = async (): Promise<HoldsInForce> => {
     const host = h.deps.forges.get(ref.repo.forgeId);
     const roles = new Map<string, never>();
-    const scope: Scope = { host, repo: ref.repo, pr: ref, settings, epoch: 1, roles };
+    const scope: Scope = {
+      host,
+      repo: ref.repo,
+      pr: ref,
+      settings,
+      epoch: 1,
+      permissions: undefined,
+      roles,
+    };
     return holdsInForce(h.deps, scope, h.threadKey(ref), await h.host.prs.get(ref));
   };
   return {
@@ -77,6 +90,7 @@ describe("a hold in the description", () => {
     ["its untrusted author", ALICE, {}],
     ["a stranger with a trusted login", { login: MONA.login, id: "u-other" }, {}],
     ["Hail itself", BOT, {}],
+    ["a maintainer, under `body_trust: none`,", MONA, { settings: { holdEndsWithLine: false } }],
     ["nobody the code host names", MONA, { host: { capabilities: { editHistory: false } } }],
   ] as const) {
     it(`stays when ${who} takes its line out, until the command lifts it`, async () => {
@@ -85,7 +99,7 @@ describe("a hold in the description", () => {
       s.edit(FREE, editor);
       assert.deepEqual(await s.ids(), ["description:1"]);
       assert.match(await s.said(), /line is gone.*Lift it with `bot:unhold`/u);
-      // A trusted person who edits something else says nothing about the line.
+      // A trusted person who edits something else has not taken the line out.
       s.edit("Adds a big widget.", MONA);
       assert.deepEqual(await s.ids(), ["description:1"]);
       // Without the history the fake does not say who set the label, so no command runs there.
@@ -94,6 +108,31 @@ describe("a hold in the description", () => {
       assert.deepEqual(await s.ids(), []);
     });
   }
+
+  it("goes by who took the line out, not by who edited last", async () => {
+    const s = setup({}, HELD);
+    await s.look();
+    s.edit(FREE, ALICE);
+    s.edit("Adds a big widget.", MONA);
+    assert.deepEqual(await s.ids(), ["description:1"], "nobody looked in between");
+    const t = setup({}, HELD);
+    await t.look();
+    t.edit(FREE, MONA);
+    t.edit("Adds a big widget.", ALICE);
+    assert.deepEqual(await t.ids(), []);
+  });
+
+  it("names nobody when the versions do not show it", () => {
+    const free = { body: FREE, editor: MONA };
+    const held = { body: HELD, editor: ALICE };
+    const by = (revisions?: { body: string; editor: Actor | null }[]) =>
+      removerOf({ body: FREE.replaceAll("\n", "\r\n") }, revisions, "bot:hold-merge");
+    assert.equal(by([free, held]), MONA);
+    assert.equal(by([{ body: "More.", editor: ALICE }, free, held]), null, "another text");
+    for (const versions of [undefined, [], [free], [{ ...free, editor: null }, held]]) {
+      assert.equal(by(versions), null);
+    }
+  });
 
   it("is recorded when the pull request is routed, before anything asks for holds", async () => {
     const s = setup({}, HELD);

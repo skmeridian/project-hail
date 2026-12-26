@@ -174,7 +174,7 @@ test("the next stage is the first enabled one, in the fixed order", () => {
 });
 
 test("a stop is one notice job, built by the kit, carrying codes and the host's sentence", () => {
-  const at = { threadKey: THREAD, head: "a".repeat(40) };
+  const at = { threadKey: THREAD, head: "a".repeat(40), retryTag: "bot:retry" };
   const notice = stopNotice("fix-failed", at, {
     reason: "max-rounds",
     what: "Stopped.",
@@ -192,6 +192,8 @@ test("a stop is one notice job, built by the kit, carrying codes and the host's 
         reason: "max-rounds",
         headSha: "a".repeat(40),
         detail: "Too many rounds.",
+        what: "Stopped.",
+        actions: ["Comment `bot:retry` to try again at this commit, or push a new commit."],
       },
     },
   ]);

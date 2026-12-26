@@ -4,7 +4,7 @@ import { readRoleFacts } from "../../authz/roleReader.js";
 import { isBotIdentity, resolveRole } from "../../authz/roles.js";
 import type { Account, RoleFacts } from "../../authz/types.js";
 import type { HoldRecord } from "../../core/types.js";
-import type { Comment, PullRequest } from "../../forge/types.js";
+import type { Actor, BodyRevision, Comment, PullRequest } from "../../forge/types.js";
 import { holdMarks } from "../../util/holdTag.js";
 import type { HoldMark } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
@@ -39,7 +39,7 @@ export interface HoldsInForce {
 const COMMENT = "comment:";
 /** A hold in the description is stored under this and a number: the first one, the second one after that was lifted. */
 const DESCRIPTION = "description:";
-/** Effect kind: the line of a hold was gone, and not surely by a person who may lift it. Key = the hold's id. */
+/** Effect kind: the line of a hold was taken out, and not surely by a person who may lift it. Key = the hold's id. */
 export const HOLD_LINE_GONE_EFFECT = "hold-line-gone";
 
 /** Whether a comment asks for a hold: the command, or the tag of the description in any of its forms. Pure. */
@@ -54,15 +54,31 @@ export function asksToHold(
   );
 }
 
-/** Whether the account that last changed the description may lift a hold; null when its role cannot be read. */
-async function mayLift(deps: HoldDeps, scope: Scope, editor: Account): Promise<boolean | null> {
+/** Whether an account may lift a hold; null when its role cannot be read. */
+async function mayLift(deps: HoldDeps, scope: Scope, by: Account): Promise<boolean | null> {
   const { sources, matrix } = scope.settings.authz;
-  if (editor.id === "" || isBotIdentity(editor, sources)) return false;
+  if (by.id === "" || isBotIdentity(by, sources)) return false;
   const lookup = deps.permissions(scope.repo.forgeId);
-  const facts = await readRoleFacts(lookup, sources, { actor: editor, repo: scope.repo });
-  const { role, unreadable } = resolveRole(editor, sources, facts);
+  const facts = await readRoleFacts(lookup, sources, { actor: by, repo: scope.repo });
+  const { role, unreadable } = resolveRole(by, sources, facts);
   if (authorize("unhold", role, matrix).allowed) return true;
   return unreadable.length > 0 ? null : false;
+}
+
+/**
+ * Who took the hold out of a description that has none: the editor of the
+ * version after the newest one that held. Null when the versions do not show
+ * it: they are not known, not of this text, or none of them held. Pure.
+ */
+export function removerOf(
+  { body }: Pick<PullRequest, "body">,
+  revisions: readonly BodyRevision[] | undefined,
+  marker: string,
+): Actor | null {
+  const lines = (text: string): string => text.replaceAll("\r\n", "\n");
+  if (revisions?.[0] === undefined || lines(revisions[0].body) !== lines(body)) return null;
+  const held = revisions.findIndex((version) => bodyHolds(version.body, marker).length > 0);
+  return held < 1 ? null : (revisions[held - 1]?.editor ?? null);
 }
 
 /**
@@ -71,12 +87,11 @@ async function mayLift(deps: HoldDeps, scope: Scope, editor: Account): Promise<b
  * holds without its line, else null. `pull` must have been read just now.
  *
  * Invariants:
- * - Taking the line out lifts the hold only when the account that last changed
- *   the description may lift a hold, by account id. Everybody who may edit the
- *   description could take the line out, its untrusted author included.
- * - Once the line was seen gone under any other account, or one the code host
- *   does not name, only the command lifts the hold: a later edit by a trusted
- *   person says nothing about the line.
+ * - Taking the line out lifts the hold only when the account that did it may
+ *   lift a hold, by account id. Everybody who may edit the description could
+ *   take the line out, its untrusted author included.
+ * - When any other account took it out, or the code host does not show who did,
+ *   only the command lifts the hold. That is decided once.
  * - While the line stands it holds by itself, whatever the record says.
  */
 export async function descriptionHold(
@@ -102,11 +117,12 @@ export async function descriptionHold(
   }
   if (open === undefined) return null;
   if ((await deps.effects.get(threadKey, HOLD_LINE_GONE_EFFECT, open.id)) !== null) return open;
-  const editor =
-    pull.bodyLastEditor === undefined
-      ? await scope.host.editHistory?.bodyEditor?.(pull, { anyText: true })
-      : pull.bodyLastEditor;
-  const by = editor == null ? null : accountOf(editor);
+  const { holdEndsWithLine, holdMarker } = scope.settings;
+  const history = holdEndsWithLine
+    ? await scope.host.editHistory?.bodyHistory?.(pull, { anyText: true })
+    : undefined;
+  const remover = removerOf(pull, history?.revisions, holdMarker);
+  const by = remover === null ? null : accountOf(remover);
   const may = by === null ? false : await mayLift(deps, scope, by);
   if (by !== null && may === true) {
     await deps.holds.lift(threadKey, open.id, { id: by.id, login: by.login });
@@ -149,7 +165,8 @@ async function unhandledHolds(
     const authorFacts =
       roles.get(author.id) ??
       (await readRoleFacts(deps.permissions(repo.forgeId), sources, { actor: author, repo }));
-    roles.set(author.id, authorFacts);
+    // Accounts that the code host gives no id are not one account.
+    if (author.id !== "") roles.set(author.id, authorFacts);
     const decision = authorizeCommand({
       action: "hold",
       tag: settings.tags.hold,

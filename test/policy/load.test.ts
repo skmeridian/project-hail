@@ -125,7 +125,9 @@ describe("example plugins", () => {
     const s = snapshot();
     assert.deepEqual(riskyChanges(policies, s, readable(files("src/index.ts"))).value, []);
     const hits = riskyChanges(policies, s, readable(files("services/api/package.json"))).value;
-    const gate = [riskyChangePredicate(hits, { ids: [], logins: [] })];
+    const gate = [
+      riskyChangePredicate(hits, { ids: ["u-hail-bot[bot]"], logins: ["hail-bot[bot]"] }),
+    ];
     assert.equal(firstBlocker(gate, s), "risky-change-approved:risky-change-unapproved");
     const approved = snapshot({
       approval: readable({ state: "approved", approvers: [approvalBy("bob", HEAD)] }),

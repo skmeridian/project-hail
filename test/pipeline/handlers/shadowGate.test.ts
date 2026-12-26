@@ -177,6 +177,31 @@ describe("the gate at a commit that was not pushed", () => {
     assert.deepEqual([row?.outcome, row?.resolvedByFix], ["would-not-merge", 0]);
   });
 
+  it("a fix measured on the pushed head answers its thread only when this commit has a review", async () => {
+    for (const reviewed of [true, false]) {
+      const s = await scene((h) => {
+        const need = reviewed ? "required" : "off";
+        const reviews = { internalReview: need, externalReview: need } as const;
+        h.gateConfig = { ...h.gateConfig, ...reviews, allowUnreviewed: !reviewed };
+      });
+      const body = `Fixed in ${"b".repeat(40)}. Test: test/a.test.ts`;
+      const { id } = s.h.host.addThread(s.pr.ref, {
+        resolved: true,
+        replies: [{ author: BOT, body, published: true }],
+      });
+      await s.fact("fix-verified", `${id}:${"b".repeat(40)}`, {
+        ...{ commit: "b".repeat(40), test: "test/a.test.ts", head: s.pr.headSha },
+      });
+      await s.run();
+      const reasons = (await s.row())?.because.map(({ reason }) => reason);
+      assert.deepEqual(
+        reasons,
+        reviewed ? [] : ["threads-unanswered"],
+        "a later commit may undo it",
+      );
+    }
+  });
+
   it("findings a person's instruction covers count as passed, and the record says why", async () => {
     const s = await scene(undefined, "changes");
     await s.run();

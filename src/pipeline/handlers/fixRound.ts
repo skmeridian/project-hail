@@ -21,6 +21,7 @@ import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
+import { openFixSize } from "./fixSize.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { watchRuns } from "./runWatch.js";
@@ -97,7 +98,7 @@ export async function runFixRound(
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
   try {
     checkout = await acquire();
@@ -158,9 +159,11 @@ export async function runFixRound(
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
       number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      await openFixSize(deps, scope, { threadKey, startSha: headSha, round: number });
     }
     const { lineAllowance } = prompted;
-    return finishInCheckout(deps, { ...scene, lineAllowance }, checkout, parsed, keep, authors);
+    const answered = { ...scene, lineAllowance, round: number };
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;
