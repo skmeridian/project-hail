@@ -1,6 +1,6 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only, and has run only against a simulated code host, with real sessions of Claude Code and Codex on an invented repository. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
@@ -20,6 +20,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hai
 These pages describe behaviour as designed. Each says which parts are on `main` and which are not.
 
 - [recommendations.md](recommendations.md): how to set Hail up well, for people who have never run an agent loop, with starting configurations. Advice from experience.
+- [ask-hail.md](ask-hail.md): `hail status`, the account that can only read, and the skill for your own AI assistant.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
 - [stages.md](stages.md): which stages a repository runs (internal review, external review, fixer, merge), and every combination of them.

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { commandAuthors, currentChecks, sameAccount } from "../../src/forge/types.js";
+import { commandAuthors, currentChecks } from "../../src/forge/types.js";
+import { maybeSameAccount, surelySameAccount } from "../../src/forge/types.js";
 import type { Actor, CheckRun, Comment } from "../../src/forge/types.js";
 
 const alice: Actor = { login: "alice", id: "1" };
@@ -82,21 +83,35 @@ describe("currentChecks", () => {
   });
 });
 
-describe("sameAccount", () => {
-  it("compares stable ids when both sides have one", () => {
-    // A login re-registered by someone else is a different account.
-    assert.equal(sameAccount(alice, { login: "alice", id: "77" }), false);
-    // A renamed account is still the same account.
-    assert.equal(sameAccount(alice, { login: "alice-renamed", id: "1" }), true);
-    assert.equal(sameAccount({ login: "alice" }, alice), true);
-    assert.equal(sameAccount({ login: "alice" }, bob), false);
+describe("the same account", () => {
+  const noId: Actor = { login: "alice" };
+  const impostor: Actor = { login: "alice", id: "77" };
+  const renamed: Actor = { login: "alice-renamed", id: "1" };
+
+  it("is sure only by a stable id on both sides, and possible while a login says so", () => {
+    for (const [other, surely, maybe] of [
+      [renamed, true, true],
+      // A login registered again by somebody else is a different account.
+      [impostor, false, false],
+      [noId, false, true],
+      [{ login: "Alice", id: "" }, false, true],
+      [bob, false, false],
+      [{ login: "bob" }, false, false],
+    ] as const) {
+      const name = JSON.stringify(other);
+      assert.equal(surelySameAccount(alice, other), surely, name);
+      assert.equal(surelySameAccount(other, alice), surely, name);
+      assert.equal(maybeSameAccount(alice, other), maybe, name);
+      assert.equal(maybeSameAccount(other, alice), maybe, name);
+    }
+    assert.equal(surelySameAccount(noId, noId), false);
+    assert.equal(surelySameAccount({ login: "a", id: "" }, { login: "a", id: "" }), false);
   });
 
-  it("keeps the editor in the list when a login matches but the ids differ", () => {
-    const impostor: Actor = { login: "alice", id: "77" };
-    assert.deepEqual(commandAuthors({ ...base, edited: true, lastEditor: impostor }), [
-      alice,
-      impostor,
-    ]);
+  it("keeps an editor in the list unless the id shows that it is the author", () => {
+    const authors = (lastEditor: Actor) => commandAuthors({ ...base, edited: true, lastEditor });
+    assert.deepEqual(authors(renamed), [alice]);
+    assert.deepEqual(authors(impostor), [alice, impostor]);
+    assert.deepEqual(authors(noId), [alice, noId]);
   });
 });
