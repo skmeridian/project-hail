@@ -124,16 +124,25 @@ test("a gate that keeps asking for an update nobody can make ends in one notice"
   assert.equal(outcome.reason, "update-no-progress");
 });
 
-test("a conflict is one notice with its own reason, and pushes nothing", async () => {
-  const w = behind();
-  w.sync.merged = { kind: "conflict", baseSha: BASE };
-  const outcome = await run(w);
-  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
-  assert.equal(outcome.reason, "update-conflict");
-  assert.match(JSON.stringify(notices(outcome)[0]), /settle the conflict and push/u);
-  assert.deepEqual(pushes(w), []);
-  assert.deepEqual(w.governor.questions, []);
-  assert.equal(w.sync.released, 1);
+test("a conflict is one notice with its own reason, whichever step met it", async () => {
+  const met = behind();
+  met.sync.merged = { kind: "conflict", baseSha: BASE };
+  const seen = behind();
+  seen.host.setMergeability(seen.pr, { conflicts: "conflicting", behindBase: true });
+  const outcomes = [await run(met), await run(seen, seen.head(), "run.resolve-conflict")];
+  for (const outcome of outcomes) {
+    assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+    assert.equal(outcome.reason, "update-conflict");
+    assert.match(JSON.stringify(notices(outcome)[0]), /settle the conflict and push/u);
+  }
+  assert.deepEqual(notices(outcomes[0] ?? {})[0], notices(outcomes[1] ?? {})[0]);
+  assert.deepEqual([...pushes(met), ...seen.sync.calls], []);
+  assert.deepEqual(met.governor.questions, []);
+  assert.equal(met.sync.released, 1);
+
+  const gone = await run(behind(), undefined, "run.resolve-conflict");
+  assert.equal(gone.reason, "no-conflict");
+  assert.deepEqual(followUpKinds(gone), ["run.merge"]);
 });
 
 test("at a limit there is one notice and no push", async () => {

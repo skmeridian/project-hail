@@ -133,3 +133,20 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
     }
   };
 }
+
+/**
+ * Builds the handler for `run.resolve-conflict` until a conflict can be
+ * settled: one notice per commit tells a person, the same one an update ends
+ * in. When the code host shows no conflict any more, the gate looks again.
+ */
+export function createConflictHandler(kit: HandlerDeps): StepHandler {
+  return async (ctx) => {
+    const entered = await enter(kit, ctx);
+    if (!("update" in entered)) return entered;
+    const { update, settings } = entered;
+    const { host, pr, pull } = update.target;
+    const { conflicts } = await host.prs.mergeability(pr);
+    if (conflicts !== "conflicting") return idle(update, settings, "no-conflict");
+    return (await barred(update, pull)) ?? conflicted(update);
+  };
+}
