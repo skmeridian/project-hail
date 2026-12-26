@@ -303,8 +303,10 @@ describe("an off whose event was lost, from about the time of the opt-in", () =>
   it("label: goes by the time of the label where the code host states it, and counts where it does not", async () => {
     assert.equal(await found(await scene(LABEL), -MINUTE), false, "the label is newer");
     assert.equal(await found(await scene(LABEL), MINUTE), true);
-    const s = await scene(LABEL);
-    const history = s.h.host.editHistory;
+    const h = createHarness({ settings: { consent: LABEL } });
+    const pr = h.addOptedInPr();
+    // What the router reads; the consent reader asks the fake itself, which names the time.
+    const history = h.deps.forges.get(pr.ref.repo.forgeId).editHistory;
     const appliedBy = history?.labelAppliedBy?.bind(history);
     assert.ok(history && appliedBy);
     Object.assign(history, {
@@ -313,9 +315,10 @@ describe("an off whose event was lost, from about the time of the opt-in", () =>
         return grant === null ? null : { ...grant, at: "" };
       },
     });
-    await s.h.optIns.close(s.key);
-    await s.route();
-    assert.equal(await found(s, -30_000), true, "only the account is known");
+    await h.run(h.jobFor("pr.labeled", pr.ref));
+    const [key, target] = [h.threadKey(pr.ref), { kind: "pr" as const, ...pr.ref }];
+    const s = { ...(await scene(LABEL)), h, pr, key, target };
+    assert.equal(await found(s, -MINUTE), true, "only the account is known");
   });
 
   it("command: goes by the time of the on, also when the event of that was lost", async () => {
