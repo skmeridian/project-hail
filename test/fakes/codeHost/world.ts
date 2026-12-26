@@ -1,4 +1,5 @@
 import { HostError, RateLimited } from "../../../src/forge/types.js";
+import type { BodyRevision } from "../../../src/forge/types.js";
 import type {
   Actor,
   ChangedFile,
@@ -48,7 +49,7 @@ export type FakeOp =
   | `ci.${"list" | "failedLog"}`
   | "ciReruns.rerun"
   | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval"}`
-  | `editHistory.${"lastEditors" | "labelAddedAt" | "labelAppliedBy"}`;
+  | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */
 export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
@@ -108,9 +109,8 @@ export interface PrRecord {
   queue: MergeQueueEntry | null;
   /** What `mergeQueue.lastRemoval` answers; set it with the test. */
   queueRemoval: QueueRemoval | null;
-  bodyEditor: Actor | null;
-  /** The body was changed after the pull request was opened. */
-  bodyEdited: boolean;
+  /** Every version of the body, newest first; the last one is the author's. */
+  bodies: BodyRevision[];
   titleEditor: Actor | null;
   labelAddedAt: Map<string, string>;
   /** Who added each label that is on the pull request now. */
@@ -258,7 +258,7 @@ export class World {
     const caps = this.config.capabilities;
     return copy({
       ...record.pr,
-      ...(caps.editHistory ? { bodyLastEditor: record.bodyEdited ? record.bodyEditor : null } : {}),
+      ...(caps.editHistory ? { bodyLastEditor: lastEditorOf(record) } : {}),
       ...(caps.mergeQueue ? { inMergeQueue: record.queue !== null } : {}),
     });
   }
@@ -333,6 +333,11 @@ export function hostFailure(kind: HostErrorKind, resetAt?: Date): Error {
   return new HostError(kind, `injected ${kind}`, status[kind]);
 }
 
+/** Who last changed the body, or null when nobody did. */
+export function lastEditorOf({ bodies }: Pick<PrRecord, "bodies">): Actor | null {
+  return bodies.length > 1 ? (bodies[0]?.editor ?? null) : null;
+}
+
 /** A deep copy, so a caller can never change the fake's state through a returned value. */
 export function copy<T>(value: T): T {
   return structuredClone(value);
@@ -373,8 +378,7 @@ export function newPrRecord(pr: PullRequest, at: string): PrRecord {
     threads: [],
     queue: null,
     queueRemoval: null,
-    bodyEditor: pr.author,
-    bodyEdited: false,
+    bodies: [{ body: pr.body, editor: pr.author }],
     titleEditor: pr.author,
     labelAddedAt: new Map(pr.labels.map((label) => [label, at])),
     labelAddedBy: new Map(pr.labels.map((label) => [label, pr.author])),

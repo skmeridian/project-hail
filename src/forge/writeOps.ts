@@ -108,7 +108,7 @@ export const FORGE_METHOD_ACCESS = {
   },
   editHistory: {
     lastEditors: "read",
-    bodyEditor: "read",
+    bodyHistory: "read",
     labelAddedAt: "read",
     labelAppliedBy: "read",
   },

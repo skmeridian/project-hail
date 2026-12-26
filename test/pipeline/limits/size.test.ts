@@ -19,7 +19,7 @@ const CONFIG: SizeLimitsConfig = {
   file: { maxLines: { max: 50, action: "stop" } },
   fix: {
     maxChangedLinesPerRound: { max: 20, action: "stop" },
-    maxGrowth: { percent: 50, floorLines: 10, action: "park" },
+    maxGrowth: { percent: 50, floorLines: 10, maxLines: 30, action: "park" },
   },
 };
 
@@ -115,12 +115,14 @@ describe("evaluateSizeLimits", () => {
     [4, 10, null],
     [4, 11, 10],
     [0, 11, 10],
+    [100, 30, null],
+    [100, 31, 30],
   ];
   for (const [atOptIn, byFixes, max] of growthCases) {
     it(`fix.max_growth: ${byFixes} fix lines on ${atOptIn} at opt-in`, () => {
       const facts: SizeFacts = {
         ...pr(file("a.ts", 30)),
-        fixes: { changedLinesAtOptIn: atOptIn, changedLinesByFixes: byFixes },
+        fixes: { changedLinesBefore: atOptIn, changedLinesByFixes: byFixes },
       };
       const result = evaluateSizeLimits(facts, CONFIG);
       assert.deepEqual(
@@ -140,7 +142,7 @@ describe("evaluateSizeLimits", () => {
         TREE,
       ),
       fixRound: measureChange([file("a.ts", 500)], CONFIG, TREE),
-      fixes: { changedLinesAtOptIn: 1, changedLinesByFixes: 500 },
+      fixes: { changedLinesBefore: 1, changedLinesByFixes: 500 },
     };
     const result = evaluateSizeLimits(facts, CONFIG);
     assert.equal(result.findings.length, 5);
@@ -177,7 +179,7 @@ describe("evaluateSizeLimits", () => {
       file: { maxLines: { max: SIZE_CEILING["file.max_lines"], action } },
       fix: {
         maxChangedLinesPerRound: { max: SIZE_CEILING["fix.max_changed_lines_per_round"], action },
-        maxGrowth: { percent: 500, floorLines: 5000, action },
+        maxGrowth: { percent: 500, floorLines: 5000, maxLines: 20_000, action },
       },
     });
     const many = (count: number): DiffStatFile[] =>
@@ -215,7 +217,7 @@ describe("evaluateSizeLimits", () => {
         (c) => ({
           pr: measureChange([file("a.ts", 1)], c, TREE),
           fixes: {
-            changedLinesAtOptIn: 10 ** 6,
+            changedLinesBefore: 10 ** 6,
             changedLinesByFixes: SIZE_CEILING["fix.max_growth"] + 1,
           },
         }),

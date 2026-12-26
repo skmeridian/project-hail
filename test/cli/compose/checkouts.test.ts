@@ -95,6 +95,7 @@ describe("composeCheckouts", () => {
       hostname: "host-a",
       hostEnv: process.env,
       identity: TEST_IDENTITY,
+      sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
       maxPatchBytes: 100_000,
       exec,
@@ -165,6 +166,28 @@ describe("composeCheckouts", () => {
     });
     assert.equal(kept.length, 1);
     assert.equal(await remoteHead(request.branch), request.headSha);
+  });
+
+  it("measures the round's commit alone and the pull request with it, without what the size limits leave out", async () => {
+    mode = "shadow";
+    const ports = await compose();
+    // Lines of the pull request, not of the round.
+    const request = await requestFor({ "src/long.txt": "line\n".repeat(50) });
+    // The base branch moves on, which is no line of the round either.
+    await origin.commit("main", { "src/base-lines.txt": "later\n".repeat(7) }, "base work");
+    await withFix(ports, request, async (checkout) => {
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "one\ntwo\n");
+      await writeFile(path.join(checkout.cwd, "src", "made.gen.txt"), "x\n".repeat(40));
+      await checkout.commitLeftovers();
+      const lines = async (commit: string) => {
+        const { round, pull } = await checkout.measure(commit);
+        return [round.changedLines, pull.changedLines];
+      };
+      const [, before = 0] = await lines(request.headSha);
+      assert.ok(before >= 50);
+      assert.deepEqual(await lines(request.headSha), [0, before]);
+      assert.deepEqual(await lines(await checkout.head()), [3, before + 1]);
+    });
   });
 
   it("keeps the commit without a patch when git cannot make one, and says so once", async () => {
