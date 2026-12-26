@@ -94,7 +94,7 @@ export const forge = z.strictObject({
   operator_token: secretRef.optional(),
   /**
    * Accounts of other bots on this forge (a co-tenant bot, a dependency
-   * updater). Their writes never start work, their comments are never
+   * updater). They count as bots by id or by login, their comments are never
    * commands, and nothing they post is trusted.
    */
   foreign_bots: z.array(account).default([]),

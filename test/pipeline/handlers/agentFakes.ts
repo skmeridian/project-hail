@@ -544,7 +544,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
             state: "starting",
             startedAt: at,
             heartbeatAt: at,
-            lastActivityAt: null,
+            ...{ lastActivityAt: null, tool: null, idleLimitMs: null, ended: null },
             finishedAt: null,
             exitCode: null,
             failure: null,
@@ -560,6 +560,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       unpushedCheckouts,
       fixCheckouts,
       hostName: "test-host",
+      transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {
         nonces += 1;
         return `nonce-${String(nonces).padStart(12, "0")}`;

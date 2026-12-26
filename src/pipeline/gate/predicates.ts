@@ -338,12 +338,14 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
+    const { botId, trustedIds, bots, verifiedFixes } = context.inputs.replyAuthors;
     const known = (id: string | undefined): id is string => id !== undefined && id !== "";
     const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
       const id = reply.author?.id;
       if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      if (trustedIds.includes(id)) return true;
+      const listedBot =
+        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
+      if (trustedIds.includes(id) && !listedBot) return true;
       return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
     };
     const open = threads.filter((thread) => !thread.resolved);

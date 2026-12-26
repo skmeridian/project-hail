@@ -310,9 +310,12 @@ describe("hail worker with an agent, in shadow mode", () => {
     assert.ok(!JSON.stringify(runs[0]).includes(CREDENTIAL));
     const verdicts = await scratch.db.query("SELECT head_sha, verdict, shadow FROM verdict");
     assert.deepEqual(verdicts.rows, [{ head_sha: head, verdict: "changes", shadow: true }]);
-    const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
-    // Only the object cache outlives the job: measuring and the review shared it, and it has an expiry.
-    assert.deepEqual(held.rows, [{ kind: "cache" }]);
+    const held = await scratch.db.query(
+      "SELECT DISTINCT kind FROM resource WHERE state <> 'released' ORDER BY kind",
+    );
+    // The object cache, which measuring and the review shared, and the log of the run outlive the job.
+    // Both have limits of their own.
+    assert.deepEqual(held.rows, [{ kind: "cache" }, { kind: "transcript" }]);
     assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
     assertNothingWritten(text);
   });
@@ -641,8 +644,10 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
       const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
-      const held = await scratch.db.query("SELECT kind FROM resource WHERE state <> 'released'");
-      assert.deepEqual(held.rows, [{ kind: "cache" }], "the shared object cache, which expires");
+      const held = await scratch.db.query(
+        "SELECT DISTINCT kind FROM resource WHERE state <> 'released' ORDER BY kind",
+      );
+      assert.deepEqual(held.rows, [{ kind: "cache" }, { kind: "transcript" }]);
       assert.deepEqual(await readdir(path.join(root.dir, "work", "jobs")), [".hail-root"]);
       assertNothingWritten(first);
 
