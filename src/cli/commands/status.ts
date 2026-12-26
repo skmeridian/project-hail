@@ -12,6 +12,7 @@ import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
 import { ON_REFUSED_EFFECT } from "../../pipeline/handlers/refusedOn.js";
+import { MERGE_LINE_EFFECT } from "../../pipeline/ordering/line.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { safeJson } from "../untrustedText.js";
@@ -291,6 +292,7 @@ export const statusCommand: Command = {
         {
           ...{ terminal: TERMINAL_NOTICE_EFFECT, merge: MERGE_EFFECT, fixPush: FIX_PUSH_EFFECT },
           ...{ shadowFlag: SHADOW_EFFECT_FLAG, onRefused: ON_REFUSED_EFFECT },
+          line: MERGE_LINE_EFFECT,
         },
         words,
       );

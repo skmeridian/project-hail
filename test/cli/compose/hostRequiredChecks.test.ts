@@ -28,6 +28,7 @@ import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 import { context, passingSnapshot } from "../../pipeline/gate/fixtures.js";
 
@@ -80,6 +81,7 @@ function gate(
     reviewerTemplate: "PROMPT",
     effects: { get: unasked },
     runtimeConfig: { get: unasked },
+    mergeLine: new MemoryMergeLine(new FakeClock()),
   });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>
     step.facts.checks(pull(), { ok: true, value: runs });
