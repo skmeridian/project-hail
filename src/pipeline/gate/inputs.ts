@@ -62,7 +62,8 @@ export interface ChecksInput {
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
    * of waiting can fix either. `required-workflow` and `unknown-rule` mean
-   * the code host has a rule that Hail cannot evaluate.
+   * the code host has a rule that Hail cannot evaluate, and
+   * `checks-other-workflow` that a result does not count (`otherWorkflow`).
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
@@ -77,6 +78,19 @@ export interface ChecksInput {
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
+  /**
+   * With `checks-other-workflow`: the workflow files that ran in another
+   * version than the default branch has now, and why. `outdated`: only that
+   * branch changed them, and the pull request goes into it. `changed`: the
+   * pull request changes one of them. `differs`: neither is known.
+   */
+  readonly otherWorkflow?: {
+    /** Untrusted text. */
+    readonly paths: readonly string[];
+    /** The default branch. */
+    readonly branch?: string;
+    readonly why: "outdated" | "changed" | "differs";
+  };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
   readonly unevaluated?: readonly {
     readonly kind: "workflow" | "unknown";

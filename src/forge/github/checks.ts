@@ -103,7 +103,7 @@ const BLOBS_QUERY = `query($owner: String!, $name: String!, $head: String!, $bas
 }`;
 
 const DEFAULT_HEAD_QUERY = `query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
+  repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } }
 }`;
 
 /**
@@ -176,13 +176,36 @@ export function createChecks(api: GitHubApi): GitHubChecks {
   }
 
   /**
+   * Where the histories of two commits parted. Null when GitHub names no such
+   * commit, now and next time. Only a read that may pass on retry throws, so
+   * that the same pull request does not get one reason now and another later.
+   */
+  async function mergeBase(repo: RepoRef, base: Sha, head: Sha): Promise<Sha | null> {
+    try {
+      const path = `${repoPath(repo)}/compare/${base}...${head}`;
+      const answer = await api.json({ method: "GET", path, repo, query: { per_page: "1" } });
+      return reqSha(answer, "merge_base_commit.sha", WHAT);
+    } catch (err) {
+      const lasting = ["forbidden", "not_found", "validation"] as const;
+      if (lasting.some((kind) => isHostError(err, kind))) return null;
+      throw err;
+    }
+  }
+
+  /**
    * Marks each workflow check with whether its workflow file at `head` is
    * identical to the one at the base commit, and withholds the `sourceId` of
    * one that is not. A pull request run uses the pull request's copy of the
    * workflow, so a workflow that the pull request added or edited proves
    * nothing: its result must not satisfy a requirement bound to a source.
-   * Without a base the default branch's head is used, which can only be
-   * stricter. A workflow from another repository never matches.
+   * Without a base the default branch's head is used. That is the rule on
+   * purpose, also for a pull request into another branch: everybody who may
+   * push can change a feature branch, and a workflow with it.
+   * A workflow from another repository never matches.
+   *
+   * A result that is withheld says so (`otherWorkflow`), with the side that
+   * changed the file: it is the head when the file there is not the one the two
+   * histories last shared.
    */
   async function bindToBase(
     repo: RepoRef,
@@ -192,10 +215,23 @@ export function createChecks(api: GitHubApi): GitHubChecks {
   ): Promise<GitHubCheckRun[]> {
     if (!checks.some((check) => check.workflowPath !== undefined)) return [...checks];
     let against = base;
+    let branch: string | undefined;
     if (against === undefined) {
       const data = await api.graphql(DEFAULT_HEAD_QUERY, ownerAndName(repo), { repo });
       against = optSha(data, "repository.defaultBranchRef.target.oid", WHAT);
+      branch = optString(data, "repository.defaultBranchRef.name", WHAT);
     }
+    let parted: Promise<Sha | null> | undefined;
+    const sides = new Map<string, "head" | "branch" | null>();
+    const sideOf = async (path: string, compared: Sha): Promise<"head" | "branch" | null> => {
+      const known = sides.get(path);
+      if (known !== undefined) return known;
+      const shared = await (parted ??= mergeBase(repo, compared, head));
+      const same = shared === null ? null : await sameFile(repo, head, shared, path);
+      const side = same === null ? null : same ? "branch" : "head";
+      sides.set(path, side);
+      return side;
+    };
     const matches = new Map<string, boolean>();
     const out: GitHubCheckRun[] = [];
     for (const check of checks) {
@@ -213,11 +249,21 @@ export function createChecks(api: GitHubApi): GitHubChecks {
         matches.set(path, same);
       }
       const { sourceId, ...rest } = check;
-      out.push({
-        ...rest,
-        ...(same && sourceId !== undefined ? { sourceId } : {}),
-        workflowMatchesBase: same,
-      });
+      if (same || sourceId === undefined || against === undefined || path.includes("@")) {
+        out.push({
+          ...rest,
+          ...(same && sourceId !== undefined ? { sourceId } : {}),
+          workflowMatchesBase: same,
+        });
+        continue;
+      }
+      const changedBy = await sideOf(path, against);
+      const otherWorkflow = {
+        ...{ withheldSourceId: sourceId, path },
+        ...(branch === undefined ? {} : { branch }),
+        ...(changedBy === null ? {} : { changedBy }),
+      };
+      out.push({ ...rest, otherWorkflow, workflowMatchesBase: false });
     }
     return out;
   }

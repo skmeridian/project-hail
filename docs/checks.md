@@ -52,13 +52,13 @@ The required set for a head is:
 
 The checks verdict always names the head commit it is for and says nothing about any other commit.
 
-| Verdict      | When                                                                                             |
-| ------------ | ------------------------------------------------------------------------------------------------ |
-| `unreadable` | The checks, the required set or the head could not be read. Treated as "not green": fail closed. |
-| `red`        | At least one required check failed, was cancelled or timed out.                                  |
-| `pending`    | Nothing failed and at least one required check is queued or running.                             |
-| `missing`    | Nothing failed or is running, and at least one required check is `missing` or `stale`.           |
-| `green`      | Every required check passed for exactly this head.                                               |
+| Verdict      | When                                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unreadable` | The checks, the required set or the head could not be read. Treated as "not green": fail closed.                                                                                                       |
+| `red`        | At least one required check failed, was cancelled or timed out.                                                                                                                                        |
+| `pending`    | Nothing failed and at least one required check is queued or running.                                                                                                                                   |
+| `missing`    | Nothing failed or is running, and at least one required check is `missing` or `stale`; or a result does not count because of [its workflow file](#a-result-with-another-version-of-the-workflow-file). |
+| `green`      | Every required check passed for exactly this head.                                                                                                                                                     |
 
 The first row that applies wins. Three points deserve attention:
 
@@ -132,9 +132,24 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-timeout`           | Required checks did not finish before the deadline.                               |
 | `checks-stuck`             | A required check has been queued or running for too long.                         |
 | `checks-missing`           | Required checks never reported for this commit.                                   |
+| `checks-other-workflow`    | A required check ran with another version of its workflow file.                   |
 | `no-checks-configured`     | Nothing is required and merging without checks is not allowed.                    |
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
+
+## A result with another version of the workflow file
+
+A pull request runs its own copy of a workflow. A result counts only when that file is the same as on the default branch now; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is.
+
+| Reason                     | What is known                                                                                                     | What helps                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `checks-workflow-outdated` | The pull request goes into the default branch and does not change the file. Only the default branch has moved on. | Bring the branch up to date: merge the base into it and push. The checks then run with the current file. |
+| `checks-workflow-changed`  | The pull request changes the file (or adds it).                                                                   | A person has to look at that change and merge. The pull request's own checks cannot vouch for it.        |
+| `checks-workflow-differs`  | Neither is known, or the pull request goes into another branch than the default one.                              | Compare the two versions. Bring the default branch's into this branch, or let a person merge.            |
+
+- **Hail does not update the branch by itself yet.** No handler for branch updates exists.
+- **A check that has not started is something else.** It is waited for (`checks-pending`), with one waiting time for all checks.
+- In shadow mode the decision is `would-not-merge` with one of these reasons, also for a stored fix: Hail asks for no permission to push a workflow file, so its commit would run the same version.
 
 ## Hail's own statuses
 

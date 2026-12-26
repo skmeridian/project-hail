@@ -92,12 +92,18 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
   },
 };
 
-/** Why a condition is open, where the reason says more than the condition. */
+/** Why a condition is open or not met, where the reason says more than the condition. */
 const WHY: Readonly<Record<string, string>> = {
   "not-available-for-an-unpushed-commit": "cannot be known, because the fix was not pushed",
   "not-run-for-an-unpushed-commit-yet": "Hail does not look at this for a stored fix yet",
   "checks-pending": "they are still running",
   "checks-missing": "a required check never reported",
+  "checks-workflow-outdated":
+    "a required check ran with another version of its workflow file than the default branch has now, and only the default branch changed it: merge the base into the branch and push",
+  "checks-workflow-changed":
+    "a required check ran with another version of its workflow file than the default branch has now, because the pull request changes that file: a person has to look at it",
+  "checks-workflow-differs":
+    "a required check ran with another version of its workflow file than the default branch has now",
   "checks-not-reported": "a required check has not reported yet",
   "external-pending": "the reviewer has not answered yet",
   "approvals-missing": "an approval is missing",
@@ -129,7 +135,9 @@ export function openLine(open: ShadowReason): string {
 export function againstLine(against: ShadowReason): string {
   const known = CONDITIONS[against.condition]?.broken;
   const sentence = known ?? "Hail stopped before it could merge.";
-  return `- ${sentence} ${codes(against)}`;
+  const why = WHY[against.reason];
+  const more = why === undefined ? "" : ` ${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
+  return `- ${sentence}${more} ${codes(against)}`;
 }
 
 /** What a decision means, as the first words a person reads. The code of the outcome follows. */
