@@ -68,12 +68,12 @@ describe("renderCommitMessage", () => {
     assert.ok(result.title.length <= 200);
   });
 
-  it("omits an empty body or empty trailers cleanly", () => {
+  it("names the head commit in place of an empty body, and omits empty trailers", () => {
     const none = renderCommitMessage(
       { titleTemplate: "t", bodyTemplate: "  ", trailers: [] },
       fields,
     );
-    assert.deepEqual(none, { ok: true, title: "t", body: "" });
+    assert.deepEqual(none, { ok: true, title: "t", body: `Head commit: ${fields.head}` });
     const only = renderCommitMessage(
       { titleTemplate: "t", bodyTemplate: "", trailers: ["A: b"] },
       fields,

@@ -301,6 +301,7 @@ describe("assign", () => {
     });
     const none = decide(role({ pinned: "alpha" }), { bars: AUTHOR });
     assert.equal(none.kind, "halt");
+    assert.equal(none.barred, true);
     assert.match(none.reason, /wrote the change under review \("alpha"\)/u);
     assert.match(none.reason, /distinct_from_fixer/u);
   });
@@ -385,6 +386,14 @@ describe("rotation together with independence", () => {
     ] as const) {
       const same = run(who, { bars, breakers });
       assert.deepEqual([same.runnerId, same.waived], ["alpha", "fix.distinct_from_reviewer"]);
+    }
+  });
+
+  it("does not blame a bar when the agents it leaves cannot take the role", () => {
+    for (const why of [{ enforcement: {} }, { requiresTrustedRepoConfig: { beta: true } }]) {
+      const halted = decide(role({ runners: ["alpha", "beta"] }), { bars: AUTHOR, ...why });
+      assert.equal(halted.kind, "halt");
+      assert.equal(halted.barred, undefined);
     }
   });
 

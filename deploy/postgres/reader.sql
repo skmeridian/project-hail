@@ -341,8 +341,16 @@ not-owned,
 not-published,
 not-text,
 not-visible-yet,
+nothing-follows,
 nothing-to-fix,
 nothing-to-scan,
+on-editor-not-trusted,
+on-editor-unknown,
+on-hidden,
+on-not-allowed,
+on-rate-limited,
+on-role-too-low,
+on-role-unread,
 only-minor-findings,
 open-failed,
 open-pending,
@@ -730,7 +738,7 @@ CREATE OR REPLACE VIEW hail_read.effect AS
                             'reason', hail_read.code(detail->>'reason'),
                             'retryLimit', hail_read.code(detail->>'retryLimit'),
                             'retryAtCeiling', detail->'retryAtCeiling' = 'true') AS detail
-    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push');
+    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push', 'command.on-refused');
 
 CREATE OR REPLACE VIEW hail_read.shadow_decision AS
   SELECT thread_key, head_sha, outcome, decided_at,

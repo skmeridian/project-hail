@@ -1,0 +1,112 @@
+// Every kind of effect is either kept for good or listed here as one that may go.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { ANSWERED_KINDS } from "../../src/core/retention.js";
+
+const SRC = fileURLToPath(new URL("../../src", import.meta.url));
+/** How the source names a kind of effect: `…_EFFECT`, `…_EFFECT_KIND`, and the two times in `ANSWERED_AT`. */
+const NAMED = /\bconst \w*EFFECT(?:_KIND)?\s*=\s*"([^"]+)"/gu;
+const TIMES = /\bconst ANSWERED_AT\s*=\s*\{([^}]*)\}/gu;
+
+function kindsInSource(): string[] {
+  const kinds = new Set<string>();
+  for (const file of readdirSync(SRC, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts")) continue;
+    const text = readFileSync(join(SRC, file), "utf8");
+    for (const [, kind = ""] of text.matchAll(NAMED)) kinds.add(kind);
+    for (const [, times = ""] of text.matchAll(TIMES)) {
+      for (const [, kind = ""] of times.matchAll(/"([^"]+)"/gu)) kinds.add(kind);
+    }
+  }
+  return [...kinds].sort();
+}
+
+/**
+ * Kinds that go with a closed pull request. Before you add one: would an old
+ * comment or review of a person count as new without its row? Then it belongs
+ * in `ANSWERED_KINDS`, and its row must name no person.
+ */
+const GOES: readonly string[] = [
+  "approval",
+  "approval-asked",
+  "authz.denial-notice",
+  "base-seen",
+  "command.clear-review",
+  "command.fix-answer",
+  "command.head-not-shown",
+  "command.hold-stays",
+  "command.merge-not-retried",
+  "command.nothing-cleared",
+  "command.off-answer",
+  "command.off-answer-due",
+  "command.off-answer-void",
+  "command.on-refused",
+  "command.stage-off",
+  "comment-wait",
+  "external-agent-review",
+  "external-agent-review-post",
+  "external-retry",
+  "external-seat",
+  "external-summon",
+  "external-summon-absent",
+  "external-summon-comment",
+  "fix-answer",
+  "fix-answer-ended",
+  "fix-author",
+  "fix-claims",
+  "fix-dequeue",
+  "fix-external-declined",
+  "fix-no-work",
+  "fix-post",
+  "fix-push",
+  "fix-shadowed",
+  "fix-size",
+  "fix-turn",
+  "fix-verified",
+  "gate-advisory",
+  "gate-wait",
+  "head-at",
+  "head-seen",
+  "hold.reminder",
+  "loop-finished",
+  "merge",
+  "merge-branch-delete",
+  "merge-dequeue",
+  "merge-dequeue-stop",
+  "merge-queue-base",
+  "merge-queue-failure",
+  "merge-read",
+  "merge-ready",
+  "notice",
+  "notice.mention",
+  "notice.terminal",
+  "queue-rerun",
+  "queue-rerun-round",
+  "queue-reviewer-role",
+  "reconcile-planned",
+  "request-not-counted",
+  "review-cleared",
+  "review-post",
+  "scan-ended",
+  "scan-try",
+  "scan-wait",
+  "shadow-accepted",
+  "shadow-fix-summary",
+  "shadow-scan",
+  "shadow-vulns",
+  "size-measure",
+  "thread-reopen",
+  "thread-reply",
+  "thread-resolve",
+  "thread-settled",
+  "thread-stranger",
+  "thread-would-resolve",
+];
+
+it("asks for a decision about every kind of effect: kept for good, or gone with the pull request", () => {
+  assert.deepEqual(kindsInSource(), [...ANSWERED_KINDS, ...GOES].sort());
+});

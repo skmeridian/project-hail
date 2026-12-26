@@ -559,6 +559,22 @@ export function jobStoreSuite(name: string, make: MakeJobStore): void {
       assert.equal(await putBack("counted", false), "exhausted");
     });
 
+    it("keeps the end of the last wait that is not counted, for the age of the job", async () => {
+      const harness = await make();
+      const { store } = harness;
+      await store.enqueue(job(T1, "run.fixer"));
+      const ages: (number | undefined)[] = [];
+      const ends: number[] = [];
+      for (const uncounted of [false, true, true, false]) {
+        const { lease } = await mustClaim(store);
+        const availableAt = harness.now();
+        if (uncounted) ends.push(availableAt.getTime());
+        await store.requeueBounded(lease, { availableAt, reason: "invented", uncounted });
+        ages.push((await store.get(lease.jobId))?.ageFrom?.getTime());
+      }
+      assert.deepEqual(ages, [undefined, ends[0], ends[1], ends[1]]);
+    });
+
     it("ends a job as superseded when it cannot be re-queued over a queued twin", async () => {
       const harness = await make();
       const { store } = harness;

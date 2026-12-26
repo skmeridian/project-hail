@@ -9,6 +9,8 @@ export interface StatusEffects {
   readonly terminal: string;
   readonly merge: string;
   readonly fixPush: string;
+  /** The record of an `on` that did not count. */
+  readonly onRefused: string;
   /** The key in an effect's detail that marks a row of shadow mode. */
   readonly shadowFlag: string;
 }
@@ -113,7 +115,7 @@ export async function countLongOff(db: Pick<Db, "query">, seconds: number): Prom
 /**
  * One row per pull request. `$1` repositories, `$2` thread key, `$3` most
  * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository, `$9`
- * {@link HOUSEKEEPING}; the jobs are ranked as `jobRank` does. The names in the JSON are those of
+ * {@link HOUSEKEEPING}, `$10` the kind of a refused `on`; the jobs are ranked as `jobRank` does. The names in the JSON are those of
  * {@link StatusFacts}; its times are told by {@link DATES}.
  */
 const READ = `
@@ -162,7 +164,10 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
       FROM hold h WHERE h.thread_key = t.thread_key AND h.lifted_at IS NULL
         AND NOT starts_with(h.id, 'stop:') HAVING count(*) > 0),
     'off', CASE WHEN f.thread_key IS NOT NULL THEN
-      jsonb_build_object('since', f.since, 'notedAt', f.noted_at, 'byKnown', f.by_known) END,
+      jsonb_build_object('since', f.since, 'notedAt', f.noted_at, 'byKnown', f.by_known,
+        'refusedOn', (SELECT jsonb_build_object('reason', COALESCE(e.detail->>'reason', ''), 'at', e.updated_at)
+          FROM effect e WHERE e.thread_key = t.thread_key AND e.kind = $10 AND e.updated_at >= f.noted_at
+          ORDER BY e.updated_at DESC LIMIT 1)) END,
     'reviews', COALESCE((SELECT jsonb_agg(to_jsonb(v)) FROM (
         SELECT DISTINCT ON (source) source, verdict, head_sha AS head, recorded_at AS at FROM verdict
         WHERE thread_key = t.thread_key AND shadow = o.shadow ORDER BY source, seq DESC) v), '[]'),
@@ -223,7 +228,7 @@ export async function readStatus(
     const read = await tx.query<{ total: number; facts: string }>(READ, [
       ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.threadKey ?? null],
       ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
-      ...[filter.repo ?? null, HOUSEKEEPING],
+      ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused],
     ]);
     const seen = await tx.query<WorkersSeen>(WORKERS, [PRESENCE_ALIVE_MS]);
     const [at, all] = [clock.rows[0]?.at, seen.rows[0]];

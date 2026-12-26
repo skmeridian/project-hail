@@ -23,7 +23,7 @@ import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
-import type { BaseChanges, StepHandler } from "./ports.js";
+import type { BaseChanges, StepHandler, TakenName } from "./ports.js";
 import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { publish } from "./reviewPost.js";
 import type { Scene } from "./reviewPost.js";
@@ -47,7 +47,14 @@ import {
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 import { reviewTurns, turnDetail } from "./turns.js";
-import { stillNeededDetail, withBaseChangeNote, withUnknownBaseNote } from "./superseded.js";
+import { isAnswered } from "./stillNeeded.js";
+import {
+  stillNeededDetail,
+  supersededBefore,
+  withBaseChangeNote,
+  withUnknownBaseNote,
+} from "./superseded.js";
+import { takenNamesFindings } from "./takenNames.js";
 import { SHADOW_FLAG } from "./effect.js";
 import { UNPUSHED_SOURCE } from "./reviewAtHead.js";
 import { baseDetail, baseLeft, presentBase } from "./reviewedBase.js";
@@ -160,7 +167,10 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       ? unpushedReviewJob(threadKey, pull.headSha, headSha)
       : stepJob(REVIEW_KIND, threadKey, headSha);
     const present = unpushed ? null : await presentBase(scope, pull, history);
-    const recorded = present === null ? undefined : internalAt(history, headSha, present).at(-1);
+    const newest = present === null ? undefined : internalAt(history, headSha, present).at(-1);
+    // A person has said that the change is still needed: this commit is reviewed once more, without the question.
+    const answered = await isAnswered(kit, scope, threadKey, newest);
+    const recorded = answered ? undefined : newest;
     const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
@@ -186,6 +196,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           recorded.verdict,
           storedSummary(recorded),
           storedFindings(recorded),
+          supersededBefore(history, headSha, recorded),
         );
       }
       const { reason } = needed;
@@ -240,7 +251,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     logIgnoredSpec(log, instructions, headSha);
     logRepoInstructions(log, instructions, headSha);
     const prior = [...internal].reverse().find((record) => record.verdict === "changes");
-    const render = (baseChanges: BaseChanges | null): RenderedPrompt =>
+    const render = (baseChanges: BaseChanges | null, taken: readonly TakenName[]): RenderedPrompt =>
       renderReviewPrompt({
         pull,
         headSha,
@@ -248,7 +259,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
         diff,
         priorFindings: prior === undefined ? [] : storedFindings(prior),
         instructions,
-        baseChanges,
+        ...{ baseChanges, taken },
         settings: review,
         nonce,
       });
@@ -273,7 +284,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       return refusalStop(ticket, at);
     }
     const ran = await runReview(deps, ctx, turn, ticket, {
-      ...{ headSha, render, nonce, history: internal, baseLimits: settings.baseChanges },
+      ...{ scope, headSha, render, nonce, history: internal, baseLimits: settings.baseChanges },
       checkout: () => subject.checkout(),
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
       onAnswer: async () => {
@@ -281,7 +292,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       },
     });
     if ("kind" in ran) return refusalStop(ran, at);
-    const { rendered, baseChanges } = ran;
+    const { rendered, baseChanges, taken } = ran;
 
     // A review binds to a commit: the head is read again before the result may count.
     const fresh = await host.prs.get(pr);
@@ -348,7 +359,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       instructions,
       files,
     );
-    const findings = [...decision.blocking, ...decision.minor];
+    const reported = [...decision.blocking, ...decision.minor];
+    // The host's own finding comes after the verdict was decided, so it cannot turn one.
+    const findings = [...reported, ...takenNamesFindings(taken, reported)];
     // The diff of a commit of shadow mode is made here, so only the branch can differ.
     const rebased = unpushed ? retargeted : await baseLeft(scope, pull, fresh, base);
     // That the base does the work already is true of this branch only, whatever the diff is elsewhere.
@@ -387,7 +400,15 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     if (unpushed) {
       return afterShadowReview(scene, pull, { headSha, verdict: decision.verdict, detail });
     }
-    return publish(deps, scene, { headSha, base: madeOn }, decision.verdict, summary, findings);
+    return publish(
+      deps,
+      scene,
+      { headSha, base: madeOn },
+      decision.verdict,
+      summary,
+      findings,
+      supersededBefore(history, headSha),
+    );
   };
   return async (ctx) => {
     let held: ReviewSubject | undefined;

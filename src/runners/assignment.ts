@@ -163,6 +163,7 @@ function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecisio
       });
       return {
         kind: "halt",
+        barred: true,
         reason:
           `Every agent that could take role "${role}" ${who.join(" or ")}. ` +
           'Add another agent to the role\'s "agents" or "failover" list, or set ' +
