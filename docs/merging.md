@@ -1,6 +1,6 @@
 # Merging
 
-Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). It is tested against in-memory fakes only; no worker registers it yet, and no merge was ever requested from a real code host.
+Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). `hail worker` runs it in shadow mode only: it says what it would merge. It is tested against fakes of the code host, and no merge was ever requested from a real one.
 
 Agents never merge. The host does, from facts it has just read, and only for the commit that was reviewed.
 
@@ -104,7 +104,7 @@ Hail reads what the code host's rules ask of a merge and checks it before it mer
 | 6   | queue             | In queue mode: the queue has not already rejected this head.                  | Refuse.                                                               |
 | 7   | already requested | The queue entry or auto-merge this plan would create does not exist yet.      | Stop silently.                                                        |
 
-**The kill switch.** `hail kill-switch on` stops every merge by every worker on the same database; `hail kill-switch off` allows merging again and `hail kill-switch status` says how it stands. Each change is stored with who made it and when. The switch is read from Postgres at every merge decision. While it is on, a pull request that is ready waits, with one notice; switching it off wakes the waiting merges, and each of them also looks again every 15 minutes. **Whoever can write to the database can use the switch:** the command asks for no other permission, and the name it stores is the one the person gave. A stored value that Hail does not understand counts as on, and when the switch cannot be read nothing is merged: the merge is tried again with growing pauses, and after `jobs.max_attempts` tries it ends with one notice (`kill-switch-unreadable`). It also takes out of a merge queue what Hail put there, at once. What a person queued, or armed for auto-merge, can still merge on the code host. The worker does not merge yet, so nothing asks for the switch today.
+**The kill switch.** `hail kill-switch on` stops every merge by every worker on the same database; `hail kill-switch off` allows merging again and `hail kill-switch status` says how it stands. Each change is stored with who made it and when. The switch is read from Postgres at every merge decision. While it is on, a pull request that is ready waits, with one notice; switching it off wakes the waiting merges, and each of them also looks again every 15 minutes. **Whoever can write to the database can use the switch:** the command asks for no other permission, and the name it stores is the one the person gave. A stored value that Hail does not understand counts as on, and when the switch cannot be read nothing is merged: the merge is tried again with growing pauses, and after `jobs.max_attempts` tries it ends with one notice (`kill-switch-unreadable`). It also takes out of a merge queue what Hail put there, at once. What a person queued, or armed for auto-merge, can still merge on the code host. In shadow mode the merge step asks for the switch too, so what it says it would do is held in the same way.
 
 There is **one switch per database** (per schema, with `--schema`), and on purpose. Instances that share a database share its job queue, and any of them may own a repository a minute from now. A stop that held for one instance would end when another took over, and could not be set for an instance that has died. So neither `on` nor `off` asks who owns a repository. `off` wakes the waiting merges of every instance, and each of these jobs still checks ownership and consent before it does anything. To stop merging for some repositories only, give them a database or schema of their own, or set `merge.mode: manual` for them.
 
@@ -334,7 +334,7 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 ## Configuration keys
 
-These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
+These are the keys the logic expects. [configuration.md](configuration.md) is the reference: it has the defaults and marks each key that has no effect yet.
 
 | Key                             | Meaning                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------- |

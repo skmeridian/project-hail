@@ -81,7 +81,7 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 ## Quick setup
 
-**Works today:** steps 1 to 4. **Does not work yet:** step 5 as a whole. The worker runs in shadow mode only, and the merge gate cannot pass yet because other parts of it are not connected.
+**All five steps work, in shadow mode only:** Hail says what it would merge, and merges nothing.
 
 This gives you one reviewer: a person. It is the shortest path because an approval by a person needs no wording to recognise, no extra token and no paid service.
 

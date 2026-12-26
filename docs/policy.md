@@ -4,7 +4,7 @@ Project Hail (HAIL: Human AI Loop) ships with a fixed set of gate predicates tha
 
 For common house rules (a title format, a linked issue, a changelog entry) there is no need to write a plugin: see the [optional rules](rules.md) a repository can switch on in configuration.
 
-**Status: pre-alpha.** The plugin library in `src/policy` exists and is tested. It is **not yet wired in**: the configuration key, the `hail policy list` command and the calls from the pipeline handlers are planned, and this page marks them as such. Do not read this page as a description of a running feature.
+**Status: pre-alpha.** The plugin library in `src/policy` exists and is tested. It is **not yet wired in**: the configuration key is accepted, but nothing loads a plugin, and the merge gate refuses to merge while one is configured. The `hail policy list` command and the calls from the pipeline handlers are planned, and this page marks them as such. Do not read this page as a description of a running feature.
 
 ## What a plugin can and cannot do
 
@@ -109,7 +109,7 @@ A risky-change rule with `requires: "human-approval"` blocks the merge until a p
 
 These parts are not built yet:
 
-- Configuration: `policy.plugins`, a list of paths (relative to the configuration file) or package names. Entries that start with `.` or are absolute paths are files; anything else is a package name.
+- Loading what `policy.plugins` names. The key is a list of paths (relative to the configuration file) or package names. Entries that start with `.` or are absolute paths are files; anything else is a package name.
 - `hail policy list`, which prints each loaded plugin, its source and every rule with its failure behaviour (`formatPolicyList` produces the text).
 - The pipeline calling `composeGate`, `reviewLimits`, `skipDecision`, `riskyChanges` and `applyNoticeTemplates`.
 
