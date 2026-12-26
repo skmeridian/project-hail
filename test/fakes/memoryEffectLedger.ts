@@ -1,5 +1,6 @@
 import { DEFAULT_STALE_RESERVATION_SECONDS, runOnce } from "../../src/core/effects.js";
 import type { EffectLedgerOptions } from "../../src/core/effects.js";
+import { LEFT_FIELD, neverLeft } from "../../src/core/types.js";
 import type {
   Clock,
   EffectLedger,
@@ -60,6 +61,17 @@ export class MemoryEffectLedger implements EffectLedger {
     return Promise.resolve(row === undefined ? null : { ...row, readAt: this.clock.now() });
   }
 
+  list(
+    kind: string,
+    where: { readonly threadKey: string } | { readonly keys: readonly string[] },
+  ): Promise<EffectRecord[]> {
+    const wanted = (row: Pick<EffectRecord, "threadKey" | "kind" | "key">): boolean =>
+      row.kind === kind &&
+      ("threadKey" in where ? row.threadKey === where.threadKey : where.keys.includes(row.key));
+    const rows = [...this.rows.values()].filter(wanted);
+    return Promise.resolve(rows.map((row) => ({ ...row, readAt: this.clock.now() })));
+  }
+
   reserve(
     threadKey: string,
     kind: string,
@@ -85,12 +97,31 @@ export class MemoryEffectLedger implements EffectLedger {
     kind: string,
     key: string,
     lease?: Lease,
+    saysWhenLeaving = false,
   ): Promise<boolean> {
     if (lease !== undefined && !(await this.leaseHolds(lease))) return false;
     const existing = this.rows.get(id(threadKey, kind, key));
     if (existing?.state !== "reserved") return false;
-    this.put(threadKey, kind, key, { ...existing, state: "attempted" });
+    const detail = saysWhenLeaving ? { [LEFT_FIELD]: false } : existing.detail;
+    this.put(threadKey, kind, key, { ...existing, detail, state: "attempted" });
     return true;
+  }
+
+  async markLeaving(threadKey: string, kind: string, key: string, lease: Lease): Promise<boolean> {
+    if (!(await this.leaseHolds(lease))) return false;
+    const existing = this.rows.get(id(threadKey, kind, key));
+    if (existing?.state !== "attempted") return false;
+    const detail = { ...existing.detail, [LEFT_FIELD]: true };
+    this.rows.set(id(threadKey, kind, key), { ...existing, detail });
+    return true;
+  }
+
+  async takeBackNeverLeft(
+    ...[threadKey, kind, key, lease]: Parameters<EffectLedger["takeBackNeverLeft"]>
+  ): Promise<boolean> {
+    if (!(await this.leaseHolds(lease))) return false;
+    const at = id(threadKey, kind, key);
+    return neverLeft(this.rows.get(at) ?? null) && this.rows.delete(at);
   }
 
   confirm(threadKey: string, kind: string, key: string, detail?: JsonObject): Promise<void> {
@@ -103,13 +134,18 @@ export class MemoryEffectLedger implements EffectLedger {
     return Promise.resolve();
   }
 
-  release(threadKey: string, kind: string, key: string, provenAbsent = false): Promise<boolean> {
+  async release(
+    threadKey: string,
+    kind: string,
+    key: string,
+    provenAbsent = false,
+    lease?: Lease,
+  ): Promise<boolean> {
+    if (lease !== undefined && !(await this.leaseHolds(lease))) return false;
     const existing = this.rows.get(id(threadKey, kind, key));
     const allowed =
       existing?.state === "reserved" || (provenAbsent && existing?.state === "attempted");
-    if (!allowed) return Promise.resolve(false);
-    this.rows.delete(id(threadKey, kind, key));
-    return Promise.resolve(true);
+    return allowed && this.rows.delete(id(threadKey, kind, key));
   }
 
   clearHead(threadKey: string, kind: string, head: string): Promise<number> {

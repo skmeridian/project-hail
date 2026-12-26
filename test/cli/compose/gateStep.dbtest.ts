@@ -34,6 +34,7 @@ describe("the operator's stop, as the worker's merge step reads it", { skip }, (
       log: new MemoryLogger(),
       runtimeConfig: new PgRuntimeConfigStore(db),
       registry: { spans: () => [] },
+      reviewerTemplate: "PROMPT",
       effects: { get: unasked },
       mergeLine: new MemoryMergeLine(new FakeClock()),
     }).facts;

@@ -1,0 +1,1 @@
+Added: `hail config check` and a starting worker warn when two agents that must differ (`distinct_from_fixer`, `distinct_from_reviewer`) are the same tool under two names. The rules still compare names.

@@ -19,19 +19,19 @@ const agent = (timeout: string): Raw => ({
   ...{ type: "cli", adapter: "example.json", auth: { mode: "subscription" }, timeout },
 });
 const command = (name: string, timeout: string): Raw => ({ name, run: ["example-tool"], timeout });
-const configured = (repo: Raw = {}, mode = "shadow") =>
-  parseConfig({
-    ...minimal(),
-    agents: { quick: agent("10m"), slow: agent("40m"), spare: agent("50m") },
-    defaults: {
-      trust: { maintainers: [{ id: "1001", login: "alice" }] },
-      roles: {
-        review: { agents: ["quick"] },
-        fix: { agents: ["quick", "slow"], failover: ["spare"] },
-      },
+const configuredRaw = (repo: Raw = {}, mode = "shadow"): Raw => ({
+  ...minimal(),
+  agents: { quick: agent("10m"), slow: agent("40m"), spare: agent("50m") },
+  defaults: {
+    trust: { maintainers: [{ id: "1001", login: "alice" }] },
+    roles: {
+      review: { agents: ["quick"] },
+      fix: { agents: ["quick", "slow"], failover: ["spare"] },
     },
-    repos: { "octo-org/widgets": { mode, ...repo } },
-  });
+  },
+  repos: { "octo-org/widgets": { mode, ...repo } },
+});
+const configured = (repo?: Raw, mode?: string) => parseConfig(configuredRaw(repo, mode));
 const bound = (kind: JobKind, repo?: Raw, mode?: string): number =>
   ((jobBounds(configured(repo, mode)).get(kind) ?? 0) - JOB_MARGIN_MS) / MIN;
 
@@ -66,6 +66,22 @@ describe("the longest a job may take", () => {
       "no setup for the agent, nothing run again",
     );
     assert.equal(fixer({}, { commands: [] }), prepared - 7, "nothing to run again");
+  });
+
+  it("is two runs of the slowest agent of the slowest external reviewer that is one", () => {
+    const local = (...agents: string[]): Raw => ({ type: "agent", agents });
+    const config = (external: string) =>
+      parseConfig({
+        ...configuredRaw({
+          external_review: { reviewers: ["one", "two"] },
+          review: { external },
+        }),
+        reviewers: { one: local("quick"), two: { ...local("quick"), failover: ["slow"] } },
+      });
+    const minutes = (external: string): number =>
+      ((jobBounds(config(external)).get("run.external-agent") ?? 0) - JOB_MARGIN_MS) / MIN;
+    assert.equal(minutes("required"), 80);
+    assert.equal(minutes("off"), 0);
   });
 
   it("counts every audit twice for a scan: at the head and where the branch started", () => {

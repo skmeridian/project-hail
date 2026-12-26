@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  assertMayLeave,
   assertMaySend,
   isSendRefusal,
   withFurtherSendCheck,
@@ -37,6 +38,21 @@ describe("a further send check", () => {
     assert.deepEqual(asked, []);
     await withFurtherSendCheck(asks("ownership"), assertMaySend);
     assert.deepEqual(asked, ["ownership"]);
+  });
+
+  it("is told whether the request leaves now, and the work is told that it did", async () => {
+    const seen: (boolean | string)[] = [];
+    const check = (leaving: boolean): Promise<void> => {
+      seen.push(leaving);
+      return seen.length < 4 ? Promise.resolve() : Promise.reject(new Error("no"));
+    };
+    const send = async (): Promise<void> => {
+      await assertMaySend();
+      await assertMayLeave();
+    };
+    await withFurtherSendCheck(check, send, () => seen.push("left"));
+    await assert.rejects(withFurtherSendCheck(check, assertMayLeave, () => seen.push("left")));
+    assert.deepEqual(seen, [false, true, "left", true]);
   });
 
   it("marks what a check threw as not sent, and nothing else", async () => {

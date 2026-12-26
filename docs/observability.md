@@ -2,7 +2,7 @@
 
 How Project Hail (HAIL: Human AI Loop) reports what it is doing. Hail does not depend on any monitoring product: it writes structured logs to standard output, keeps a small set of metrics in process, and offers exporters for open formats. Grafana and Prometheus appear in this repository only as examples. To look at the numbers, start with [metrics.md](metrics.md); this page is the reference.
 
-**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. Two have met the real thing: on 2026-12-25 Prometheus 3.17.0 scraped `hail serve`, and an OpenTelemetry Collector 0.167.0 received the metrics of `hail tick`, each on one Linux host with a nearly empty queue. OTLP logs, OTLP traces and StatsD have never reached a real receiver. `hail worker`, `hail serve` and `hail tick` export metrics as [`observability.metrics`](configuration.md#observability) says. Only some of the metrics below are recorded yet: those read from the database, `hail_repositories`, gate blocks, merges, notices, `hail_unconfigured_repo_events_total` and `hail_metrics_rejected_total`. Nothing starts a span or writes to the optional log sinks. For those, treat this page as the contract the modules will be written against.
+**Status: pre-alpha.** The log sinks, the metrics registry, the catalogue below, the tracer and every exporter on this page exist and are unit-tested against in-memory fakes. Two have met the real thing: on 2026-12-25 Prometheus 3.17.0 scraped `hail serve`, and an OpenTelemetry Collector 0.167.0 received the metrics of `hail tick`, each on one Linux host with a nearly empty queue. OTLP logs, OTLP traces and StatsD have never reached a real receiver. `hail worker`, `hail serve` and `hail tick` export metrics as [`observability.metrics`](configuration.md#observability) says. Only some of the metrics below are recorded yet; [metrics.md](metrics.md) says which. Nothing starts a span or writes to the optional log sinks. For those, treat this page as the contract the modules will be written against.
 
 ## Principles
 
@@ -155,7 +155,7 @@ Some numbers must be right however many workers run, and must be available to pe
 The same snapshot feeds two things:
 
 - the gauges marked "Read from the database" in the table above, refreshed before a scrape or a push;
-- the plain-text report that the planned `hail status` command prints (the formatter exists; the command does not yet):
+- a plain-text report (`formatStatus`). No command prints it: `hail status` has an output of its own:
 
 ```text
 Hail status at 2026-01-01T00:00:00.000Z

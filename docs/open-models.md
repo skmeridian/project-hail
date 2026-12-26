@@ -5,7 +5,7 @@ Project Hail can run a role on a model API directly, with no agent CLI in betwee
 - **OpenAI-compatible chat completions**: Ollama, vLLM, LM Studio, the llama.cpp server, hosted gateways, and any other server with a `/chat/completions` endpoint.
 - **Anthropic Messages.**
 
-Hail is pre-alpha. The direct runner is in the tree (`src/runners/direct`) and tested against a scripted HTTP boundary. **It has never been run against a real endpoint**, and no worker composes it from a configuration file yet. Treat the configuration on this page as the intended shape, not as a working setup. What was checked against vendor documentation, and what was not, is listed [at the end](#what-was-verified).
+Hail is pre-alpha. The direct runner is in the tree (`src/runners/direct`) and tested against a scripted HTTP boundary. **It has never been run against a real endpoint**, but `hail worker --capabilities agent` builds it from the configuration file. So treat the configuration on this page as a starting point that nobody has tried, not as a proven setup. What was checked against vendor documentation, and what was not, is listed [at the end](#what-was-verified).
 
 ## Two modes
 

@@ -10,7 +10,7 @@
     "test/cli/serveMetrics.dbtest.ts",
     "test/cli/tick.dbtest.ts"
   ],
-  "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. There is no `hail status` command.",
+  "limits": "The Postgres test runs every query against the migrated schema; the aggregation details run against temporary tables. No command prints this report: `hail status` has an output of its own.",
   "covers": [
     "observability:snapshot.ts",
     "observability:snapshotQueries.ts",

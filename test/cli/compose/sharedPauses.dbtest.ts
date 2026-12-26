@@ -69,13 +69,19 @@ describe("a rate limit that one process met, against Postgres", () => {
     const clock = new FakeClock(new Date(start));
     const log = new MemoryLogger();
     const sent: string[] = [];
-    const host: { refusal: Readonly<Record<string, string>> | null } = { refusal: null };
+    const host: { refusal: Readonly<Record<string, string>> | null; spent?: string } = {
+      refusal: null,
+    };
     const fetch: FetchFn = (url, { method }) => {
       sent.push(method);
-      const { refusal } = host;
-      const headers = { "content-type": "application/json", ...refusal };
+      const { refusal, spent } = host;
+      const headers = {
+        ...{ "content-type": "application/json", ...refusal },
+        ...(spent === undefined ? {} : { "x-ratelimit-reset": spent }),
+      };
       const rest = method === "GET" ? { id: 5001, default_branch: "main" } : [];
-      const body = url.endsWith("/graphql") ? ENTRY : rest;
+      const answer = spent === undefined ? ENTRY : { errors: [{ type: "RATE_LIMITED" }] };
+      const body = url.endsWith("/graphql") ? answer : rest;
       return Promise.resolve({
         status: refusal === null ? 200 : 403,
         headers: {
@@ -174,6 +180,16 @@ describe("a rate limit that one process met, against Postgres", () => {
     await assert.rejects(two.read(), (error) => minutesLeft(error, two.clock) === 30);
     await assert.rejects(two.write(), RateLimited);
     assert.deepEqual(two.sent, []);
+  });
+
+  it("stops the GraphQL requests of the other when a limit comes with status 200", async () => {
+    const one = await processAt("2026-01-01T00:00:00Z");
+    const two = await processAt("2026-01-01T00:00:00Z");
+    one.host.spent = String(one.clock.now().getTime() / 1000 + 1800);
+    await assert.rejects(one.dequeue(), RateLimited);
+    await assert.rejects(two.dequeue(), (error) => minutesLeft(error, two.clock) === 30);
+    assert.deepEqual(two.sent, []);
+    assert.equal(await two.read(), "main", "the REST requests have a limit of their own");
   });
 
   it("lets every process ask again after two hours, however far away the reset is", async () => {

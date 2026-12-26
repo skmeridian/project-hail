@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
 
-**Status: pre-alpha.** The decision logic in `src/pipeline/consent/` is implemented and tested. It is not yet wired into job handlers or the CLI, though the Postgres store for `command` consent exists (`src/pipeline/stores`).
+**Status: pre-alpha.** The decision logic is in `src/pipeline/consent/`, and the handlers of `hail worker` ask it, in shadow mode only.
 
 ## The two checks
 
@@ -56,7 +56,7 @@ Under `label`, the label is not consent just by being there. On most code hosts 
 
 The account is identified by the code host, on every consent read, never by the event that reported the label. A code host that cannot say who applied a label cannot support `label` consent, and the configuration is refused at startup.
 
-No adapter implements this read yet (`EditHistory.labelAppliedBy`); until one does, `label` consent grants nothing through the consent reader.
+The read is `EditHistory.labelAppliedBy`, and the GitHub adapter implements it. Where an adapter does not, `label` consent grants nothing.
 
 ### Default policy
 

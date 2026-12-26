@@ -68,7 +68,7 @@ describe("prompt templates", () => {
         .replace("<commit under review>", head)
         .replace("<starting commit from Run>", head)
         .replaceAll('"<sha>"', `"${sha}"`)
-        .replace("<merge commit sha>", sha)
+        .replace('"keep|delete"', '"keep"')
         .replaceAll(/<[^>"]+>/gu, "text");
     const examples = (role: PromptRole): string[] =>
       [...load(role).matchAll(/^```\n(\{.*\})\n```$/gmu)].map((match) => fill(match[1] ?? ""));

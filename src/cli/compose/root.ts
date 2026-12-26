@@ -35,10 +35,13 @@ import { isThreadOf, prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
+import { agentReviewReader } from "../../pipeline/handlers/externalAgentRecord.js";
+import { gateDepsOf } from "../../pipeline/handlers/gateFacts.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
+import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
-import { commitIdentity } from "./agentStep.js";
+import { commitIdentity, readBundledPrompt } from "./agentStep.js";
 import { composeBase, requireServed } from "./base.js";
 import { endingLeases, readEnding } from "./endingRepos.js";
 import { claimRoots, diskGateOf } from "./cleanup.js";
@@ -70,13 +73,14 @@ import {
   assertGitVersion,
   assertRootIsolation,
   servedRepos,
+  warnSameTool,
   warnUncheckedFixes,
 } from "./startChecks.js";
 import { composeSteps } from "./steps.js";
 import { composeGateStep } from "./gateStep.js";
 import { decideForJob, lastLookOf } from "./lastLooks.js";
 import { leftBehindWatch } from "./queueLeftBehind.js";
-import { compareSharedSettings } from "./sharedSettings.js";
+import { compareSharedSettings, sharedSettingsOf } from "./sharedSettings.js";
 import { claimWindow } from "./timeLimit.js";
 import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
@@ -196,6 +200,7 @@ export async function composeWorker(
       ? undefined
       : claimWindow(config, options.capabilities, options.timeLimit);
   warnUncheckedFixes(config, options);
+  warnSameTool(config, options);
   await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
 
@@ -336,7 +341,8 @@ export async function composeWorker(
   const threadStore = new PgThreadStore(db, { fence });
   const waits = new PgWaitStore(db, { fence });
   const runtimeConfig = new PgRuntimeConfigStore(db);
-  const deps = composeHandlerDeps({
+  const reviewerTemplate = await readBundledPrompt(PROMPT_FILES.reviewer).catch(closeAndThrow);
+  const deps: HandlerDeps = composeHandlerDeps({
     ...{ config, configNow, modes, ending },
     forges,
     stores: {
@@ -362,10 +368,14 @@ export async function composeWorker(
     log,
     loopGovernor: options.loopGovernor ?? loopGovernor,
     agentStep,
-    mergeStep: composeGateStep({
-      ...{ config, forges, db, effects, clock, log, scans, runtimeConfig },
-      ...{ registry: secrets, mergeLine: state.mergeLine },
-    }),
+    mergeStep: {
+      ...composeGateStep({
+        ...{ config, forges, db, effects, clock, log, scans, runtimeConfig, reviewerTemplate },
+        ...{ registry: secrets, mergeLine: state.mergeLine },
+      }),
+      // Reads through the finished bundle, so only a job may call it.
+      agentReviews: agentReviewReader(() => gateDepsOf(deps)),
+    },
     metrics: {
       inc: (name, labels, value) => {
         metrics.inc(name, labels, value);
@@ -429,8 +439,6 @@ export async function composeWorker(
         if ([...first.values()].includes("unreadable")) {
           throw new ComposeError("the repository ownership lease could not be read or taken");
         }
-        const shared = { db, store: runtimeConfig, log };
-        await compareSharedSettings(shared, config, { instanceId, workerId });
         await leases.take();
         await leftBehind(config);
         // What a person has to do is said by now.
@@ -481,7 +489,10 @@ export async function composeWorker(
         log.event("worker.starting", { mode: options.mode });
         await runtime.logOutput?.settled();
         const outOfTime = window === undefined ? undefined : closing(window);
+        const settings = sharedSettingsOf(config);
+        let compared = false;
         const self = {
+          settings: { general: { ...settings.general }, repos: { ...settings.repos } },
           ...{ workerId, instanceId, host: runtime.hostname, mode: options.mode },
           ...{ capabilities: options.capabilities, version: options.version ?? "unknown" },
         };
@@ -529,7 +540,12 @@ export async function composeWorker(
             takeExpiredWaits: async () =>
               (await takeExpired()) + (await announceUnstarted(workerId)),
             presence: {
-              announce: () => presence.announce(self),
+              announce: async () => {
+                await presence.announce(self);
+                if (compared) return;
+                compared = true;
+                await compareSharedSettings({ presence, log }, settings, self);
+              },
               leave: () => presence.leave(self),
             },
             onJobError: (...failure) => {

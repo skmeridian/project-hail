@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { uncheckedFixRepos } from "../../config/checks/fixChecks.js";
+import { sameToolWarnings } from "../../config/checks/sameTool.js";
 import { weakestWriteEnforcement } from "../../config/checks/workerStart.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
@@ -168,6 +169,22 @@ export function warnUncheckedFixes(
       "but checks.commands is empty, so nothing is run before a push. Configure " +
       "checks.commands, or set fix.verify_checks to false to accept this.\n",
   );
+}
+
+/**
+ * Says at start where a rule that wants another agent can be met by the same
+ * tool under another name ({@link sameToolWarnings}, which `hail config check`
+ * asks too). Only names agents. Says nothing on a worker that runs no agents.
+ */
+export function warnSameTool(
+  config: HailConfig,
+  options: Pick<IsolationOptions, "capabilities" | "warn">,
+): void {
+  if (!options.capabilities.has("agent")) return;
+  const found = sameToolWarnings(config);
+  if (found.length === 0) return;
+  const lines = found.map(({ path, message }) => `  ${path} ${message}\n`);
+  options.warn(`WARNING: agents that must differ are the same tool.\n${lines.join("")}`);
 }
 
 /**

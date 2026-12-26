@@ -21,6 +21,7 @@ import { baseChange, noteBase } from "./baseSeen.js";
 import { firstStage, stepJob } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome, stopJob } from "./common.js";
+import { ConsentWithdrawnError } from "./post.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
 import { consentStop, headSince, openStage } from "./stageKit.js";
@@ -161,7 +162,8 @@ async function recordVerdicts(
  *   stored with the job's ending in one write.
  * - A chain that is still waiting leaves a wait WITH an expiry whose
  *   follow-up is this stage again; past the configured limit the stage stops
- *   with one notice instead of waiting on.
+ *   with one notice instead of waiting on. While a local agent waits for the
+ *   end of a pause, the limit of a required stage does not run.
  * - While a reviewer is awaited whose answer no event reports, the stage looks
  *   again every hour (`PARK_LOOK_MS`). It is this same job: it asks nobody who
  *   is not due anyway, and moves no limit.
@@ -264,7 +266,13 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         );
         return limited;
       }
-      reading = await readChain({ ...chain, ctx });
+      try {
+        reading = await readChain({ ...chain, ctx });
+      } catch (error) {
+        if (!(error instanceof ConsentWithdrawnError)) throw error;
+        // Withdrawn while the request to the reviewer waited for its turn: it was not sent.
+        return ignore(ctx, EVENT, "no-consent", error.message);
+      }
     }
     await recordVerdicts(
       deps,
@@ -331,7 +339,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         );
       case "waiting": {
         const now = deps.clock.now().getTime();
-        const deadline = since.getTime() + Math.max(0, setup.waitMs);
+        // An advisory stage never holds a pull request up for longer than its limit.
+        const paused = mode === "advisory" ? 0 : (reading.pausedUntil?.getTime() ?? 0);
+        const deadline = Math.max(since.getTime(), paused) + Math.max(0, setup.waitMs);
         const park = (until: number): Promise<void> =>
           deps.waits.wait(
             threadKey,

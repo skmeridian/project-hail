@@ -7,8 +7,8 @@ import {
   sharedSettingsOf,
 } from "../../../src/cli/compose/sharedSettings.js";
 import { parseConfig } from "../../../src/config/parse.js";
-import { createRepoOwnershipStore } from "../../../src/core/ownershipPg.js";
-import { PgRuntimeConfigStore } from "../../../src/core/runtimeConfig.js";
+import { PgWorkerPresenceStore } from "../../../src/core/workerPresence.js";
+import type { WorkerSelf } from "../../../src/core/workerPresence.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
@@ -27,38 +27,66 @@ describe("the settings that the workers of one instance share", () => {
     await scratch.close();
   });
 
-  /** What a worker that starts with this file logs. */
+  /** A worker that starts with this file: it signs in and says who differs. */
   async function start(instanceId: string, workerId: string, patch: Raw = {}) {
-    const { db } = scratch;
     const log = new MemoryLogger();
-    const deps = { db, store: new PgRuntimeConfigStore(db), log };
-    await compareSharedSettings(deps, fileWith(patch), { instanceId, workerId });
-    return log.events.map(({ name, fields }) => [name, fields?.["settings"]]);
+    const presence = new PgWorkerPresenceStore(scratch.db);
+    const own = sharedSettingsOf(fileWith(patch));
+    const self: WorkerSelf = {
+      ...{ instanceId, workerId, host: `host-${workerId}`, mode: "loop", version: "1.2.3" },
+      ...{ capabilities: new Set(), settings: { general: own.general, repos: own.repos } },
+    };
+    await presence.announce(self);
+    await compareSharedSettings({ presence, log }, own, self);
+    const said = log.events
+      .map(({ name, fields }) => [name, fields?.["other_worker"], fields?.["settings"]])
+      .sort((one, two) => JSON.stringify(one).localeCompare(JSON.stringify(two)));
+    return { said, stop: () => presence.leave(self) };
   }
+  const differs = (worker: string, ...settings: string[]) => [
+    ...["worker.settings.differ.warn", worker, settings],
+  ];
+  const off = { repos: { "octo-org/widgets": { mode: "off" } } };
 
-  it("names what differs from the worker that started last, while another one runs", async () => {
-    const { db } = scratch;
-    const off = { repos: { "octo-org/widgets": { mode: "off" } } };
-    assert.deepEqual(await start("one", "a"), [], "the first one has nothing to compare with");
-    assert.deepEqual(await start("one", "b", off), [], "nobody else runs: an ordinary change");
-    await createRepoOwnershipStore(db, "b").claim("https://forge.example#id:1", "one", 60_000);
-    assert.deepEqual(await start("one", "b"), [], "its own share is not another worker");
-    assert.deepEqual(await start("one", "c", off), [["worker.settings.differ.warn", ["mode"]]]);
-    assert.deepEqual(await start("one", "d", off), [], "the same as the one before");
-    assert.deepEqual(await start("two", "e"), [], "another instance has settings of its own");
+  it("names every running worker that differs, again after a restart", async () => {
+    assert.deepEqual((await start("one", "a")).said, [], "nobody else runs");
+    const b = await start("one", "b", { ...off, budgets });
+    assert.deepEqual(b.said, [differs("a", "budgets", "mode")]);
+    const c = await start("one", "c", off);
+    assert.deepEqual(c.said, [differs("a", "mode"), differs("b", "budgets")]);
+
+    await b.stop();
+    const again = await start("one", "b2", { ...off, budgets });
+    assert.deepEqual(
+      again.said,
+      [differs("a", "budgets", "mode"), differs("c", "budgets")],
+      "its own earlier row hides nothing, and is not another worker",
+    );
+    assert.deepEqual((await start("two", "x")).said, [], "another instance has its own settings");
+  });
+
+  it("compares with nobody that is gone or did not say", async () => {
+    await (await start("three", "a", off)).stop();
+    await start("three", "killed", off);
+    await start("three", "older", off);
+    await scratch.db.query(
+      "UPDATE worker_presence SET last_seen_at = now() - interval '6 minutes' WHERE worker_id = 'killed'",
+    );
+    await scratch.db.query("UPDATE worker_presence SET settings = NULL WHERE worker_id = 'older'");
+    assert.deepEqual((await start("three", "b")).said, []);
   });
 
   it("stores no value, and a failure does not stop the worker", async () => {
-    await start("three", "a", { budgets });
+    await start("four", "f", { budgets });
     const { rows } = await scratch.db.query(
-      "SELECT value::text AS text FROM runtime_config WHERE key = 'worker.shared_settings:three'",
+      "SELECT settings::text AS text FROM worker_presence WHERE worker_id = 'f'",
     );
-    assert.equal(rows.length, 1);
+    assert.match(String(rows[0]?.["text"]), /"budgets"/u);
     assert.doesNotMatch(String(rows[0]?.["text"]), /7411|agent_runs/u);
     const log = new MemoryLogger();
-    const store = { get: () => Promise.reject(new Error("gone")), set: () => Promise.resolve() };
-    const worker = { instanceId: "three", workerId: "b" };
-    await compareSharedSettings({ db: scratch.db, store, log }, fileWith(), worker);
+    const presence = { list: () => Promise.reject(new Error("gone")) };
+    const worker = { instanceId: "four", workerId: "g" };
+    await compareSharedSettings({ presence, log }, sharedSettingsOf(fileWith()), worker);
     assert.deepEqual(log.names(), ["worker.settings.error"]);
   });
 

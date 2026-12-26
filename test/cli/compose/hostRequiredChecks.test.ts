@@ -78,6 +78,7 @@ function gate(
     log,
     scans: { scans: unasked, runScans: unasked },
     registry: { spans: () => [] },
+    reviewerTemplate: "PROMPT",
     effects: { get: unasked },
     runtimeConfig: { get: unasked },
     mergeLine: new MemoryMergeLine(new FakeClock()),

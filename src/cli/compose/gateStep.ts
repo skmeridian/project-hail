@@ -26,7 +26,7 @@ import { startOfOwnPush } from "../../pipeline/handlers/fixAuthor.js";
 import { attempt } from "../../pipeline/handlers/gateFacts.js";
 import type { GateFactSources, MergeStepPorts } from "../../pipeline/handlers/gateFacts.js";
 import type { MergeLineStore } from "../../pipeline/ordering/line.js";
-import { gateForMerge } from "../../pipeline/merge/eligibility.js";
+import { gateForMerge, needsUpToDate } from "../../pipeline/merge/eligibility.js";
 import type { BodyTrust, Readable } from "../../pipeline/types.js";
 import { listedBots, trustedPeople, trustedPeopleIds } from "./access.js";
 import type { SecretValueRegistry } from "../../secrets/registry.js";
@@ -66,6 +66,11 @@ export interface GateStepInput {
   readonly registry: Pick<SecretValueRegistry, "spans">;
   /** The pull requests that are ready to merge. */
   readonly mergeLine: MergeLineStore;
+  /**
+   * The prompt of a review. Every worker needs it, also one that runs no
+   * agent: the external stage decides from the whole setup who is asked.
+   */
+  readonly reviewerTemplate: string;
 }
 
 /**
@@ -231,7 +236,7 @@ export function bodyTrustOf(config: HailConfig, repo: RepoConfig, pull: PullRequ
  */
 export function composeGateStep(input: GateStepInput): MergeStepPorts {
   const { config, forges, db, clock } = input;
-  const externalReviewOf = composeExternalReviewers(config);
+  const externalReviewOf = composeExternalReviewers(config, input.reviewerTemplate);
   const requiredByHost = hostRequirements(forges, input.log);
   const listed = (repo: RepoRef): RepoConfig => {
     const found = configFor(config, repo.slug);
@@ -313,6 +318,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
       const start = (head: string) => startOfOwnPush(input.effects, threadKey, head);
       return ruleCommits(await prs.commits(pull), start);
     },
+    needsUpToDate: (repo) => needsUpToDate(toMergeConfig(config, listed(repo), clock.now())),
     baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots,

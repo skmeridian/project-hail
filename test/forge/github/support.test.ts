@@ -129,6 +129,17 @@ describe("write pacer", () => {
     assert.deepEqual(clock.slept, [3000, 1500]);
   });
 
+  it("tells the gap in force, which is wider for a while after a pause", async () => {
+    const clock = instantClock();
+    const pacer = createWritePacer({ clock, minIntervalMs: 15_000 });
+    assert.equal(pacer.spacing(undefined), 15_000);
+    const refused = new RateLimited("slow down", "secondary", clock.now());
+    await assert.rejects(pacer.run(undefined, () => Promise.reject(refused)));
+    assert.equal(pacer.spacing(undefined), 30_000);
+    clock.advance(13 * 60_000);
+    assert.equal(pacer.spacing(undefined), 15_000);
+  });
+
   it("keeps going after a failed write and does not back off for other errors", async () => {
     const clock = instantClock();
     const pacer = createWritePacer({ clock });

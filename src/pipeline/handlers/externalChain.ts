@@ -15,6 +15,7 @@ import { answersSince } from "./baseSeen.js";
 import type { BaseChange } from "./baseSeen.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
+import { requireConsent } from "./post.js";
 import {
   describeEffect,
   effect,
@@ -25,6 +26,7 @@ import {
   standingRow,
 } from "./effect.js";
 import { HEAD_SEEN_EFFECT } from "./stageKit.js";
+import { agentWaitEnd } from "./externalAgentWait.js";
 import type { ExternalReviewSetup, StageDeps } from "./stageKit.js";
 
 /** Effect kind of one summon: key `<reviewer>:<head>:<attempt>`, detail `{ at }`. */
@@ -285,6 +287,8 @@ export interface ChainReading {
   readonly uncounted: readonly string[];
   /** When the next reviewer falls silent, or null when none is being timed. */
   readonly nextSilenceAt: Date | null;
+  /** The latest end of a pause that holds, or held, a local agent's outstanding review up; null when there is none. */
+  readonly pausedUntil: Date | null;
 }
 
 /**
@@ -301,6 +305,8 @@ export interface ChainReading {
  *   posting, so it is settled by a read and never sent twice.
  * - A reviewer is asked at most `maxSummonsPerHead` times per head, and as
  *   many times again for each trusted `retry` ({@link retryExternal}).
+ * - A local agent is not late while a pause that ends by itself holds it up:
+ *   its silence counts from the end of that pause, so no request is used up.
  * - In shadow mode the reviewer's writes are held back by the guard and the
  *   summon is recorded flagged. Nobody was asked, so nothing is late, refused
  *   or unanswered because of it: the summon is not repeated and spends
@@ -316,8 +322,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const activity = answersSince(run.activity, baseChange);
   const head = activity.head;
   const now = deps.clock.now();
-  /** The members as `isLate` sees them: one that has to be asked again was not in time. */
-  const timed: MemberState[] = [];
+  /** The members as `isLate` sees them: one that had to be asked again, or is paused, is not in time. */
+  const seenInTime: MemberState[] = [];
   const members: MemberState[] = [];
   const summoned: string[] = [];
   const due: string[] = [];
@@ -328,6 +334,7 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   const uncounted: string[] = [];
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   let nextSilenceAt: Date | null = null;
+  const pauses: number[] = [];
   const retries = await retriesGranted(deps.effects, threadKey, head);
 
   for (const id of setup.chain.reviewers) {
@@ -350,6 +357,20 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       const last = receipts.at(-1);
       return last !== undefined && baseChange !== null && last.at < baseChange.noted;
     };
+    const asking = receipts.at(-1);
+    const pauseEnd =
+      runHere && asking !== undefined
+        ? await agentWaitEnd(deps, target, {
+            ...{ threadKey, head, reviewerId: id, attempt: asking.attempt },
+          })
+        : null;
+    /** The receipt silence is counted from. */
+    const timed = (receipt: SummonReceipt): SummonReceipt =>
+      pauseEnd !== null &&
+      receipt.attempt === asking?.attempt &&
+      pauseEnd.getTime() > Date.parse(receipt.at)
+        ? { ...receipt, at: pauseEnd.toISOString() }
+        : receipt;
     const judge = (): Pick<MemberState, "verdict" | "silent"> & { reason: string | null } => {
       if (heldBack) {
         const said = reviewer.verdictAt(activity, head, null);
@@ -359,7 +380,12 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       }
       const since = newest();
       const verdict = reviewer.verdictAt(activity, head, since);
-      const silent = since !== null && (outdated() || reviewer.isSilent(activity, since, now));
+      const silent =
+        since !== null &&
+        (outdated() ||
+          (verdict.kind === "none" && pauseEnd !== null
+            ? reviewer.isSilent(activity, timed(since), now)
+            : reviewer.isSilent(activity, since, now)));
       return { verdict, silent, reason: noVerdictReason(verdict) };
     };
 
@@ -390,7 +416,10 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const again = canSummonAgain(policy, receipts, head);
     members.push({ id, verdict: said, silent, canSummonAgain: again });
     const askedTwice = receipts.some((one) => one.head === head && one.attempt > 1);
-    timed.push({ id, verdict: said, silent: silent || askedTwice, canSummonAgain: again });
+    // The agent's account has no quota left, for example.
+    const paused = pauseEnd !== null && pauseEnd.getTime() > now.getTime();
+    const late = silent || askedTwice || paused;
+    seenInTime.push({ id, verdict: said, silent: late, canSummonAgain: again });
     if (reason !== null) uncounted.push(`${id}: ${reason}`);
     if (heldBack && isAnswer(state.verdict)) unrequested.push(id);
     else if (heldBack && receipts.length > 0) unasked.push(id);
@@ -398,13 +427,14 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const request = receipts.at(-1);
     if (runHere && request !== undefined && state.verdict.kind === "none" && !state.silent) {
       toRun.push({ reviewerId: id, attempt: request.attempt });
+      if (request.attempt === asking?.attempt && pauseEnd !== null) pauses.push(pauseEnd.getTime());
     }
 
     const asked = newest();
     const minutes = reviewer.policy.silenceMinutes;
     const waiting = state.verdict.kind === "none" || state.verdict.kind === "pending";
     if (!heldBack && asked !== null && minutes > 0 && waiting && !state.silent) {
-      const at = new Date(Date.parse(asked.at) + minutes * 60_000);
+      const at = new Date(Date.parse(timed(asked).at) + minutes * 60_000);
       if (nextSilenceAt === null || at < nextSilenceAt) nextSilenceAt = at;
     }
   }
@@ -412,7 +442,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   return {
     ...{ verdict, members, summoned, due, unanswered, toRun, unasked, unrequested, uncounted },
     nextSilenceAt,
-    late: isLate(setup.chain, timed, head),
+    late: isLate(setup.chain, seenInTime, head),
+    pausedUntil: pauses.length === 0 ? null : new Date(Math.max(...pauses)),
   };
 }
 
@@ -525,7 +556,9 @@ async function summon(
   };
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
-  const result = await effect(deps, ctx, target, named, () => reviewer.summon(context), probe);
+  const ask = (): Promise<SummonReceipt> => reviewer.summon(context);
+  const wanted = (): Promise<void> => requireConsent(deps, ref);
+  const result = await effect(deps, ctx, target, named, ask, probe, wanted);
   if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.
   const at =

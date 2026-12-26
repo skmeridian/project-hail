@@ -130,7 +130,7 @@ export function wireThread(
 
 /** A context over a stub transport with small page limits, so truncation is cheap to reach. */
 export function stubContext(
-  transport: StubTransport,
+  transport: HttpTransport,
   limits: { pageSize?: number; maxPages?: number } = {},
 ): AdoContext {
   return {

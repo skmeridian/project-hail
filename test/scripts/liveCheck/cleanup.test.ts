@@ -121,7 +121,7 @@ describe("live check: the set-up side", () => {
       .on("PUT", `${base}/contents/live-check/r1/head.txt`, { json: { commit: { sha: made } } })
       .on("POST", `${base}/pulls/5/comments`, { status: 201, json: {} });
     const api = new GitHubApi({ transport: stub, apiUrl: API });
-    const bench = createBench(api, REPO, "main", UNPACED);
+    const bench = createBench(api, REPO, "main", UNPACED, { start: () => undefined, end: () => 0 });
     assert.equal(await bench.makeBranch("live-check/r1/head", null), made);
     await bench.openThread({ repo: REPO, number: 5 }, made);
     const [, ref, file, remark] = stub.requests.map(({ body }) => body as Record<string, unknown>);

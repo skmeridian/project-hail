@@ -10,5 +10,5 @@
     "test/e2e/workerReview.dbtest.ts",
     "test/e2e/shadowOnce.dbtest.ts"
   ],
-  "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. No consent decision was ever made on a real pull request, and `reviewer`, `command` and `branch` consent have no GitHub-specific code. Through `hail worker`, `label` and `branch` consent are tested."
+  "limits": "Who applied a label, and when, is read from label events; that read ran live, read-only, on 2026-12-24. `reviewer`, `command` and `branch` consent have no GitHub-specific code. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. No write to a real code host has been made. Through `hail worker`, `label` and `branch` consent are tested."
 }

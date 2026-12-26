@@ -2,7 +2,7 @@
 
 Project Hail spends money and changes repositories, so it has to be strict about who can make it work. This page describes the authorization model: who holds which role, what each role may do, and what Hail does with everyone else.
 
-**Status: pre-alpha.** The rules on this page are implemented and tested as a library in [`src/authz`](../src/authz/README.md). The pipeline, the CLI and the configuration file do not call it yet, so the setting names below are the planned shape, not something you can configure today.
+**Status: pre-alpha.** The rules on this page are in [`src/authz`](../src/authz/README.md), and `hail worker` applies them as configured. It runs in shadow mode only, and no test has taken a command through it yet. [configuration.md](configuration.md) marks each setting that has no effect yet.
 
 ## The rule
 
