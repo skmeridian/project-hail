@@ -78,7 +78,7 @@ async function scene(
   return {
     ...{ h, pr, key, fact },
     run: async (payload = { headSha: pr.headSha, unpushedSha: COMMIT }) => {
-      await h.store.supersedeQueued(key, "test");
+      await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
       const { job, queued } = await h.run(h.jobFor("run.merge", pr.ref, payload, "unpushed"));
       return { reason: job.outcome?.reason, queued: queued.map(({ kind }) => kind) };
     },
@@ -235,10 +235,8 @@ describe("the gate at a commit that was not pushed", () => {
   it("a command nobody handled yet is no decision: its job is queued, and this one comes back", async () => {
     const s = await scene();
     s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:retry");
-    assert.deepEqual(await s.run(), { reason: "new-comments", queued: ["comment", "run.merge"] });
+    assert.deepEqual(await s.run(), { reason: "new-comments", queued: ["run.merge", "comment"] });
     assert.equal(await s.row(), null);
-    const [, again] = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
-    assert.ok(again);
     s.h.clock.advance(61 * 60_000);
     await s.run();
     assert.equal((await s.row())?.outcome, "undecided", "it does not come back for ever");
