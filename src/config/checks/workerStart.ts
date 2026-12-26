@@ -30,6 +30,10 @@ export function weakestWriteEnforcement(config: HailConfig): Enforcement | null 
   return weakest;
 }
 
+/** The one problem a worker may start with, while it still has merge-queue entries to take out. */
+export const SERVES_NOTHING =
+  "this instance serves no repository (see routing.owned_repos and repos.*.mode)";
+
 /**
  * Every reason in the configuration itself why `hail worker` does not start.
  *
@@ -82,7 +86,7 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
   }
   const routes = Object.keys(config.repos).map((slug) => [slug, routeRepo(config, slug)] as const);
   if (routes.every(([, route]) => route === "drop")) {
-    add([], "this instance serves no repository (see routing.owned_repos and repos.*.mode)");
+    add([], SERVES_NOTHING);
   }
   for (const [slug, route] of routes) {
     const repo = config.repos[slug];
