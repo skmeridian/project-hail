@@ -59,6 +59,8 @@ import { PushOutcomeUnknownError } from "./types.js";
 /** Fetched commits land under this prefix in a ref that lives for one call. */
 const TEMP_REFS = "refs/hail/tmp";
 
+/** At most this many paths go into one log event; the count beside them is complete. */
+const MAX_LOGGED_PATHS = 20;
 /** The message of the merge commit after a conflict was settled. Fixed: no agent text in it. */
 const SETTLED_MESSAGE = "Merge the base branch and settle its conflicts";
 
@@ -921,10 +923,12 @@ export class GitHost implements HostGit {
     if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
     log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
     // How often this happens says whether the check for lost base changes misses too much.
-    const { settledByHand } = facts.mergedBase;
+    const { settledByHand, goneFromBranch } = facts.mergedBase;
     if (settledByHand > 0) {
       log.event("workspace.pushed.settled-by-hand", {
         ...{ thread: workspace.threadKey, head: facts.newHead, files: settledByHand },
+        // A file that was moved and rewritten looks like a deleted one: only its name tells them apart.
+        ...{ gone: goneFromBranch.length, gone_paths: goneFromBranch.slice(0, MAX_LOGGED_PATHS) },
       });
     }
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };
