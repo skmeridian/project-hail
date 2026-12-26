@@ -118,13 +118,13 @@ Most conflicts come from a few shared files: lockfiles, shared configuration fil
 - **Split by module, not by step.** One pull request changes one part of the code.
 - **Put new work in new files.** Keep the edit to a shared file to one line.
 - **Stop sharing the file at all where you can.** One small changelog file per pull request replaces a changelog everyone edits. The optional `changelog-fragment-required` [rule](rules.md) can enforce it; set its `paths` to the fragment folder only, because by default an edit to the shared file counts too.
-- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. The setting has no effect yet: do it yourself.
+- **Regenerate lockfiles; never merge them as text** (`sync.lockfiles`). A text merge can produce a lockfile that looks right and is not. Hail does not run the command yet: do it yourself. Do name every lockfile whose name is unusual: Hail would take a conflict in it for ordinary text and give it to an agent.
 - **Order the ones that must overlap.** Finish and merge the first, then opt in the second. The same goes for a pull request built on top of another: hold it until its parent has merged.
 - **Reserve numbers early,** for example for migrations.
 - **Bring in the base branch before a review, not after it.** Otherwise the review is spent on a commit that is about to change.
 - **Let one person or one agent plan the split.** Several planners at once hand out the same work twice.
 
-`sync.resolve_conflicts` is meant to let an agent resolve a real conflict; it has no effect yet. Once it is built, treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
+`sync.resolve_conflicts` lets an agent settle a real conflict. Treat it as a safety net: each one costs a run and a new review. When the same file keeps conflicting, `limits.update.max_attempts_per_file` stops the loop and says so; merge the pull requests that share the file one after the other.
 
 **Use a merge queue in a busy repository** (**your side**; turn it on at the code host, then set `merge.mode: queue`). It tests a pull request together with what will merge before it, so nobody has to update every branch after every merge. Leave `sync.require_up_to_date` off with a queue, or you do that work twice. See [merging.md](merging.md).
 

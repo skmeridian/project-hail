@@ -368,7 +368,7 @@ export class GitHost implements HostGit {
         ? []
         : [...new Set([...conflictedPaths, ...bothSides])].flatMap((file) => {
             const rule = ruleFor(file);
-            return rule === undefined ? [] : [{ file, command: rule.command }];
+            return rule === undefined ? [] : [{ file, command: rule.command ?? [] }];
           });
     // A conflicted lockfile holds conflict markers. Its rebuild starts from
     // the incoming side's version; one that merged cleanly stays as merged.
@@ -398,7 +398,8 @@ export class GitHost implements HostGit {
     };
     try {
       for (const { file, command } of rebuild) {
-        const ok = await regenerate?.({ workspace, lockfile: file, command });
+        const ok =
+          command.length > 0 && (await regenerate?.({ workspace, lockfile: file, command }));
         await stageFiles(git, target, [file]);
         if (ok === true) continue;
         await putBack();
@@ -455,7 +456,9 @@ export class GitHost implements HostGit {
 
   private lockfileRule(file: string): LockfileRegeneration | undefined {
     const name = lower(file.slice(file.lastIndexOf("/") + 1));
-    return this.options.lockfiles.find((rule) => name === lower(rule.lockfile));
+    return this.options.lockfiles.find(
+      ({ lockfile }) => name === lower(lockfile) || pathMatcher([lockfile])(file),
+    );
   }
 
   /** The files both sides changed since they parted. */

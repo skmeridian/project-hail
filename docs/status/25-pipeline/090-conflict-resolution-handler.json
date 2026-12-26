@@ -5,8 +5,9 @@
   "date": "2026-12-26",
   "evidence": [
     "test/pipeline/handlers/updateBranch.test.ts",
-    "test/pipeline/handlers/resolveConflict.test.ts"
+    "test/pipeline/handlers/resolveConflict.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
   ],
-  "limits": "Settles nothing yet: one notice per commit asks a person to. The step that has an agent settle a conflict exists with its tests (`resolveConflict.ts`), and no job runs it: its checkout, its settings and the configured checks before the push are not connected.",
+  "limits": "Shadow mode only: nothing is pushed. Lockfiles are not made again yet, so a conflict in one goes to a person. The role does not rotate its agents.",
   "covers": ["job:run.resolve-conflict"]
 }

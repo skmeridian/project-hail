@@ -43,6 +43,8 @@ describe("composeCheckouts", () => {
   let changes: (ShadowChange | null)[];
   let log: MemoryLogger;
   let exec: RecordingExec;
+  /** The environment of the worker. */
+  let workerEnv: NodeJS.ProcessEnv = process.env;
   /** What `checks.commands` holds in the test that runs. */
   let checks: readonly HostCommand[] = [];
   let branchNo = 0;
@@ -100,10 +102,11 @@ describe("composeCheckouts", () => {
       clock: systemClock,
       log,
       hostname: "host-a",
-      hostEnv: process.env,
+      hostEnv: workerEnv,
       identity: TEST_IDENTITY,
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
+      lockfilesFor: () => [],
       maxPatchBytes: 100_000,
       exec,
       fixChecks: {
@@ -579,6 +582,28 @@ describe("composeCheckouts", () => {
           ...{ kind: "not-the-fix", name: "reads" },
         });
       });
+    });
+
+    it("shows the checks of a settled conflict no credential of the worker", async () => {
+      // They run code that an agent has just written.
+      const planted = "planted-value-nobody-may-see";
+      const names = ["DATABASE_URL", "HAIL_DATABASE_URL", "HAIL_WEBHOOK_SECRET"];
+      names.push("HAIL_FORGE_TOKEN", "HAIL_APP_PRIVATE_KEY", "GH_TOKEN", "GITHUB_TOKEN");
+      const seen = `Object.values(process.env).some((v) => v.includes("${planted}"))`;
+      const named = `${JSON.stringify(names)}.some((name) => name in process.env)`;
+      const run = [process.execPath, "-e", `process.exit(${seen} || ${named} ? 1 : 0)`];
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "a line for the checks\n" });
+      workerEnv = { ...process.env, ...Object.fromEntries(names.map((name) => [name, planted])) };
+      try {
+        await updating(request, async (checkout) => {
+          const head = await settle(checkout);
+          checks = [{ name: "looks", run, timeoutMs: 60_000 }];
+          assert.deepEqual(await checkout.runChecks(head, request.signal), { kind: "passed" });
+        });
+      } finally {
+        workerEnv = process.env;
+      }
     });
 
     it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {

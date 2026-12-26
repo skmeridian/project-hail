@@ -5,9 +5,11 @@ import { estimateInUnit } from "../../pipeline/budget.js";
 import { estimateOf } from "../../pipeline/budgetLedger.js";
 import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
+import type { ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { pathMatcher } from "../../workspace/glob.js";
 import { ownAccountIds } from "./access.js";
 import { bytes } from "./host.js";
 import { scanPushFor } from "./scans.js";
@@ -149,6 +151,31 @@ export interface FixReads {
   readonly failingChecks: FixSettings["failingChecks"];
   /** The registry the worker's own secrets are in, or their values stay in a check's log. */
   readonly registry: Pick<SecretValueRegistry, "spans">;
+}
+
+/**
+ * How a conflict with the base branch is settled in one repository: by the
+ * `resolve` role, or by the agents of `fix` where it is not staffed. Null when
+ * the configuration leaves conflicts to a person.
+ */
+export function toResolverSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  template: string,
+): ReturnType<ResolvePorts["resolverFor"]> {
+  const staffed = repo.roles.resolve ?? repo.roles.fix;
+  if (!repo.sync.resolve_conflicts || staffed === undefined) return null;
+  return {
+    role: toRoleSettings(
+      config,
+      toRoleAssignment("resolve", "workspace-write", staffed),
+      template,
+      bytes(repo.review.max_diff_size),
+      repo.instructions,
+    ),
+    // The matcher of the push policy, so that both read a pattern the same way.
+    isProtected: pathMatcher(repo.fix.protected_paths),
+  };
 }
 
 /**
