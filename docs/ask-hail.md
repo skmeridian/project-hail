@@ -34,6 +34,8 @@ Whoever has `HAIL_DATABASE_URL` is an operator (see [authorization.md](authoriza
 
 The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. Names of tools have such a list too. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
 
+**After each update of Hail** an administrator runs `hail migrate` and then the same file again. Until then, `hail status` with this account can stop with `status failed (error 42703)`, because a view lacks a column that the new version asks for, or it does not know a new reason and says so.
+
 The views hold on to the columns they read. When a later `hail migrate` is refused because of that, an administrator runs `DROP SCHEMA hail_read CASCADE`, migrates, and runs the file again.
 
 Without `HAIL_READ_DATABASE_URL`, `hail status` uses `HAIL_DATABASE_URL` and says so each time.
