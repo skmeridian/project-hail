@@ -26,7 +26,6 @@ import type { StageHarness } from "./stageHarness.js";
 const MINUTE = 60_000;
 /** The claim of the next holder. */
 const B: Lease = { jobId: "1", workerId: "host-b:1:g1", attempt: 1, token: "t" };
-type Scene = ReturnType<typeof scene>;
 
 interface Scene {
   readonly h: StageHarness;
