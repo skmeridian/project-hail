@@ -269,8 +269,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
       }
 
       let claimed: ClaimedJob | null;
-      let excluded: readonly JobKind[] = [];
-      let heavyClosed: HeavyClosed | null = null;
+      let excluded: readonly JobKind[];
+      let heavyClosed: HeavyClosed | null;
       const endedBefore = endedCount;
       try {
         excluded = (await deps.excludeKinds?.()) ?? [];
