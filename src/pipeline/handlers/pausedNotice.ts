@@ -15,6 +15,7 @@ const WHY: Readonly<Record<string, string>> = {
   "usage-exhausted": "its usage allowance ran out",
   auth: "it is signed out or its key was refused",
   outdated: "its program is too old",
+  budget: "its budget is used up",
 };
 
 /** What the notice knows about how an agent gets its credential. */

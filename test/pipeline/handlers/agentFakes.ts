@@ -263,7 +263,7 @@ export class FakeCheckouts {
   /** The commits in the history of every checked out head. */
   history: readonly string[] = [];
   /** What the base did to the files of the change, and the limits each review asked with. */
-  baseChanges: BaseChanges | null = null;
+  baseChanges: BaseChanges | "unknown" | null = null;
   readonly baseLimits: BaseChangeLimits[] = [];
   baseFailure: Error | null = null;
 
@@ -539,6 +539,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
   const fakes: AgentFakes = {
     settings: {
       review: role("review", "read-only", REVIEWER_TEMPLATE),
+      baseChanges: { maxFiles: 20, maxLines: 200 },
       advisoryFindings: options.advisoryFindings ?? "post-only",
       fixSeverities: ["BLOCKER", "MAJOR"],
       distinctFromFixer: options.distinctFromFixer ?? "require",
@@ -583,7 +584,8 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       runners: registry,
       runnerAuth: () => ({ mode: options.authMode ?? "api-key" }),
       onExhaustion: async (event) => {
-        if (event.kind !== "provider") return;
+        // The real policy is tested in test/cli/compose/budgetPause.test.ts; here a budget stops.
+        if (event.kind !== "provider") return false;
         exhaustions.push(`${event.runner}:${event.reason}`);
         await breakers.open({
           scope: "runner",
@@ -593,6 +595,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
           nextProbeAt: null,
           detail: {},
         });
+        return true;
       },
       accountOf: (id) => options.accounts?.[id] ?? null,
       leftCheckouts: () => Promise.resolve(fakes.leftCheckouts),

@@ -1,5 +1,6 @@
 import { HostError } from "../types.js";
 import type { CheckRun, PrRef, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { POLICY_API_VERSION } from "./apiVersion.js";
 import { latestStatuses, policyChecksOf, statusCheckOf } from "./checks.js";
 import type { AdoContext } from "./context.js";
@@ -36,7 +37,7 @@ export class AdoCheckReads {
   async atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]> {
     const wanted = sha.toLowerCase();
     // A branch or tag name here would make "the commit the statuses are for" a guess.
-    if (!/^[0-9a-f]{40}$/u.test(wanted)) throw new HostError("validation", "not a commit id");
+    if (!isFullCommitId(wanted)) throw new HostError("validation", "not a commit id");
     const commitStatuses = await this.ctx.client.listPaged(
       statusSchema,
       "commit statuses",
