@@ -241,6 +241,17 @@ describe("watchRuns", () => {
     await assert.rejects(thrown, (error) => error === paused);
   });
 
+  it("passes a stop of the job itself on to the run at once", async () => {
+    const w = world();
+    const job = new AbortController();
+    const watched = watchRuns(w.deps, { ...w.context(KIND), signal: job.signal }, []);
+    const ended = await watched((signal) => {
+      job.abort();
+      return Promise.resolve(signal.aborted);
+    });
+    assert.deepEqual(ended, { value: true, stopped: null });
+  });
+
   it("asks again after a check that failed, and asks the others meanwhile", async () => {
     const w = world();
     let asked = 0;
