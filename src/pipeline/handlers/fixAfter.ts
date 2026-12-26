@@ -342,7 +342,7 @@ export async function answerThreads(
     const heard =
       read !== null &&
       (shadow || posted !== null) &&
-      !(await saysMoreThanShown(deps.kit, scope, read, seen.shown, id));
+      !(await saysMoreThanShown(deps.kit, scope, threadKey, read, seen.shown, id));
     if (heard && claim?.sha !== undefined && claim.test !== undefined) {
       const { sha: commit, test } = claim;
       const at = { threadKey, thread: thread.id, head: newHead };
@@ -377,7 +377,7 @@ export async function answerThreads(
     if (
       last === null ||
       last === "unread" ||
-      (await saysMoreThanShown(deps.kit, scope, last, seen.shown))
+      (await saysMoreThanShown(deps.kit, scope, threadKey, last, seen.shown))
     ) {
       ctx.log.event("fix.thread.left-open", {
         reason: last === "unread" ? "not-read-again" : "comment-not-shown",

@@ -356,7 +356,10 @@ export async function readGateFacts(
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(async () => {
         const list = await host.threads.list(ref);
-        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
       }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([

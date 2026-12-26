@@ -52,7 +52,7 @@ export async function threadsHoldNow(
     }
   }
   const trustedIds = deps.facts.trustedIds(repo);
-  const objections = await readObjections(deps, scope, talked, trustedIds, kept);
+  const objections = await readObjections(deps, scope, threadKey, talked, trustedIds, kept);
   const { externalReviewerIds } = scope.settings;
   const remarked = talked.some(({ replies }) =>
     replies.some(({ author }) => idListed(author?.id ?? "", externalReviewerIds)),
@@ -70,7 +70,7 @@ export async function threadsHoldNow(
   const { open, silent } = blockingThreads(threads, { ...by, objections, openRemarks }, true);
   let passed = 0;
   for (const thread of [...open, ...silent]) {
-    if (await takesPart(deps, scope, thread, kept)) return true;
+    if (await takesPart(deps, scope, threadKey, thread, kept)) return true;
     passed += 1;
   }
   if (passed > 0) ctx.log.event("merge.queue.threads-passed-over", { head, threads: passed });

@@ -13,6 +13,7 @@ import type { KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { isDone, recordFact } from "./effect.js";
 
 /** One text of a review thread as the fixer was shown it. */
 export interface ShownText {
@@ -31,6 +32,18 @@ export function shownText({ id = "", body }: { readonly id?: string; body: strin
 export function newestShown(shown: readonly ShownText[]): string | null {
   return shown.findLast(({ id }) => id !== "")?.id ?? null;
 }
+
+/**
+ * The record that a stranger wrote a comment after Hail's answer, keyed by the
+ * thread and the comment. It decides once the code host no longer names the
+ * author.
+ */
+export const STRANGERS_COMMENT_EFFECT = "thread-stranger";
+
+const strangersKey = (threadKey: string, thread: ReviewThread, reply: ThreadReply) => ({
+  ...{ threadKey, kind: STRANGERS_COMMENT_EFFECT },
+  key: `${thread.id}:${reply.id ?? ""}`,
+});
 
 /** Whether an account's word counts. `failure`: it does only because a read failed that may pass. */
 interface Weight {
@@ -66,6 +79,8 @@ async function weigh(
  * The names (`replyName`) of the replies after Hail's first one in each thread by a person
  * who is not in `trustedIds` and whose word counts all the same (`weigh`).
  * Such a comment objects like a trusted person's; it settles nothing.
+ * So does one whose author the code host no longer names, unless Hail has it
+ * on record that a stranger wrote it. A stranger's comment is recorded here.
  *
  * Invariant: when each of them counts only because of a failure that may pass,
  * that failure is thrown, so the caller reads again.
@@ -75,6 +90,7 @@ async function weigh(
 export async function readObjections(
   deps: HandlerDeps,
   scope: Scope,
+  threadKey: string,
   threads: readonly ReviewThread[],
   trustedIds: readonly string[],
   kept?: KeptRoles,
@@ -88,11 +104,18 @@ export async function readObjections(
     const first = replies.findIndex(({ author }) => idListed(author?.id ?? "", selfIds));
     for (const reply of first < 0 ? [] : replies.slice(first + 1)) {
       const { author, body, published } = reply;
-      if (author === null || !published || body.trim() === "") continue;
+      if (!published || body.trim() === "") continue;
+      const row = strangersKey(threadKey, thread, reply);
+      if (author === null) {
+        if (!(await isDone(deps, scope, row))) objections.push(replyName(thread, reply));
+        continue;
+      }
       const by = author.id ?? "";
       if (idListed(by, [...selfIds, ...externalReviewerIds, ...trustedIds])) continue;
       const { counts, failure } = await weigh(deps, scope, author, kept);
       if (counts) objections.push(replyName(thread, reply));
+      else if (reply.id !== undefined && author.isBot !== true && !(await isDone(deps, scope, row)))
+        await recordFact(deps, scope, row, {});
       if (failure !== undefined) failures.push(failure);
     }
   }
@@ -104,7 +127,8 @@ export async function readObjections(
 /**
  * Whether somebody whose word counts opened the thread or wrote in it: a
  * configured external reviewer, a person (`weigh`), or an account the code
- * host cannot name any more. Hail itself does not count.
+ * host cannot name any more, unless a stranger is on record for that comment.
+ * Hail itself does not count.
  *
  * Invariant: when somebody counts only because of a failure that may pass, and
  * nobody else does, that failure is thrown, so the caller reads again.
@@ -112,13 +136,19 @@ export async function readObjections(
 export async function takesPart(
   deps: HandlerDeps,
   scope: Scope,
-  { author, replies }: ReviewThread,
+  threadKey: string,
+  thread: ReviewThread,
   kept?: KeptRoles,
 ): Promise<boolean> {
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
   let failed: Error | undefined;
-  const authors = replies.filter(({ published }) => published).map((reply) => reply.author);
-  for (const one of [author, ...authors]) {
+  const authors = [thread.author];
+  for (const reply of thread.replies.filter(({ published }) => published)) {
+    const gone = reply.author === null;
+    if (gone && (await isDone(deps, scope, strangersKey(threadKey, thread, reply)))) continue;
+    authors.push(reply.author);
+  }
+  for (const one of authors) {
     if (one === null || idListed(one.id ?? "", scope.settings.externalReviewerIds)) return true;
     if (idListed(one.id ?? "", selfIds)) continue;
     const { counts, failure } = await weigh(deps, scope, one, kept);
@@ -132,13 +162,16 @@ export async function takesPart(
 /**
  * Whether a thread holds a text the fixer was not shown in this form, by
  * somebody whose word counts: a configured external reviewer or a person
- * (`weigh`). New, changed and withheld texts alike.
+ * (`weigh`). New, changed and withheld texts alike. A text whose author the
+ * code host no longer names counts only as an objection, so after a reply of
+ * Hail's, and not when a stranger is on record for it.
  *
  * @param until Only the texts before this reply are looked at. Absent: all.
  */
 export async function saysMoreThanShown(
   deps: HandlerDeps,
   scope: Scope,
+  threadKey: string,
   thread: ReviewThread,
   shown: readonly ShownText[],
   until?: string,
@@ -149,10 +182,16 @@ export async function saysMoreThanShown(
   const end = until === undefined ? -1 : replies.findIndex(({ id }) => id === until);
   const before = end < 0 ? replies : replies.slice(0, end);
   const opening: ThreadReply = { author, body, published: true };
+  let answered = false;
   for (const text of [opening, ...before]) {
-    if (text.author === null || !text.published || text.body.trim() === "") continue;
+    answered ||= idListed(text.author?.id ?? "", selfIds);
+    if (!text.published || text.body.trim() === "") continue;
     const now = shownText(text);
     if (shown.some(({ id, digest }) => id === now.id && digest === now.digest)) continue;
+    if (text.author === null) {
+      if (!answered || (await isDone(deps, scope, strangersKey(threadKey, thread, text)))) continue;
+      return true;
+    }
     const by = text.author.id ?? "";
     if (idListed(by, selfIds)) continue;
     if (idListed(by, externalReviewerIds)) return true;
