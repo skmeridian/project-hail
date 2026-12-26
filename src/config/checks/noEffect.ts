@@ -40,7 +40,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "notices.post_attempts", normal: 3 },
   { path: "observability.logs.level", normal: "info" },
   { path: "observability.logs.sinks", normal: [{ type: "stdout" }] },
-  { path: "observability.metrics.exporter", normal: "none" },
   { path: "observability.traces.enabled", normal: false },
   { path: "observability.traces.endpoint" },
   { path: "observability.traces.headers", normal: {} },
