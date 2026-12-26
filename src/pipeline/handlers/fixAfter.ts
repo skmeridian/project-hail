@@ -4,7 +4,7 @@
  * only the threads whose claims held.
  */
 import type { HandlerContext } from "../../core/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
@@ -19,6 +19,7 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
+import { recordSettledReply } from "./threadRecord.js";
 import { recordVerifiedFix } from "./verifiedFix.js";
 
 /** Effect kinds of the fix step's outward writes. */
@@ -27,13 +28,6 @@ export const THREAD_REPLY_EFFECT = "thread-reply";
 export const THREAD_RESOLVE_EFFECT = "thread-resolve";
 /** The record that shadow mode held a resolve back, keyed `<commit>:<thread>`: a live run would have resolved it. */
 export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
-/**
- * The record that the host's reply on a review thread declines or defers the
- * finding in the canonical form, keyed by the thread. The merge gate goes by
- * this and not by the words, which others can change on the code host.
- */
-export const THREAD_SETTLED_EFFECT = "thread-settled";
-
 /** The host's judgement of one disposition. */
 export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
@@ -225,7 +219,7 @@ function replyMarker(
 }
 
 /**
- * True when the thread carries this round's reply: published, written by one
+ * This round's reply in the thread: published, written by one
  * of the bot's own account ids, and carrying the hidden marker for this head
  * and thread. The body is not compared: a forge may normalise text it
  * stores. Where the forge keeps no markers, the host-written line naming the
@@ -235,15 +229,14 @@ function published(
   thread: ReviewThread | undefined,
   selfIds: readonly string[],
   needle: string,
-): boolean {
-  return (
-    thread?.replies.some((reply) => {
-      const id = reply.author?.id;
-      return (
-        reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
-      );
-    }) === true
-  );
+): ThreadReply | null {
+  const mine = thread?.replies.find((reply) => {
+    const id = reply.author?.id;
+    return (
+      reply.published && id !== undefined && selfIds.includes(id) && reply.body.includes(needle)
+    );
+  });
+  return mine ?? null;
 }
 
 /**
@@ -263,6 +256,8 @@ function published(
  *   another. One it saw only in part is answered and left open.
  * - A verified claim is recorded for its thread (`recordVerifiedFix`) before
  *   the reply names it.
+ * - A decline or a deferral is recorded for the very reply that was read back
+ *   (`recordSettledReply`).
  * - In shadow mode nothing is sent: the reply and the resolve it would have
  *   earned are both logged as `effect.would`.
  *
@@ -304,7 +299,8 @@ export async function answerThreads(
     }
     const text = renderThreadReply(reply, claim, newHead, settings);
     const needle = replyMarker(thread.id, newHead, settings) ?? checkedAt(newHead);
-    const readBack = async (): Promise<boolean | null> => {
+    /** The reply, null when it is not there, or `unread`. */
+    const readBack = async (): Promise<ThreadReply | null | "unread"> => {
       try {
         const threads = await host.threads.list(pr);
         return published(
@@ -313,7 +309,7 @@ export async function answerThreads(
           needle,
         );
       } catch {
-        return null;
+        return "unread";
       }
     };
     const replied = await effect(
@@ -325,19 +321,24 @@ export async function answerThreads(
         key: `${newHead}:${thread.id}`,
       },
       () => host.threads.reply(pr, thread.id, text),
-      async () => ({ happened: (await readBack()) === true }),
+      async () => {
+        const found = await readBack();
+        return { happened: found !== null && found !== "unread" };
+      },
     );
     if (replied.status === "not-owned") throw ownershipLost();
-    if (claim?.answer !== undefined && claim.claimed !== "fixed") {
-      const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: thread.id, head: newHead };
-      await markDone(deps.kit, scope, row, { claimed: claim.claimed });
-    }
     // In shadow mode no reply exists to read back; the resolve it would earn is logged the same way.
     const shadow = replied.status === "shadowed";
+    const posted = shadow ? null : await readBack();
+    const id = posted === null || posted === "unread" ? undefined : posted.id;
+    if (claim?.answer !== undefined && claim.claimed !== "fixed" && id !== undefined) {
+      const about = { thread: thread.id, reply: id, head: newHead };
+      await recordSettledReply(deps.kit, scope, threadKey, about);
+    }
     const decision = decideThreadResolution({
       requested: reply.resolves,
       claim: resolutionClaim(claim),
-      replyPublished: shadow ? true : await readBack(),
+      replyPublished: shadow || (posted === "unread" ? null : posted !== null),
     });
     const canResolve = host.threads.setResolved !== undefined;
     const canonical = claim?.answer !== undefined;

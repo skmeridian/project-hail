@@ -12,7 +12,7 @@ import type {
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
-import { namedFix } from "../gate/predicates.js";
+import { namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
@@ -21,9 +21,7 @@ import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.j
 import { readChangeRequests } from "./changeRequests.js";
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
-import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
-import { THREAD_SETTLED_EFFECT } from "./fixAfter.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -35,6 +33,7 @@ import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { openRemarksOf, readSettledReplies } from "./threadRecord.js";
 import { isFixVerified } from "./verifiedFix.js";
 
 /**
@@ -239,24 +238,6 @@ async function readVerifiedFixes(
   return verified;
 }
 
-/** The threads with a reply of the bot's that the host recorded as a decline or a deferral. A failed read throws. */
-async function readSettledThreads(
-  deps: GateDeps,
-  scope: Scope,
-  threadKey: string,
-  threads: Readable<readonly ReviewThread[]>,
-  botId: string | null,
-): Promise<readonly string[]> {
-  if (!threads.ok || botId === null) return [];
-  const settled: string[] = [];
-  for (const { id, replies } of threads.value) {
-    if (!replies.some(({ author }) => author?.id === botId)) continue;
-    const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: id };
-    if (await isDone(deps, scope, row)) settled.push(id);
-  }
-  return settled;
-}
-
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -355,6 +336,7 @@ export async function readGateFacts(
   const head = pull.headSha;
   const kept = earlier?.rules.head === head ? earlier : undefined;
   const stages = deps.stages(repo);
+  const reviewed = stages.internal === "required" || stages.external === "required";
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
   // One read for the holds and for the reviewers.
@@ -422,7 +404,7 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, news, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
+  const [checksInput, news, pendingInstruction, verifiedFixes, settledReplies] = await Promise.all([
     deps.facts.checks(pull, checks),
     // Without consent nothing is merged, and no command waits to be heard.
     attempt(async () =>
@@ -446,9 +428,13 @@ export async function readGateFacts(
           ? {}
           : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
       },
-      stages.internal === "required" || stages.external === "required",
+      reviewed,
     ),
-    readSettledThreads(deps, scope, threadKey, threads, botId),
+    readSettledReplies(
+      ...([deps, ctx, scope, pull, threads.ok ? threads.value : []] as const),
+      { ...(kept?.inputs.replyAuthors ?? {}), botId },
+      reviewed,
+    ),
   ]);
 
   return {
@@ -481,7 +467,8 @@ export async function readGateFacts(
       waitingSince: null,
       replyAuthors: {
         ...replyAuthors,
-        settledThreads,
+        settledReplies,
+        openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
         ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
       },
       headSince: since,
