@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-25",
   "evidence": ["test/pipeline/handlers/reconcile.test.ts", "test/cli/tick.dbtest.ts"],
-  "limits": "Finds open, opted-in pull requests nobody works on and plans them again, and finishes a recorded `off` whose work was lost. Tested through the real job runner over in-memory stores and the fake code host; that `hail tick` queues its job is tested against Postgres 17. Work that is lost after a step already ran at the same commit is not found: it cannot be told from a pull request that waits for something outside. It never ran against a real code host.",
+  "limits": "Finds open, opted-in pull requests nobody works on and plans them again, and finishes a recorded `off` whose work was lost. Tested through the real job runner over in-memory stores and the fake code host; that `hail tick` queues its job is tested against Postgres 17. Work that is lost after a step already ran at the same commit is not planned again, because it cannot be told from a pull request that waits for something outside: one notice says that nothing follows. It never ran against a real code host.",
   "covers": ["job:reconcile.repo"]
 }

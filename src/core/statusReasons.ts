@@ -269,6 +269,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   lockfile: "A conflict in a lockfile needs a person.",
   "loop-governor": "The loop stopped at a limit.",
   "lost-again": "Hail lost its work on this pull request twice and stopped.",
+  "nothing-follows": "A step ended and nothing followed it, so Hail does not go on by itself.",
   manual: "All conditions hold. A person has to merge it.",
   "markers-left": "The AI agent left conflict markers in a file.",
   "merge-freeze": "Merging is stopped for a freeze.",

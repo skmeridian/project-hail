@@ -21,6 +21,8 @@ import type { DueStop } from "./stops.js";
 export const OFF_ANSWER_EFFECT = "command.off-answer";
 /** Effect kind: the pull request was opted in when the `off` ended that, so an answer is due. Key as for the answer. */
 export const OFF_ANSWER_DUE_EFFECT = "command.off-answer-due";
+/** Effect kind: no answer comes any more, because the opt-in itself was gone when the `off` was handled. Key as for the answer. */
+export const OFF_ANSWER_VOID_EFFECT = "command.off-answer-void";
 /** How often the answer is tried again, a minute apart, after the stop itself is done. */
 const ANSWER_TRIES = 10;
 const ANSWER_RETRY_MS = 60_000;
@@ -115,6 +117,13 @@ async function answer(act: OffAct, unsure: boolean): Promise<NewJob[]> {
   }
 }
 
+/** Closes an answer that is due and not given. */
+async function voidAnswer({ deps, threadKey, off }: OffAct): Promise<void> {
+  const key = answerKey(off.commentId, off.saidAt);
+  if ((await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) === null) return;
+  await deps.effects.record(threadKey, OFF_ANSWER_VOID_EFFECT, key, {});
+}
+
 /**
  * Puts an `off` on record before anything else. Consent reads it from then
  * on, so nothing is written after it, and it stands without its comment.
@@ -151,7 +160,10 @@ export async function endAfterOff(
   const head = (await deps.threads.get(threadKey))?.headSha ?? null;
   const left = stoodDown ? [] : await standDown(deps, threadKey, "consent-off", head);
   const unsure = stops.some(({ reason }) => reason === UNSURE_STOP);
-  const again = consent.reason === "opted-out" ? await answer(act, unsure) : [];
+  const answered = consent.reason === "opted-out";
+  const again = answered ? await answer(act, unsure) : [];
+  // Without an opt-in nobody waits for the answer, and it must not stay due for ever.
+  if (!answered) await voidAnswer(act);
   ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
   const summary = "consent was withdrawn by command";
   return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...again] };
@@ -228,7 +240,7 @@ async function recordedOffs(
 /**
  * Whether the work of an `off` is not done: the opt-in is still open, or the
  * answer is due and was not given. An answer that shadow mode held back is
- * not made up for later.
+ * not made up for later, nor one that was closed because the opt-in was gone.
  */
 async function isUnfinished(
   deps: HandlerDeps,
@@ -239,6 +251,7 @@ async function isUnfinished(
   if ((await deps.optIns.get(threadKey)) !== null) return true;
   const key = answerKey(commentId, saidAt);
   if ((await deps.effects.get(threadKey, OFF_ANSWER_DUE_EFFECT, key)) === null) return false;
+  if ((await deps.effects.get(threadKey, OFF_ANSWER_VOID_EFFECT, key)) !== null) return false;
   if (await isDone(deps, scope, { threadKey, kind: OFF_ANSWER_EFFECT, key })) return false;
   return !isShadowRow(await deps.effects.get(threadKey, OFF_ANSWER_EFFECT, key));
 }
