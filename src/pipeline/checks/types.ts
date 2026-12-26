@@ -7,6 +7,7 @@
  * output can be passed in unchanged.
  */
 
+import type { OtherWorkflow } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 
 export type { Readable };
@@ -43,6 +44,8 @@ export interface RawCheck {
    * not satisfy it.
    */
   readonly sourceId?: string;
+  /** The forge withholds `sourceId`, because another version of the workflow file ran. Explains, never satisfies. */
+  readonly otherWorkflow?: OtherWorkflow;
   /** The pipeline or workflow run it belongs to; needed to ask for a re-run. */
   readonly pipelineId?: string;
   /** Which attempt of the run this is, counting from 1. A higher attempt at the same commit replaces a lower one. */
@@ -115,9 +118,11 @@ export type CheckState =
 /**
  * Why a check is in its state when there is more to say than the state:
  * a `failure` the forge qualified, a `stale` result that named no commit, or
- * a `missing` requirement that no producer is allowed to satisfy.
+ * a `missing` requirement that no producer is allowed to satisfy or whose
+ * producer ran another version of its workflow file.
  */
-export type FailureDetail = "action-required" | "unknown-conclusion" | "no-commit" | "unbound";
+export type FailureDetail =
+  "action-required" | "unknown-conclusion" | "no-commit" | "unbound" | "other-workflow";
 
 /** One check, normalised. At most one exists per name for a head. */
 export interface NormalisedCheck {
@@ -128,6 +133,8 @@ export interface NormalisedCheck {
   readonly source?: string;
   /** The producer's stable id; with `name` it is the identity a result is kept under. */
   readonly sourceId?: string;
+  /** As in {@link RawCheck}, and on a `missing` requirement with the detail `other-workflow`. */
+  readonly otherWorkflow?: OtherWorkflow;
   readonly pipelineId?: string;
   readonly runAttempt?: number;
   readonly url?: string;

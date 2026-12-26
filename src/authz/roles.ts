@@ -44,11 +44,6 @@ export function idListed(id: string, list: readonly string[]): boolean {
   return id !== "" && list.includes(id);
 }
 
-/** True when both are the same account: equal, non-empty ids. Logins are not compared. */
-export function sameAccount(a: Account, b: Account): boolean {
-  return a.id !== "" && a.id === b.id;
-}
-
 /**
  * True when the account's text must never be read as a command: the forge
  * marks it as a bot, app or service account, or it is a listed identity
@@ -98,10 +93,12 @@ export function resolveRole(
 
   if (sources.forgePermission !== null && facts.forgePermission !== null) {
     if (facts.forgePermission.ok) {
+      const level = facts.forgePermission.value;
       const mapped: Role | undefined = (
         sources.forgePermission as Partial<Record<ForgePermission, Role>>
-      )[facts.forgePermission.value];
-      grant(mapped ?? "none", "forge-permission");
+      )[level];
+      // On a public repository every stranger may read, so reading never grants a role.
+      if (level !== "read" && level !== "none") grant(mapped ?? "none", "forge-permission");
     } else {
       unreadable.push("forge-permission");
     }

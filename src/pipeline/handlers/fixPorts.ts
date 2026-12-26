@@ -5,6 +5,7 @@
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
+import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
 import type { Checkout, CheckoutRequest, RoleSettings } from "./ports.js";
 
@@ -61,27 +62,76 @@ export type PushScan =
  * said.
  *
  * - `none`: no command is configured, or nothing was committed; nothing ran.
- * - `failed`: a command ran to its end and reported a failure. `output` is
- *   the end of what it printed, which is untrusted text.
+ * - `passed`: every command passed. `unstable` names those that failed first
+ *   and passed when they ran again on the same commit.
+ * - `failed`: a command ran to its end and reported a failure, twice, and it
+ *   passes on the commit the round started from: the fix broke it. `output`
+ *   is the end of what it printed, which is untrusted text.
+ * - `not-the-fix`: the command fails on the commit the round started from as
+ *   well. More than one test can hide behind an exit code, so this does not
+ *   say that the fix broke nothing.
+ * - `undecided`: the command failed with the fix, and `obstacle` kept the
+ *   host from finding out whether it fails without it.
  * - `unknown`: the checks could not be carried out, which is no failure of
  *   the fix: a command did not start or was stopped, a setup command failed,
  *   or the commit holds a link that leads out of its own files.
  */
 export type CheckRun =
   | { readonly kind: "none" }
-  | { readonly kind: "passed" }
-  | { readonly kind: "failed"; readonly name: string; readonly output: string }
+  | { readonly kind: "passed"; readonly unstable?: readonly string[] }
+  | {
+      readonly kind: "failed";
+      readonly name: string;
+      readonly output: string;
+      readonly unstable?: readonly string[];
+    }
+  | { readonly kind: "not-the-fix"; readonly name: string }
+  | {
+      readonly kind: "undecided";
+      readonly name: string;
+      readonly obstacle: { readonly name: string; readonly why: CheckObstacle };
+    }
   | {
       readonly kind: "unknown";
       readonly name: string;
-      readonly why: "not-started" | "stopped" | "setup-failed" | "link-leads-out";
+      readonly why: CheckObstacle;
     };
+
+/**
+ * Why a command gave no answer. Only a comparison knows the last two:
+ * `out-of-time`, its time (`checks.recheck_timeout`) was over; `unstable`, an
+ * earlier command passed on the commit and then failed on it.
+ */
+export type CheckObstacle =
+  "not-started" | "stopped" | "setup-failed" | "link-leads-out" | "out-of-time" | "unstable";
+
+/** Tests by name. The names come from a report that code of the pull request wrote: untrusted. */
+export interface TestNames {
+  /** The first ones. */
+  readonly names: readonly string[];
+  /** How many there are. */
+  readonly count: number;
+}
+
+/** A test the fixer names as the proof of a fix. Untrusted, and either part may be missing. */
+export interface ProvingTest {
+  readonly test?: string | undefined;
+  readonly testName?: string | undefined;
+}
 
 /** What saving an interrupted run's work did. */
 export type PreserveOutcome =
   | { readonly kind: "nothing-to-save" }
   | { readonly kind: "saved"; readonly id: string; readonly bytes: number }
   | { readonly kind: "too-large"; readonly bytes: number };
+
+/** The size of a commit a fixer made. */
+export interface FixMeasure {
+  /** What it changes against the head the round started from. */
+  readonly round: ChangeMeasure;
+  /** The whole pull request with it, measured as before a review: against the merge base with the base branch. */
+  readonly pull: ChangeMeasure;
+}
 
 /**
  * A checkout for a write-profile run. The agent only commits locally (or
@@ -100,6 +150,11 @@ export interface FixCheckout extends Checkout {
   pendingDiff(): Promise<string>;
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
+  /**
+   * Measures `commit`, without what the size limits leave out (lockfiles,
+   * excluded paths, files the base branch marks generated).
+   */
+  measure(commit: string): Promise<FixMeasure>;
   /**
    * Runs the operator's checks on `commit`, the one a push would send. It
    * changes nothing in the checkout. Can take minutes: facts that guard the

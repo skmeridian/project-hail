@@ -221,13 +221,16 @@ describe("composeAgentStep", () => {
   it("keeps the log of the run where its row says, and in the ledger", async () => {
     const w = await realWorld();
     await review(w, await compose(w, ["review"]));
-    const [run] = await rows("SELECT id, transcript_path FROM agent_run");
+    const [run] = await rows("SELECT id, job_id, transcript_path FROM agent_run");
     const file = String(run?.["transcript_path"]);
     assert.equal(path.dirname(path.dirname(file)), path.join(roots.hostRoot, "transcripts"));
     const text = await readFile(file, "utf8");
     assert.match(
       text,
-      new RegExp(`# hail transcript run=${String(run?.["id"])} .*role=review`, "u"),
+      new RegExp(
+        `# hail transcript run=${String(run?.["id"])} job=${String(run?.["job_id"])} .*role=review .*disk_free=[0-9.]+[KMGT]iB mem_free=[0-9.]+[KMGT]iB`,
+        "u",
+      ),
     );
     assert.match(text, /# end ok=true failure=none exit=0 ended=exited/u);
     assert.deepEqual(await rows("SELECT locator, state FROM resource WHERE kind = 'transcript'"), [
@@ -420,9 +423,9 @@ describe("composeAgentStep", () => {
   });
 
   it("runs `checks.commands` before the push; a failure goes back to the fixer until the limit", async () => {
-    /** Fails unless the widget has this value. */
+    /** Fails unless the widget has this value, or the one it had before any fix. */
     const wants = (name: string, value: string) => {
-      const code = `process.exit(require("fs").readFileSync("src/widget.ts", "utf8").includes("= ${value};") ? 0 : 1)`;
+      const code = `process.exit(/= (1|${value});/.test(require("fs").readFileSync("src/widget.ts", "utf8")) ? 0 : 1)`;
       return { name, run: [process.execPath, "-e", code] };
     };
     const checksOf = (w: World) =>
@@ -477,6 +480,9 @@ describe("composeAgentStep", () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
+    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
+    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
@@ -484,6 +490,7 @@ describe("composeAgentStep", () => {
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
+    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

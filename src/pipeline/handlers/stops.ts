@@ -1,13 +1,15 @@
 import type { Decision } from "../../authz/types.js";
 import type { HoldActor, HoldRecord } from "../../core/types.js";
 import type { Comment } from "../../forge/types.js";
+import { mentionsTag } from "../../util/tags.js";
 import {
   countsFrom,
-  deriveCommandConsent,
   isStopId,
   isStopOf,
-  isTrustedAccount,
+  mayOptIn,
+  standingOff,
   stopIdOf,
+  withOptInByRole,
 } from "../consent/index.js";
 
 import { commandFactsReader, commandsIn, judgeCommand } from "./commandRead.js";
@@ -30,7 +32,7 @@ export interface DueStop {
 }
 
 /** What finding a stop needs of the handler's dependencies. */
-export type StopDeps = Pick<HandlerDeps, "effects" | "holds" | "optIns" | "permissions" | "self">;
+export type StopDeps = Pick<HandlerDeps, "effects" | "holds" | "optIns" | "self">;
 
 const nobody = { ok: true, value: null } as const;
 
@@ -38,6 +40,24 @@ const nobody = { ok: true, value: null } as const;
 export function offSaidAt(comment: Comment): Date | null {
   const at = new Date(countsFrom(comment, "off"));
   return Number.isNaN(at.getTime()) ? null : at;
+}
+
+/**
+ * Whether the `off` of this comment is the consent module's: consent is given
+ * by command, and its author may opt in, by the list or by its role. So it is
+ * while that role cannot be read: the module waits for it then.
+ */
+async function byConsent(
+  { repo, settings }: Pick<Scope, "repo" | "settings">,
+  { author }: Comment,
+): Promise<boolean> {
+  const { consent, consentContext, optInByRole } = settings;
+  if (consent.mode !== "command") return false;
+  try {
+    return mayOptIn(await withOptInByRole(consentContext, optInByRole, repo, author), author);
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -55,12 +75,12 @@ export function offSaidAt(comment: Comment): Date | null {
  *   from its edit, an `on` from its creation, and of two at one time `off` wins.
  * - A stop that was recorded and lifted is due again only when its comment
  *   was edited after that.
- * - Under consent by command the `off` of a trusted author is the consent
- *   module's (`deriveCommandConsent`) and not repeated here.
+ * - Under consent by command the `off` of an account that may opt in is the
+ *   consent module's and not repeated here.
  */
 export async function stopsDue(
   deps: StopDeps,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
   event?: string,
@@ -69,13 +89,10 @@ export async function stopsDue(
   const own = deps.self(repo.forgeId).accountIds;
   const says = (comment: Comment, name: CommandName): boolean =>
     commandsIn(comment.body, settings).includes(name);
-  const byConsent = ({ author }: Comment): boolean =>
-    settings.consent.mode === "command" && isTrustedAccount(settings.consentContext, author);
   const asking = comments.filter(
     (comment) =>
       (event === undefined || comment.id === event) &&
       !(comment.author.id !== undefined && own.includes(comment.author.id)) &&
-      !byConsent(comment) &&
       says(comment, "off"),
   );
   if (asking.length === 0) return [];
@@ -83,9 +100,10 @@ export async function stopsDue(
   const known = (await deps.holds.history(threadKey)).filter(({ id }) => isStopId(id));
   const optIn = event === undefined ? await deps.optIns.get(threadKey) : null;
   const since = optIn === null ? Number.NEGATIVE_INFINITY : Date.parse(optIn.at);
-  const factsOf = commandFactsReader(deps, scope);
+  const factsOf = commandFactsReader(scope);
   const due: DueStop[] = [];
   for (const comment of asking) {
+    if (await byConsent(scope, comment)) continue;
     const saidAt = offSaidAt(comment);
     const at = saidAt?.getTime() ?? Number.POSITIVE_INFINITY;
     const before = known.filter(({ id }) => isStopOf(id, comment.id));
@@ -102,22 +120,40 @@ export async function stopsDue(
 
 /**
  * The comments that say `off` with effect and that nobody acted on: by a role
- * holder in every kind of consent, and by a trusted author under consent by
- * command. For whoever is about to act and has just read the comments.
+ * holder in every kind of consent, and by an account that may opt in under
+ * consent by command. For whoever is about to act and has just read the
+ * comments. `unsure`: a role behind it could not be read, so it only waits.
  */
 export async function unansweredOffs(
   deps: StopDeps,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "pr" | "repo" | "settings">,
   threadKey: string,
   comments: readonly Comment[],
 ): Promise<{ readonly comment: Comment; readonly unsure: boolean }[]> {
-  const { consent, consentContext } = scope.settings;
+  const { consent, consentContext, optInByRole } = scope.settings;
   const due = await stopsDue(deps, scope, threadKey, comments);
   if (consent.mode !== "command") return due;
-  const { record: last } = deriveCommandConsent(consent, threadKey, comments, consentContext);
-  const comment = comments.find(({ id }) => id === last?.commentId);
-  if (last?.state !== "off" || comment === undefined) return due;
-  return [...due, { comment, unsure: false }];
+  const who = { ...consentContext, ...(optInByRole === undefined ? {} : { optInByRole }) };
+  const off = await standingOff(who, consent, scope.pr, threadKey, comments);
+  return off === null ? due : [...due, off];
+}
+
+/**
+ * Whether an `off` stops the pull request that an `on` in `comment` could
+ * lift: one on record, or one whose event has not been handled yet. Asks the
+ * code host only about a comment that says `on` where that gives no consent.
+ */
+export async function stopToLift(
+  deps: StopDeps,
+  scope: Pick<Scope, "host" | "permissions" | "pr" | "repo" | "settings">,
+  threadKey: string,
+  comment: Comment,
+): Promise<boolean> {
+  const { consent, tags } = scope.settings;
+  if (consent.mode === "command" || !mentionsTag(comment.body, tags.on)) return false;
+  if ((await activeStops(deps, threadKey)).length > 0) return true;
+  const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+  return (await stopsDue(deps, scope, threadKey, comments)).length > 0;
 }
 
 /** Records a stop, once per id. */

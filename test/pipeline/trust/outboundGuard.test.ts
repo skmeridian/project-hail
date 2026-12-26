@@ -70,6 +70,15 @@ describe("guardOutbound: untrusted text cannot act", () => {
     assert.ok(guarded.text.includes("alice"));
   });
 
+  it("cannot open a line with a slash command of another program", () => {
+    const text = "Done.\r\n/review-helper review abc\n > /approve\n/usr/bin/env\nsee /approve";
+    const guarded = guardOutbound(text, untrusted);
+    assert.doesNotMatch(guarded.text, /^[ >]*\/(?:review-helper|approve)/mu);
+    assert.ok(guarded.text.endsWith("\n/usr/bin/env\nsee /approve"), "a path and prose stay");
+    assert.equal(guarded.text.replaceAll("\u200B", ""), text, "the words stay readable");
+    assert.equal(guardOutbound(text, host).text, text);
+  });
+
   it("does not rewrite host text", () => {
     const text = "<!-- hail: notice kind=merged -->\n@alice";
     assert.equal(guardOutbound(text, host).text, text);

@@ -31,6 +31,11 @@ export interface OwnedJobsDeps {
   readonly onOwned?: (claimed: ClaimedJob, repo: RepoRef, epoch: number) => Promise<void>;
   /** When a job that is not ours right now becomes claimable again. */
   readonly retryAt: () => Date;
+  /**
+   * Asked for a job of a repository this instance holds, before its handler starts. What it
+   * throws goes to the job runner as it is, so it can put the job back for a while.
+   */
+  readonly beforeStart?: (job: ClaimedJob["job"]) => Promise<void>;
   readonly log: Logger;
 }
 
@@ -58,17 +63,22 @@ export function ownedOrNotNow(
       prRefFromThreadKey(job.threadKey, deps.defaultForgeId)?.repo ??
       repoRefFromKey(job.threadKey, deps.defaultForgeId);
     if (repo === null) return null;
-    let reason: string;
+    let reason: string | null;
     try {
       const decision = await deps.decide(repo);
       if (decision.allowed) {
         await deps.onOwned?.(claimed, repo, decision.epoch);
-        return null;
+        reason = null;
+      } else {
+        if (decision.reason === "not-listed" || decision.reason === "off") return null;
+        reason = decision.reason;
       }
-      if (decision.reason === "not-listed" || decision.reason === "off") return null;
-      reason = decision.reason;
     } catch {
       reason = "ownership-unreadable";
+    }
+    if (reason === null) {
+      await deps.beforeStart?.(job);
+      return null;
     }
     deps.log.event("ownership.not-now", { job_id: job.id, kind: job.kind, reason });
     throw new NotOwnedNowError(reason, deps.retryAt());

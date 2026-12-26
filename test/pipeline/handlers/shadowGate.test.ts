@@ -21,7 +21,7 @@ import { BOT } from "./harness.js";
 import { answer } from "./support.js";
 import type { ScriptedStep } from "./support.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
 
 const DIFF = "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+round 1\n";
 const COMMIT = "c1".repeat(20);
@@ -177,6 +177,31 @@ describe("the gate at a commit that was not pushed", () => {
     assert.deepEqual([row?.outcome, row?.resolvedByFix], ["would-not-merge", 0]);
   });
 
+  it("a fix measured on the pushed head answers its thread only when this commit has a review", async () => {
+    for (const reviewed of [true, false]) {
+      const s = await scene((h) => {
+        const need = reviewed ? "required" : "off";
+        const reviews = { internalReview: need, externalReview: need } as const;
+        h.gateConfig = { ...h.gateConfig, ...reviews, allowUnreviewed: !reviewed };
+      });
+      const body = `Fixed in ${"b".repeat(40)}. Test: test/a.test.ts`;
+      const { id } = s.h.host.addThread(s.pr.ref, {
+        resolved: true,
+        replies: [{ author: BOT, body, published: true }],
+      });
+      await s.fact("fix-verified", `${id}:${"b".repeat(40)}`, {
+        ...{ commit: "b".repeat(40), test: "test/a.test.ts", head: s.pr.headSha },
+      });
+      await s.run();
+      const reasons = (await s.row())?.because.map(({ reason }) => reason);
+      assert.deepEqual(
+        reasons,
+        reviewed ? [] : ["threads-unanswered"],
+        "a later commit may undo it",
+      );
+    }
+  });
+
   it("findings a person's instruction covers count as passed, and the record says why", async () => {
     const s = await scene(undefined, "changes");
     await s.run();
@@ -240,6 +265,28 @@ describe("the gate at a commit that was not pushed", () => {
     s.h.clock.advance(61 * 60_000);
     await s.run();
     assert.equal((await s.row())?.outcome, "undecided", "it does not come back for ever");
+  });
+
+  it("asks again in minutes, not seconds, about an off whose author's role cannot be read", async () => {
+    const maintains = { admin: "maintainer", maintain: "maintainer" } as const;
+    const rest = { write: "none", triage: "none", read: "none", none: "none" } as const;
+    const s = await scene((h) => {
+      assert.ok(h.settings);
+      const { authz } = h.settings;
+      const sources = { ...authz.sources, forgePermission: { ...maintains, ...rest } };
+      h.settings = { ...h.settings, authz: { ...authz, sources } };
+      h.permissions.failWith = new Error("no answer");
+    });
+    const eve = { id: "u-eve", login: "eve" };
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, eve, "bot:off");
+    const ended = await s.run();
+    assert.deepEqual(ended, { reason: "command-role-unread", queued: ["run.merge", "comment"] });
+    const [again] = await s.h.store.list({
+      threadKey: s.key,
+      kinds: ["run.merge"],
+      states: ["queued"],
+    });
+    assert.equal(again?.availableAt.getTime(), s.h.clock.now().getTime() + 5 * 60_000);
   });
 
   it("a head that moved or a repository that went live leaves the commit behind", async () => {
@@ -353,6 +400,11 @@ describe("the gate at a commit that was not pushed", () => {
         return s;
       },
       budget: () => scene((h) => (h.world.budgetStopped = true)),
+      "base-branch": async () => {
+        const s = await scene();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        return s;
+      },
       "host-rules": () => scene((h) => (h.world.hostRules = rules({ rules: ["merge_queue"] }))),
     };
     for (const condition of DECIDED_CONDITIONS) {
@@ -414,6 +466,13 @@ describe("the gate at a commit that was not pushed", () => {
         const all = [...(free?.because ?? []), ...(free?.onlyIf ?? [])];
         assert.ok(!all.some(({ condition }) => condition === "host-rules"));
       }
+    });
+
+    it("leave the right to push open where nobody can know it", async () => {
+      const row = await approved(PUSH_LEFT_OPEN, null);
+      assert.equal(row?.outcome, "would-merge-if");
+      const found = row.onlyIf.filter(({ condition }) => condition === "host-rules");
+      assert.deepEqual(found, [{ condition: "host-rules", reason: "push-permission-unknown" }]);
     });
 
     it("count the stored commit as unsigned, whatever is known of the pushed ones", async () => {

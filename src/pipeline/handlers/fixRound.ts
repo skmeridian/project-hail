@@ -21,6 +21,7 @@ import { answerable, finishInCheckout } from "./fixPush.js";
 import type { ChecksFailed, FixScene, Pushed } from "./fixPush.js";
 import { checkOutputRoom, renderFixPrompt } from "./fixPrompt.js";
 import type { FailedCheck, FixPromptInput } from "./fixPrompt.js";
+import { openFixSize } from "./fixSize.js";
 import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { watchRuns } from "./runWatch.js";
@@ -44,10 +45,13 @@ export function fixTurn(
 }
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
-function shownCheck({ name, output }: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
+function shownCheck(
+  { name, output, unstable }: FailedCheck,
+  { checkLog, fix }: FixSettings,
+): FailedCheck {
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
   const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
-  return { name, output: text ?? LOG_NOT_AVAILABLE };
+  return { name, output: text ?? LOG_NOT_AVAILABLE, ...(unstable ? { unstable } : {}) };
 }
 
 /** A round that finished, with the ids of the findings nobody answered. */
@@ -82,6 +86,8 @@ interface Keep {
  *   failed check has its number and no record: nothing it claimed was judged,
  *   so its findings are not answered. A correction is recorded under its own
  *   number.
+ * - A run whose commit the host could not check, by a fault of its own, keeps
+ *   its number and is marked in its row (`markUnjudged`).
  * - Work is preserved unless it was pushed, stored or refused, and the
  *   checkout is released on every path.
  * - Nothing is taken from a checkout while a process of the agent is known
@@ -97,7 +103,7 @@ export async function runFixRound(
 ): Promise<OutcomeWithFollowUps | FinishedRound> {
   const { ctx, scope, threadKey, pull, startSha: headSha } = scene;
   const { log } = ctx;
-  const at = { threadKey, head: pull.headSha };
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   let checkout: FixCheckout;
   try {
     checkout = await acquire();
@@ -158,9 +164,11 @@ export async function runFixRound(
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
       number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      await openFixSize(deps, scope, { threadKey, startSha: headSha, round: number });
     }
     const { lineAllowance } = prompted;
-    return finishInCheckout(deps, { ...scene, lineAllowance }, checkout, parsed, keep, authors);
+    const answered = { ...scene, lineAllowance, round: number };
+    return finishInCheckout(deps, answered, checkout, parsed, keep, authors);
   };
 
   let ended: OutcomeWithFollowUps | Pushed;
@@ -205,7 +213,7 @@ export async function runFixRound(
   }
   if (!("newHead" in ended)) return ended;
 
-  const { newHead, result, judged, mode } = ended;
+  const { newHead, result, judged, mode, unstable = [] } = ended;
   const { unanswered } = dispositionCoverage(answerable(scene), result);
   log.event("fix.claims", {
     head: newHead,
@@ -225,6 +233,9 @@ export async function runFixRound(
   });
   const key = fixClaimsKey(headSha, number);
   const record = { threadKey, kind: FIX_CLAIMS_EFFECT, key, head: headSha };
-  await markDone(deps.kit, scope, record, { claims });
+  await markDone(deps.kit, scope, record, {
+    claims,
+    ...(unstable.length === 0 ? {} : { unstable: [...unstable] }),
+  });
   return { ...ended, unanswered };
 }

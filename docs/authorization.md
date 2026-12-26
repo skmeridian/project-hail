@@ -38,7 +38,29 @@ Hail identifies an account by the forge's **stable account id**, never by its lo
 
 Hail never grants a role from a display name, an e-mail address or the "author association" text in an event, because those can be chosen or spoofed.
 
-A forge permission or a membership that cannot be read grants nothing. Reading them needs the optional forge capability `PermissionLookup`. No adapter provides it yet; until one does, only explicit lists grant roles.
+A forge permission or a membership that cannot be read grants nothing. What the forge says is asked at most once per account and job, and only when the lists do not already grant as much.
+
+**Read access never grants a role.** On a public repository every account has it, so `forge_permission.read` accepts only `none`. To let such an account command Hail, list it, or give it the triage or write role and set what that level grants.
+
+**On GitHub** (`forge_permission.enabled`, off by default):
+
+- Hail asks for the account's role in the repository, with the app's Metadata permission, which every app has. GitHub's answer already includes access that comes through a team or the organisation.
+- GitHub is asked by login, so the answer must name the same account id. Another id, or none, counts as "cannot be read".
+- A custom role counts as the permission it is built on: write or read, for example. Its name never gives more.
+- "Not found" is not "no access". GitHub says it for an unknown login and for a repository Hail cannot see, and it counts as "cannot be read".
+- A command whose author's role cannot be read is tried again a few times and then refused with that reason.
+- **Membership of a named team is not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. Give the team a role in the repository and turn on `forge_permission.enabled`: its members then have that role in GitHub's answer. Or list the people by account id.
+- An older GitHub Enterprise Server whose answer has no `role_name` counts as "cannot be read", so nobody gets a role from it.
+
+A role from the forge lets an account command Hail and approve a merge.
+
+**It also decides who may opt a pull request in.** With `forge_permission.enabled`, whoever holds `maintain` or `admin` on the repository may do that as well, by the label or by `bot:on`. **These people can start paid work that may end in a merge.** Turn the setting on only when you trust everybody with that access.
+
+- `write` and less never opt in, whatever role you give those levels. If you map `maintain` or `admin` to less than `maintainer`, or set `opt-in` to `operator`, that level does not opt in either.
+- The role is read each time consent is read, so it ends when the access ends. When it cannot be read, there is no consent. Each such read is one more request to the code host.
+- Whose pull requests Hail acts on still comes only from the listed maintainers. A role never makes the author of a pull request a trusted one.
+- There is no separate switch for this.
+- The log names the account behind every opt-in by its id (`consent.opted-in`, field `by`).
 
 ### Bots
 
@@ -46,22 +68,22 @@ An account the forge marks as a bot, app or service account never holds a role, 
 
 ## What each role may do
 
-| Action             | What it is                                             | Default minimum | Can be lowered to contributor |
-| ------------------ | ------------------------------------------------------ | --------------- | ----------------------------- |
-| `opt-in`           | Opt a pull request in (label, reviewer, branch)        | maintainer      | no                            |
-| `consent.on`       | Opt in by command (`bot:on`)                           | maintainer      | no                            |
-| `consent.off`      | Stop Hail on a pull request (`bot:off`), in every mode | maintainer      | yes                           |
-| `command.review`   | `bot:review`                                           | maintainer      | yes                           |
-| `command.fix`      | `bot:fix`                                              | maintainer      | yes                           |
-| `hold`             | Place a merge hold                                     | maintainer      | yes                           |
-| `unhold`           | Lift a merge hold                                      | maintainer      | no                            |
-| `retry`            | Ask for another attempt after a stop                   | maintainer      | yes                           |
-| `extend`           | Raise one limit once for a pull request (`bot:extend`) | maintainer      | no                            |
-| `approve-merge`    | Approve for merge                                      | maintainer      | no                            |
-| `override-finding` | Overrule a review finding                              | maintainer      | no                            |
-| `waive`            | Waive an optional rule for one pull request            | maintainer      | no                            |
-| `change-budget`    | Change a budget                                        | operator        | no                            |
-| `resume-breaker`   | Resume a paused runner or scope                        | operator        | no                            |
+| Action             | What it is                                                                      | Default minimum | Can be lowered to contributor |
+| ------------------ | ------------------------------------------------------------------------------- | --------------- | ----------------------------- |
+| `opt-in`           | Opt a pull request in (label, reviewer, branch)                                 | maintainer      | no                            |
+| `consent.on`       | Opt in by command (`bot:on`)                                                    | maintainer      | no                            |
+| `consent.off`      | Stop Hail on a pull request (`bot:off`), in every mode                          | maintainer      | yes                           |
+| `command.review`   | `bot:review`                                                                    | maintainer      | yes                           |
+| `command.fix`      | `bot:fix`                                                                       | maintainer      | yes                           |
+| `hold`             | Place a merge hold                                                              | maintainer      | yes                           |
+| `unhold`           | Lift a merge hold, or clear a review that requests changes (`bot:clear-review`) | maintainer      | no                            |
+| `retry`            | Ask for another attempt after a stop                                            | maintainer      | yes                           |
+| `extend`           | Raise one limit once for a pull request (`bot:extend`)                          | maintainer      | no                            |
+| `approve-merge`    | Approve for merge                                                               | maintainer      | no                            |
+| `override-finding` | Overrule a review finding                                                       | maintainer      | no                            |
+| `waive`            | Waive an optional rule for one pull request                                     | maintainer      | no                            |
+| `change-budget`    | Change a budget                                                                 | operator        | no                            |
+| `resume-breaker`   | Resume a paused runner or scope                                                 | operator        | no                            |
 
 By default only maintainers opt in and command. A pull request author without a role can do nothing except be reviewed, and only after a maintainer opted the pull request in.
 
@@ -72,16 +94,18 @@ An override that names an unknown action or role, sets a minimum of `none`, or l
 On a public repository anybody can approve a pull request, a second account of its author included. So an approving review on the code host meets a rule that asks for a human approval only when all of these hold:
 
 - The account may `approve-merge`, by the table above. Hail reads its role by account id, from the same sources as for a command.
-- It is not the author, not a bot and not Hail itself.
+- It is not the author, not a bot and not Hail itself. Hail's own account (`bot_id`) and the other bots (`foreign_bots`) are known by account id. A matching login leaves an account out too, but another login never makes one count.
 - The review is for exactly the current commit.
 
 This is one check for `human-approvals`, `dependency-added-needs-approval` and risky changes that need an approval. Roles are read once per account and job, and only when something configured can ask for an approval and somebody approved the current commit. The merge is a job of its own, so it reads them again.
+
+Hail cannot recognise an account of its own that you did not list. If it also posts or approves as a second account, a person's for example, put that account's id on `foreign_bots`.
 
 A role that cannot be read is never an approval. If it would decide, the gate says that it could not read it, waits and looks again; when the wait reaches its limit, it stops with one notice.
 
 **Not used by `hail worker` yet.** It does not evaluate these rules. While one of them is `required`, or a setting asks for an approval, it blocks every merge with a notice that names the setting.
 
-A person's request for changes is judged apart from this and needs no role.
+A request for changes is judged apart from this. It blocks the merge when the person has write access or any role in Hail ([details](merging.md#whose-request-blocks)). One by a bot does not: that is an account the code host marks as a bot, Hail's own account, or one listed under `foreign_bots`.
 
 An [external reviewer](reviewers.md) is different: there the operator lists the accounts by id, at least one, and only their reviews count. Hail does not ask for their role, so list only people whose approval should count.
 
@@ -174,7 +198,7 @@ Comment text and secret values never enter the log or the audit table.
 
 ## Operators
 
-The `hail` command acts with the database credentials. **Whoever can reach the database is an operator**; protect the database URL accordingly. There is no second login for the CLI.
+The `hail` command acts with the database credentials. **Whoever can reach the database is an operator**; protect the database URL accordingly. The one exception is `hail status`, which can use an account that only reads (see [ask-hail.md](ask-hail.md)).
 
 Every CLI action that changes something writes an audit row first: who, what, when, the old value and the new value. "Who" is the `HAIL_OPERATOR` setting when it is set, otherwise the operating-system user. That name is a record of who said they acted. It is not a credential.
 

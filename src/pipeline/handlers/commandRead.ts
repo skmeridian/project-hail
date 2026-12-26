@@ -8,8 +8,8 @@ import { mentionsTag } from "../../util/tags.js";
 
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
-import type { CommandTagSet, HandlerDeps } from "./deps.js";
-import { asksToHold } from "./holds.js";
+import type { CommandTagSet } from "./deps.js";
+import { asksToHold, holdTagsOf } from "./holds.js";
 
 /**
  * Which commands a comment carries, and whether they count. The handler of a
@@ -28,6 +28,7 @@ export const COMMAND_ORDER: readonly CommandName[] = [
   "off",
   "hold",
   "unhold",
+  "clearReview",
   "on",
   "approve",
   "extend",
@@ -41,6 +42,7 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   off: "consent.off",
   hold: "hold",
   unhold: "unhold",
+  clearReview: "unhold",
   on: "consent.on",
   approve: "approve-merge",
   extend: "extend",
@@ -49,14 +51,25 @@ export const COMMAND_ACTIONS: Readonly<Record<CommandName, Action>> = {
   fix: "command.fix",
 };
 
-/** The commands a comment names, in the order they run. Whether one counts is for {@link judgeCommand}. Pure. */
+/**
+ * The commands a comment names, in the order they run. Whether one counts is
+ * for {@link judgeCommand}. Pure.
+ *
+ * Invariant: `on` is a command only where a command gives consent, or while a
+ * stop by `off` is there for it to lift (`stopped`). Under a label or a
+ * request it opts nothing in, so it must start nothing either. `off` is heard
+ * in every kind of consent, because it only stops.
+ */
 export function commandsIn(
   body: string,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "consent" | "holdMarkers" | "tags">,
+  stopped = false,
 ): CommandName[] {
-  return COMMAND_ORDER.filter((name) =>
-    name === "hold" ? asksToHold(body, settings) : mentionsTag(body, settings.tags[name]),
-  );
+  return COMMAND_ORDER.filter((name) => {
+    if (name === "hold") return asksToHold(body, settings);
+    if (name === "on" && settings.consent.mode !== "command" && !stopped) return false;
+    return mentionsTag(body, settings.tags[name]);
+  });
 }
 
 /**
@@ -81,13 +94,11 @@ export interface CommandFacts {
 
 /** Reads the role facts that {@link judgeCommand} needs. A read that fails is an unreadable fact. */
 export async function commandFacts(
-  deps: Pick<HandlerDeps, "permissions">,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
   comment: Comment,
 ): Promise<CommandFacts> {
-  const { repo, settings } = scope;
+  const { permissions: lookup, repo, settings } = scope;
   const { sources, edited } = settings.authz;
-  const lookup = deps.permissions(repo.forgeId);
   const actor = accountOf(comment.author);
   const authorFacts = await readRoleFacts(lookup, sources, { actor, repo });
   const edit = editOf(comment);
@@ -112,14 +123,13 @@ function accountsOf(comment: Comment): string | null {
 
 /** {@link commandFacts} for several comments, read once per account. */
 export function commandFactsReader(
-  deps: Pick<HandlerDeps, "permissions">,
-  scope: Pick<Scope, "repo" | "settings">,
+  scope: Pick<Scope, "permissions" | "repo" | "settings">,
 ): (comment: Comment) => Promise<CommandFacts> {
   const known = new Map<string, CommandFacts>();
   return async (comment) => {
     const who = accountsOf(comment);
     const facts =
-      (who === null ? undefined : known.get(who)) ?? (await commandFacts(deps, scope, comment));
+      (who === null ? undefined : known.get(who)) ?? (await commandFacts(scope, comment));
     if (who !== null) known.set(who, facts);
     return facts;
   };
@@ -131,12 +141,12 @@ export function judgeCommand(
   comment: Comment,
   facts: CommandFacts,
   optIn: CommandRequest["optIn"],
-  settings: Pick<Scope["settings"], "authz" | "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "authz" | "holdMarkers" | "tags">,
 ): Decision {
   return authorizeCommand({
     action: COMMAND_ACTIONS[name],
     tag: settings.tags[name],
-    holdTags: [settings.tags.hold, settings.holdMarker],
+    holdTags: holdTagsOf(settings),
     comment: {
       id: comment.id,
       author: accountOf(comment.author),

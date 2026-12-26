@@ -2,7 +2,7 @@ import { RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JobKind, NewJob, TimerHandle } from "../../core/types.js";
 import { RateLimited } from "../../forge/types.js";
 import type { PrRef } from "../../forge/types.js";
-import { deriveCommandConsent, refreshCommandConsent } from "../consent/index.js";
+import { deriveCommandConsent, refreshCommandConsent, withCommanders } from "../consent/index.js";
 import type { ConsentDecision } from "../consent/index.js";
 
 import { prOf } from "./common.js";
@@ -56,10 +56,12 @@ class OffFoundError extends ConsentWithdrawnError {
  * every `off` that nobody acted on. It does not rely on what an earlier event
  * left in the store.
  *
- * Invariant: the store is written only when the comments no longer opt in, and
- * then from the list that was just read. A refresh marks the store as stale
+ * Invariant: the store is written only when the comments no longer opt in, or
+ * opt in again after a look that wrote down that they do not, and then from
+ * the list that was just read. A refresh marks the store as stale
  * first; one that failed here, with no event queued to repeat it, would leave
- * consent closed for everybody after this look.
+ * consent closed for everybody after this look. So who may opt in by role is
+ * asked before that, and the refresh works with those answers.
  */
 async function consentNow(
   deps: HandlerDeps,
@@ -70,15 +72,19 @@ async function consentNow(
   readonly consent: ConsentDecision;
   readonly offs: Awaited<ReturnType<typeof unansweredOffs>>;
 }> {
-  const { consent: policy, consentContext } = settings;
-  const { comments } = deps.forges.get(pr.repo.forgeId);
+  const { consent: policy, consentContext, optInByRole } = settings;
+  const { comments, permissions } = deps.forges.get(pr.repo.forgeId);
   const listed = await comments.list({ kind: "pr", ...pr });
-  const offs = await unansweredOffs(deps, { repo: pr.repo, settings }, threadKey, listed);
+  const about = { repo: pr.repo, pr, settings, permissions };
+  const offs = await unansweredOffs(deps, about, threadKey, listed);
   if (policy.mode === "command") {
-    if (deriveCommandConsent(policy, threadKey, listed, consentContext).record?.state !== "on") {
+    const { record: before } = await deps.commandConsent.get(threadKey);
+    const ctx = await withCommanders(consentContext, optInByRole, policy, pr, listed, before);
+    const { record: found } = deriveCommandConsent(policy, threadKey, listed, ctx);
+    if (found?.state !== "on" || before?.state !== "on") {
       await refreshCommandConsent(
         {
-          ...{ ...consentContext, policy, store: deps.commandConsent },
+          ...{ ...ctx, policy, store: deps.commandConsent },
           listComments: () => Promise.resolve(listed),
           threadKeyOf: () => threadKey,
         },

@@ -6,6 +6,7 @@ import { killSwitchOn } from "../../core/killSwitch.js";
 import type { Clock, Logger, RuntimeConfigStore } from "../../core/types.js";
 import { createUsageLedger } from "../../core/usageStore.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import type {
   CheckRun,
   ForgeRegistry,
@@ -13,6 +14,7 @@ import type {
   RepoRef,
   RequiredChecks,
 } from "../../forge/types.js";
+import type { ChecksVerdict } from "../../pipeline/checks/index.js";
 import { createBudgetPolicy, NO_ESTIMATE } from "../../pipeline/budget.js";
 import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import { signaturesAsked } from "../../pipeline/gate/hostRules.js";
@@ -30,7 +32,12 @@ import { toCheckLogSettings } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeExternalReviewers } from "./externalReviewers.js";
 import { toBudgetRules, toExhaustionConfig, toMergeConfig } from "./loop.js";
-import { failingQueueChecks, hiddenRules, requiredChecksOf } from "./requiredChecks.js";
+import {
+  failingQueueChecks,
+  hiddenRules,
+  requiredChecksOf,
+  unboundChecks,
+} from "./requiredChecks.js";
 import { toGateReviewConfig } from "./review.js";
 
 /** Thrown when the gate stage needs something this build does not compose. */
@@ -50,7 +57,7 @@ export interface GateStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   /** Both scans of a pull request's head (`composeScans`). */
-  readonly scans: Pick<GateFactSources, "scans" | "runScans">;
+  readonly scans: Pick<GateFactSources, "scans" | "runScans" | "unpushedVulns">;
   /** Where an operator stops all merging (`hail kill-switch`). Read at every merge decision. */
   readonly runtimeConfig: Pick<RuntimeConfigStore, "get">;
   /** Finds known credentials in the output of a check before a notice quotes it. */
@@ -115,6 +122,32 @@ function allConditionsComposed(missing: readonly string[]): AnyPredicate {
   };
 }
 
+/**
+ * The workflow files behind the results that do not count, and what is true of
+ * all of them. Pure.
+ *
+ * That only the default branch moved on is said just for a pull request into
+ * that branch: for any other one it helps nobody to bring in the base.
+ */
+function otherWorkflowOf(
+  absent: ChecksVerdict["absent"],
+  baseBranch: string,
+): NonNullable<ChecksInput["otherWorkflow"]> {
+  const found = absent.flatMap(({ otherWorkflow }) => otherWorkflow ?? []);
+  const paths = [...new Set(found.map(({ path }) => path))].sort();
+  const branch = found[0]?.branch;
+  const behind = branch === baseBranch && found.every(({ changedBy }) => changedBy === "branch");
+  return {
+    paths,
+    ...(branch === undefined ? {} : { branch }),
+    why: found.some(({ changedBy }) => changedBy === "head")
+      ? "changed"
+      : behind
+        ? "outdated"
+        : "differs",
+  };
+}
+
 /** The checks module's verdict for the head of `pull`, from the results read just now. Pure. */
 export function checksInputOf(
   repo: RepoConfig,
@@ -122,14 +155,24 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient } = requiredChecksOf(repo, pull.headSha, runs, host);
+  const { head, verdict, reason, transient, absent } = requiredChecksOf(
+    repo,
+    pull.headSha,
+    runs,
+    host,
+  );
+  const unbound = reason === "required-unbound" ? unboundChecks(absent, runs, head) : null;
   const stated = host?.ok === true ? host.value : null;
   const unread = stated?.unread ?? null;
   const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
     ...{ head, verdict, reason },
+    ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(reason === "required-unread" && unread !== null ? { unread: unread.parts } : {}),
+    ...(reason === "checks-other-workflow"
+      ? { otherWorkflow: otherWorkflowOf(absent, pull.baseBranch) }
+      : {}),
     ...(unevaluated ? { unevaluated: stated?.unevaluated ?? [] } : {}),
   };
 }
@@ -222,7 +265,13 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     const unsigned =
       signaturesAsked(sources) && list !== undefined ? await attempt(() => list(pull)) : null;
     const hidden = hiddenRules(host.value);
-    return { state: "read", sources, hidden, lastPusher, unsigned };
+    const { repo } = pull.ref;
+    // Nothing is merged in shadow mode, so there it stays an open condition of the decision.
+    const shadow = writeModeOf(forges.get(repo.forgeId), repo) === "shadow";
+    return {
+      ...{ state: "read", sources, hidden, lastPusher, unsigned },
+      ...(host.value.pushUnknown === true ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
+    };
   };
 
   const facts: GateFactSources = {
@@ -245,6 +294,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     },
     body: (pull) => Promise.resolve(bodyTrustOf(config, listed(pull.ref.repo), pull)),
     asksForApproval: (repo) => asksForApproval(config, listed(repo)),
+    baseBranches: (repo) => listed(repo).merge.base_branches,
     trustedIds: (repo) => trustedPeopleIds(config, listed(repo)),
     bots: (repo) => {
       const forge = config.forges[repo.forgeId];

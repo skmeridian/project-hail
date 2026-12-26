@@ -123,7 +123,11 @@ export async function endOrphanProcesses(deps: OrphanDeps): Promise<OrphanReport
     } else {
       if (deps.now().getTime() - row.createdAt.getTime() < deps.graceMs) continue;
       // A process list that cannot be read proves nothing, and nothing could be ended by it.
-      if (await starterLives(control, row, deps.now()).catch(() => true)) continue;
+      if (await starterLives(control, row).catch(() => true)) {
+        if (deps.now() < row.expiresAt) continue;
+        // The word the cleaning pass has for it. Not a crash: the worker hangs, or the machine slept.
+        reason = "expired";
+      }
     }
     const result = await releaseResource(
       { store, removers: { process: processRemover(control) }, ...(log ? { log } : {}) },
