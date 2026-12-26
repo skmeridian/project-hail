@@ -203,7 +203,7 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Look at the change to the workflow file, then merge this pull request by hand.",
   ],
   "checks-workflow-differs": [
-    "Bring the default branch's version of the workflow file into this branch, or merge by hand.",
+    "Bring the version of the workflow file that Hail compares with into this branch, or merge by hand.",
   ],
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",

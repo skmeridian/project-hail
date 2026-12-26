@@ -106,6 +106,7 @@ export class FakeCodeHost implements CodeHost {
         },
         operator: { login: options.operatorLogin ?? "olivia-operator", isBot: false },
         webhookSecret: options.webhookSecret ?? "fake-webhook-secret",
+        mayApprove: options.mayApprove ?? [],
       },
       options.now,
     );
@@ -380,7 +381,14 @@ export class FakeCodeHost implements CodeHost {
     patch: Partial<
       Pick<
         PullRequest,
-        "title" | "body" | "state" | "draft" | "labels" | "baseBranch" | "requestedReviewers"
+        | "title"
+        | "body"
+        | "state"
+        | "draft"
+        | "labels"
+        | "baseBranch"
+        | "requestedReviewers"
+        | "autoMerge"
       >
     >,
     editor?: string | Actor,
