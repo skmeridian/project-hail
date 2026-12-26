@@ -7,6 +7,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
  */
 export type SendCheck = (leaving: boolean) => Promise<void>;
 
+/**
+ * A check that a part of the work adds. The check of the work around it was
+ * asked just before; `around` asks that one again. A check that reads for a
+ * while calls it at its end, so that what may have changed meanwhile is known.
+ */
+export type FurtherSendCheck = (leaving: boolean, around: () => Promise<void>) => Promise<void>;
+
 /** What the work that is running wants to be asked before it sends, and told when it does. */
 interface Sender {
   readonly check: SendCheck;
@@ -37,15 +44,16 @@ export function withSendCheck<T>(check: SendCheck, work: () => Promise<T>): Prom
  *   Until then it is certain that this part has sent nothing.
  */
 export function withFurtherSendCheck<T>(
-  check: SendCheck,
+  check: FurtherSendCheck,
   work: () => Promise<T>,
   leaves?: () => void,
 ): Promise<T> {
   const around = current.getStore();
   const sender: Sender = {
     check: async (leaving) => {
-      await around?.check(leaving);
-      await check(leaving);
+      const askAround = async (): Promise<void> => around?.check(leaving);
+      await askAround();
+      await check(leaving, askAround);
     },
     leaves: () => {
       around?.leaves();

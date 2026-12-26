@@ -9,8 +9,8 @@ import {
   REQUEST_TIMEOUT_MS,
   isOutcomeUnknown,
 } from "../../../src/forge/transport.js";
-import { isHostError } from "../../../src/forge/types.js";
-import type { CodeHost, PrRef } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
+import type { CodeHost, PrRef, TokenProvider } from "../../../src/forge/types.js";
 import {
   WriteRefusedError,
   guardWrites,
@@ -18,6 +18,9 @@ import {
   leaveQueueAfterStop,
 } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
+import type { Scope } from "../../../src/pipeline/handlers/common.js";
+import { sendMerge } from "../../../src/pipeline/handlers/mergeIo.js";
+import type { MergePlan } from "../../../src/pipeline/merge/types.js";
 import { withFurtherSendCheck, withSendCheck } from "../../../src/util/sendCheck.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
@@ -33,11 +36,11 @@ const settle = async (): Promise<void> => {
 };
 
 /** The real adapter, pacer, transport and guard over a scripted `fetch`. */
-function lane() {
+function lane(credentials: TokenProvider = tokens) {
   const stub = new StubFetch();
   const clock = new FakeClock();
   const transport = new FetchTransport({
-    ...{ baseUrl: API, fetch: stub.fetch, tokens, clock },
+    ...{ baseUrl: API, fetch: stub.fetch, tokens: credentials, clock },
     effectOf: ({ body }) => (JSON.stringify(body ?? "").includes("query(") ? "read" : "write"),
   });
   const pacer = createWritePacer({ clock });
@@ -233,5 +236,44 @@ describe("a request that is not answered", () => {
       if (merged) assert.equal((result as { mergeCommit?: string }).mergeCommit, MERGE);
       else assert.ok(isHostError(result));
     }
+  });
+
+  it("does not count a merge as asked for when an error came before its request", async () => {
+    const plan: MergePlan = {
+      ...{ kind: "plan", mode: "direct", strategy: "squash", expectedHead: HEAD },
+      ...{ baseBranch: "main", effectKey: HEAD, commitTitle: null, commitBody: null },
+      ...{ deleteBranch: { delete: false, reason: "not-configured" }, headGuard: "native" },
+    };
+    const merge = ({ guarded, clock }: ReturnType<typeof lane>, mode: "direct" | "queue") => {
+      const known = { permissions: undefined, roles: new Map(), settings: {}, epoch: 1 };
+      const scope = { host: guarded, repo: pr.repo, pr, ...known } as unknown as Scope;
+      return sendMerge({ clock }, scope, { ...plan, mode }, "live", () => Promise.resolve(null));
+    };
+    const pull = { id: "p", headRefOid: HEAD, mergeQueueEntry: null };
+
+    const queue = lane();
+    queue.stub.reply({ status: 502 });
+    assert.equal((await merge(queue, "queue")).kind, "unread", "the entry could not be read");
+    queue.stub.reply({ body: { data: { repository: { pullRequest: pull } } } });
+    queue.stub.reply({ body: { data: { enqueuePullRequest: { mergeQueueEntry: null } } } });
+    assert.equal((await merge(queue, "queue")).kind, "ok");
+    const enqueued = queue.stub.sent.filter(({ body }) => body?.includes("enqueuePullRequest("));
+    assert.equal(enqueued.length, 1);
+
+    let broken = true;
+    const flaky: TokenProvider = {
+      ...tokens,
+      token: (...args) =>
+        broken ? Promise.reject(new HostError("transient", "no token")) : tokens.token(...args),
+    };
+    const direct = lane(flaky);
+    assert.equal((await merge(direct, "direct")).kind, "unread", "there was no credential");
+    broken = false;
+    direct.stub.reply({ body: { merged: true, sha: MERGE } });
+    assert.equal((await merge(direct, "direct")).kind, "ok");
+    assert.deepEqual(
+      direct.stub.sent.map(({ method }) => method),
+      ["PUT"],
+    );
   });
 });

@@ -208,7 +208,12 @@ async function mergeHead(
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
     throw new LeaseLostError();
   }
-  const sent = await sendMerge(deps, scope, last, writes, () => finalReads(run, last.baseBranch));
+  const sent = await sendMerge(deps, scope, last, writes, async () => {
+    const stop = await finalReads(run, last.baseBranch);
+    // Again after those reads, which may take long.
+    if (stop === null) await stillOwned(run);
+    return stop;
+  });
   if (sent.kind !== "held-back") return settle(run, last.mode, sent);
   return shadowMerged(run, last, fresh);
 }
@@ -302,6 +307,13 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   return (await finalReads(run, now)) ?? plan;
 }
 
+/** Throws when the repository is not this installation's any more, or was given back to it since. */
+async function stillOwned({ deps, scope }: MergeRun): Promise<void> {
+  const grant = await ownership(deps, scope.repo);
+  // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
+  if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+}
+
 /**
  * The end of the last look, and what is asked again right before the request
  * leaves: ownership, the kill switch, consent with the full stop, the base
@@ -310,11 +322,7 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
  */
 async function finalReads(run: MergeRun, base: string | null): Promise<StageOutcome | null> {
   const { deps, ctx, scope, threadKey, head } = run;
-  const grant = await ownership(deps, scope.repo);
-  if (!grant.allowed || grant.epoch !== scope.epoch) {
-    // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
-    throw ownershipLost();
-  }
+  await stillOwned(run);
   // The gate owns what is said about the switch.
   if (await deps.facts.killSwitch()) return replan(run, head, KILL_SWITCH_REASON);
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
