@@ -123,12 +123,13 @@ describe("human-approvals", () => {
     approvers: ApprovalRecord[],
     count = 1,
     roles = rolesOf(["bob", "carol", "alice", "helper", "hail-bot[bot]"]),
+    bots = { ids: [] as string[], logins: ["hail-bot[bot]"] },
   ) =>
     evaluateRule(
       "human-approvals",
       { count },
       {
-        botLogins: ["hail-bot[bot]"],
+        bots,
         pr: pullRequest({ author: { login: "alice", id: "u-alice" } }),
         approval: { state: "approved", approvers },
         approverRoles: roles,
@@ -157,6 +158,13 @@ describe("human-approvals", () => {
     assert.equal(approvals([approvalBy("bob", "b".repeat(40))]), 1);
     assert.equal(approvals([approvalBy("bob")]), 1);
     assert.equal(approvals([bob, bob], 2), 1);
+  });
+
+  it("counts no listed bot, by id or by login, whatever its role says", () => {
+    const roles = rolesOf(["bob"]);
+    assert.equal(approvals([bob], 1, roles, { ids: ["u-carol"], logins: ["carol"] }), 0);
+    assert.equal(approvals([bob], 1, roles, { ids: [bob.approver.id ?? ""], logins: [] }), 1);
+    assert.equal(approvals([bob], 1, roles, { ids: [], logins: ["BOB"] }), 1);
   });
 
   it("says that a role was not read only when that role decides", () => {

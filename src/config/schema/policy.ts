@@ -12,9 +12,12 @@ import {
   size,
   tag,
   text,
+  tryParseSize,
 } from "./primitives.js";
 import { fillHead } from "../../util/headPlaceholder.js";
+import { DEFAULT_HOLD_WORD } from "../../util/holdTag.js";
 import { isLineAnchored } from "../../util/lineAnchor.js";
+import { isRepoFilePath } from "../../util/repoFilePath.js";
 import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.js";
 
 /**
@@ -42,6 +45,9 @@ export const trust = z
   })
   .prefault({});
 
+/** The words that give and withdraw consent in a comment, where `consent` names no others. */
+export const DEFAULT_CONSENT_WORDS = { on: "bot:on", off: "bot:off" } as const;
+
 /**
  * How a human opts a pull request in. `auto` picks `label` where the forge
  * has pull request labels and `reviewer` elsewhere. Whatever the mode,
@@ -54,12 +60,32 @@ export const consent = z
     z.strictObject({ mode: z.literal("reviewer") }),
     z.strictObject({
       mode: z.literal("command"),
-      on: tag.default("bot:on"),
-      off: tag.default("bot:off"),
+      on: tag.default(DEFAULT_CONSENT_WORDS.on),
+      off: tag.default(DEFAULT_CONSENT_WORDS.off),
     }),
     z.strictObject({ mode: z.literal("branch"), pattern: glob }),
   ])
   .prefault({ mode: "auto" });
+
+/** The largest rules file that may be allowed: it is sent with every run of every agent. */
+const MAX_INSTRUCTIONS_BYTES = 256 * 1024;
+
+/**
+ * The repository's own rules for changes, given to the agents that review and
+ * fix. They guide an agent; nothing Hail decides by itself reads them.
+ */
+export const instructions = z
+  .strictObject({
+    /** A text file of the repository, such as `AGENTS.md`, read from a branch Hail merges into, never from the head. Omitted: none. */
+    file: text
+      .refine(isRepoFilePath, "must be the path of a file inside the repository, with /")
+      .optional(),
+    /** A larger file is not used and not cut; the review says so. */
+    max_size: size
+      .refine((value) => (tryParseSize(value) ?? 0) <= MAX_INSTRUCTIONS_BYTES, "is at most 256KB")
+      .default("32KB"),
+  })
+  .prefault({});
 
 /** Command words. Tags are plain text in comments, so they work on every forge. */
 export const commands = z
@@ -74,8 +100,14 @@ export const commands = z
     approve: tag.default("bot:approve"),
     /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
     waive: tag.default("bot:waive"),
-    /** Body marker that holds a merge. */
-    hold: tag.default("bot:hold-merge"),
+    /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */
+    hold: tag.default(DEFAULT_HOLD_WORD),
+    /** Whether `bot:hold` and `bot:hold-merge` hold beside a renamed `hold`. False only with a word of one's own. */
+    default_hold_words: z.boolean().default(true),
+    /** Lifts a hold that a comment placed. Only this word does. */
+    unhold: tag.default("bot:unhold"),
+    /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
+    clear_review: tag.default("bot:clear-review"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),
   })
@@ -144,6 +176,19 @@ export const review = z
     distinct_from_fixer: distinctFromFixer.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
+    /**
+     * When the base branch changed files of the pull request since the two parted, the reviewer
+     * also gets the base's diffs of them and is asked whether the change is still needed.
+     */
+    base_changes: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** Files shown; the others are only named. */
+        max_files: count.default(20),
+        /** Lines of those diffs in all, the hunks nearest to the pull request's own first. */
+        max_lines: count.default(200),
+      })
+      .prefault({}),
   })
   .prefault({});
 
@@ -155,14 +200,17 @@ export const fix = z
     auto_retry: count.default(1),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
-    /** Paths a fixer commit may never touch; a commit that does is not pushed. */
-    protected_paths: globs.default([]),
+    /**
+     * Paths a fixer commit may never touch; a commit that does is not pushed. The default is what
+     * tells git how to read, compare and merge the other files. A list of your own replaces it.
+     */
+    protected_paths: globs.default([".gitattributes", ".gitmodules"]),
     /** Where tests live. A fixer commit that deletes one, disables one or removes lines from one is not pushed; a human decides. */
     test_paths: globs.default([...DEFAULT_TEST_PATHS]),
     /** What decides which tests run and how. A fixer commit that touches it is not pushed; a human decides. */
     harness_paths: globs.default([...DEFAULT_HARNESS_PATHS]),
     /** Lets the fixer do what normally needs a human: change `harness_paths`, or what an existing test expects. */
-    allow: z.array(z.enum(["harness-changes", "test-changes"])).default([]),
+    allow: z.array(z.enum(["harness-changes", "test-changes", "test-helpers"])).default([]),
     /** Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies. */
     max_changed_lines: boundedCount("fix.max_changed_lines_per_round").optional(),
   })
@@ -174,10 +222,13 @@ export const fix = z
  * `user:<id>` for a status an account posted. Always the stable id: anyone
  * can report a check under any name.
  */
+export const CHECK_SOURCE_ID =
+  /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u;
+
 const checkSource = z
   .string()
   .regex(
-    /^(?:app:[0-9]+(?::workflow:\S(?:.*\S)?)?|user:(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))$/u,
+    CHECK_SOURCE_ID,
     "must be the stable id of the producer: app:<id>, app:<id>:workflow:<path> or user:<id>, never a name",
   );
 
@@ -226,7 +277,7 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
-    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,64})",
   )
   .refine(
     (source) => !compiles(source) || isLineAnchored(source),
@@ -306,6 +357,8 @@ export const approval = z
     human_approvals: count.default(0),
     /** Keep an approval across a clean base merge whose files are disjoint from the pull request's. */
     carry_on_base_merge: z.boolean().default(true),
+    /** Whose "Request changes" review blocks the merge: `writers` (write access or a role in Hail) or `everyone`. */
+    change_requests: z.enum(["writers", "everyone"]).default("writers"),
   })
   .prefault({});
 

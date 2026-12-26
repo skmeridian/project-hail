@@ -1,3 +1,4 @@
+import { FULL_COMMIT_ID } from "../util/commitId.js";
 import { normalisePath } from "./pathMatch.js";
 
 /** One line a change adds, with where it lands in the new file. */
@@ -17,6 +18,22 @@ export interface TouchedFile {
   readonly commit?: string;
 }
 
+/** One line of a commit object: a header with a name or an e-mail address, or a line of the message. */
+export interface CommitLine {
+  readonly commit: string;
+  /** 1-based line number in the object. */
+  readonly line: number;
+  readonly text: string;
+}
+
+/** A file that has this name only since the change: a new, renamed or copied one. */
+export interface NewFile {
+  readonly path: string;
+  /** The header line that names it, for a scan of the name. */
+  readonly header: string;
+  readonly commit?: string;
+}
+
 /** What a unified diff adds. */
 export interface ParsedDiff {
   readonly added: readonly AddedLine[];
@@ -24,9 +41,13 @@ export interface ParsedDiff {
   readonly files: readonly string[];
   /** The same files, once per commit that touches them. */
   readonly touched: readonly TouchedFile[];
+  /** The files that are new under their name, empty ones included. */
+  readonly created: readonly NewFile[];
+  /** The lines of the commit objects, when the text is a history that shows them. */
+  readonly objects: readonly CommitLine[];
   /**
    * False when the text does not show every added line: it ends inside a
-   * hunk, a hunk holds something that is no diff line, or git left the
+   * hunk or a commit object, a commit object was too long to show, a hunk holds something that is no diff line, or git left the
    * content of a file out ("Binary files ... differ"). Nothing that is
    * missing may be taken for harmless.
    */
@@ -34,7 +55,12 @@ export interface ParsedDiff {
 }
 
 /** The line `git log --format="commit %H"` prints before each commit's diff. */
-const COMMIT = /^commit ([0-9a-f]{40}|[0-9a-f]{64})$/u;
+const COMMIT = new RegExp(`^commit (${FULL_COMMIT_ID})$`, "u");
+/** The line `readHistory` puts before a stored commit object: its id, and its number of lines or `too-long`. */
+const COMMIT_OBJECT = new RegExp(
+  String.raw`^commit-object (${FULL_COMMIT_ID}) (\d+|too-long)$`,
+  "u",
+);
 /** What git prints in place of content it does not show. */
 const LEFT_OUT = /^(?:Binary files .* differ|GIT binary patch)$/u;
 const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
@@ -58,12 +84,19 @@ function headerPath(raw: string): string | null {
  *
  * The text may also be a history, `git log -p` with the format `commit %H`:
  * each added line then names its commit. The commit line is read outside
- * hunks only, so file content cannot forge one.
+ * hunks only, so file content cannot forge one. A stored commit object is
+ * read by its number of lines, so a message cannot forge one either, nor hide
+ * what follows it.
  */
 export function parseUnifiedDiff(diff: string): ParsedDiff {
   const added: AddedLine[] = [];
   const files = new Set<string>();
   const touched: TouchedFile[] = [];
+  const created: NewFile[] = [];
+  let diffHeader = "";
+  const objects: CommitLine[] = [];
+  let object: { readonly commit: string; readonly lines: number } | null = null;
+  let objectLine = 0;
   let path: string | null = null;
   let commit: { readonly commit: string } | undefined;
   let complete = true;
@@ -79,6 +112,12 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
   if (lines.at(-1) === "") lines.pop(); // the end of the last line, not a line
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (object !== null) {
+      objectLine += 1;
+      objects.push({ commit: object.commit, line: objectLine, text: line });
+      if (objectLine >= object.lines) object = null;
+      continue;
+    }
     if (oldLeft > 0 || newLeft > 0) {
       const marker = line.charAt(0);
       if (marker === "+" && newLeft > 0) {
@@ -109,8 +148,27 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       path = null;
       continue;
     }
+    const stored = COMMIT_OBJECT.exec(line);
+    if (stored?.[1] !== undefined) {
+      const count = Number(stored[2]);
+      if (count > 0) object = { commit: stored[1], lines: count };
+      else complete = false; // `too-long` is no number
+      objectLine = 0;
+      continue;
+    }
     if (LEFT_OUT.test(line)) {
       complete = false;
+      continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      diffHeader = line;
+      continue;
+    }
+    if (line.startsWith("new file mode ")) {
+      // `diff --git a/<name> b/<name>`: both names are the same, so the second half is one of them.
+      const names = diffHeader.slice("diff --git ".length);
+      const path = headerPath(names.slice(Math.ceil(names.length / 2))) ?? "";
+      created.push({ path, header: diffHeader, ...commit });
       continue;
     }
     if (line.startsWith("+++ ")) {
@@ -119,7 +177,9 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       continue;
     }
     if (line.startsWith("rename to ") || line.startsWith("copy to ")) {
-      touch(normalisePath(line.slice(line.indexOf(" to ") + 4)));
+      const renamed = normalisePath(line.slice(line.indexOf(" to ") + 4));
+      touch(renamed);
+      created.push({ path: renamed, header: line, ...commit });
       continue;
     }
     const hunk = HUNK.exec(line);
@@ -131,6 +191,6 @@ export function parseUnifiedDiff(diff: string): ParsedDiff {
       complete = false; // a header cut short, or of a kind this parser does not read
     }
   }
-  if (oldLeft > 0 || newLeft > 0) complete = false;
-  return { added, files: [...files], touched, complete };
+  if (oldLeft > 0 || newLeft > 0 || object !== null) complete = false;
+  return { added, files: [...files], touched, created, objects, complete };
 }

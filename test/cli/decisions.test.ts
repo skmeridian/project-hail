@@ -7,19 +7,25 @@ import {
   jsonOf,
   leftOut,
   parseSince,
+  pausesOf,
 } from "../../src/cli/commands/decisions.js";
 import { EXIT_USAGE, runCli } from "../../src/cli/run.js";
+import { openLine } from "../../src/cli/shadowWords.js";
 import type { ShadowListEntry } from "../../src/core/shadowDecisionList.js";
+import type { StoredShadowDecision } from "../../src/core/shadowDecisions.js";
 import { testContext } from "./support.js";
 
 const NOW = new Date("2031-03-04T12:00:00Z");
 const AT = new Date("2031-03-04T07:50:30Z");
 const HEAD = "3f".repeat(20);
 
-function entry(over: Partial<ShadowListEntry> = {}): ShadowListEntry {
+function entry(
+  over: Partial<ShadowListEntry> = {},
+  decision: Partial<StoredShadowDecision> = {},
+): ShadowListEntry {
   return {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12 },
-    ...{ currentHead: HEAD, outdated: null, due: null },
+    ...{ currentHead: HEAD, closedAt: null, outdated: null, due: null },
     decision: {
       ...{ threadKey: "octo-org/widgets#12", headSha: HEAD, commitSha: HEAD },
       ...{ outcome: "would-merge-if", because: [], resolvedByFix: 0, notice: null },
@@ -28,6 +34,7 @@ function entry(over: Partial<ShadowListEntry> = {}): ShadowListEntry {
         { condition: "external-review", reason: "external-pending", names: ["second-reader"] },
       ],
       ...{ review: null, external: null, firstAt: AT, decidedAt: AT, decisions: 1 },
+      ...decision,
     },
     ...over,
   };
@@ -65,6 +72,21 @@ describe("hail decisions", () => {
     ]);
   });
 
+  it("says of a wait for approvals how many are missing and who can give them", () => {
+    const { decision } = entry();
+    assert.ok(decision);
+    const reason = "rule-human-approvals";
+    const missing = "0 of 2 required approval(s) by people who may approve merges.";
+    const waits = entry({
+      decision: { ...decision, onlyIf: [{ condition: reason, reason, missing }] },
+    });
+    assert.equal(columnsOf(waits)[4], `open: ${reason} (${missing})`);
+    assert.equal(
+      openLine({ condition: reason, reason, missing }),
+      `- one more condition of this repository holds (${missing.slice(0, -1)}) [${reason}]`,
+    );
+  });
+
   it("tells a stored fix from the pushed head, in the line and in JSON", () => {
     const { decision } = entry();
     assert.ok(decision);
@@ -83,9 +105,29 @@ describe("hail decisions", () => {
       text({ kind: "job", job: "run.merge", at: AT }),
       /next is run\.merge, due .* UTC/u,
     );
+    assert.match(
+      text({ kind: "job", job: "run.internal-review", at: AT, paused: true }),
+      /next is run\.internal-review, agents are paused, looks again .* UTC/u,
+    );
     assert.match(text({ kind: "wait", reason: "external-pending", until: AT }), /waits: .* UTC/u);
     assert.match(text({ kind: "ended", reason: "no-consent" }), /left: no-consent/u);
     assert.match(text({ kind: "nothing", lastJob: "run.fixer" }), /NOTHING IS DUE .*run\.fixer/u);
+  });
+
+  it("names every pause that can hold up what it lists, and until when", () => {
+    const pause = { openedAt: NOW, nextProbeAt: null, detail: {}, reason: "budget" };
+    const open = [
+      { ...pause, scope: "global", scopeId: "", until: AT },
+      { ...pause, scope: "repo", scopeId: "octo-org/other", until: null },
+    ] as const;
+    const all = pausesOf(open).split("\n");
+    assert.match(all[0] ?? "", /^paused: global \(budget\) until 2031-03-04 07:50 UTC; /u);
+    assert.match(
+      all[1] ?? "",
+      /^paused: repo:octo-org\/other \(budget\) until a person clears it; /u,
+    );
+    assert.equal(pausesOf(open, "octo-org/widgets").trim().split("\n").length, 1);
+    assert.equal(pausesOf([]), "");
   });
 
   it("a decision at an earlier head is never shown as the outcome of the current one", () => {
@@ -105,6 +147,31 @@ describe("hail decisions", () => {
     assert.equal(jsonOf(entry())["outdated"], null);
   });
 
+  it("says that a person merges when that is all that is open", () => {
+    const manual = { condition: "merge-mode", reason: "manual" };
+    const checks = { condition: "checks-green", reason: "not-available" };
+    const cells = (onlyIf: StoredShadowDecision["onlyIf"]) =>
+      columnsOf(entry({}, { outcome: "would-merge-if", because: [], onlyIf })).slice(3, 5);
+    assert.deepEqual(cells([manual]), [
+      "would-merge-if (a person merges)",
+      "everything passed; merge.mode is manual",
+    ]);
+    assert.deepEqual(cells([checks, manual]), [
+      "would-merge-if (not a yes)",
+      "open: checks-green: not-available, merge-mode: manual",
+    ]);
+  });
+
+  it("marks a closed pull request with the time, whether it has a decision or not", () => {
+    const closedAt = new Date("2031-03-04T09:00:00Z");
+    const closed = entry({ closedAt });
+    assert.equal(columnsOf(closed).at(-1), "2031-03-04 07:50 UTC, closed 2031-03-04 09:00 UTC");
+    assert.equal(jsonOf(closed)["closedAt"], closedAt);
+    const due = { kind: "ended", reason: "closed" } as const;
+    const never = columnsOf(entry({ closedAt, decision: null, due }));
+    assert.deepEqual(never.slice(-2), ["left: closed", "closed 2031-03-04 09:00 UTC"]);
+  });
+
   it("a decision whose pull request has no known head is not shown as the current outcome", () => {
     const { decision } = entry();
     const due = { kind: "nothing", lastJob: null } as const;
@@ -114,16 +181,24 @@ describe("hail decisions", () => {
     assert.deepEqual([jsonOf(unknown)["head"], jsonOf(unknown)["outcome"]], [null, null]);
   });
 
-  it("the last line counts all that match; a line before it says how many the limit left out", () => {
+  it("the last line counts all; a line before it says how many the limit left out", () => {
     const list = {
-      ...{ entries: [entry()], total: 9, outdated: 2, headUnknown: 0, undecidedYet: 1, stuck: 1 },
+      ...{
+        entries: [entry()],
+        total: 9,
+        matching: 9,
+        outdated: 2,
+        headUnknown: 0,
+        undecidedYet: 1,
+        stuck: 1,
+      },
       outcomes: { "would-merge": 3, "would-merge-if": 1, "would-not-merge": 2, undecided: 0 },
     };
     assert.equal(
       countsOf(list),
-      "9 pull request(s), 3 would-merge, 1 would-merge-if (not a yes), 2 would-not-merge, 0 undecided, 2 outdated, 0 with an unknown head, 1 without a decision, 1 where nothing is due",
+      "9 pull request(s), 3 would-merge, 1 would-merge-if (not a yes), 2 would-not-merge, 0 undecided, 2 outdated, 0 with an unknown head, 1 without a decision, 1 stuck",
     );
     assert.match(leftOut(list), /^8 older one\(s\) not shown; use --limit/u);
-    assert.equal(leftOut({ ...list, total: 1 }), "");
+    assert.equal(leftOut({ ...list, matching: 1 }), "");
   });
 });

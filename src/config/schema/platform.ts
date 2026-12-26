@@ -89,11 +89,23 @@ const logSink = z.discriminatedUnion("type", [
 const metrics = z
   .discriminatedUnion("exporter", [
     z.strictObject({ exporter: z.literal("none") }),
-    z.strictObject({ exporter: z.literal("prometheus"), path: text.default("/metrics") }),
+    z.strictObject({
+      exporter: z.literal("prometheus"),
+      /** The endpoint has no login, so it listens on this machine only unless told otherwise. */
+      host: text.default("127.0.0.1"),
+      /** A port of its own; `hail serve` never offers the metrics on the port that takes webhooks. */
+      port: z.int().min(1).max(65535).default(9464),
+      path: z
+        .string()
+        .regex(/^\/[^\s?#]*$/u, "must be a URL path such as /metrics")
+        .default("/metrics"),
+    }),
     z.strictObject({
       exporter: z.literal("otlp"),
+      /** The receiver's base URL, or the full URL ending in `/v1/metrics`. */
       endpoint: httpUrl,
       headers,
+      /** How often a process that keeps running sends. Every process also sends once before it ends. */
       interval: duration.default("60s"),
     }),
     z.strictObject({

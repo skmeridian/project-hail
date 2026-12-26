@@ -25,6 +25,8 @@ export const MERGE_EFFECT = "merge";
 export const READY_EFFECT = "merge-ready";
 /** Effect kind counting the confirmation reads of an unconfirmed merge: key = the head, detail `{ reads }`. */
 export const MERGE_READ_EFFECT = "merge-read";
+/** Effect kind of the base branch a head was queued for: key = the head, detail `{ branch }`. */
+export const QUEUED_BASE_EFFECT = "merge-queue-base";
 /** Effect kind of a merge-queue failure: key = the head it happened at, detail `{ reason }`. */
 export const QUEUE_FAILURE_EFFECT = "merge-queue-failure";
 

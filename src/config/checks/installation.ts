@@ -1,7 +1,10 @@
 import type { z } from "zod";
 import { tryParseDuration } from "../../util/duration.js";
 import type { IssueList } from "../issues.js";
+import { parseSecretRef } from "../schema/primitives.js";
 import type { root } from "../schema/root.js";
+
+const HOUR_MS = 60 * 60_000;
 
 type Root = z.output<typeof root>;
 
@@ -32,6 +35,31 @@ export function settleDefaultForge(config: Root, issues: IssueList): string | nu
   if (only !== undefined) return only;
   issues.add(["default_forge"], "is required when more than one forge is configured");
   return null;
+}
+
+/** Names of request headers that carry a credential: `authorization`, `x-api-key`, `private-token` and their like. */
+const CREDENTIAL_HEADER = /auth|token|secret|passw|credential|cookie|key/iu;
+
+/** A credential for a telemetry receiver is a secret like any other: it is written as a reference, never as text. */
+function addLiteralHeaderIssues({ observability }: Root, issues: IssueList): void {
+  const { logs, metrics, traces } = observability;
+  const places: { at: PropertyKey[]; headers: Readonly<Record<string, string>> }[] = [
+    { at: ["traces"], headers: traces.headers },
+  ];
+  if (metrics.exporter === "otlp") places.push({ at: ["metrics"], headers: metrics.headers });
+  logs.sinks.forEach((sink, index) => {
+    if (sink.type === "otlp") places.push({ at: ["logs", "sinks", index], headers: sink.headers });
+  });
+  for (const { at, headers } of places) {
+    for (const [name, value] of Object.entries(headers)) {
+      if (CREDENTIAL_HEADER.test(name) && parseSecretRef(value) === null) {
+        issues.add(
+          ["observability", ...at, "headers", name],
+          "carries a credential, so it must be a secret reference such as ${secret:NAME}",
+        );
+      }
+    }
+  }
 }
 
 /** Rules that span several settings of the installation-wide sections. Pure; it only records problems. */
@@ -81,6 +109,7 @@ export function checkInstallation(config: Root, issues: IssueList): void {
   if (config.observability.traces.enabled && config.observability.traces.endpoint === undefined) {
     issues.add(["observability", "traces", "endpoint"], "is required while traces are enabled");
   }
+  addLiteralHeaderIssues(config, issues);
   const listed = new Set(Object.keys(config.repos).map((slug) => slug.toLowerCase()));
   (config.routing.owned_repos ?? []).forEach((slug, index) => {
     if (!listed.has(slug.toLowerCase())) {
@@ -160,6 +189,16 @@ export function checkInstallation(config: Root, issues: IssueList): void {
         issues.add([...at, "id"], "is only meaningful for scope repo or runner");
       }
     }
+  });
+
+  const usageHours = (tryParseDuration(config.retention.usage) ?? 0) / HOUR_MS;
+  config.budgets.limits.forEach(({ window, hours = 0 }, index) => {
+    const needed = { per_run: 0, per_pr: 0, per_day: 24, per_month: 31 * 24, rolling: hours };
+    if (needed[window] <= usageHours) return;
+    issues.add(
+      ["retention", "usage"],
+      `must not be shorter than the window of budgets.limits[${String(index)}], or that budget would forget what was used`,
+    );
   });
 
   for (const key of ["provider", "run", "thread", "repo", "runner", "global"] as const) {

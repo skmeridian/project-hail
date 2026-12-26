@@ -12,6 +12,7 @@ import type { StateStores } from "../../pipeline/stores/index.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity, composeAgentStep } from "./agentStep.js";
+import type { AgentStepInput } from "./agentStep.js";
 import { composeLoopGovernor } from "./governor.js";
 import { RunnerConfigError } from "./runners.js";
 import { ComposeError } from "./runtime.js";
@@ -28,6 +29,7 @@ export interface StepsInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   readonly log: Logger;
+  readonly metrics: AgentStepInput["metrics"];
   readonly protect: (value: string) => void;
   readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
   readonly state: StateStores;
@@ -90,7 +92,7 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
       agentStep: await composeAgentStep({
         ...{ config, db, stores: state, workRoot, hostRoot, tracker, shared, forges },
         ...{ configDir: input.configDir, files: runtime.files, fence: input.fence },
-        ...{ log, protect: input.protect, clock, hostname, env },
+        ...{ log, metrics: input.metrics, protect: input.protect, clock, hostname, env },
         registry: input.secrets,
         platform: runtime.platform,
       }),

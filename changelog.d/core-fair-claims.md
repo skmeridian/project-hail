@@ -1,0 +1,3 @@
+Changed: Repositories take turns in the job queue. A claim goes to the repository served longest ago, separately for heavy work (agent runs, security scans, measuring), background sync and short jobs, so a repository with a long backlog no longer makes the others wait. Within a repository the order is unchanged. The operator setting `queue.priority_threads` puts pull requests first within their own repository. Migration `015` rewrites the `job` table once.
+
+Fixed: A worker in drain or once mode could end although a job had just been given back to the queue. Its last look for work now counts what its periodic look found at the same moment.

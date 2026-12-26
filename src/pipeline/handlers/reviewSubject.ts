@@ -6,6 +6,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { VerdictRecord } from "../../core/types.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { StagePolicy } from "./deps.js";
 import type {
   AgentStepDeps,
@@ -31,8 +32,6 @@ export interface ReviewSubject {
   /** Gives back what the subject holds. Idempotent. */
   close(): Promise<void>;
 }
-
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** What a job about a commit of shadow mode needs to know. Every step has it, with agent settings or without. */
 export type UnpushedScene = Pick<Scene, "ctx" | "scope" | "threadKey"> & {
@@ -73,7 +72,7 @@ export function unpushedCommitOf(
   const commit = payload["unpushedSha"];
   if (commit === undefined) return null;
   if (!stillUnpushed(scene, pull, payload["headSha"])) return leftBehind(scene, pull);
-  return typeof commit === "string" && FULL_SHA.test(commit) ? commit : "";
+  return typeof commit === "string" && isFullCommitId(commit) ? commit : "";
 }
 
 /**
@@ -104,7 +103,7 @@ export async function openUnpushed<C extends UnpushedCheckout>(
   ctx.log.event("shadow.commit-gone", { head: pull.headSha });
   const notice = stopNotice(
     profile === "read-only" ? "review-unusable" : "fix-failed",
-    { threadKey, head: pull.headSha },
+    { threadKey, head: pull.headSha, retryTag: scene.scope.settings.tags.retry },
     {
       reason: "shadow-commit-gone",
       what: "The loop of this shadow run could not go on.",
@@ -147,7 +146,7 @@ export async function openSubject(
     };
   }
   if (typeof commit === "object") return commit;
-  const known = newestUnpushedAt(history, commit);
+  const known = newestUnpushedAt(history, commit, pull.baseBranch);
   if (known !== null) return afterShadowReview(scene, pull, known);
   const opened = await openUnpushed(scene, pull, commit, "read-only", (request) =>
     deps.unpushedCheckouts.acquire(request),

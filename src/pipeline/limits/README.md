@@ -15,6 +15,7 @@
 | `workingTime.ts`                           | `workingMs`: the time between two moments in which a job was running                                                   |
 | `loopFacts.ts`                             | Round counts and review history from stored rows (pure)                                                                |
 | `conflictTries.ts`                         | `ConflictTries`, the port for attempts at a conflict; the count per file and the text about a repeated conflict (pure) |
+| `fixGrowth.ts`                             | `readFixTotals`: what the fixer's pushes changed together, from one row per round, and the size before the first       |
 | `storeGovernor.ts`                         | `storeGovernor`: reads the stores, decides, records spent extensions. The only IO in here, with `measurePullRequest`   |
 
 ## The one round counter
@@ -32,6 +33,8 @@
 | Working time              | `work_log` (finished stretches, written by a trigger on `job`) and the job that is running, through `WorkLog`                                                                                                                                                                                                                                 |
 | Extensions, and their use | Limit grants                                                                                                                                                                                                                                                                                                                                  |
 | Answers of the fixer      | Effect ledger, `fix-claims` rows, one per fix round; the rounds at one head are read together. Only the host's judgement (`judged`) is read, never the agent's claim: a deferral and a finding without an answer count as attempts too; `infra-error` counts only when the repository has no `checks.commands`, and then under its own reason |
+| Lines of the fixes        | Effect ledger, `fix-size` rows, one per fix round, bound to no head. Written when the round is counted, before its push and when the outcome is known. A round without a row is a round of unknown size                                                                                                                                       |
+| Rounds left out           | The same `fix-size` rows: `unjudged` marks a round whose commit the host could not check. `forgivenRounds` takes at most two of them off `fix.max_rounds_per_head`, and off no other limit                                                                                                                                                    |
 | Size of the change        | `sizeReader`: the effect ledger (`size-measure` rows), and `measurePullRequest` where there is a checkout. See below                                                                                                                                                                                                                          |
 
 Answers of the fixer that were recorded in shadow mode count while the repository is in shadow mode, as live ones do, so a shadow loop stops where the live one would. Once the repository is live they count for nothing. The verdict log keeps the two modes apart in the same way.
@@ -43,6 +46,12 @@ The router and the gate run on workers without git, so they ask with `planning: 
 The job that calls a model asks again without `planning`, before the model starts. It uses the stored size or measures in a checkout, stores the result, and is refused there when the change is too large. "Unmeasured means no model call" holds at that place.
 
 `run.external-review` asks a reviewer without having a checkout. It uses the size that the internal review of the same head stored, also when the base branch has moved since. Where the internal review is off, `run.measure` (`handlers/externalLimit.ts`) comes first: `firstStage` and the gate plan it, unless the governor's answer says that the size is stored (no `unmeasured`).
+
+## Before a push
+
+The fix handler asks once more when a round has run: the same question with `push: { changedLines }`. Then only `fix.max_changed_lines_per_round` and `fix.max_growth` are judged, with their actions and extensions, and the answer carries `sizeBefore` for the round's row. The push policy holds only the hard ceiling.
+
+Whether a push without an answer arrived is found out by the next question that starts a round (`isOnCodeHost`, in a checkout of the host's own), and stored.
 
 ## An unmeasured change
 

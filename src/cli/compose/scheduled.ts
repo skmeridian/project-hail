@@ -5,6 +5,7 @@ import type { Db, SqlParam } from "../../core/db.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { createProcessedEventStore } from "../../core/processedEventsPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { agreementName, heldRepoId } from "../../core/repoAgreements.js";
 import { retentionRules } from "../../core/retention.js";
 import { retentionTask } from "../../core/retentionTask.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
@@ -28,8 +29,10 @@ import { composeBase, requireServed } from "./base.js";
 import type { ProcessBase } from "./base.js";
 import { exhaustedNotice } from "./exhaustedNotice.js";
 import { toQueueLimits, toRetentionDays } from "./host.js";
+import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
+import { requestReserve } from "./requestReserve.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
 export function processedEventsOn(db: Db): ProcessedEventStore {
@@ -51,7 +54,7 @@ export function polledRepos(config: HailConfig): RepoRef[] {
 }
 
 /** What scheduled work stands on. */
-type TaskBase = Pick<ProcessBase, "db" | "forges">;
+type TaskBase = Pick<ProcessBase, "db" | "forges" | "log">;
 
 /** The queue of a process that runs no handler: it ingests and reaps, and any other write is refused. */
 export function ingestQueueOf(config: HailConfig, db: Db): PgJobStore {
@@ -147,8 +150,9 @@ export function pollTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[]
 function pollTaskOf(
   repos: readonly RepoRef[],
   config: HailConfig,
-  { forges, db }: TaskBase,
+  { forges, db, log }: TaskBase,
 ): TickTask {
+  const reserve = requestReserve(config, forges, log);
   // Polling only ingests, which needs no lease; any other write from here is refused.
   const readOnly = ownershipWriteFence(() => null);
   return createPollTask({
@@ -158,7 +162,10 @@ function pollTaskOf(
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       const stableId = host.repo.stableId?.bind(host.repo);
       return {
-        listPrs: (repo, filter) => host.prs.list(repo, filter),
+        listPrs: async (repo, filter) => {
+          await reserve.beforePoll(repo);
+          return host.prs.list(repo, filter);
+        },
         getPr: (pr) => host.prs.get(pr),
         listComments: (target, options) => host.comments.list(target, options),
         listReviews: (pr) => host.reviews.list(pr),
@@ -179,6 +186,7 @@ function pollTaskOf(
     processedEvents: processedEventsOn(db),
     defaultForgeId: forges.defaultForgeId,
     claimRepo: pollClaimOn(db),
+    heldId: (repo) => heldRepoId(db, agreementName(repo)),
   });
 }
 
@@ -201,7 +209,7 @@ export async function runPollOnce(
   }
   const base = await composeBase(config, runtime, options);
   const polls = pollTasksOf(config, base).map(({ task }) => task);
-  return runTasks(config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
+  return runTasks("poll", config, base, runtime, [...polls, ...queueTasksOf(config, base)]);
 }
 
 /**
@@ -220,7 +228,7 @@ export async function runScheduled(
   options: { readonly schema?: string } = {},
 ): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
-  return runTasks(config, base, runtime, [
+  return runTasks("tick", config, base, runtime, [
     ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
@@ -254,8 +262,9 @@ export function allDone(report: TickReport): boolean {
   return report.ok && report.tasks.every((task) => (task.counts?.["failed"] ?? 0) === 0);
 }
 
-/** Runs tasks once in order and closes the database. A stop request ends the run before the next task or repository. */
+/** Runs tasks once in order, sends the metrics and closes the database. A stop request ends the run before the next task or repository. */
 async function runTasks(
+  command: "poll" | "tick",
   config: HailConfig,
   base: ProcessBase,
   runtime: HostRuntime,
@@ -265,7 +274,12 @@ async function runTasks(
   const removeStop = runtime.onStop(() => {
     stop.abort();
   });
+  const reporting = composeMetrics({
+    ...{ config, command, staysUp: false, log: base.log },
+    ...{ fetch: runtime.fetch, clock: runtime.clock, secrets: { read: base.readSecret } },
+  });
   try {
+    reporting.start(base.db);
     // So that no worker begins the same work again right after a timer did it.
     await scheduleOf(config, base.db).record(tasks.map(({ id }) => id));
     return await runTick(tasks, {
@@ -276,6 +290,7 @@ async function runTasks(
     });
   } finally {
     removeStop();
+    await reporting.close();
     await base.db.close().catch(() => undefined);
   }
 }

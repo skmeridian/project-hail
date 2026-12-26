@@ -73,8 +73,19 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** A host with a sign of life within this time is not given up by hand. Twice as long as its workers wait between two cleaning passes. */
-export const HOST_SILENT_MS = 30 * MINUTE;
+/** Twice as long as the workers of a host wait between two cleaning passes: how much later than its last known sign of life a host may still have lived. */
+const SIGN_SLACK_MS = 30 * MINUTE;
+
+/**
+ * How long a host must have been silent before a person may give it up.
+ *
+ * Invariant: longer than the orphan grace period, counted from its last sign
+ * of life. What it left is an ordinary leftover as soon as it is given up, so
+ * a host that is only cut off gets the time any leftover gets.
+ */
+export function hostSilentMs(policy: { readonly orphanGraceMs: number }): number {
+  return policy.orphanGraceMs + SIGN_SLACK_MS;
+}
 
 /** Conservative defaults: nothing young is touched, nothing lives for ever. */
 export const DEFAULT_JANITOR_POLICY: JanitorPolicy = {
@@ -146,11 +157,18 @@ export interface RootListing {
 /** Everything {@link planJanitor} decides from. */
 export interface JanitorInput {
   readonly now: Date;
+  /** The database's clock, on which hosts note that they were seen: this host's own may be wrong. */
+  readonly hostClock: Date;
   /** The identity of the machine this janitor runs on. */
   readonly host: string;
   /** Every non-released ledger row, from every host. */
   readonly resources: readonly ResourceRecord[];
   readonly owners: OwnerLiveness;
+  /**
+   * The pull request of each run that belongs to an open one, by run id. Null
+   * when it could not be read: then no log goes for its age.
+   */
+  readonly openRuns: ReadonlyMap<string, string> | null;
   readonly hosts: readonly HostRecord[];
   /** Measurements of this host's path resources, by resource id. */
   readonly measured: ReadonlyMap<string, PathFacts>;

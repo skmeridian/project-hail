@@ -25,17 +25,20 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
-import { announcePause } from "./pausedNotice.js";
+import { logRepoInstructions } from "./repoInstructions.js";
+import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { baseDetailOf, presentBase } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
   enterStep,
+  fixLiveNotice,
   governRound,
   heldStop,
   internalAt,
@@ -80,7 +83,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - Review text reaches the fixer only from an account that may use the fix
  *   command, or as a configured external reviewer's finding. A thread with
  *   text withheld is never resolved by the host.
- * - Threads are answered by the host and resolved only on verified claims.
+ * - Threads are answered by the host and resolved only on verified claims, and
+ *   never over a comment the fixer was not shown (`saysMoreThanShown`).
  * - A head whose blocking findings were all declined on a trusted
  *   instruction is recorded as passed (source `decline`), and is not handed
  *   to a model again. A deferred finding stays open and is a human's to decide.
@@ -104,6 +108,8 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - Work is preserved when a run ends without a push, except work the host
  *   refused for a secret or found in a tampered workspace.
  * - Every stop returns exactly one notice job.
+ * - Where this version may not run a fixer, the step stops with a notice of
+ *   its own before any agent, checkout or push.
  */
 export function createFixHandler(kit: HandlerDeps): StepHandler {
   const deps = agentStepDeps(kit);
@@ -113,7 +119,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("scope" in entry)) return entry;
     const { scope, threadKey, settings, consent } = entry;
     const { host, pr } = scope;
-    const fix = deps.fixSettingsFor(scope.repo);
     const pull = await readPr(scope);
     if (pull?.state !== "open") {
       return { kind: "ignored", reason: "pr-not-open", summary: "the pull request is not open" };
@@ -121,9 +126,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const scoped: Scene = { ctx, scope, threadKey, settings };
     const unpushed = unpushedCommitOf(scoped, pull);
     if (typeof unpushed === "object" && unpushed !== null) return unpushed;
+    if (deps.fixUnsupported(scope.repo)) {
+      const notice = fixLiveNotice({ threadKey, head: pull.headSha });
+      return stopWith(notice, "the fixer may not run here yet; nothing was run");
+    }
+    const fix = deps.fixSettingsFor(scope.repo);
     if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
-    const at = { threadKey, head: headSha };
+    const at = { threadKey, head: headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(FIX_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -147,7 +157,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: async () => (await deps.instructionsFor(pull)).specLines,
     });
     const history = await deps.verdicts.history(threadKey);
-    const recorded = internalAt(history, headSha).at(-1);
+    const present = await presentBase(scope, pull, history);
+    const recorded = internalAt(history, headSha, present).at(-1);
     if (recorded === undefined && settings.stages.internal !== "off") {
       // Nothing was found at this head yet: the thread goes to its first enabled stage.
       skipped("no-verdict-at-head");
@@ -178,7 +189,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const trust = fixTrust(kit, scope);
     const work = await readFixWork({
       trust,
-      ...{ scope, pull, history, shadow },
+      ...{ scope, pull, history, shadow, present },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
@@ -218,7 +229,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
       return stopWith(notice, "a declined check still fails; nothing was run");
     }
-    const newest = newestReviewAt(history, headSha, shadow);
+    const newest = newestReviewAt(history, headSha, shadow, present);
     if (findings.length === 0) {
       const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
       // Without a fixer the checks were not read, so this is not "nothing is open".
@@ -277,7 +288,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped("fork-head");
       return stopWith(
         fixRejectedNotice(
-          { ...at, retryTag: settings.retryTag },
+          at,
           "fork-head",
           "The head of this pull request is in a fork, and the host never pushes to a fork.",
         ),
@@ -311,6 +322,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(log, instructions, headSha);
+    logRepoInstructions(log, instructions, headSha);
     const threads = await readableThreads(
       (await host.threads.list(pr)).filter((thread) => !thread.resolved),
       kit.self(scope.repo.forgeId).accountIds,
@@ -342,7 +354,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     };
     const turn: TurnInput = {
       ...fixTurn(scoped, fix, fixRuns, consent.authorTrusted),
-      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
+      ...waitNotices(kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
@@ -354,6 +366,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       specLines: instructions.specLines,
       internalIds: work.internalIds,
       threadIds: readable.map((thread) => thread.id),
+      shown: Object.fromEntries(readable.map(({ id, shown }) => [id, shown])),
       lineAllowance: governed.lineAllowance,
     };
     const ended = await runFixRound(deps, scene, promptInput, turn, ticket, () =>
@@ -368,7 +381,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered } = ended;
+    const { newHead, result, judged, mode, unanswered, checks } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -386,7 +399,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, checks),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
@@ -423,6 +436,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
               .filter((claim) => work.internalIds.includes(claim.finding))
               .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
             ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+            // The pass stands on what that review read, whenever the answers came.
+            ...baseDetailOf(recorded),
           },
           specLines: [...instructions.specLines],
         });

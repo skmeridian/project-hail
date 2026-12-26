@@ -31,6 +31,7 @@ import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import { stepSettingsOf } from "./shared.js";
+import type { ShownText } from "./threadVoices.js";
 
 /** The record of a round's answer, keyed by the head the round pushes. */
 export const FIX_ANSWER_EFFECT = "fix-answer";
@@ -60,6 +61,8 @@ const keptAnswer = z.object({
   ),
   internalIds: z.array(text),
   threadIds: z.array(text),
+  // Absent in a record of an earlier version: then nothing is known to have been shown.
+  shown: z.record(text, z.array(z.object({ id: text, digest: text }))).default({}),
   unanswered: z.array(text),
 });
 
@@ -70,6 +73,8 @@ export interface KeptAnswer {
   readonly internalIds: readonly string[];
   /** The threads whose text the fixer could read. */
   readonly threadIds: readonly string[];
+  /** What the fixer was shown of each of them, by thread id. */
+  readonly shown: Readonly<Record<string, readonly ShownText[]>>;
   readonly unanswered: readonly string[];
 }
 
@@ -108,6 +113,9 @@ export function keepAnswer(
     }),
     internalIds: [...kept.internalIds],
     threadIds: [...kept.threadIds],
+    shown: Object.fromEntries(
+      Object.entries(kept.shown).map(([id, texts]) => [id, texts.map((one) => ({ ...one }))]),
+    ),
     unanswered: [...kept.unanswered],
   };
   return markDone(deps.kit, scope, { threadKey, kind: FIX_ANSWER_EFFECT, key: head, head }, detail);
@@ -169,6 +177,7 @@ export async function finishLostRoundAtStage(
  * - No claim counts as verified: the checkout the round measured is gone. The
  *   replies say so and no thread is resolved on a `fixed` claim.
  * - Only a thread the fixer could read then, and may read now, is answered.
+ *   What somebody wrote or changed there since then is not overruled.
  * - It holds back replies, never the stage. A failure that may pass is tried
  *   again once, by a retry of the job. After that, and at once when the
  *   record cannot be read or the code host refuses for good, the recovery of
@@ -252,6 +261,7 @@ async function recover(deps: AgentStepDeps, at: LostRound): Promise<void> {
     return;
   }
   const { summary, threadReplies, dispositions, internalIds, threadIds, unanswered } = read.data;
+  const { shown } = read.data;
   const unmeasured = {
     observeClaim: () =>
       Promise.resolve({ shaOnBranch: null, testExists: null, run: { kind: "not-run" as const } }),
@@ -262,7 +272,10 @@ async function recover(deps: AgentStepDeps, at: LostRound): Promise<void> {
     deps.kit.self(scope.repo.forgeId).accountIds,
     fixTrust(deps.kit, scope),
   );
-  const readable = threads.filter(({ body }) => body !== null);
+  // What was written since the round read the threads is not what the fixer answered.
+  const readable = threads
+    .filter(({ body }) => body !== null)
+    .map((thread) => ({ ...thread, shown: shown[thread.id] ?? [] }));
   const audience = { ctx, scope, threadKey, newHead: head };
   await answerThreads(
     deps,

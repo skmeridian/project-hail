@@ -7,21 +7,20 @@ const LITELLM = "litellm\\.\\w*";
  * aider (`aider`), an agent CLI that works with many model providers,
  * including local endpoints. Experimental.
  *
- * The CLI was not installed where this spec was written. Every flag used
- * here is in its documented option list; how it behaves with them, and its
- * error wording, are assumptions. Output is plain text with no final-answer
+ * Every flag used here is in its documented option list. Api-key mode was
+ * started with version 0.86.2 against a local stand-in for the model; the
+ * error wording is an assumption. Output is plain text with no final-answer
  * marker, so the whole of stdout is the answer and the structured result
  * block inside it is what the host reads. Both profiles declare
  * `prompt-only`. See docs/runners.md.
  *
- * aider normally reads `.aider.conf.yml` and `.env` from the repository
- * root. In a pull request those files are untrusted, so api-key mode points
- * both at empty files in the scratch directory. Subscription mode cannot:
- * the operator's keys reach aider through the same mechanism. That mode is
- * therefore marked `requires_trusted_repo_config`, and assignment refuses it
- * for a pull request whose content is not trusted (a fork, an author who is
- * not on the allowlist). Its history files are kept out of the workspace in
- * both modes.
+ * aider reads `.aider.conf.yml`, `.env` and its model files from the
+ * repository root. `--config` and `--env-file` add a file and do not replace
+ * those, and a pull request controls them: they can name commands to run and
+ * the address the key is sent to. No option stops it. Both modes are therefore
+ * marked `requires_trusted_repo_config`, and assignment refuses the runner for
+ * a pull request whose content is not trusted (a fork, an author who is not on
+ * the allowlist). Its history files are kept out of the workspace.
  *
  * stdout is the model's prose, so failures are classified from stderr only.
  * There is no line in the output that marks the final answer while the
@@ -34,7 +33,8 @@ export const aider: AdapterSpecInput = {
   effort_map: { max: "high" },
   prompt: { via: "file" },
   files: {
-    config: { path: "aider/conf.yml", content: "" },
+    // An empty mapping: aider does not start with a file that holds nothing.
+    config: { path: "aider/conf.yml", content: "{}\n" },
     env: { path: "aider/empty.env", content: "" },
   },
   args: [
@@ -67,7 +67,11 @@ export const aider: AdapterSpecInput = {
     ],
     // aider has no sign-in of its own: this mode uses the keys in the operator's own aider configuration.
     subscription: { requires_trusted_repo_config: true },
-    "api-key": { args: ["--config", "{file:config}", "--env-file", "{file:env}"] },
+    "api-key": {
+      // Files without settings. The checkout's are read as well, hence the mark.
+      args: ["--config", "{file:config}", "--env-file", "{file:env}"],
+      requires_trusted_repo_config: true,
+    },
   },
   output: { format: "text", final: { from: ["text-all"] } },
   failures: [

@@ -1,0 +1,1 @@
+Added: an account that can only read, for `hail status` (`deploy/postgres/reader.sql`, `HAIL_READ_DATABASE_URL`), and a skill that teaches an AI assistant to answer questions with it (`skills/hail-status`). See `docs/ask-hail.md`. Without the account, `hail status` uses `HAIL_DATABASE_URL` and says so.

@@ -184,7 +184,10 @@ describe("hail gc against Postgres and real directories", () => {
     await withRoots(async () => {
       const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
-      assert.match(missing.err, /gc cannot start: workspace\.root and workspace\.host_root must/u);
+      assert.match(
+        missing.err,
+        /gc cannot start: workspace\.host_root: the directory does not exist/u,
+      );
     });
   });
 
@@ -326,7 +329,10 @@ describe("hail gc against Postgres and real directories", () => {
   });
 
   describe("a container that comes back under another name on the same volume", () => {
-    /** `host-b` was the container before; this one is `host-a`. Its clock is two hours ahead. */
+    /**
+     * `host-b` was the container before, and was seen two hours ago; this one is
+     * `host-a`. Its own clock is two hours ahead, which must decide nothing.
+     */
     const left = async (jobState = "done"): Promise<string> => {
       const id = await readInstallationId(scratch.db);
       for (const dir of ["jobs", "threads", "deps"]) {
@@ -335,7 +341,10 @@ describe("hail gc against Postgres and real directories", () => {
       const locator = await checkout("before", jobState, "host-b");
       await writeFile(path.join(locator, "big"), 9000);
       await scratch.db.query(
-        "INSERT INTO resource_host (host, last_seen_at) VALUES ('host-b', now())",
+        "UPDATE resource SET updated_at = now() - interval '2 hours', last_used_at = now() - interval '2 hours'",
+      );
+      await scratch.db.query(
+        "INSERT INTO resource_host (host, last_seen_at) VALUES ('host-b', now() - interval '2 hours')",
       );
       return locator;
     };
@@ -371,6 +380,22 @@ describe("hail gc against Postgres and real directories", () => {
       });
     });
 
+    it("gives a silent host up by itself after a week on the database's clock", async () => {
+      await withRoots(async () => {
+        await left();
+        const seen = async (ago: string): Promise<number> => {
+          await scratch.db.query(
+            "UPDATE resource_host SET last_seen_at = now() - $1::interval WHERE host = 'host-b'",
+            [ago],
+          );
+          assert.equal((await gc(full(), [])).code, EXIT_OK);
+          return live();
+        };
+        assert.equal(await seen("6 days 23 hours"), 1, "a week only on this host's clock");
+        assert.equal(await seen("7 days 1 minute"), 0);
+      });
+    });
+
     const alive: Readonly<Record<string, readonly [string, RegExp]>> = {
       "a job it still holds, however silent": [
         `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_by, claimed_at, heartbeat_at)
@@ -383,8 +408,12 @@ describe("hail gc against Postgres and real directories", () => {
         /1 agent runs that have not ended/u,
       ],
       "a cleaning pass a quarter of an hour ago": [
-        "UPDATE resource_host SET last_seen_at = now() + interval '105 minutes'",
+        "UPDATE resource_host SET last_seen_at = now() - interval '15 minutes'",
         /gave a sign of life at/u,
+      ],
+      "a sign of life older than half an hour, but not older than a leftover must be": [
+        "UPDATE resource_host SET last_seen_at = now() - interval '80 minutes'",
+        /silent for 90 minutes/u,
       ],
     };
     for (const [what, [sql, why]] of Object.entries(alive)) {

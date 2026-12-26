@@ -47,8 +47,8 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Jobs finished",
-      "description": "Jobs finished per second, by outcome.",
+      "title": "Job runs ended",
+      "description": "Runs of jobs that ended per second, by outcome.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -794,6 +794,48 @@
       ]
     },
     {
+      "id": 36,
+      "type": "timeseries",
+      "title": "Repositories held",
+      "description": "Served names that now belong to another repository. Nothing runs there until an operator confirms it with hail repo confirm.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 43
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(hail_repositories_held)",
+          "legendFormat": "held"
+        }
+      ]
+    },
+    {
       "id": 21,
       "type": "row",
       "title": "Gate, checks and merges",
@@ -1127,9 +1169,9 @@
     },
     {
       "id": 36,
-      "type": "timeseries",
-      "title": "Lost work found",
-      "description": "Open pull requests nobody worked on, found by the hourly look: planned again, or lost a second time at the same commit. Each is a lost event or a defect.",
+      "type": "stat",
+      "title": "Repositories by write mode",
+      "description": "Repositories Hail serves, live and in shadow mode. In shadow mode Hail writes nothing to the code host.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1147,12 +1189,10 @@
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
         }
       },
       "targets": [
@@ -1162,8 +1202,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result) (increase(hail_reconcile_total[1h]))",
-          "legendFormat": "{{result}}"
+          "expr": "max by (write_mode) (hail_repositories)",
+          "legendFormat": "{{write_mode}}"
         }
       ]
     },
@@ -1429,6 +1469,48 @@
           },
           "expr": "sum by (reason) (increase(hail_metrics_rejected_total[1h]))",
           "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "Lost work found",
+      "description": "Open pull requests nobody worked on, found by the hourly look: planned again, or lost a second time at the same commit. Each is a lost event or a defect.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 93
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (result) (increase(hail_reconcile_total[1h]))",
+          "legendFormat": "{{result}}"
         }
       ]
     }

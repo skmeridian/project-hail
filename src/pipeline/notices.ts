@@ -10,6 +10,7 @@ export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "merged",
   "resumed",
   "work-lost",
+  "step-waiting",
 ];
 
 /**
@@ -127,12 +128,14 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
   "runner-paused": "Waiting: agent paused",
+  "approval-needed": "Waiting for an approval",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
   "work-lost": "Work on this pull request was lost",
   merged: "Merged",
   resumed: "Work resumed",
+  "step-waiting": "A step waits for a worker",
 };
 
 /**
@@ -197,8 +200,43 @@ export interface NoticeContext {
   readonly retryTag: string;
 }
 
-function retryAction(context: NoticeContext): string {
+/** The advice to try the same commit again, or to push another. */
+export function retryAction(context: Pick<NoticeContext, "retryTag">): string {
   return `Comment ${tagHint(context.retryTag)} to try again at this commit, or push a new commit.`;
+}
+
+const sentences = (text: string): string[] => text.split(/(?<=[.!?])\s+/u);
+
+/** Whether an action recommends the retry command. Pure. */
+export function mentionsRetry(actions: readonly string[], retryTag: string): boolean {
+  return actions.some((action) => action.includes(tagHint(retryTag)));
+}
+
+/** The actions without the sentences that recommend the retry command, and `instead` as the last one. Pure. */
+export function withoutRetry(
+  actions: readonly string[],
+  retryTag: string,
+  instead: string,
+): string[] {
+  const kept = actions.map((action) =>
+    sentences(action)
+      .filter((sentence) => !sentence.includes(tagHint(retryTag)))
+      .join(" "),
+  );
+  return [...kept.filter((action) => action !== ""), instead];
+}
+
+/** The advice at a limit. A plain retry would only reach the limit again, so the reason names what helps. */
+export const LIMIT_ACTION = "Take one of the steps named in the reason above.";
+
+/** What a person can do about any stop of this kind; nothing for a kind that only informs. */
+export function usualActions(kind: NoticeKind, retryTag: string): readonly string[] {
+  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
+  if (kind === "limit-reached" || kind === "limit-parked") return [LIMIT_ACTION];
+  if (kind === "budget-exhausted") {
+    return [`Once the budget allows it, comment ${tagHint(retryTag)} to try again at this commit.`];
+  }
+  return [retryAction({ retryTag })];
 }
 
 /**
@@ -282,8 +320,8 @@ export function roundBrakeNotice(
     what: `The review and fix loop was ${parked ? "parked" : "stopped"}.`,
     why: detail,
     actions: [
-      "Decide the open findings yourself: push a fix, or state the decision in the pull request body.",
-      retryAction(context),
+      "Decide the open findings yourself, or split the change into smaller pull requests.",
+      ...usualActions(kind, context.retryTag),
     ],
   });
 }

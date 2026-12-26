@@ -70,6 +70,8 @@ describe("hail worker with an agent, in shadow mode", () => {
   let pull: Record<string, unknown>;
   /** What git must send; undefined while the repository is public. */
   let gitPassword: string | undefined;
+  /** How many requests the code host says are left; undefined: nearly all. */
+  let requestsLeft: number | undefined;
 
   before(async () => {
     root = await makeTempRoot();
@@ -109,6 +111,9 @@ describe("hail worker with an agent, in shadow mode", () => {
       gitDir: origin.url,
       get gitPassword() {
         return gitPassword;
+      },
+      get requestsLeft() {
+        return requestsLeft;
       },
       rest: (requested, accept) =>
         ({
@@ -356,6 +361,24 @@ describe("hail worker with an agent, in shadow mode", () => {
     }
   });
 
+  it("polls a repository that is held for confirmation once, and then leaves it alone", async () => {
+    const lease = (id: string): string => `${new URL(github.apiUrl).origin}#id:${id}`;
+    const key = `repository.id:main:${SLUG}`;
+    await scratch.db.query(
+      "INSERT INTO runtime_config (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      [key, JSON.stringify({ agreed: lease("10"), seen: lease("11") })],
+    );
+    try {
+      assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
+      const held = await hail("poll", "--once");
+      assert.match(held.text, /"poll\.repo\.held"/u);
+      assert.doesNotMatch(held.text, /"poll\.repo\.done"/u);
+    } finally {
+      await scratch.db.query("DELETE FROM runtime_config WHERE key = $1", [key]);
+    }
+    assert.match((await hail("poll", "--once")).text, /"poll\.repo\.done"/u);
+  });
+
   it("reviews a labelled pull request once and posts nothing", async () => {
     assert.equal((await hail("poll", "--once")).code, 0);
     const text = (await hail("worker", "--mode", "drain", "--capabilities", "agent")).text;
@@ -429,6 +452,74 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text + later);
   });
 
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
+    const helper = path.join(root.dir, "helper.json");
+    const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
+    const without = path.join(root.dir, "without.yaml");
+    await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
+    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    assert.equal((await hail("poll", "--once")).code, 0);
+    try {
+      await writeFile(
+        helper,
+        runner.replace(/"review",.*?\]/u, () => edits),
+      );
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await agentRuns()).length, 1, text);
+      // The review finds the repository gone before it posts, and gives the job back. While the
+      // repository is gone it waits (test/cli/compose/ownedJobs.test.ts).
+      assert.deepEqual(
+        await jobs(),
+        [
+          { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+          { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+        ],
+        text,
+      );
+      // What it had noted before the agent started, and nothing of the review.
+      const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
+      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      assert.doesNotMatch(text, /"event":"effect\.would"/u);
+      assertNothingWritten(text);
+
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const ended = (await jobs()) as { reason: string }[];
+      assert.equal(ended[1]?.reason, "review-changes", back.text);
+      assertNothingWritten(back.text);
+    } finally {
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+    }
+  });
+
+  it("near the end of its time limit it leaves a review in the queue, and a later worker runs it", async () => {
+    const drain = async (startedMinutesAgo: number) => {
+      const { context, out, err } = contextOf();
+      const startedAt = new Date(Date.now() - startedMinutesAgo * 60_000);
+      const argv = ["worker", "--mode", "drain", "--capabilities", "agent", "--time-limit", "24h"];
+      const where = ["--config", configFile, "--schema", scratch.schema];
+      const code = await runCli([...argv, ...where], { ...context, startedAt });
+      return { code, text: out() + err() };
+    };
+    assert.equal((await hail("poll", "--once")).code, 0);
+    const ending = await drain(24 * 60 - 10);
+    assert.equal(ending.code, 0, ending.text);
+    assert.deepEqual(await jobs(), [
+      { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+      { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+    ]);
+    assert.match(ending.text, /"event":"worker\.claim\.closing".*run\.internal-review/u);
+    assert.deepEqual(await agentRuns(), []);
+    const held = await scratch.db.query("SELECT 1 FROM job WHERE state = 'claimed'");
+    assert.equal(held.rowCount, 0);
+
+    const next = await drain(0);
+    assert.equal((await agentRuns()).length, 1, next.text);
+  });
+
   describe("a private repository", () => {
     const review = async (): Promise<string> => {
       gitPassword = READER;
@@ -443,7 +534,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     it("is cloned with the read-only token", async () => {
       const good = await readFile(configFile, "utf8");
       const one = '"token":"${secret:bot}"';
-      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}"`;
+      const both = `${one},"read_token":"\${env:HAIL_READ_CREDENTIAL}","accept_unproven_read_token":true`;
       assert.ok(good.includes(one));
       try {
         await writeFile(
@@ -468,9 +559,34 @@ describe("hail worker with an agent, in shadow mode", () => {
     });
   });
 
+  it("starts no review and no poll while few requests of the hour are left", async () => {
+    assert.equal((await hail("poll", "--once")).code, 0);
+    requestsLeft = 200;
+    try {
+      const { code, text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal(code, 0, text);
+      assert.deepEqual(await jobs(), [
+        { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+        { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+      ]);
+      const wait = await scratch.db.query(
+        "SELECT available_at > now() + interval '20 minutes' AS long FROM job WHERE state = 'queued'",
+      );
+      assert.deepEqual(wait.rows, [{ long: true }]);
+      assert.match(text, /"event":"forge\.budget-low\.warn"/u);
+      github.seen.splice(0);
+      await hail("poll", "--once");
+      assert.ok(!github.seen.some(({ path: asked }) => asked.endsWith("/pulls")));
+      assert.deepEqual(await agentRuns(), []);
+    } finally {
+      requestsLeft = undefined;
+    }
+  });
+
   it("leaves what needs a checkout in the queue while the disk is too full, and says so once", async () => {
     const good = await readFile(configFile, "utf8");
-    const drain = () => hail("worker", "--mode", "drain", "--capabilities", "agent");
+    const drain = (...more: string[]) =>
+      hail("worker", "--mode", "drain", "--capabilities", "agent", ...more);
     try {
       await writeFile(configFile, good.replace('"min_free_disk":"1B"', '"min_free_disk":"8000TB"'));
       assert.equal((await hail("poll", "--once")).code, 0);
@@ -480,7 +596,8 @@ describe("hail worker with an agent, in shadow mode", () => {
         { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
         { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
       ]);
-      const again = await drain();
+      const again = await drain("--time-limit", "24h");
+      assert.equal(again.code, 0, again.text);
       const blocked = eventsOf(full.text + again.text).filter(
         (line) => line["event"] === "disk.blocked",
       );
@@ -492,6 +609,27 @@ describe("hail worker with an agent, in shadow mode", () => {
     const { text } = await drain();
     assert.ok(eventsOf(text).some((line) => line["event"] === "disk.recovered"));
     assert.equal((await agentRuns()).length, 1, "the job was only waiting");
+  });
+
+  it("refuses a read token that is the token that writes, and claims nothing", async () => {
+    const good = await readFile(configFile, "utf8");
+    const one = '"token":"${secret:bot}"';
+    assert.ok(good.includes(one));
+    try {
+      await writeFile(
+        configFile,
+        good.replace(one, () => `${one},"read_token":"\${secret:bot}"`),
+      );
+      assert.equal((await hail("poll", "--once")).code, 0);
+      const before = await jobs();
+      const { code, text } = await hail("worker", "--mode", "once", "--capabilities", "agent");
+      assert.equal(code, 1);
+      assert.match(text, /forges\.main\.auth\.read_token is the same token as auth\.token/u);
+      assert.ok(!text.includes(CREDENTIAL));
+      assert.deepEqual(await jobs(), before);
+    } finally {
+      await writeFile(configFile, good);
+    }
   });
 
   it("hail serve queues what a signed delivery reports, once, and a worker reviews it", async () => {
@@ -733,6 +871,33 @@ describe("hail worker with an agent, in shadow mode", () => {
         (await jobs()).filter((job) => JSON.stringify(job).includes("run.scan")).length,
         0,
       );
+    });
+  });
+
+  it("the operator's stop holds a ready merge with one notice, and lifting it lets the merge go", async () => {
+    await withPassingReview(async () => {
+      const change = async (word: string): Promise<void> => {
+        const argv = ["kill-switch", word, "--by", "operator", "--schema", scratch.schema];
+        assert.equal(await runCli(argv, contextOf().context), 0);
+      };
+      const stopped = { kind: "run.merge", state: "done", attempts: 1, reason: "kill-switch" };
+      const notice = { kind: "run.notice", state: "done", attempts: 1, reason: "shadowed" };
+      const count = async (wanted: object): Promise<number> =>
+        (await jobs()).filter((job) => JSON.stringify(job) === JSON.stringify(wanted)).length;
+      await change("on");
+      try {
+        const text = await drainAgent();
+        assert.deepEqual([await count(stopped), await count(notice)], [1, 1], text);
+        assert.equal(await count(merged), 0, text);
+        assert.ok(!eventsOf(text).some((line) => line["op"] === "prs.merge"), text);
+        assertNothingWritten(text);
+      } finally {
+        await change("off");
+      }
+      const { text } = await hail("worker", "--mode", "drain");
+      assert.deepEqual([await count(stopped), await count(notice)], [1, 1], "no second notice");
+      assert.equal(await count(merged), 1, text);
+      assertNothingWritten(text);
     });
   });
 

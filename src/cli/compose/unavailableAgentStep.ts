@@ -30,6 +30,7 @@ export function unavailableAgentStep(
   return {
     settingsFor: refuseNow("review settings"),
     fixSettingsFor: refuseNow("fix settings"),
+    fixUnsupported: refuseNow("fix settings"),
     instructionsFor: refuse("instructions"),
     ...stores,
     budget: { reserve: refuse("budget"), settle: refuse("budget"), release: refuse("budget") },
@@ -40,6 +41,7 @@ export function unavailableAgentStep(
     runners: { get: () => undefined, ids: () => [] },
     runnerAuth: refuseNow("runner credentials"),
     accountOf: refuseNow("accounts"),
+    leftCheckouts: refuse("checkouts"),
     onExhaustion: refuse("exhaustion"),
     runs: { start: refuse("runs"), startWithin: refuse("runs"), finish: refuse("runs") },
     agents: { run: refuse("agents") },

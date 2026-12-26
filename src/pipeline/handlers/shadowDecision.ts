@@ -13,6 +13,7 @@ import type {
   ShadowReviewUsed,
 } from "../../core/shadowDecisions.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, NoticeKind, PrSnapshot } from "../types.js";
 import type { Scope } from "./common.js";
@@ -44,8 +45,9 @@ export class UndecidedError extends TransientError {
     message: string,
     /** The condition whose fact is missing. */
     readonly missing: ShadowReason,
+    options: ConstructorParameters<typeof TransientError>[1] = {},
   ) {
-    super(message);
+    super(message, options);
     this.name = "UndecidedError";
   }
 }
@@ -60,6 +62,9 @@ export class UndecidedError extends TransientError {
  * A notice that only announces a wait (people have to approve again after
  * Hail's own push) has the reason of that wait, which stays an open condition.
  *
+ * A wait for approvals says how many are missing and who can give them, so
+ * that a quiet wait is no riddle.
+ *
  * Invariant: `would-merge` only without any blocker and any notice.
  */
 export function judge(
@@ -67,12 +72,18 @@ export function judge(
   notice: Pick<Notice, "reason"> | null = null,
 ): Pick<ShadowDecision, "outcome" | "because" | "onlyIf"> {
   const quiet = ({ stop }: Blocker): boolean => stop === "park" || stop === "wait";
-  const code = ({ predicate, reason }: Blocker): ShadowReason => ({ condition: predicate, reason });
+  const code = ({ predicate, reason, base }: Blocker): ShadowReason => ({
+    ...{ condition: predicate, reason },
+    ...(base === undefined ? {} : { base }),
+  });
   const because = blockers.filter((blocker) => !quiet(blocker)).map(code);
   if (notice !== null && !blockers.some(({ reason }) => reason === notice.reason)) {
     because.push({ condition: "stop", reason: notice.reason });
   }
-  const onlyIf = blockers.filter(quiet).map(code);
+  const onlyIf = blockers.filter(quiet).map((blocker) => ({
+    ...code(blocker),
+    ...(APPROVAL_WAITS.includes(blocker.reason) ? { missing: blocker.message } : {}),
+  }));
   const outcome =
     because.length > 0 ? "would-not-merge" : onlyIf.length > 0 ? "would-merge-if" : "would-merge";
   return { outcome, because, onlyIf };
@@ -110,6 +121,21 @@ function withReviewers(at: DecisionTarget, open: readonly ShadowReason[]): Shado
   });
 }
 
+/**
+ * The open condition on a code host that cannot tell its rules. The gate
+ * passes there, because a live merge is refused by the host itself; in shadow
+ * mode no merge is tried, so nobody was asked. The configuration check says
+ * the same per repository (`unreadHostRuleNotes`).
+ */
+export const RULES_UNCHECKED: ShadowReason = {
+  condition: "host-rules",
+  reason: "unchecked-on-this-forge",
+};
+
+/** Whether a judgement says that the merge would go ahead, now or once something is there. */
+const wouldMerge = (outcome: ShadowDecision["outcome"]): boolean =>
+  outcome === "would-merge" || outcome === "would-merge-if";
+
 function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
   return { posted: false, kind, reason, what, why, actions: [...actions] };
 }
@@ -122,18 +148,24 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
  * - Nothing is stored or logged unless the repository is in shadow mode now.
  * - One row per pull request and head; one log line per change of it, so a
  *   gate that waits and looks again says the same thing once.
- * - Only codes of the host, commits, reviewer names and the host's own notice
- *   text are kept. No text of the pull request.
+ * - `would-merge` only where the code host's rules about a merge were asked
+ *   for. Everywhere else {@link RULES_UNCHECKED} stays open.
+ * - Only codes of the host, commits, reviewer names, the cleaned name of a
+ *   base branch and the host's own notice text are kept. No other text of the
+ *   pull request.
  */
 export async function recordDecision(at: DecisionTarget, judged: Judgement): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = at;
   if (writeModeOf(scope.host, scope.repo) !== "shadow") return;
+  const unchecked = wouldMerge(judged.outcome) && scope.host.checks.requiredFor === undefined;
+  const open = withReviewers(at, judged.onlyIf ?? []);
   const decision: ShadowDecision = {
     ...{ threadKey, headSha: head, commitSha: at.commit ?? head },
-    outcome: judged.outcome,
+    outcome: unchecked ? "would-merge-if" : judged.outcome,
     because: judged.because ?? [],
-    onlyIf: withReviewers(at, judged.onlyIf ?? []),
+    onlyIf: unchecked ? [...open, RULES_UNCHECKED] : open,
     ...{ review: judged.review ?? null, external: judged.external ?? null },
+    ...(judged.vulnerabilities === undefined ? {} : { vulnerabilities: judged.vulnerabilities }),
     resolvedByFix: judged.resolvedByFix ?? 0,
     notice: judged.notice == null ? null : unposted(judged.notice),
   };
@@ -172,8 +204,11 @@ export const STOP_OUTCOME: Readonly<Record<NoticeKind, "would-not-merge" | "unde
   "wait-expired": "would-not-merge",
   "work-lost": "undecided",
   ...{ "budget-warning": null, "limit-warning": null, merged: null, resumed: null },
+  // The step stays queued and starts by itself, so nothing was decided or stopped.
+  "step-waiting": null,
   // The pull request waits and goes on by itself.
   "runner-paused": null,
+  "approval-needed": null,
 };
 
 /** Stops that only shadow mode knows. A live run would have pushed the commit and gone on. */
@@ -188,7 +223,7 @@ function kept(notice: Notice, commandTags: readonly string[]): Notice {
     notice.kind === "job-failed"
       ? `The job ${notice.step ?? "of a step"} failed: ${notice.reason}.`
       : guard(notice.why);
-  return { ...notice, why, actions: notice.actions.map(guard) };
+  return { ...notice, what: guard(notice.what), why, actions: notice.actions.map(guard) };
 }
 
 /**

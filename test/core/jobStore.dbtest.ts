@@ -9,7 +9,10 @@ import { PgEffectLedger } from "../../src/core/effects.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { PgJobStoreOptions } from "../../src/core/queue.js";
+import { reapStaleLeasesTask } from "../../src/core/tick.js";
 import type { JobKind, NewJob } from "../../src/core/types.js";
+import { FakeClock } from "../fakes/clock.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import { jobStoreConformance } from "./jobStoreConformance.js";
 import { enqueueIfIdleSuite } from "./suites/enqueueIfIdle.suite.js";
 import { jobStoreSuite } from "./suites/jobStore.suite.js";
@@ -37,7 +40,9 @@ after(async () => {
 });
 
 async function reset(): Promise<void> {
-  await testDb.db.query("TRUNCATE job, delivery, retry_budget, effect RESTART IDENTITY");
+  await testDb.db.query(
+    "TRUNCATE job, delivery, retry_budget, effect, claim_turn RESTART IDENTITY",
+  );
 }
 
 /** Shifts every stored time into the past, which is how these tests wait. */
@@ -292,6 +297,43 @@ describe("PgJobStore: reaping races a live holder", () => {
     assert.equal((await plain.get(alive.lease.jobId))?.state, "claimed");
     assert.equal(await plain.heartbeat(alive.lease), true);
     assert.equal(await plain.finish(alive.lease, { kind: "done", summary: "ok" }), true);
+  });
+
+  it("ends waiting jobs of a kind that is gone, and leaves those of a newer version alone", async () => {
+    await reset();
+    await testDb.db.query(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_by, lease_token, claimed_at, heartbeat_at)
+       SELECT kind, name, name, state, worker, worker, now() - age, now() - age FROM (VALUES
+         ('run.cleanup-workspace', 'waiting', 'queued', NULL, NULL::interval),
+         ('run.cleanup-workspace', 'old worker died', 'claimed', 'host-a:1', interval '400 s'),
+         ('run.cleanup-workspace', 'old worker runs', 'claimed', 'host-a:2', interval '1 s'),
+         ('run.from-the-future', 'newer', 'queued', NULL, NULL),
+         ('run.merge', 'ordinary', 'queued', NULL, NULL)) AS j(kind, name, state, worker, age)`,
+    );
+    const store = pgStore(testDb.db);
+    const log = new MemoryLogger();
+    const ctx = { log, clock: new FakeClock(), signal: new AbortController().signal };
+    await reapStaleLeasesTask(store, 300).run(ctx);
+    const { rows } = await testDb.db.query(
+      `SELECT thread_key, state, outcome ->> 'reason' AS reason FROM job ORDER BY id`,
+    );
+    assert.deepEqual(rows, [
+      { thread_key: "waiting", state: "failed", reason: "kind-retired" },
+      { thread_key: "old worker died", state: "failed", reason: "kind-retired" },
+      { thread_key: "old worker runs", state: "claimed", reason: null },
+      { thread_key: "newer", state: "queued", reason: null },
+      { thread_key: "ordinary", state: "queued", reason: null },
+    ]);
+    assert.deepEqual(
+      log.events.map(({ name, fields }) => [name, fields["kind"]]),
+      [
+        ["job.retired", "run.cleanup-workspace"],
+        ["job.retired", "run.cleanup-workspace"],
+      ],
+    );
+    assert.equal((await store.reap(300)).retired, undefined, "ended once");
+    assert.equal((await store.claim({ workerId: "host-b:1" }))?.job.kind, "run.merge");
+    assert.equal(await store.claim({ workerId: "host-b:1" }), null);
   });
 
   it("keeps the lease of work that reports activity between the read and the write", async () => {

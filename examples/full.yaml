@@ -91,7 +91,7 @@ reviewers:
       - { id: "5150", login: review-service }
     approve_pattern: "^No issues found"
     # The service's own words around the commit it reviewed. Never a bare commit id.
-    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,40})"
+    commit_pattern: "^Reviewed commit:\\s*([0-9a-f]{7,64})"
     changes_pattern: "^Found [0-9]+ issues?"
     summon_comment: "Please review {head}."
     summon_identity: operator
@@ -172,8 +172,20 @@ defaults:
       per_actor: { max: 6, window: 1h }
     denial_notice: once
 
+  # Words of Hail's own, because another bot works here too (foreign_bots). It must not know them.
   commands:
-    retry: bot:retry
+    fix: hail:fix
+    review: hail:review
+    retry: hail:retry
+    extend: hail:extend
+    hold: hail:hold-merge
+    # false: `bot:hold` and `bot:hold-merge` hold Hail no more. See docs/coexistence.md.
+    default_hold_words: true
+    unhold: hail:unhold
+    clear_review: hail:clear-review
+    approve: hail:approve
+    waive: hail:waive
+    require_evidence: hail:require-evidence
 
   # Optional rules: host-computed, no model call, each off unless named. See docs/rules.md.
   rules:
@@ -200,7 +212,7 @@ defaults:
 
   consent:
     mode: label
-    label: bot
+    label: hail
 
   roles:
     # Reviewers rotate every round; the reviewer is never the agent that wrote the fix.
@@ -223,7 +235,7 @@ defaults:
   # see docs/limits.md. These tighten two of the defaults.
   limits:
     pr:
-      max_changed_lines: { max: 800, action: stop }
+      max_changed_lines: { max: 500, action: stop }
     fix:
       max_rounds_per_pr: { max: 4 }
 
@@ -282,6 +294,8 @@ defaults:
     # Needed only to merge while no review stage is required.
     allow_unreviewed: false
     title_template: "{title} (#{number})"
+    # Merged into besides the default branch. A pull request on any other branch is only reviewed.
+    base_branches: [release/1.x]
     delete_branch: true
     timezone: Europe/Amsterdam
     windows:
@@ -296,8 +310,6 @@ defaults:
   sync:
     policy: merge-base
     require_up_to_date: true
-    lockfiles:
-      - { path: pnpm-lock.yaml, regenerate: [pnpm, install, --lockfile-only] }
 
 repos:
   octo-org/widgets: { mode: shadow }

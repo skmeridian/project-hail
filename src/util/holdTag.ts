@@ -58,6 +58,34 @@ function hiddenReasons(line: string, tag: string): string[] {
 }
 
 /**
+ * Words that hold whatever `commands.hold` says: the first in a comment, the
+ * second in a comment and in the description. A hold only stops, so a word
+ * that people know from the documentation or from another bot is never missed.
+ * Only `commands.default_hold_words: false` switches them off.
+ * The word that lifts a hold has no such second form.
+ */
+export const COMMENT_HOLD_WORD = "bot:hold";
+export const DEFAULT_HOLD_WORD = "bot:hold-merge";
+
+/**
+ * The words that hold in a description, the configured one first. The default
+ * word holds after a rename too, unless `withDefault` is false.
+ */
+export function holdWords(configured: string, withDefault: boolean): string[] {
+  const renamed = configured.toLowerCase() !== DEFAULT_HOLD_WORD;
+  return renamed && withDefault ? [configured, DEFAULT_HOLD_WORD] : [configured];
+}
+
+/**
+ * Whether a line that starts with `word` asks for a hold with `tag` as well,
+ * as `x:fix` does when `x` holds. Pure. Asks the reader itself, so the two
+ * cannot disagree about where a word ends.
+ */
+export function holdsToo(word: string, tag: string): boolean {
+  return holdMarks(word, tag).length > 0;
+}
+
+/**
  * Every place where `text` asks for a hold with `tag`. Pure. Two forms count:
  * a line that starts with the tag, whatever follows it, and a hidden marker
  * anywhere on a line (`<!-- tag reason="..." -->`). What follows the tag is the

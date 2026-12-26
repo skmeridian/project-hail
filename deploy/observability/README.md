@@ -14,11 +14,13 @@ Example dashboards, alert rules and collector configuration for Project Hail. **
 Hail is pre-alpha, and so are these files.
 
 - A unit test checks that every dashboard panel and every alert uses only metrics and labels from the metric catalogue, and that every catalogue metric has a panel.
-- **Nothing here has been loaded into a real Grafana, Prometheus or collector.** The dashboard has not been imported, the rules have not been run through `promtool`, and the collector file has not been started. Expect to adjust them.
-- Nothing in Hail records metrics yet, so every panel would be empty today. No command serves `/metrics` yet; the host names and the port in the scrape example are placeholders.
+- **The dashboard has not been imported into a real Grafana.** The rules and the scrape job were loaded by Prometheus 3.17.0 and the collector file by the OpenTelemetry Collector 0.167.0 (2026-12-25), on one host and with little data; no alert has been seen firing. Expect to adjust them.
+- Only some metrics are recorded yet ([which ones](../../docs/metrics.md#what-is-counted-today)); the other panels stay empty. The host names in the scrape example are placeholders.
 - Alert thresholds are guesses for a small installation.
 
 ## Using them
+
+[`docs/metrics.md`](../../docs/metrics.md) says how to switch the metrics on.
 
 **Grafana.** Import `grafana/hail-overview.json` (Dashboards, New, Import) and choose your Prometheus-compatible data source in the `Data source` variable at the top. The dashboard names no data source of its own.
 
