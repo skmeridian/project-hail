@@ -31,6 +31,7 @@ import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
+import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
 import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
 import { baseDetailOf, presentBase } from "./reviewedBase.js";
@@ -83,6 +84,9 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - Review text reaches the fixer only from an account that may use the fix
  *   command, or as a configured external reviewer's finding. A thread with
  *   text withheld is never resolved by the host.
+ * - While a trusted person's request for changes stands, every round is
+ *   handed its text and open comments as findings to answer
+ *   (`readRequestedWork`). They never block here: the gate holds the merge.
  * - Threads are answered by the host and resolved only on verified claims, and
  *   never over a comment the fixer was not shown (`saysMoreThanShown`).
  * - A head whose blocking findings were all declined on a trusted
@@ -196,7 +200,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
-    const { findings } = work;
+    const requested =
+      fix === null
+        ? []
+        : await readRequestedWork({
+            ...{ deps: kit, scope, threadKey, job, trust },
+            findings: work.findings,
+          });
+    const findings = [...work.findings, ...requested.map(({ finding }) => finding)];
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
       const unreadable = work.unreadable > 0;
       const reason = unreadable ? "external-unreadable" : "external-declined";
@@ -382,6 +393,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
 
     // The round ended. What follows is outward text: consent is read once more.
     const { newHead, result, judged, mode, unanswered, checks } = ended;
+    await recordRequestsAnswered(kit, scope, threadKey, requested, judged);
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
