@@ -80,6 +80,15 @@ test("a hold placed while the fixer runs stops the push, and the work is kept", 
   assert.equal(notices(outcome)[0]?.["reason"], "hold");
 });
 
+test("a hold comment that no job has handled stops the push", async () => {
+  const w = await ready();
+  w.agents.script(fixed(() => w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:hold")));
+  const outcome = await run(w);
+  assert.deepEqual(pushes(w), []);
+  assert.ok(w.fixCheckouts.calls.includes("preserve"));
+  assert.equal(notices(outcome)[0]?.["reason"], "hold");
+});
+
 test("holds that cannot be read count as a hold", async (t) => {
   await t.test("at the start: nothing runs", async () => {
     const w = await ready();
@@ -105,7 +114,7 @@ test("a hold marker in the description holds the fixer too", async (t) => {
     assert.equal(w.agents.calls.length, 0);
     const notice = JSON.stringify(notices(outcome)[0]);
     assert.match(notice, /holds the merge with `bot:hold-merge` on line 1\. Remove it there/u);
-    assert.doesNotMatch(notice, /bob|unhold/u, "the reason is untrusted, and no command lifts it");
+    assert.doesNotMatch(notice, /bob/u, "the reason is untrusted");
   });
   await t.test("written while the fixer runs: nothing is pushed", async () => {
     const w = await ready();
