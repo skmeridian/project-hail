@@ -180,6 +180,16 @@ If the code host itself requires reviews, clearing a review in Hail does not cha
 
 Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md), are judged by the [external review](reviewers.md), not here: a request for changes by a bot that is no configured reviewer blocks nothing, and Hail does not mention it. Only the GitHub adapter reports who dismissed a review; elsewhere use the command.
 
+### What the fixer gets of such a request
+
+While the request of an account that may use `bot:fix` stands, every run of the fixer gets it: the text of the review, and each open comment that the same account made in it. All of it is quoted as data, and the fixer has to answer each point. A comment is answered in its thread, the review's text in the summary of the round.
+
+- The request alone does not start the fixer. `bot:fix` does, and the notice says so.
+- A point that a round settled goes along as context only. It is work again when the reviewer replies in that thread or changes the text, or when somebody comments `bot:fix`.
+- The fixer's answer does not lift the request. Only the ways above do.
+- A review by anybody else does not reach the fixer, whoever starts it, and an account whose role cannot be read counts as a stranger here. The findings of a configured [external reviewer](reviewers.md) reach it on their own way.
+- In shadow mode only the first round gets the request, because the later ones work on a commit that is not on the code host.
+
 ## Strategy and mode
 
 **Strategy** is per repository: `squash`, `merge`, `rebase` or `fast-forward`. It is validated against what the repository allows. `fast-forward` always needs an up-to-date branch.
