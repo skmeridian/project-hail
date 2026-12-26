@@ -1,5 +1,6 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
 import { routeRepo } from "../resolve.js";
+import { agentReviewersOf } from "../reviewStages.js";
 import type { HailConfig } from "../types.js";
 
 type Enforcement = "prompt-only" | "tool-policy" | "sandboxed";
@@ -94,6 +95,13 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
       add(
         ["repos", slug, "instructions", "file"],
         `is set, and Hail cannot read a file from ${String(kind)} yet. Take it out`,
+      );
+    }
+    for (const id of repo === undefined || route === "drop" ? [] : agentReviewersOf(config, repo)) {
+      add(
+        ["reviewers", id, "type"],
+        `is agent, and ${slug} uses this reviewer. This build cannot run an agent as an external ` +
+          "reviewer yet. Take it out of external_review.reviewers there, or set review.external: off",
       );
     }
     if (route !== "live") continue;

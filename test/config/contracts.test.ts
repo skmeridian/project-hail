@@ -31,7 +31,11 @@ describe("configuration matches the contracts it feeds", () => {
     assert.ok(same<(typeof ENFORCEMENT_LEVELS)[number], Enforcement>(true));
     assert.ok(same<(typeof SEVERITIES)[number], Severity>(true));
     assert.ok(same<AgentConfig["auth"]["mode"], AuthMode>(true));
-    assert.ok(same<ReviewerConfig["summon_identity"], ForgeIdentity>(true));
+    assert.ok(
+      same<Exclude<ReviewerConfig, { readonly type: "agent" }>["summon_identity"], ForgeIdentity>(
+        true,
+      ),
+    );
     assert.ok(same<Exclude<ConsentConfig["mode"], "auto">, ConsentMode>(true));
     assert.equal(FORGE_KINDS.length, 5);
   });

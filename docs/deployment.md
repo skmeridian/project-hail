@@ -245,6 +245,8 @@ What counts as free: on Linux, the smaller of what the machine has available and
 
 **Give every worker of an instance the same configuration.** Any of them may take the next job of a pull request, and it decides by its own file. Only what belongs to the host may differ: `workspace.root`, `workspace.host_root` and where an agent's `adapter` file is. Copy the file to all hosts before you restart the first worker.
 
+A worker compares its file at its start with that of the worker of the same instance that started last, while another worker of the instance is running. When they differ in the settings below, except the limits in the last row, it logs `worker.settings.differ.warn` with the names of the settings, never a value. It works all the same. It compares with that one worker only: when a third one still has an older file, no line says so. After a change that you want, this shows until you have restarted the others.
+
 What goes wrong when these differ:
 
 | Setting                                                      | When two files differ                                                                                                                                                            |

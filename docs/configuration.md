@@ -293,6 +293,7 @@ A map from a reviewer id to one external reviewer: a second opinion outside the 
 | `comment-pattern` | `accounts`, `approve_pattern`, `commit_pattern`, `changes_pattern`, `decline_pattern`, `summon_comment`, `summon_marker` | An account whose comments follow recognisable patterns. |
 | `native-review`   | `accounts`                                                                                                               | An account that leaves the forge's own reviews.         |
 | `status-check`    | `check`, `source`                                                                                                        | A status check whose result is the verdict.             |
+| `agent`           | `agents` and the other keys of a role, `distinct_from_fixer`, `distinct_from_reviewer`                                   | An agent that Hail runs itself, read-only.              |
 
 `accounts` lists the reviewer's accounts by stable id (see [Accounts](#accounts)): each entry is an id, or a mapping with `id` and an optional `login` that is display only. A reviewer's verdict is trusted by account identity, so a bare login is refused.
 
@@ -309,6 +310,17 @@ Keys for every type:
 | `summon_identity`           | `bot`   | `bot` or `operator`: who posts the request. `operator` needs `operator_token` on the repository's forge.                       |
 | `auto_reviews_on_push`      | `false` | The reviewer reviews every push by itself; no request is posted.                                                               |
 | `allow_time_bound_approval` | `false` | Changes nothing by itself: Hail cannot tell when a pull request last came to a commit, so it counts no approval by time alone. |
+
+A reviewer of type `agent` takes only the first two of these keys, and these of its own:
+
+| Key                                                                               | Default       | Meaning                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents`                                                                          | none          | Required. Agent ids from `agents`, in order of preference.                                                                                                                                                                                                                                                                                        |
+| `rotate_every_rounds`, `pinned`, `failover`, `min_enforcement`, `model`, `effort` | as for a role | The same as under [`roles`](#roles).                                                                                                                                                                                                                                                                                                              |
+| `distinct_from_fixer`                                                             | `require`     | `require`: an agent that wrote the commit never reviews it; when no other can, or when the author is not known, the review is unavailable, which is never a pass. `prefer`: only when no other agent can run. `off`: no rule. While the external review is `required`, `require` holds whatever is written here, and `hail config check` says so. |
+| `distinct_from_reviewer`                                                          | `prefer`      | The same choice, for the agent that did the internal review of the commit.                                                                                                                                                                                                                                                                        |
+
+No worker runs such a reviewer yet. The settings load and are checked, and a worker refuses to start while a repository it serves uses one; `hail config check` says so.
 
 ## `budgets`
 
@@ -676,13 +688,20 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 | Key                   | Default  | Meaning                                                                                                                            |
 | --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `agents`              | none     | Required. Agent ids in order of preference.                                                                                        |
-| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation.                                                                           |
+| `rotate_every_rounds` | `0`      | Move to the next agent every N rounds. `0`: no rotation. See "Rotation and independence" below.                                    |
 | `pinned`              | none     | Always use this agent. It must be one of `agents`.                                                                                 |
 | `failover`            | `[]`     | Agents to try, in order, when the chosen one is paused or out of budget.                                                           |
 | `min_enforcement`     | none     | The weakest way of holding an agent to its role that is acceptable: `sandboxed`, `tool-policy` or `prompt-only`.                   |
 | `model`               | agent's  | Overrides the agent's model for this role.                                                                                         |
 | `effort`              | agent's  | Overrides the agent's effort for this role.                                                                                        |
 | `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others. **No effect yet.** |
+
+**Rotation and independence.** Two settings keep roles apart: `review.distinct_from_fixer` (nobody reviews its own change) and `fix.distinct_from_reviewer` (nobody answers findings it raised). Both can be combined with rotation, and independence wins:
+
+- An agent that may not take a round is replaced by the next one in the rotation, then by the `failover` list. It keeps its turn and takes the next round it is allowed in.
+- An agent that is paused is replaced only by the `failover` list, and that uses up its turn. Without a `failover` list the round waits.
+- With three or more agents in both roles, every agent keeps getting turns, whatever the order of the lists and however fast each role rotates.
+- With only two agents in both roles there is nothing left to rotate: one keeps reviewing and the other keeps fixing. A pinned or single agent in one role likewise never appears in the other.
 
 ### `review`
 
@@ -729,17 +748,18 @@ When the reviewer says that the base already does it, the finding has the catego
 
 The fixer commits in its workspace; Hail checks the commits and pushes them itself.
 
-| Key                 | Default         | Meaning                                                                                                                                                                                                                                                                              |
-| ------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`           | `true`          | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                         |
-| `auto_retry`        | `1`             | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                                                                        |
-| `on_change_request` | `false`         | Start the fixer when somebody who may use `bot:fix` requests changes, once per review. See [When a person requests changes](merging.md#start-the-fixer-by-itself).                                                                                                                   |
-| `verify_checks`     | `true`          | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                            |
-| `protected_paths`   | git's own files | Globs a fixer commit may never touch. A commit that does is not pushed. The default is `.gitattributes` and `.gitmodules`, in any directory: they tell git how to read, compare and merge the other files. A list of your own replaces it, so name them there too.                   |
-| `test_paths`        | common layouts  | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                                  |
-| `harness_paths`     | common files    | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                                                                       |
-| `allow`             | `[]`            | Lift one of these for the fixer: `harness-changes` (all that `harness_paths` guards), `test-changes` (changing an existing test) or `test-helpers` (only the rule on helpers of the tests that hold working code; see below). Deleting or switching off a test always needs a human. |
-| `max_changed_lines` | none            | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                                                                              |
+| Key                      | Default         | Meaning                                                                                                                                                                                                                                                                              |
+| ------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`                | `true`          | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                         |
+| `distinct_from_reviewer` | `prefer`        | Whether an agent may answer findings it raised itself: `require` (never), `prefer` (only when no other agent can run now) or `off`. A `failover` agent counts as another agent, so list only agents you want to see fixing.                                                          |
+| `auto_retry`             | `1`             | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                                                                        |
+| `on_change_request`      | `false`         | Start the fixer when somebody who may use `bot:fix` requests changes, once per review. See [When a person requests changes](merging.md#start-the-fixer-by-itself).                                                                                                                   |
+| `verify_checks`          | `true`          | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                            |
+| `protected_paths`        | git's own files | Globs a fixer commit may never touch. A commit that does is not pushed. The default is `.gitattributes` and `.gitmodules`, in any directory: they tell git how to read, compare and merge the other files. A list of your own replaces it, so name them there too.                   |
+| `test_paths`             | common layouts  | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                                  |
+| `harness_paths`          | common files    | What decides which tests run and how: `package.json`, runner configuration, task files, CI workflows, test environment files, automatic mocks. A fixer commit that touches one is not pushed; a human decides.                                                                       |
+| `allow`                  | `[]`            | Lift one of these for the fixer: `harness-changes` (all that `harness_paths` guards), `test-changes` (changing an existing test) or `test-helpers` (only the rule on helpers of the tests that hold working code; see below). Deleting or switching off a test always needs a human. |
+| `max_changed_lines`      | none            | Older spelling of `limits.fix.max_changed_lines_per_round.max`. When set, the lower of the two applies.                                                                                                                                                                              |
 
 **Files of git-lfs.** Hail runs no filter, so in its checkouts such a file is the small pointer, and what the fixer writes there is committed as it is, not as a pointer. Put the paths of git-lfs files into `protected_paths`: then a fix that touches one is not pushed.
 
@@ -794,13 +814,14 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 
 ### `external_review`
 
-| Key         | Default | Meaning                                                                                                                       |
-| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `reviewers` | `[]`    | Ids from the top-level `reviewers`. Empty: no external review, unless `review.external` asks for one, which is then an error. |
-| `mode`      | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must.                                   |
-| `quorum`    | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                           |
+| Key                   | Default | Meaning                                                                                                                                                               |
+| --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reviewers`           | `[]`    | Ids from the top-level `reviewers`. Empty: no external review, unless `review.external` asks for one, which is then an error.                                         |
+| `mode`                | `all`   | `all`: every reviewer must approve. `any`: one is enough. `quorum`: at least `quorum` must.                                                                           |
+| `quorum`              | none    | Required in `quorum` mode; not larger than the number of reviewers.                                                                                                   |
+| `rotate_every_rounds` | `0`     | `0`: every reviewer is asked. Above 0: the reviewers take turns, one per commit, and the next one takes over after this many reviewed commits. Only with `mode: all`. |
 
-In every mode, a reviewer that asks for changes on the current commit blocks approval.
+In every mode, a reviewer that asks for changes on the current commit blocks approval. When reviewers take turns, only the one whose turn it is counts here. Two things still block the merge, whoever's turn it is: an open review thread, and a "Request changes" review by a trusted person.
 
 ### `approval`
 

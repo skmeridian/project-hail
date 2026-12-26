@@ -4,6 +4,7 @@
  * that decide what may leave the host.
  */
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
+import type { Independence } from "../../runners/types.js";
 import type { SecretLocator } from "../checks/failureText.js";
 import type { ChangeMeasure } from "../limits/sizeTypes.js";
 import type { FixClaimObservation, FixClaimPolicy } from "../protocol/claims.js";
@@ -281,6 +282,11 @@ export interface CheckLogSettings {
 /** The per-repository settings of the fix step. Read from configuration or the base branch only. */
 export interface FixSettings {
   readonly fix: RoleSettings;
+  /**
+   * `fix.distinct_from_reviewer`: an agent never answers findings it raised
+   * itself (`require`), or only when no other agent can run now (`prefer`).
+   */
+  readonly distinctFromReviewer: Independence;
   /**
    * The secret gate: scans the diff that is about to be pushed and decides.
    * Composition builds it from the security module (`scanDiff`, then

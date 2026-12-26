@@ -163,7 +163,9 @@ test("shadow mode posts nothing, and a post that fails leaves the job waiting", 
   await waits(w);
   assert.ok(w.log.names().includes("notice.waiting-failed"));
   await waits(w);
-  assert.equal(w.posted().length, 1, "tried again at the next look");
+  w.harness.clock.advance(45_000);
+  await waits(w);
+  assert.equal(w.posted().length, 1, "tried again once it surely did not arrive");
 });
 
 test("the configured people are mentioned once at a head, and nobody in shadow mode", async () => {

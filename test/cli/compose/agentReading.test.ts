@@ -33,12 +33,19 @@ const registryWith = (version: string | null) => {
 const cli = (adapter: string): Raw => ({ type: "cli", adapter, auth: { mode: "subscription" } });
 
 /** The one repository, with one agent for each of the two roles. */
-function configOf(entry: Raw, review = "claude", fix = "codex", more: Raw = {}) {
+function configOf(
+  entry: Raw,
+  review = "claude",
+  fix = "codex",
+  more: Raw = {},
+  reviewers: Raw = {},
+) {
   const roles = { review: { agents: [review], ...more }, fix: { agents: [fix] } };
   return parseConfig(
     minimal({
       agents: { claude: cli("claude-code"), codex: cli("codex"), gemini: cli("gemini") },
       defaults: { trust: { maintainers: [{ id: "1001", login: "alice" }] }, roles },
+      reviewers,
       repos: { "octo-org/widgets": entry },
     }),
   );
@@ -87,6 +94,29 @@ describe("agents that read outside their checkout, in a live repository", () => 
       text(problems),
       /roles\.review: whether the agent gemini can read .* is unknown: not tried/u,
     );
+  });
+
+  it("looks at the agents of the external reviewers too, stand-ins included", async () => {
+    const reviewers = {
+      ...{ one: { type: "agent", agents: ["claude"], failover: ["gemini"] } },
+      two: { type: "agent", agents: ["codex"] },
+    };
+    const withThem = (external: string, accepted: string[] = []) =>
+      look(
+        configOf(
+          {
+            accept_agents_read_worker_files: ["fix", "resolve", ...accepted],
+            ...{ external_review: { reviewers: ["one", "two"] }, review: { external } },
+          },
+          ...(["claude", "codex", {}, reviewers] as const),
+        ),
+      );
+    const { problems } = await withThem("required");
+    assert.equal(problems.length, 2);
+    assert.match(text(problems), /the agent gemini .*adding external to/u);
+    assert.match(text(problems), /the agent codex .*adding external to/u);
+    assert.deepEqual((await withThem("required", ["external"])).problems, []);
+    assert.deepEqual((await withThem("off")).problems, [], "nobody runs them");
   });
 
   it("counts a refusal only where it was tried: the platform, and from which version on", async () => {
