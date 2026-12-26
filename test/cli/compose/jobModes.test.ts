@@ -20,7 +20,7 @@ import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
-import { RUN_LOOK_MS, watchedStep } from "../../../src/pipeline/handlers/runWatch.js";
+import { RUN_LOOK_MS } from "../../../src/pipeline/handlers/runWatch.js";
 import { REVIEW_POST_EFFECT } from "../../../src/pipeline/handlers/reviewPost.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { minimal } from "../../config/fixtures.js";
@@ -105,7 +105,7 @@ function reviewing(first: Mode) {
     mayAct: m.mayAct,
     modeHolds: (repo) => m.modes.holds(repo),
   };
-  const step = watchedStep(createReviewHandler)(deps);
+  const step = createReviewHandler(deps);
   const run = (payload = {}) =>
     m.modes.pinned(step, never)(w.context("run.internal-review", payload));
   const would = () => w.log.events.filter(({ name }) => name === "effect.would").length;

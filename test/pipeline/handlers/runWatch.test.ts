@@ -3,15 +3,15 @@ import { describe, it } from "node:test";
 
 import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
-import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
+import type { Comment } from "../../../src/forge/types.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
   CONSENT_LOOK_MS,
   CONSENT_RETRY_MS,
   RUN_LOOK_MS,
-  watchedStep,
+  watchRuns,
 } from "../../../src/pipeline/handlers/runWatch.js";
-import type { RunCheck } from "../../../src/pipeline/handlers/runWatch.js";
+import type { RunCheck, RunStop } from "../../../src/pipeline/handlers/runWatch.js";
 import { MONA } from "./harness.js";
 import { answer, world } from "./support.js";
 
@@ -59,6 +59,7 @@ describe("a running agent", () => {
       w.revokeConsent();
       await event(w, "pr.unlabeled");
       await later(w, RUN_LOOK_MS);
+      await later(w, RUN_LOOK_MS);
     });
     const outcome = await review(w);
     assert.equal(run.stopped, true);
@@ -69,30 +70,83 @@ describe("a running agent", () => {
     const logged = w.log.events.filter(({ name }) => name === "run.stopped");
     assert.deepEqual(
       logged.map(({ fields }) => fields),
-      [{ reason: "ConsentWithdrawnError" }],
+      [{ reason: "consent-withdrawn" }],
     );
   });
 
-  it("is ended by an off under consent by command, whose own job waits behind the run", async () => {
-    const w = world();
-    const { harness } = w;
-    assert.ok(harness.settings);
-    harness.settings = {
-      ...harness.settings,
-      consent: { mode: "command", on: "bot:on", off: "bot:off" },
+  describe("under consent by command", () => {
+    const byCommand = async () => {
+      const w = world();
+      const { harness } = w;
+      assert.ok(harness.settings);
+      harness.settings = {
+        ...harness.settings,
+        consent: { mode: "command", on: "bot:on", off: "bot:off" },
+      };
+      const target = { kind: "pr" as const, ...w.pr };
+      const on = w.host.addComment(target, MONA, "bot:on");
+      await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: "u-mona" }));
+      const off = (): Comment => {
+        w.clock.advance(1_000);
+        return w.host.addComment(target, MONA, "bot:off");
+      };
+      return { w, off, lists: () => w.host.callsTo("comments.list").length };
     };
-    const target = { kind: "pr" as const, ...w.pr };
-    const on = w.host.addComment(target, MONA, "bot:on");
-    await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: "u-mona" }));
-    const run = script(w, async () => {
-      w.clock.advance(1_000);
-      const off = w.host.addComment(target, MONA, "bot:off");
-      await event(w, "comment", { commentId: off.id, authorId: "u-mona" }, off.id);
-      await later(w, RUN_LOOK_MS);
+
+    it("is ended by an off, whose own job waits behind the run", async () => {
+      const { w, off } = await byCommand();
+      const run = script(w, async () => {
+        const { id } = off();
+        await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+      assert.deepEqual(w.verdicts.rows, []);
     });
-    assert.equal((await review(w)).reason, "no-consent");
-    assert.equal(run.stopped, true);
-    assert.deepEqual(w.verdicts.rows, []);
+
+    it("is ended by an off whose first look failed, and a failing host is asked once a minute", async () => {
+      const { w, off, lists } = await byCommand();
+      const run = script(w, async (signal) => {
+        const { id } = off();
+        await event(w, "comment", { commentId: id, authorId: "u-mona" }, id);
+        w.host.fail("comments.list", "transient", { times: 1 });
+        const before = lists();
+        await later(w, RUN_LOOK_MS);
+        for (let ms = RUN_LOOK_MS; ms < CONSENT_RETRY_MS; ms += RUN_LOOK_MS) {
+          await later(w, RUN_LOOK_MS);
+        }
+        assert.deepEqual([signal.aborted, lists() - before], [false, 1]);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("is ended by an off whose event got lost, at the look every five minutes", async () => {
+      const { w, off } = await byCommand();
+      const run = script(w, async (signal) => {
+        off();
+        for (let ms = RUN_LOOK_MS; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) {
+          await later(w, RUN_LOOK_MS);
+        }
+        assert.equal(signal.aborted, false);
+        await later(w, RUN_LOOK_MS);
+      });
+      assert.equal((await review(w)).reason, "no-consent");
+      assert.equal(run.stopped, true);
+    });
+
+    it("keeps its result when a look without any event failed right before it ended", async () => {
+      const { w } = await byCommand();
+      const run = script(w, async () => {
+        w.host.fail("comments.list", "transient", { times: 1 });
+        for (let ms = 0; ms < CONSENT_LOOK_MS; ms += RUN_LOOK_MS) await later(w, RUN_LOOK_MS);
+        assert.equal(w.log.events.filter(({ name }) => name === "run.look.warn").length, 1);
+      });
+      assert.equal((await review(w)).reason, "review-pass");
+      assert.equal(run.stopped, false);
+    });
   });
 
   it("goes on after an event that changes nothing, which costs one look at the code host", async () => {
@@ -110,6 +164,20 @@ describe("a running agent", () => {
     assert.equal(run.stopped, false);
   });
 
+  it("goes on when the label is back at the next look", async () => {
+    const w = world();
+    const { labels } = await w.host.prs.get(w.pr);
+    const run = script(w, async () => {
+      w.revokeConsent();
+      await event(w, "pr.unlabeled");
+      await later(w, RUN_LOOK_MS);
+      w.host.editPr(w.pr, { labels }, MONA);
+      for (let i = 0; i < 6; i += 1) await later(w, RUN_LOOK_MS);
+    });
+    assert.equal((await review(w)).reason, "review-pass");
+    assert.equal(run.stopped, false);
+  });
+
   it("is ended a few minutes later when the event got lost", async () => {
     const w = world();
     const run = script(w, async (signal) => {
@@ -118,6 +186,7 @@ describe("a running agent", () => {
         await later(w, RUN_LOOK_MS);
       }
       assert.equal(signal.aborted, false);
+      await later(w, RUN_LOOK_MS);
       await later(w, RUN_LOOK_MS);
     });
     assert.equal((await review(w)).reason, "no-consent");
@@ -134,57 +203,70 @@ describe("a running agent", () => {
       await later(w, CONSENT_RETRY_MS - RUN_LOOK_MS);
       assert.equal(signal.aborted, false);
       await later(w, RUN_LOOK_MS);
+      await later(w, RUN_LOOK_MS);
     });
     assert.equal((await review(w)).reason, "no-consent");
     assert.equal(run.stopped, true);
   });
 });
 
-describe("watchedStep", () => {
-  const watched = (w: World, ...checks: RunCheck[]) =>
-    watchedStep(
-      createReviewHandler,
+describe("watchRuns", () => {
+  const watch = (w: World, ...checks: RunCheck[]) =>
+    watchRuns(
+      w.deps,
+      w.context(KIND),
       checks.map((check) => () => check),
-    )(w.deps)(w.context(KIND));
-
-  it("ends the step with the error of the check, so its class decides about the job", async () => {
-    const w = world();
-    script(w, () => later(w, RUN_LOOK_MS));
-    const paused = new RunnersPausedError("the mode changed", new Date(0));
-    const none = (): Promise<null> => Promise.resolve(null);
-    await assert.rejects(
-      watched(w, none, () => Promise.resolve(paused)),
-      (error) => error === paused,
     );
-    assert.deepEqual([w.verdicts.rows, w.checkouts.released], [[], 1]);
+  const fine = (): Promise<null> => Promise.resolve(null);
+  const paused = new RunnersPausedError("the mode changed", new Date(0));
+  const stop = (): Promise<RunStop> => Promise.resolve({ reason: "mode-changed", error: paused });
+
+  it("ends the run with the error of the check, whether the run gives something back or throws", async () => {
+    const w = world();
+    const watched = watch(w, fine, stop);
+    const ended = await watched(async (signal) => {
+      await later(w, RUN_LOOK_MS);
+      return signal.aborted;
+    });
+    assert.deepEqual(ended, { value: true, stopped: paused });
+    const logged = w.log.events.filter(({ name }) => name === "run.stopped");
+    assert.deepEqual(
+      logged.map(({ fields }) => fields),
+      [{ reason: "mode-changed" }],
+    );
+    const thrown = watched(async (signal) => {
+      await later(w, RUN_LOOK_MS);
+      signal.throwIfAborted();
+    });
+    await assert.rejects(thrown, (error) => error === paused);
   });
 
   it("asks again after a check that failed, and asks the others meanwhile", async () => {
     const w = world();
     let asked = 0;
-    const run = script(w, async () => {
-      await later(w, RUN_LOOK_MS);
-      await later(w, RUN_LOOK_MS);
-    });
-    const outcome = await watched(
+    const ended = await watch(
       w,
       () => Promise.reject(new Error("no answer")),
       () => Promise.resolve(((asked += 1), null)),
-    );
-    assert.deepEqual([outcome.reason, run.stopped, asked], ["review-pass", false, 2]);
+    )(async (signal) => {
+      await later(w, RUN_LOOK_MS);
+      await later(w, RUN_LOOK_MS);
+      return signal.aborted;
+    });
+    assert.deepEqual([ended, asked], [{ value: false, stopped: null }, 2]);
   });
 
-  it("leaves a lost lease what it is, and asks nothing once the step ended", async () => {
+  it("leaves a lost lease what it is, and asks nothing once the run is over", async () => {
     const w = world();
     let asked = 0;
-    const lost = watchedStep(
-      () => async () => {
-        await later(w, RUN_LOOK_MS);
-        throw new LeaseLostError();
-      },
-      [() => () => Promise.resolve(((asked += 1), new Error("stop")))],
-    )(w.deps);
-    await assert.rejects(Promise.resolve(lost(w.context(KIND))), LeaseLostError);
+    const lost = watch(
+      w,
+      () => ((asked += 1), stop()),
+    )(async () => {
+      await later(w, RUN_LOOK_MS);
+      throw new LeaseLostError();
+    });
+    await assert.rejects(lost, LeaseLostError);
     await later(w, 10 * RUN_LOOK_MS);
     assert.equal(asked, 1);
   });

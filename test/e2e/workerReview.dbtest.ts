@@ -376,7 +376,11 @@ describe("hail worker with an agent, in shadow mode", () => {
     const { pid } = (await agentRuns())[0] ?? {};
     assert.ok(typeof pid === "number");
     assert.throws(() => process.kill(pid, 0), /ESRCH/u);
-    assert.ok(eventsOf(text).some(({ event }) => event === "run.stopped"));
+    const stops = eventsOf(text).filter(({ event }) => event === "run.stopped");
+    assert.deepEqual(
+      stops.map(({ reason }) => reason),
+      ["mode-changed"],
+    );
     const runs = await scratch.db.query(
       "SELECT state, ended FROM agent_run ORDER BY started_at DESC LIMIT 1",
     );
