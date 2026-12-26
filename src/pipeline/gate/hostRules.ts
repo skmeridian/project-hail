@@ -1,4 +1,5 @@
-import type { Actor, ApprovalSummary, PullRequest } from "../../forge/types.js";
+import { isListedBot } from "../../forge/types.js";
+import type { Actor, ApprovalSummary, BotAccounts, PullRequest } from "../../forge/types.js";
 import type { RulesLeftToHost, UnreadRules } from "../../forge/types.js";
 import type { Readable, StrictBlocker } from "../types.js";
 import type { GateConfig, GateContext, HostRules } from "./inputs.js";
@@ -6,6 +7,8 @@ import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 const ID = "host-rules";
+
+const NO_BOTS: BotAccounts = { ids: [], logins: [] };
 
 /** How many unsigned commits a notice names. */
 const MAX_COMMITS = 5;
@@ -21,6 +24,8 @@ export interface ApprovalFacts {
   readonly pull: Pick<PullRequest, "headSha" | "author">;
   /** Stable account ids that are Hail itself. */
   readonly selfIds: readonly string[];
+  /** Every bot the installation lists, for bots the host does not flag. */
+  readonly bots?: BotAccounts | undefined;
   readonly lastPusher: Actor;
 }
 
@@ -33,11 +38,12 @@ const known = (id: string | undefined): id is string => id !== undefined && id !
  *
  * Counted once per person, by their latest record: approved, at the current
  * head, by an account the host says may approve here. Never counted: Hail,
- * any other bot, the author, whoever pushed last, and an account without a
+ * any other bot (flagged by the host or listed), the author, whoever pushed last, and an account without a
  * stable id. An author or a pusher without an id counts nobody, because it
  * could be any of them.
  */
-export function strictApprovals({ approval, pull, selfIds, lastPusher }: ApprovalFacts): number {
+export function strictApprovals(facts: ApprovalFacts): number {
+  const { approval, pull, selfIds, bots = NO_BOTS, lastPusher } = facts;
   if (!known(pull.author.id) || !known(lastPusher.id)) return 0;
   const excluded = new Set([...selfIds, pull.author.id, lastPusher.id]);
   const latest = new Map<string, ApprovalSummary["approvers"][number]>();
@@ -53,7 +59,8 @@ export function strictApprovals({ approval, pull, selfIds, lastPusher }: Approva
       record.state === "approved" &&
       record.commit === pull.headSha &&
       record.canApprove === true &&
-      record.approver.isBot === false,
+      record.approver.isBot === false &&
+      !isListedBot(record.approver, bots),
   ).length;
 }
 
@@ -330,11 +337,12 @@ export const hostRules: Predicate = {
     }
     if (host.hidden !== null) return unreadRules(ID, host.hidden);
     const pull = need(snapshot.pr);
-    const { selfIds, botId } = context.inputs.replyAuthors;
+    const { selfIds, botId, bots } = context.inputs.replyAuthors;
     const facts = {
       approval: need(snapshot.approval),
       pull,
       selfIds: selfIds ?? (botId === null ? [] : [botId]),
+      bots,
     };
     return (
       planBlocker(sources, context.config.plannedMerge) ??

@@ -69,6 +69,29 @@ describe("buildChildEnv", () => {
     assert.deepEqual(refused, ["DEPLOY_PASSWORD"]);
   });
 
+  it("passes only the sign-in token the plan declares, never one that is merely named", () => {
+    const token = { WIDGET_LOGIN_TOKEN: "invented-sign-in", OTHER_LOGIN_TOKEN: "invented-other" };
+    const child = (plan: Partial<ChildEnvPlan>, passthroughEnv: string[] = []) =>
+      buildChildEnv({
+        ...{ plan: { ...NO_PLAN, ...plan }, auth: { mode: "subscription", passthroughEnv } },
+        ...{ hostEnv: { ...hostEnv, ...token }, platform: "linux", dirs, gitSafety },
+      });
+    const named = child({ inherit: ["WIDGET_LOGIN_TOKEN"] }, ["OTHER_LOGIN_TOKEN"]);
+    assert.equal(named.env["WIDGET_LOGIN_TOKEN"], undefined);
+    assert.deepEqual(named.refused, ["OTHER_LOGIN_TOKEN", "WIDGET_LOGIN_TOKEN"]);
+
+    const declared = child({ tokenEnv: "WIDGET_LOGIN_TOKEN" }, [
+      "WIDGET_LOGIN_TOKEN",
+      "OTHER_LOGIN_TOKEN",
+    ]);
+    assert.equal(declared.env["WIDGET_LOGIN_TOKEN"], "invented-sign-in");
+    assert.deepEqual(declared.refused, ["OTHER_LOGIN_TOKEN"]);
+
+    for (const name of ["GH_TOKEN", "GITLAB_TOKEN", "HAIL_WEBHOOK_SECRET", "DATABASE_URL"]) {
+      assert.equal(child({ tokenEnv: name }).env[name], undefined, name);
+    }
+  });
+
   it("strips the API key in subscription mode and passes the config home through", () => {
     const auth: RunnerAuth = {
       mode: "subscription",

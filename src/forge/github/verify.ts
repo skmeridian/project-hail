@@ -270,6 +270,11 @@ export async function verifyGitHubReads(
       async () => count(await host.reviews.list(pr), "reviews"),
     ],
     [
+      "reviews.texts",
+      "GraphQL query pullRequest { reviews { body lastEditedAt editor } }",
+      async () => count((await host.reviews.texts?.(pr)) ?? [], "review texts"),
+    ],
+    [
       "reviews.approvals",
       "GraphQL query pullRequest { reviewDecision latestOpinionatedReviews }",
       async () => {
@@ -367,7 +372,8 @@ export async function verifyGitHubReads(
 
 /** Renders the report as a Markdown table. */
 export function formatVerifyTable(rows: readonly VerifyRow[]): string {
-  const cell = (text: string): string => text.replace(/\|/gu, "\\|").replace(/\r?\n/gu, " ");
+  const cell = (text: string): string =>
+    text.replace(/[\\|]/gu, (char) => `\\${char}`).replace(/\r?\n/gu, " ");
   return [
     "| Capability | Call | Result | Detail |",
     "| --- | --- | --- | --- |",

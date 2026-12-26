@@ -7,7 +7,7 @@ import { threadKeyFor } from "../../forge/types.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
-import { ownAccountIds, externalReviewerIds, toAuthzOptions } from "./access.js";
+import { externalReviewerIds, ownAccountIds, toAuthzOptions, trustedPeople } from "./access.js";
 import { listedRepo } from "./forges.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
@@ -103,13 +103,13 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);
     const authz = toAuthzOptions(config, settings);
-    const trusted = new Set(settings.authz.roles.maintainer.users.map((account) => account.id));
+    const trusted = trustedPeople(config, settings);
     return {
       consent: toConsentPolicy(settings, host.capabilities),
       consentContext: {
-        isTrustedAuthor: (actor) => trusted.has(actor.id),
+        isTrustedAuthor: trusted,
         selfAccountIds: ownAccountIds(forge),
-        mayOptIn: (actor) => trusted.has(actor.id),
+        mayOptIn: trusted,
       },
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),

@@ -65,7 +65,13 @@ export const FORGE_METHOD_ACCESS = {
     merge: "write",
   },
   comments: { post: "write", list: "read", get: "read" },
-  reviews: { list: "read", approve: "write", approvals: "read", requestReview: "write" },
+  reviews: {
+    list: "read",
+    texts: "read",
+    approve: "write",
+    approvals: "read",
+    requestReview: "write",
+  },
   threads: { list: "read", reply: "write", setResolved: "write" },
   checks: { atCommit: "read", requiredFor: "read" },
   repo: {

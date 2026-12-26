@@ -86,18 +86,20 @@ export function fixTrust(
 export type WrittenText = EditState & { readonly author: Actor | null };
 
 /**
- * Whether nobody but trusted accounts changed a text after its author wrote
- * it. An account with write access can edit another account's comment, and
+ * Whether a text is still shown, and nobody but trusted accounts changed it
+ * after its author wrote it. An account with write access can edit another account's comment, and
  * the text then still stands under the author's name.
  *
  * Invariant: compared by account id. A changed text whose last editor the
  * code host does not name, and one of which it does not say whether it was
- * changed, do not count as the author's.
+ * changed, do not count as the author's. Neither does one that is hidden on
+ * the code host: somebody decided that it should not be read.
  */
 export async function isAuthorsOwn(
   text: WrittenText,
   trust: (editor: Actor) => Promise<TextTrust>,
 ): Promise<boolean> {
+  if (text.minimized === true) return false;
   const editor = text.lastEditor ?? null;
   if (editor === null) return text.edited === false;
   if (editor.id === undefined || editor.id === "") return false;

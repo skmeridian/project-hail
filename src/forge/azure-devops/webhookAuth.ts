@@ -61,6 +61,10 @@ export function webhookAuthKindOf(secrets: AdoWebhookSecrets): WebhookAuthKind {
  * Compares two secrets without leaking where they differ or how long the
  * expected one is: both are hashed to a fixed length first, then compared in
  * constant time.
+ *
+ * SHA-256 is right here although one of the values may be a password: neither
+ * hash is stored or leaves this function, so there is nothing to guess against
+ * and a slow password hash would protect nothing.
  */
 export function secretsEqual(presented: string, expected: string): boolean {
   const a = createHash("sha256").update(presented, "utf8").digest();
