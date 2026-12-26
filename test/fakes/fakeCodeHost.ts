@@ -304,11 +304,21 @@ export class FakeCodeHost implements CodeHost {
       ...(seed.lastEditor === undefined ? {} : { lastEditor: seed.lastEditor }),
       ...(seed.minimized === undefined ? {} : { minimized: seed.minimized }),
       ...(seed.outdated === undefined ? {} : { outdated: seed.outdated }),
+      ...(seed.url === undefined ? {} : { url: seed.url }),
       ...(seed.reviewId === undefined ? {} : { reviewId: seed.reviewId }),
       ...(seed.reviewCommit === undefined ? {} : { reviewCommit: seed.reviewCommit }),
     };
     this.world.pr(pr).threads.push(thread);
     return copy(thread);
+  }
+
+  /** Changes a thread on the forge, as people there do: resolves it, opens it or adds replies. */
+  changeThread(pr: PrRef, id: string, change: Partial<Omit<ReviewThread, "id">>): void {
+    const { threads } = this.world.pr(pr);
+    const index = threads.findIndex((thread) => thread.id === id);
+    const current = threads[index];
+    if (current === undefined) throw new Error(`no thread ${id} to change`);
+    threads[index] = { ...current, ...change };
   }
 
   /** Sets or replaces one check result at a commit (latest per name wins, as on a forge). */

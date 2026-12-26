@@ -12,7 +12,7 @@ import type {
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
-import { namedFix } from "../gate/predicates.js";
+import { blockingThreads, namedFix } from "../gate/predicates.js";
 import type { ChecksInput, GateInputs, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import { rateLimited, readable, unreadable } from "../types.js";
@@ -35,6 +35,7 @@ import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { sortThreads } from "./threadAccess.js";
 import { isFixVerified } from "./verifiedFix.js";
 
 /**
@@ -257,6 +258,27 @@ async function readSettledThreads(
   return settled;
 }
 
+/**
+ * The threads that would block the merge and that it passes over, or
+ * undefined when no thread may be passed over here: the code host has a rule
+ * that every conversation is resolved, or Hail does not know whether it has.
+ * Without this the merge could go around that rule, because the code host may
+ * let Hail's account past it.
+ */
+async function readPassedThreads(
+  deps: GateDeps,
+  scope: Scope,
+  threads: Readable<readonly ReviewThread[]>,
+  { hostRules }: ChecksInput,
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): Promise<readonly ReviewThread[] | undefined> {
+  const allowed = hostRules.state === "read" && hostRules.conversations === false;
+  if (!allowed || !threads.ok || scope.settings.requestsFrom === "everyone") return undefined;
+  const { open, silent } = blockingThreads(threads.value, by, reviewed);
+  return (await sortThreads(deps, scope, [...open, ...silent])).passed;
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -451,6 +473,14 @@ export async function readGateFacts(
     readSettledThreads(deps, scope, threadKey, threads, botId),
   ]);
 
+  const reviewed = stages.internal === "required" || stages.external === "required";
+  const by: GateInputs["replyAuthors"] = {
+    ...replyAuthors,
+    settledThreads,
+    ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
+  };
+  const passed = await readPassedThreads(deps, scope, threads, checksInput, by, reviewed);
+
   return {
     snapshot: {
       ref: pull.ref,
@@ -479,11 +509,7 @@ export async function readGateFacts(
       pendingInstruction,
       newComments: news.ok ? readable(news.value?.waits === true) : news,
       waitingSince: null,
-      replyAuthors: {
-        ...replyAuthors,
-        settledThreads,
-        ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
-      },
+      replyAuthors: { ...by, ...(passed === undefined ? {} : { passedThreads: passed }) },
       headSince: since,
     },
     rules,

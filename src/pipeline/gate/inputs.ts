@@ -1,4 +1,10 @@
-import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type {
+  Actor,
+  BotAccounts,
+  ReviewThread,
+  RulesLeftToHost,
+  UnreadRules,
+} from "../../forge/types.js";
 import type { Readable, Unread } from "../types.js";
 
 /**
@@ -35,6 +41,8 @@ export type HostRules =
       readonly lastPusher: Readable<Actor | null> | null;
       /** The commits the code host does not call verified. Null: no rule asks, or the code host never tells. */
       readonly unsigned: Readable<readonly string[]> | null;
+      /** As in `RequiredChecks.conversations`. Absent: not known, which counts like true. */
+      readonly conversations?: boolean;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
     }
@@ -44,6 +52,7 @@ export type HostRules =
 /** Rules about the merge that were read whole and ask for nothing. */
 export const NO_HOST_RULES: HostRules = {
   ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+  conversations: false,
 };
 
 /** The checks module's verdict for one head. */
@@ -168,6 +177,12 @@ export interface GateInputs {
      * change it. Absent: none.
      */
     readonly settledThreads?: readonly string[];
+    /**
+     * The threads the merge passes over: a person opened each who cannot write
+     * to the repository and has no role in Hail, and nobody who counts replied
+     * (`sortThreads`). Absent: no thread may be passed over here.
+     */
+    readonly passedThreads?: readonly ReviewThread[];
     /** Every account id that is Hail itself; its approvals never count. Absent: `botId` alone. */
     readonly selfIds?: readonly string[];
     /** Hail and every other listed bot; none of them is a person whose approval counts. Absent: `selfIds` alone. */

@@ -1,6 +1,6 @@
 import type { JobKind } from "../../core/types.js";
 import { isListedBot } from "../../forge/types.js";
-import type { ReviewThread } from "../../forge/types.js";
+import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
@@ -9,18 +9,14 @@ import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
-import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import type { ChecksInput, GateContext, GateInputs, ScanInput, UnboundCheck } from "./inputs.js";
+import { placesOf, plain } from "./places.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
-
-/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
-function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
-  return text.replace(set, "?").slice(0, 160);
-}
 
 /** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
 function unboundText(checks: readonly UnboundCheck[]): string {
@@ -47,21 +43,6 @@ function unboundText(checks: readonly UnboundCheck[]): string {
       ? ["Anyone who can post a check can choose its name, so look at who that is first."]
       : []),
   ].join(" ");
-}
-
-/**
- * Where the threads are, as `file:line`, for a notice. Pure.
- *
- * Invariant: a path comes from the pull request, so every character outside a
- * plain set becomes `?`; no comment text and no author is named.
- */
-function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
-  const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
-    if (path === null) return "one not tied to a file";
-    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
-  });
-  const more = threads.length - places.length;
-  return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
 }
 
 function route(
@@ -348,6 +329,59 @@ export function isCanonicalReply(
   }).resolve;
 }
 
+/** The threads that keep a pull request from merging. */
+export interface BlockingThreads {
+  /** Not resolved. */
+  readonly open: readonly ReviewThread[];
+  /** Resolved without an answer that counts. */
+  readonly silent: readonly ReviewThread[];
+}
+
+/**
+ * The threads that are open, and those resolved without an answer
+ * ({@link threadsResolved} says what one is). Pure.
+ *
+ * @param reviewed Whether a review is required at the head. Commits after the
+ * measured one may undo a fix, and only such a review would see it.
+ */
+export function blockingThreads(
+  threads: readonly ReviewThread[],
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): BlockingThreads {
+  const { botId, trustedIds, bots, verifiedFixes, settledThreads } = by;
+  const known = (id: string | undefined): id is string => id !== undefined && id !== "";
+  const answers = (thread: string, reply: ThreadReply): boolean => {
+    const id = reply.author?.id;
+    if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
+    const listedBot =
+      bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
+    if (trustedIds.includes(id) && !listedBot) return true;
+    const settled = settledThreads?.includes(thread) === true;
+    const verified = (verifiedFixes ?? []).filter(
+      (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
+    );
+    return (
+      id === botId &&
+      isCanonicalReply(
+        reply.body,
+        verified.map(({ sha }) => sha),
+        settled,
+        reply.published,
+      )
+    );
+  };
+  return {
+    open: threads.filter((thread) => !thread.resolved),
+    silent: threads.filter(
+      (thread) =>
+        thread.resolved &&
+        thread.outdated !== true &&
+        !thread.replies.some((reply) => answers(thread.id, reply)),
+    ),
+  };
+}
+
 /**
  * Every review thread is resolved, and every current thread was answered. A
  * thread is answered by a qualifying reply: published (visible to everyone,
@@ -361,42 +395,21 @@ export function isCanonicalReply(
  * anyone else, the thread's opener included, answers nothing; nor does a
  * thread somebody clicked "resolve" on without a word. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
- * resolved. An unreadable thread list counts as unresolved.
+ * resolved. An unreadable thread list counts as unresolved. Only the threads
+ * in `passedThreads` are not asked for either: Hail knows of each that nobody
+ * who may write here opened it or replied.
  */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, bots, verifiedFixes, settledThreads } = context.inputs.replyAuthors;
-    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
+    const by = context.inputs.replyAuthors;
+    const passed = new Set((by.passedThreads ?? []).map(({ id }) => id));
+    const counting = threads.filter(({ id }) => !passed.has(id));
     const reviewed = internal === "required" || external === "required";
-    const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (
-      thread: string,
-      reply: (typeof threads)[number]["replies"][number],
-    ): boolean => {
-      const id = reply.author?.id;
-      if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      const listedBot =
-        bots !== undefined && reply.author !== null && isListedBot(reply.author, bots);
-      if (trustedIds.includes(id) && !listedBot) return true;
-      const settled = settledThreads?.includes(thread) === true;
-      const verified = (verifiedFixes ?? []).filter(
-        (fix) => fix.thread === thread && (fix.at === "measured" || reviewed),
-      );
-      return (
-        id === botId &&
-        isCanonicalReply(
-          reply.body,
-          verified.map(({ sha }) => sha),
-          settled,
-          reply.published,
-        )
-      );
-    };
-    const open = threads.filter((thread) => !thread.resolved);
+    const { open, silent } = blockingThreads(counting, by, reviewed);
     if (open.length > 0) {
       return block(
         "threads-resolved",
@@ -405,16 +418,12 @@ export const threadsResolved: Predicate = {
         "refuse",
       );
     }
-    const silent = threads.filter(
-      (thread) =>
-        thread.outdated !== true && !thread.replies.some((reply) => answers(thread.id, reply)),
-    ).length;
-    return silent === 0
+    return silent.length === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
+          `${String(silent.length)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
           "refuse",
         );
   },

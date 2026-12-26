@@ -4,7 +4,6 @@ import type { NewJob } from "../../core/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
-import type { ChangeRequest } from "../gate/changeRequests.js";
 import { readChangeRequests } from "./changeRequests.js";
 import { stopJob } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -19,7 +18,9 @@ import type { MergeJob } from "./mergeRun.js";
 import { HOLD_UNREAD_CLOCK, NOT_LEFT_CLOCK, TELL_AFTER_MS, clockOf } from "./queueEntry.js";
 import { isFollowed, queuedAt, readAgain, readOwner, stopClock } from "./queueEntry.js";
 import type { StageOutcome } from "./stageKit.js";
+import { sortThreads } from "./threadAccess.js";
 import { tryTellUncounted } from "./uncounted.js";
+import type { PassedOver } from "./uncounted.js";
 
 /** Reason of the notice that a held pull request is in the merge queue by somebody else's hand. */
 export const HELD_BY_OTHER = "held-in-queue";
@@ -52,24 +53,25 @@ export async function lookAtQueueNow(
   return [executeJob(threadKey, at)];
 }
 
-/** What keeps a queued pull request from merging: a hold, or a person's standing request for changes. */
-type Held = "held" | "requested";
-
-/** Nothing holds the pull request, but there are requests for changes that do not block it. */
-interface Passed {
-  readonly uncounted: readonly ChangeRequest[];
-}
+/**
+ * What keeps a queued pull request from merging: a hold, a person's standing
+ * request for changes, or a stranger's open thread in which somebody replied
+ * whose word counts.
+ */
+type Held = "held" | "requested" | "raised";
 
 /**
  * Whether anything holds the pull request, read now: a hold by command or in
- * the description, an `off` that nobody handled yet, or a review by a person
- * that requests changes and still stands. `over` when the pull request is no
- * longer open at the tracked head, and the error when any of it cannot be read.
+ * the description, an `off` that nobody handled yet, a review by a person
+ * that requests changes and still stands, or a raised thread. `over` when the
+ * pull request is no longer open at the tracked head, and the error when any
+ * of it cannot be read. {@link PassedOver}: nothing holds it, but there are
+ * reviews that do not block it.
  */
 async function holdNow(
   run: MergeJob,
   enqueuedAt: string,
-): Promise<Held | "free" | "over" | Passed | { error: unknown }> {
+): Promise<Held | "over" | PassedOver | { error: unknown }> {
   const { deps, scope, threadKey, head } = run;
   try {
     const pull = await scope.host.prs.get(scope.pr);
@@ -83,7 +85,10 @@ async function holdNow(
     const kept = { threadKey, head, enqueuedAt };
     const { standing, uncounted } = await readChangeRequests(deps, scope, threadKey, kept);
     if (standing.length > 0) return "requested";
-    return uncounted.length > 0 ? { uncounted } : "free";
+    if (scope.settings.requestsFrom === "everyone") return { requests: uncounted, threads: [] };
+    const open = (await scope.host.threads.list(scope.pr)).filter(({ resolved }) => !resolved);
+    const { passed, raised } = await sortThreads(deps, scope, open, kept);
+    return raised.length > 0 ? "raised" : { requests: uncounted, threads: passed };
   } catch (error) {
     return { error };
   }
@@ -99,7 +104,9 @@ function stillQueued({ threadKey, head }: MergeJob, reason: string): Notice {
       ? "The pull request is on hold"
       : reason === "changes-requested"
         ? "A person requested changes"
-        : "Hail could not read whether anything holds the pull request";
+        : reason === "threads-unresolved"
+          ? "A review thread is open"
+          : "Hail could not read whether anything holds the pull request";
   return buildNotice({
     kind: "gate-blocked",
     threadKey,
@@ -119,16 +126,19 @@ function heldByOther(run: MergeJob, hold: Held): StageOutcome {
   ctx.log.event("merge.held", { head, reason: HELD_BY_OTHER, left: false });
   const summary = "on hold, and in the merge queue by somebody else's hand";
   if (ctx.job.payload["toldForeign"] === true) return ended(HELD_BY_OTHER, summary, [follow]);
+  const [why, settle] = {
+    held: ["The pull request is on hold", "lift the hold"],
+    requested: ["A person requested changes", "settle the request for changes"],
+    raised: ["A review thread is open", "resolve the thread"],
+  }[hold];
   const notice = buildNotice({
     kind: "gate-blocked",
     threadKey,
     head,
     reason: HELD_BY_OTHER,
     what: "The pull request must not merge now and is in the merge queue.",
-    why: `${hold === "held" ? "The pull request is on hold" : "A person requested changes"}, but it is in the merge queue, and Hail is not certain that it put it there itself. Hail leaves such an entry alone, so the queue can still merge it.`,
-    actions: [
-      `Take the pull request out of the merge queue on the code host, or ${hold === "held" ? "lift the hold" : "settle the request for changes"}.`,
-    ],
+    why: `${why}, but it is in the merge queue, and Hail is not certain that it put it there itself. Hail leaves such an entry alone, so the queue can still merge it.`,
+    actions: [`Take the pull request out of the merge queue on the code host, or ${settle}.`],
   });
   return ended(HELD_BY_OTHER, summary, [stopJob(notice), follow]);
 }
@@ -144,6 +154,9 @@ function heldByOther(run: MergeJob, hold: Held): StageOutcome {
  * - Every hold counts, by command or in the description (`holdsInForce`), and
  *   so does a standing request for changes that blocks (`readChangeRequests`).
  *   About one that does not block, people are told, and the entry stays.
+ * - A stranger's thread that the merge passes over holds it as well once
+ *   somebody replied whose word counts (`sortThreads`). No other thread is
+ *   looked at here: the gate looked at them all before the entry was made.
  * - Holds that cannot be read count as a hold: they are read again within
  *   seconds or minutes, by the kind of failure (`readAgain`), and then the
  *   entry comes out. Nobody is told that the pull request is on hold then,
@@ -169,9 +182,9 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   // Hail asked for the removal already, and what became of it was not established.
   const leaving = asked !== null && asked.detail?.[SHADOW_FLAG] !== true;
   const found = await holdNow(run, enqueuedAt);
-  let hold: Exclude<typeof found, Passed>;
-  if (typeof found === "object" && "uncounted" in found) {
-    await tryTellUncounted(deps, ctx, scope, threadKey, found.uncounted);
+  let hold: Exclude<typeof found, PassedOver> | "free";
+  if (typeof found === "object" && "requests" in found) {
+    await tryTellUncounted(deps, ctx, scope, threadKey, found);
     hold = "free";
   } else hold = found;
   if (typeof hold === "string") await stopClock(run, HOLD_UNREAD_CLOCK);
@@ -185,6 +198,7 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   const reason = {
     held: "hold",
     requested: "changes-requested",
+    raised: "threads-unresolved",
     free: "hold-lifted",
     unread: "hold-unreadable",
   }[typeof hold === "object" ? "unread" : hold];
@@ -192,7 +206,9 @@ export async function leaveQueueWhenHeld(run: MergeJob): Promise<StageOutcome | 
   try {
     const owner = await readOwner(deps, scope, row);
     if (owner === "other" || owner === "unsure") {
-      return hold === "held" || hold === "requested" ? heldByOther(run, hold) : null;
+      return hold === "held" || hold === "requested" || hold === "raised"
+        ? heldByOther(run, hold)
+        : null;
     }
     if (owner === "hail") await leaveQueue(run, row);
     if ((await scope.host.mergeQueue.entry(scope.pr)) === null) {

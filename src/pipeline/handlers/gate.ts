@@ -35,7 +35,7 @@ import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
-import { tellUncounted } from "./uncounted.js";
+import { passedOver, tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -253,10 +253,10 @@ async function evaluate(
   for (const scan of ["secrets", "vulnerabilities"] as const) {
     ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
   }
-  if (decision.kind !== "skip" && facts.snapshot.changeRequests.ok) {
+  if (decision.kind !== "skip") {
     // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
-    const { uncounted } = facts.snapshot.changeRequests.value;
-    await tellUncounted(deps, ctx, target, threadKey, uncounted);
+    const merging = decision.kind === "merge";
+    await tellUncounted(deps, ctx, target, threadKey, passedOver(facts), merging);
   }
   if (decision.kind !== "skip") await advise(deps, ctx, target, setup, facts.snapshot);
   let said: Notice | null = null;
