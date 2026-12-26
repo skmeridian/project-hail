@@ -142,6 +142,7 @@ export interface PullRequest {
   readonly requestedReviewers: readonly Actor[];
   readonly updatedAt: IsoTime;
   readonly mergedAt?: IsoTime;
+  /** Absent also on a merged one where the code host does not say it, as GitHub does not. Nothing may depend on it. */
   readonly mergeCommit?: Sha;
   readonly url: string;
   /** The forge will merge by itself once its conditions hold. Undefined: not reported. Hail's gate still decides. */

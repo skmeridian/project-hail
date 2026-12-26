@@ -31,6 +31,7 @@ import {
 } from "./safety.js";
 import type { Inventory, Request } from "./safety.js";
 import { describeSetup } from "./setups.js";
+import { PAUSE_MS } from "./steps.js";
 import type { RunContext } from "./steps.js";
 
 /** The tool's ways to the outside. */
@@ -57,9 +58,6 @@ export const EXIT = { ok: 0, failed: 1, refused: 2 } as const;
 /** A row as it may be shown: of a failure only its kind, as its text may quote an answer. */
 const shown = (row: VerifyRow): VerifyRow =>
   row.result === "fail" ? { ...row, detail: row.detail.split(":", 1)[0] ?? "" } : row;
-
-/** Between two looks at a change the code host still works on. */
-const PAUSE_MS = 3000;
 
 /** Runs every step on the code host and on the fake, and prints the table. Resolves true when all is as expected. */
 async function tryWrites(
@@ -131,7 +129,18 @@ async function writeAndClean(
       good = await tryWrites(io, gate, live, context, () => stopped);
     }
   } finally {
-    const cleaned = await cleanUp(api, repo, { appId, selfId, defaultBranch, run }, pacer);
+    const queue = host.mergeQueue;
+    const leaveQueue =
+      queue === undefined
+        ? undefined
+        : (number: number): Promise<void> => queue.dequeue({ repo, number });
+    const cleaned = await cleanUp(
+      api,
+      repo,
+      { appId, selfId, defaultBranch, run },
+      pacer,
+      leaveQueue,
+    );
     for (const line of describeCleanup(cleaned)) io.write(line);
     good &&= cleaned.failed.length === 0;
   }

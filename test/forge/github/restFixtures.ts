@@ -25,7 +25,6 @@ export function pullJson(overrides: Record<string, unknown> = {}): Record<string
     requested_reviewers: [user("bob")],
     updated_at: "2026-01-02T00:00:00Z",
     merged_at: null,
-    merge_commit_sha: MERGE,
     html_url: "https://forge.example/octo-org/widgets/pull/7",
     auto_merge: null,
     maintainer_can_modify: false,
