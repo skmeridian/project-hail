@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) ships a catalogue of **optional rules**: common, mechanical conditions on a pull request that a repository can switch on one by one. A rule is computed by the host from facts it has already read. No model is called, and there is no code to write.
 
-**Status: pre-alpha.** `hail worker` checks these rules in the merge gate, tested against invented pull requests only. Two things are missing. **`commit-signoff` is not checked:** while it is `required`, every merge is refused by its name, and `hail config check` warns. **Nothing can waive a rule yet.**
+**Status: pre-alpha.** `hail worker` checks these rules in the merge gate, tested against invented pull requests only. Two things are missing. **`commit-signoff` is checked on GitHub only:** on another code host every merge is refused by its name while it is `required`, and `hail config check` warns. **Nothing can waive a rule yet.**
 
 ## Four kinds of rule
 
@@ -146,7 +146,10 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 - **`dependency-added-needs-approval`** looks at which files changed, not at what was added inside them: any change to a dependency manifest needs the approvals.
 - **`lockfile-only-change`** and `dependency-added-needs-approval` overlap with the detectors of [`security.risky_changes`](configuration.md#security). The security gate's rules are the ones to use when a risky change should raise a review finding; these are plain gate conditions.
 - **`no-new-skip-markers`** reads the added lines of the diff. A file whose diff the code host does not include (a binary file, a very large change) is not inspected. Patterns are taken from configuration on the base branch, never from the pull request; a pattern with a backreference or a quantified group that contains a quantifier is refused when the configuration loads, lines are cut to 1,000 characters, and at most 20,000 added lines are inspected.
-- **`commit-signoff`** checks for a `Signed-off-by:` line in each commit message. It does not verify cryptographic signatures. Hail never rewrites history, so a missing sign-off on an existing commit is for a person to decide about.
+- **`commit-signoff`** checks for a `Signed-off-by:` line in each commit message. It does not verify cryptographic signatures. Hail never rewrites history. For a commit that is already there, its author can rewrite the branch (`git rebase --signoff`) and push it again.
+  - **Hail's own fix commits need no sign-off here, and Hail never makes one.** A sign-off is a person's statement. Whoever merges the pull request answers for these commits. Hail knows them by its record of its own pushes, never by the author name in a commit, which is free text.
+  - **A sign-off check in your CI (often called DCO) does not know this.** It stays red on Hail's commits until you exempt the bot's account there.
+  - The rule needs the complete list of commits. GitHub names at most 250, so a pull request with 250 or more cannot be judged and does not merge.
 - **`linked-issue`** and **`description-not-empty`** ignore HTML comments, so a template's hidden hint is not a description.
 - Globs use `*` (within one path segment), `**` (across segments) and `?`, and are case-sensitive. A rename counts at both its old and its new path.
 
