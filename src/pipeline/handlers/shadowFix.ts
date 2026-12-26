@@ -16,6 +16,7 @@ import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { internalWork } from "./fixWork.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
+import { logRepoInstructions } from "./repoInstructions.js";
 import { waitNotices } from "./pausedNotice.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { Scene } from "./reviewPost.js";
@@ -109,6 +110,7 @@ export async function runShadowFix(
     const nonce = deps.newNonce();
     const instructions = await deps.instructionsFor(pull);
     logIgnoredSpec(ctx.log, instructions, commit);
+    logRepoInstructions(ctx.log, instructions, commit);
     const input: FixPromptInput = {
       ...{ pull, headSha: commit, files: opened.files, diff: opened.diff },
       ...{ findings, threads: [], instructions, settings: fix.fix, nonce },

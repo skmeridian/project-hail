@@ -12,6 +12,7 @@
     "test/pipeline/limits/progress.test.ts",
     "test/pipeline/limits/governor.test.ts",
     "test/pipeline/limits/storeGovernor.test.ts",
+    "test/pipeline/limits/forgivenRounds.dbtest.ts",
     "test/pipeline/handlers/fixGrowth.test.ts",
     "test/cli/compose/checkouts.test.ts",
     "test/cli/compose/governor.dbtest.ts",
