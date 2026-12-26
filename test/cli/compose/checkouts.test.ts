@@ -44,6 +44,7 @@ describe("composeCheckouts", () => {
   let log: MemoryLogger;
   let exec: RecordingExec;
   /** What `checks.commands` holds in the test that runs. */
+  const { signal } = new AbortController();
   let workerEnv: NodeJS.ProcessEnv = process.env;
   let checks: readonly HostCommand[] = [];
   let branchNo = 0;
@@ -464,7 +465,7 @@ describe("composeCheckouts", () => {
       const request = await requestFor();
       const baseSha = await moveBase({ ".github/base.yml": "on: push\n", "src/base.txt": "b\n" });
       await updating(request, async (checkout) => {
-        const merged = await checkout.mergeBase();
+        const merged = await checkout.mergeBase(signal);
         assert.ok(merged.kind === "merged");
         assert.equal(merged.baseSha, baseSha);
         // A base that moves on now does not change what this commit is a merge of.
@@ -498,7 +499,7 @@ describe("composeCheckouts", () => {
       await writeFile(hook, "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 });
       try {
         await updating(request, async (checkout) => {
-          assert.equal((await checkout.mergeBase()).kind, "merged");
+          assert.equal((await checkout.mergeBase(signal)).kind, "merged");
           assert.deepEqual(await checkout.push("send"), {
             kind: "remote-refused",
             because: "branch-rules",
@@ -512,10 +513,10 @@ describe("composeCheckouts", () => {
 
     /** Leaves the conflict of `src/a.txt` settled, and the merge commit made. */
     const settle = async (checkout: ConflictCheckout): Promise<string> => {
-      assert.equal((await checkout.mergeBase()).kind, "conflict");
+      assert.equal((await checkout.mergeBase(signal)).kind, "conflict");
       await checkout.openConflict();
       await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
-      const done = await checkout.conclude();
+      const done = await checkout.conclude(signal);
       assert.ok(done.kind === "merged");
       return done.head;
     };
@@ -525,17 +526,17 @@ describe("composeCheckouts", () => {
       const baseSha = await moveBase({ "src/a.txt": "another line of the base\n" });
       await updating(request, async (checkout) => {
         await assert.rejects(async () => checkout.openConflict(), /not merged yet/u);
-        assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
+        assert.deepEqual(await checkout.mergeBase(signal), { kind: "conflict", baseSha });
         const { files } = await checkout.openConflict();
         assert.deepEqual(
           files.map((file) => file.path),
           ["src/a.txt"],
         );
         const left = { kind: "unresolved", reasons: ["markers-left"] };
-        assert.deepEqual(await checkout.conclude(), left);
+        assert.deepEqual(await checkout.conclude(signal), left);
         await assert.rejects(checkout.push("send"), /no base merge/u);
         await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
-        const done = await checkout.conclude();
+        const done = await checkout.conclude(signal);
         assert.ok(done.kind === "merged");
         assert.deepEqual(done.untouched, []);
         const pushed = { kind: "pushed", head: done.head, files: 1 };
@@ -609,13 +610,13 @@ describe("composeCheckouts", () => {
       const request = await requestFor();
       const baseSha = await moveBase({ "src/a.txt": "the base's own line\n" });
       await updating(request, async (checkout) => {
-        assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
+        assert.deepEqual(await checkout.mergeBase(signal), { kind: "conflict", baseSha });
         await assert.rejects(checkout.push("send"), /no base merge/u);
       });
       const other = await requestFor();
       await moveBase({ "src/other.txt": "other\n" });
       await updating(other, async (checkout) => {
-        assert.equal((await checkout.mergeBase()).kind, "merged");
+        assert.equal((await checkout.mergeBase(signal)).kind, "merged");
         const theirs = await origin.commit(other.branch, { "src/t.txt": "t\n" }, "theirs");
         assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: theirs });
       });

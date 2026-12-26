@@ -59,6 +59,7 @@ import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
+import { findAuditProgram } from "./auditProgram.js";
 import { toLockfileRules, toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
@@ -356,6 +357,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ processHost: host, tracker, platform: input.platform },
     inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
   };
+  // Found once, before any pull request is checked out, and never inside a checkout.
+  const programs = new Map<string, string>();
+  const rebuilds = Object.values(config.repos).flatMap(({ sync }) => sync.lockfiles);
+  for (const name of new Set(rebuilds.flatMap(({ regenerate }) => regenerate.slice(0, 1)))) {
+    const untrusted = [input.workRoot, input.hostRoot];
+    const file = findAuditProgram(name, { env, platform: input.platform, untrusted });
+    if (file === null) log.event("lockfile.program-missing", { program: name });
+    else programs.set(name, file);
+  }
   const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
@@ -373,7 +383,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     lockfilesFor: (repo) => {
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("lockfiles for this repository");
-      return toLockfileRules(found);
+      return toLockfileRules(found, programs);
     },
     sizeExclusionsFor: (repo) => {
       const found = repoOf(repo);

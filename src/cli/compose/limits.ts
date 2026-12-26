@@ -11,14 +11,27 @@ function tighter<T extends { readonly max: number }>(limit: T, older: number | u
 }
 
 /**
- * The lockfiles of a repository: those of `sync.lockfiles`, those of
- * `limits.lockfiles`, and every file Hail knows to be one. An agent merges
- * none of them as text. No command is mapped yet, so a person is asked.
+ * The lockfiles of a repository: those of `sync.lockfiles` with their
+ * command, then those of `limits.lockfiles` and every file Hail knows to be
+ * one. The first match decides. An agent merges none of them as text; without
+ * a command a person is asked.
+ *
+ * `programs` holds the full path of each program that may be started. A
+ * command whose program is not in it is left out, so no program is ever
+ * looked up in a directory that holds files of a pull request.
  */
-export function toLockfileRules({ sync, limits }: RepoConfig): LockfileRegeneration[] {
+export function toLockfileRules(
+  { sync, limits }: RepoConfig,
+  programs: ReadonlyMap<string, string>,
+): LockfileRegeneration[] {
   const known = [...(limits.lockfiles ?? []), ...DEFAULT_LOCKFILES];
   return [
-    ...sync.lockfiles.map(({ path }) => ({ lockfile: path })),
+    ...sync.lockfiles.map(({ path, regenerate: [name = "", ...args], timeout }) => {
+      const program = programs.get(name);
+      return program === undefined
+        ? { lockfile: path }
+        : { lockfile: path, command: [program, ...args], timeoutMs: parseDuration(timeout) };
+    }),
     ...known.map(({ lockfile }) => ({ lockfile })),
   ];
 }

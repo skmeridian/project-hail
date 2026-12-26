@@ -35,6 +35,7 @@ interface Scene {
   readonly base?: Files;
   readonly merged?: Files;
   readonly job?: Partial<RebuildJob>;
+  readonly rule?: Partial<RebuildJob["rule"]>;
 }
 
 describe("the rebuild of a lockfile", () => {
@@ -46,7 +47,10 @@ describe("the rebuild of a lockfile", () => {
   after(() => root.dispose());
 
   /** Runs `script` on a merge that has `merged` where the base branch has `base`. */
-  const rebuild = async (script: string, { base = {}, merged = {}, job = {} }: Scene = {}) => {
+  const rebuild = async (
+    script: string,
+    { base = {}, merged = {}, job = {}, rule = {} }: Scene = {},
+  ) => {
     const { git } = root;
     const dir = path.join(root.dir, `scene-${String((no += 1))}`);
     const at = { repo: path.join(dir, "repo"), jobs: path.join(dir, "jobs") };
@@ -85,8 +89,8 @@ describe("the rebuild of a lockfile", () => {
     try {
       const blob = await run({
         workspace: workspace as unknown as Workspace,
-        ...{ tree, theirs, lockfile: LOCK, jobId: "1", timeoutMs: 60_000 },
-        ...{ command: [process.execPath, "-e", script], signal: new AbortController().signal },
+        ...{ tree, theirs, lockfile: LOCK, jobId: "1", signal: new AbortController().signal },
+        rule: { lockfile: LOCK, command: [process.execPath, "-e", script], ...rule },
         ...job,
       });
       const written = blob === null ? null : await text(["cat-file", "blob", blob]);
@@ -136,7 +140,7 @@ describe("the rebuild of a lockfile", () => {
       [gone, "no-lockfile", 60_000],
       [replaced, "no-lockfile", 60_000],
     ] as const) {
-      const done = await rebuild(script, { job: { timeoutMs } });
+      const done = await rebuild(script, { rule: { timeoutMs } });
       assert.deepEqual([done.written, done.result], [null, result], script);
     }
   });
@@ -168,7 +172,7 @@ describe("the rebuild of a lockfile", () => {
   it("starts no program that is not a full path, and none for a file that is not there", async () => {
     for (const command of [[], ["node", "-e", PM], ["./widget-pm"]]) {
       const merged = { "pkg/widget-pm": "planted\n" };
-      const done = await rebuild(PM, { merged, job: { command } });
+      const done = await rebuild(PM, { merged, rule: { command } });
       assert.deepEqual([done.result, done.started.length], ["no-program", 0]);
     }
     const absent = await rebuild(PM, { job: { lockfile: "pkg/other.lock" } });

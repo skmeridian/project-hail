@@ -229,20 +229,27 @@ export interface LockfileRegeneration {
    * repository scripts. Absent: nobody rebuilds it, and a person is asked.
    */
   readonly command?: readonly string[];
+  /** How long the command may take. */
+  readonly timeoutMs?: number;
 }
 
 /**
- * Runs a lockfile's regeneration command in the workspace and resolves true
- * when it succeeded. Injected, because the command belongs to a package
- * manager: it must run through the process host with a starved environment,
- * never with host credentials.
+ * Has a lockfile of a merge rebuilt, and resolves with the id of the blob the
+ * command wrote; null when there is none to take. The working tree is not
+ * touched. Injected, because the command belongs to a package manager: it
+ * must run through the process host with a starved environment, never with
+ * host credentials.
  */
 export type RegenerateLockfile = (job: {
   readonly workspace: Workspace;
+  /** The tree of the merge so far, with a lockfile to start from. */
+  readonly tree: Sha;
+  /** The commit that is merged in. */
+  readonly theirs: Sha;
   /** Repository path of the lockfile. */
   readonly lockfile: string;
-  readonly command: readonly string[];
-}) => Promise<boolean>;
+  readonly rule: LockfileRegeneration;
+}) => Promise<Sha | null>;
 
 /** Options for a host merge. */
 export interface MergeOptions {
@@ -293,6 +300,8 @@ export interface OpenConflict {
    * merged, the result may fit neither manifest. The host regenerates them.
    */
   readonly lockfiles: readonly string[];
+  /** Those of them that no command rebuilds: a person is asked. */
+  readonly withoutCommand: readonly string[];
   /** Git's own account of each conflict, such as a file one side deleted. Untrusted: it names paths. */
   readonly account: readonly string[];
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -12,6 +12,7 @@ import { TEST_IDENTITY } from "./support/harness.js";
 import type { PushRig } from "./support/pushRig.js";
 import { makePushRig } from "./support/pushRig.js";
 import type { HostRig } from "./support/rig.js";
+import { rebuildWith } from "./support/rig.js";
 
 /** A guarded host that sends: these tests are about what a live push does. */
 const fakeHost = new FakeCodeHost();
@@ -96,11 +97,10 @@ describe("GitHost: merging the base", () => {
 
       const commands: (readonly string[])[] = [];
       const merged = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async (job) => {
-          commands.push(job.command);
-          await writeFile(path.join(job.workspace.path, job.lockfile), "regenerated\n", "utf8");
-          return true;
-        },
+        regenerate: rebuildWith(root.git, (_before, { rule }) => {
+          commands.push(rule.command ?? []);
+          return "regenerated\n";
+        }),
       });
       assert.equal(merged.kind, "merged");
       assert.deepEqual(merged.kind === "merged" ? merged.regenerated : [], ["deps.lock"]);
@@ -123,10 +123,7 @@ describe("GitHost: merging the base", () => {
       root.exec.calls.length = 0;
       let seen = "";
       const merged = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async (job) => {
-          seen = await readFile(path.join(job.workspace.path, job.lockfile), "utf8");
-          return true;
-        },
+        regenerate: rebuildWith(root.git, (before) => (seen = before)),
       });
       assert.equal(merged.kind, "merged");
       assert.deepEqual(merged.kind === "merged" ? merged.regenerated : [], ["deps.lock"]);
@@ -154,7 +151,7 @@ describe("GitHost: merging the base", () => {
       const outcome = await rig.host.mergeBase(ws, "main", auth, {
         regenerate: () => {
           asked += 1;
-          return Promise.resolve(true);
+          return Promise.resolve(null);
         },
       });
       assert.equal(outcome.kind, "conflict");

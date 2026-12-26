@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { MirrorCache } from "../../../src/workspace/cache.js";
+import type { GitRunner } from "../../../src/workspace/git.js";
 import { GitHost } from "../../../src/workspace/hostGit.js";
 import { KeyedLock } from "../../../src/workspace/lock.js";
 import { GitWorkspaceManager } from "../../../src/workspace/manager.js";
@@ -11,6 +12,7 @@ import type {
   LockfileRegeneration,
   PreservedWork,
   PushPolicy,
+  RegenerateLockfile,
   WorkspaceLease,
   WorkspacePolicy,
 } from "../../../src/workspace/types.js";
@@ -33,6 +35,23 @@ export const TEST_POLICY: PushPolicy = {
 export const TEST_LOCKFILES: readonly LockfileRegeneration[] = [
   { lockfile: "deps.lock", command: ["widget-pm", "lock"] },
 ];
+
+/**
+ * Rebuilds a lockfile the way a command would: `write` gets what the merge
+ * starts from, and gives the new text, or null when the command failed.
+ */
+export function rebuildWith(
+  git: GitRunner,
+  write: (before: string, job: Parameters<RegenerateLockfile>[0]) => string | null,
+): RegenerateLockfile {
+  return async (job) => {
+    const at = { cwd: job.workspace.hostDir, gitDir: job.workspace.gitDir };
+    const before = await git.run(["cat-file", "blob", `${job.tree}:${job.lockfile}`], at);
+    const after = write(before.stdout, job);
+    if (after === null) return null;
+    return git.text(["hash-object", "-w", "--stdin"], { ...at, stdin: after });
+  };
+}
 
 /** Keeps preserved work in memory. */
 export class MemoryArtifacts implements ArtifactWriter {

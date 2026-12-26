@@ -1113,14 +1113,14 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                                                                                                                                                                                                                                               |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                                                                                                                                                                                                                                    |
-| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                                                                                                                                                                                                                                       |
-| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                                                                                                                                                                                                                                       |
-| `backoff`            | `10m`        | The delay between those looks.                                                                                                                                                                                                                                                                                                                                                 |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **The command is not run yet:** a conflict in such a file, or in any lockfile Hail knows, goes to a person. Hail cannot recognise a lockfile with another name: an agent gets a conflict in it as ordinary text. Name such a file here. |
+| Key                  | Default      | Meaning                                                                                                                                                                   |
+| -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                                          |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                               |
+| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                                  |
+| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                                  |
+| `backoff`            | `10m`        | The delay between those looks.                                                                                                                                            |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). See [Lockfiles](#lockfiles) below. |
 
 Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. `hail worker` updates branches in shadow mode only: it makes and checks the merge, and pushes nothing.
 
@@ -1129,11 +1129,40 @@ Hail looks at `policy` only when the branch has to contain the tip of the base (
 **A conflict is worked on when an update or the merge gate meets it,** not before a review. The host merges first. The agent of the `resolve` role gets the conflicted files, never the push and no credentials. The host then makes the merge commit from the files, runs `checks.commands` on it and pushes it. The new commit is reviewed like any other. A person is asked instead, with one notice, when:
 
 - `policy` is not `merge-base`, or `resolve_conflicts` is `false`;
-- a conflicted file is under `fix.protected_paths`, is a lockfile or is not text;
+- a conflicted file is under `fix.protected_paths`, is a lockfile that could not be rebuilt, or is not text;
 - the agent does not settle every file, changes another one, or a check fails on the merge;
 - `limits.update` is reached: by default 2 attempts per file and 5 rounds per pull request (see [limits.md](limits.md#conflicts-in-the-same-file)).
 
 A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
+
+#### Lockfiles
+
+Hail never merges a lockfile as text and never gives one to an agent. It knows the usual names, those in `limits.lockfiles` and those you name in `sync.lockfiles`. **It cannot recognise a lockfile with any other name:** an agent gets a conflict in it as ordinary text. Name such a file here.
+
+With a command, Hail rebuilds a lockfile that conflicts, and one that both sides changed. No agent is needed when nothing else conflicts. Without a command, a conflict in a lockfile goes to a person.
+
+```yaml
+sync:
+  lockfiles:
+    - path: "**/pnpm-lock.yaml"
+      regenerate: [pnpm, install, --lockfile-only, --ignore-scripts]
+```
+
+| Package manager | `regenerate`                                                    |
+| --------------- | --------------------------------------------------------------- |
+| npm             | `[npm, install, --package-lock-only, --ignore-scripts]`         |
+| pnpm            | `[pnpm, install, --lockfile-only, --ignore-scripts]`            |
+| Yarn 2 or later | `[yarn, install, --mode=update-lockfile]`, which runs no script |
+
+**Use a form that runs no scripts of packages.** The command runs on the worker, with the worker's account, on files of a pull request. Some tools run code of a package only to read its dependencies; for those, leave the command out.
+
+- **Where it runs:** in a clean copy of the merged files, in the directory of the lockfile. It starts from the base branch's version, or from git's merge when the text did not conflict.
+- **What it sees:** the environment an agent gets, without credentials and with an empty home directory. So a private registry that needs a login does not work.
+- **What Hail takes:** the lockfile and nothing else. The log event `lockfile.rebuild` counts the other files the command changed (`other_files`); they are thrown away.
+- **The program** is looked up once, when the worker starts, and never in a checkout. When it is missing, the log says `lockfile.program-missing`, and conflicts go to a person.
+- **The push policy** lets exactly the bytes through that the command wrote. A lockfile somebody changed afterwards is judged like any other file.
+
+**Nothing is run when the pull request changes what the tool does.** Hail compares the settings that choose a program, a plugin, a hook or a registry with the base branch. When one differs or cannot be read, a person is asked. It knows the files of npm, pnpm, Yarn, Bun and Corepack; uv, Poetry and other tools that read `pyproject.toml`; Cargo and rustup; NuGet and .NET projects; Bundler; Gradle; Go; Composer; and the version managers asdf, mise, nvm and Volta. **For any other tool Hail cannot see such a change:** a pull request could then decide what your command does. Leave the command out for those.
 
 ### `queue`
 

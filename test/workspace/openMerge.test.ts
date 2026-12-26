@@ -11,7 +11,7 @@ import { MemoryLogger } from "../fakes/logger.js";
 import type { Origin, TempRoot } from "./support/harness.js";
 import { commitFiles, makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig } from "./support/rig.js";
+import { makeHostRig, rebuildWith } from "./support/rig.js";
 
 const PAIR = { ours: "a".repeat(40), theirs: "b".repeat(40) };
 
@@ -240,24 +240,24 @@ describe("GitHost and a conflicted merge", () => {
         ["src/a.txt"],
       );
       let runs = 0;
-      const regenerate: MergeOptions["regenerate"] = async (job) => {
+      const regenerate = rebuildWith(root.git, (before, { lockfile, rule }) => {
         runs += 1;
-        assert.deepEqual([job.lockfile, job.command], ["deps.lock", ["widget-pm", "lock"]]);
-        assert.equal(await s.read("deps.lock"), "theirs\n");
-        await s.write("deps.lock", "rebuilt\n");
-        return true;
-      };
+        assert.deepEqual([lockfile, rule.command], ["deps.lock", ["widget-pm", "lock"]]);
+        assert.equal(before, "theirs\n");
+        return "rebuilt\n";
+      });
       assert.deepEqual(await s.conclude({ regenerate }), unresolved("markers-left"));
       assert.equal(runs, 0, "no command runs before the rest is settled");
       await s.write("src/a.txt", "both\n");
       assert.deepEqual(await s.conclude(), unresolved("lockfile"));
-      const failing = { regenerate: () => Promise.resolve(false) };
+      const failing = { regenerate: () => Promise.resolve(null) };
       assert.deepEqual(await s.conclude(failing), unresolved("lockfile"));
       await s.write("deps.lock", "written by the agent\n");
       const done = await s.conclude({ regenerate });
       assert.ok(done.kind === "merged");
       assert.deepEqual([done.regenerated, runs], [["deps.lock"], 1]);
       assert.match(done.diff, /^\+rebuilt$/mu);
+      assert.equal(await s.read("deps.lock"), "rebuilt\n");
 
       assert.deepEqual(await broken(s), []);
       // Only the very content the host's rebuild left goes through, not the path.
@@ -275,11 +275,10 @@ describe("GitHost and a conflicted merge", () => {
       assert.deepEqual(s.open.lockfiles, ["deps.lock"]);
       await s.write("src/a.txt", "both\n");
       assert.deepEqual(await s.conclude(), unresolved("lockfile"));
-      const regenerate = async (): Promise<boolean> => {
-        assert.match(await s.read("deps.lock"), /^a2\n[^]*z2\n$/u);
-        await s.write("deps.lock", "rebuilt\n");
-        return true;
-      };
+      const regenerate = rebuildWith(root.git, (before) => {
+        assert.match(before, /^a2\n[^]*z2\n$/u);
+        return "rebuilt\n";
+      });
       assert.equal((await s.conclude({ regenerate })).kind, "merged");
     });
   });
@@ -320,10 +319,7 @@ describe("GitHost and a conflicted merge", () => {
     const lease = await rig.checkout("locks-topic", ours);
     try {
       const ws = lease.workspace;
-      const regenerate = async (): Promise<boolean> => {
-        await writeFile(path.join(ws.path, "deps.lock"), "rebuilt\n", "utf8");
-        return true;
-      };
+      const regenerate = rebuildWith(root.git, () => "rebuilt\n");
       const merged = await rig.host.mergeBase(ws, "locks", { url: origin.url }, { regenerate });
       assert.equal(merged.kind, "merged");
       assert.deepEqual(await broken({ ws, theirs }), []);
@@ -348,11 +344,8 @@ describe("GitHost and a conflicted merge", () => {
       const ws = lease.workspace;
       const auth = { url: origin.url };
       const write = (lines: string) => writeFile(path.join(ws.path, "deps.lock"), lines, "utf8");
-      const regenerate = async (): Promise<boolean> => {
-        // The base's own line is not in what the command wrote.
-        await write(text("rebuilt", "z1"));
-        return true;
-      };
+      // The base's own line is not in what the command wrote.
+      const regenerate = rebuildWith(root.git, () => text("rebuilt", "z1"));
       const merged = await rig.host.mergeBase(ws, "relock", auth, { regenerate });
       assert.ok(merged.kind === "merged");
       assert.deepEqual(merged.regenerated, ["deps.lock"]);
@@ -363,6 +356,33 @@ describe("GitHost and a conflicted merge", () => {
         "base-change-lost",
         "lockfile-without-manifest",
       ]);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("lays out a lockfile that merged as text and could not be rebuilt", async () => {
+    const text = (first: string, last: string): string =>
+      [first, ...Array.from({ length: 12 }, () => "same"), last, ""].join("\n");
+    await origin.branch("norebuild", "main");
+    await origin.commit("norebuild", { "deps.lock": text("a1", "z1") }, "seed");
+    await origin.branch("norebuild-topic", "norebuild");
+    const ours = await origin.commit(
+      "norebuild-topic",
+      { "deps.lock": text("a2", "z1") },
+      "our side",
+    );
+    const theirs = await origin.commit("norebuild", { "deps.lock": text("a1", "z2") }, "theirs");
+    const lease = await rig.checkout("norebuild-topic", ours);
+    try {
+      const ws = lease.workspace;
+      const regenerate = () => Promise.resolve(null);
+      const auth = { url: origin.url };
+      const outcome = await rig.host.mergeBase(ws, "norebuild", auth, { regenerate });
+      assert.deepEqual(outcome.kind === "conflict" && outcome.conflictedPaths, []);
+      const open = await rig.host.openConflict(ws, theirs);
+      assert.deepEqual([open.files, open.lockfiles], [[], ["deps.lock"]]);
+      assert.deepEqual(open.withoutCommand, []);
     } finally {
       await lease.release();
     }

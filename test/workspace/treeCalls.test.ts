@@ -36,7 +36,7 @@ import {
   TEST_IDENTITY,
 } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig, MemoryArtifacts } from "./support/rig.js";
+import { makeHostRig, MemoryArtifacts, rebuildWith } from "./support/rig.js";
 import type { Traps } from "./support/traps.js";
 import { makeTraps, TRAP_ATTRIBUTES } from "./support/traps.js";
 
@@ -260,10 +260,7 @@ describe("host git in a tree with other repositories in it", () => {
       assert.equal(tip, moved);
       await quiet("merge", async () => {
         const merged = await host.mergeBase(ws, "main", auth, {
-          regenerate: async ({ lockfile }) => {
-            await writeFile(path.join(ws.path, lockfile), "rebuilt\n", "utf8");
-            return true;
-          },
+          regenerate: rebuildWith(root.git, () => "rebuilt\n"),
         });
         assert.equal(merged.kind, "merged");
       });

@@ -26,7 +26,7 @@
 
 `compose/fixChecks.ts` runs `checks.commands` on a clean copy of the commit a fix would push, and finds out whether a failure is there without the fix too. `compose/checkCopy.ts` is one clean copy with its commands, and `compose/testComparison.ts` tells old failures from new ones by the tests of a report (`compose/reportFile.ts`, `compose/testReport.ts`). It and `compose/claimTests.ts` run the operator's commands through `compose/hostCommands.ts`: argument lists, the agents' environment allowlist, a time limit, and an entry in the resource ledger.
 
-`compose/lockfileRebuild.ts` runs the operator's command that rebuilds a lockfile, in a clean copy, with the agents' environment allowlist and no credential. Nothing calls it yet.
+`compose/lockfileRebuild.ts` runs the operator's command that rebuilds a lockfile, in a clean copy, with the agents' environment allowlist and no credential. The merge of the base branch calls it through `composeCheckouts`.
 
 `compose/fixSetup.ts` runs `checks.setup` in the fixer's checkout before the agent starts and has the host put the checkout back to its commit, so that only ignored files stay.
 

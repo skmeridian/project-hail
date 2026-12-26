@@ -34,14 +34,19 @@ export interface LaidOutConflict {
   readonly files: readonly { readonly path: string; readonly text: string | null }[];
   /** Lockfiles the host regenerates with a command: nobody merges them by hand. */
   readonly lockfiles: readonly string[];
+  /** Those of them that no command rebuilds. */
+  readonly withoutCommand: readonly string[];
   /** Git's own account of each conflict. */
   readonly account: readonly string[];
 }
 
 /** A checkout for merging the base branch. No agent ever runs in it. */
 export interface SyncCheckout {
-  /** Fetches the base branch and merges it: one merge commit, never a rebase. */
-  mergeBase(): Promise<BaseMergeOutcome>;
+  /**
+   * Fetches the base branch and merges it: one merge commit, never a rebase.
+   * `signal` ends it, with the operator's command that rebuilds a lockfile.
+   */
+  mergeBase(signal: AbortSignal): Promise<BaseMergeOutcome>;
   /**
    * Pushes the merge commit `mergeBase` made, and no other, without force and
    * guarded by the starting head. The push policy judges only what the commit
@@ -81,12 +86,13 @@ export interface ConflictCheckout extends SyncCheckout {
   readonly scratchDir: string;
   /** The ledger's row of this checkout. */
   readonly workspaceId: string;
-  /** Whether a command that makes the lockfiles again is configured. */
-  readonly regenerates: boolean;
   /** Lays the conflict `mergeBase` met out in the files. */
   openConflict(): Promise<LaidOutConflict>;
-  /** Makes the merge commit from the files. After it `push` pushes that commit and no other. */
-  conclude(): Promise<ConcludedMerge>;
+  /**
+   * Makes the merge commit from the files. After it `push` pushes that commit
+   * and no other. `signal` as in `mergeBase`.
+   */
+  conclude(signal: AbortSignal): Promise<ConcludedMerge>;
   /**
    * Runs the configured checks on a clean copy of the commit `conclude` made.
    * Only a command that fails is run on the merged commit of the base branch

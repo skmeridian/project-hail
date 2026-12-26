@@ -383,3 +383,14 @@ export function stoppableStep(create: HandlerFactory): HandlerFactory {
     };
   };
 }
+
+/** What `work` gave back under the watch. Throws the stop when one ended it: its result does not count. */
+export async function runWatched<T>(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const ran = await watchRuns(deps, ctx)(work);
+  if (ran.stopped !== null) throw ran.stopped;
+  return ran.value;
+}

@@ -634,6 +634,34 @@ describe("composeAgentStep", () => {
       }
     });
 
+    it("needs no agent when only a lockfile is in it that the operator's command rebuilds", async () => {
+      const w = await realWorld();
+      const lock = "pnpm-lock.yaml";
+      const head = await origin.commit(w.pull().headBranch, { [lock]: "ours: 1\n" }, "our lock");
+      w.host.pushHead(w.pr, head);
+      await origin.commit("main", { [lock]: `theirs: ${String(runNo)}\n` }, "their lock");
+      w.host.setMergeability(w.pr, { conflicts: "conflicting", behindBase: true });
+      w.harness.mode = "shadow";
+      // Starts from the base's version, and must not see a credential of the worker.
+      const code = `const fs = require("fs"); const env = JSON.stringify(process.env);
+        if (env.includes(${JSON.stringify(PLANTED)}) || !fs.readFileSync("${lock}", "utf8").startsWith("theirs")) process.exit(1);
+        fs.writeFileSync("${lock}", "rebuilt: 1\\n"); fs.writeFileSync("left.txt", "x");`;
+      const regenerate = [process.execPath, "-e", code];
+      const log = new MemoryLogger();
+      const ports = await compose(w, ["settle"], {
+        ...{ fix: true, mode: "shadow", log },
+        sync: { require_up_to_date: true, lockfiles: [{ path: lock, regenerate }] },
+      });
+      const deps = { ...w.deps, agentStep: ports };
+      const update = await createUpdateBranchHandler(deps)(w.context("run.update-branch"));
+      assert.equal(update.reason, "update-shadowed", JSON.stringify(update));
+      assert.deepEqual(await seen(), []);
+      const rebuilt = log.events.find(({ name }) => name === "lockfile.rebuild")?.fields;
+      assert.deepEqual([rebuilt?.["result"], rebuilt?.["other_files"]], ["rebuilt", 1]);
+      assert.equal(await remoteHead(w), head, "the remote branch did not move");
+      await assertNothingLeft();
+    });
+
     it("is one notice over both steps when it stays open", async () => {
       const { outcome } = await conflicting("leave");
       assert.deepEqual(

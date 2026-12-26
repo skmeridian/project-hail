@@ -81,7 +81,7 @@ const COMMON_NAMES = new Set([
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
   // `sync` has both; the words that are read belong to `jobs` and to the size limits.
-  ...["max_attempts", "lockfiles"],
+  ...["max_attempts"],
   // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
   "max_file_size",
 ]);

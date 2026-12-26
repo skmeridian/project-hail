@@ -44,6 +44,7 @@ import type {
   CachePolicy,
   CommitIdentity,
   HostGit,
+  MergeOptions,
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
@@ -60,6 +61,8 @@ import { createFixChecks } from "./fixChecks.js";
 import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
 import { createFixSetup } from "./fixSetup.js";
 import type { RunFixSetup } from "./fixSetup.js";
+import { createLockfileRebuild } from "./lockfileRebuild.js";
+import type { RebuildLockfile } from "./lockfileRebuild.js";
 import { createLoneRuns } from "./loneRuns.js";
 import type { LoneRunOptions } from "./loneRuns.js";
 import { isRepoPath } from "./repoPath.js";
@@ -116,6 +119,8 @@ export interface CheckoutPortOptions {
   readonly runFixChecks?: RunFixChecks;
   /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
   readonly runFixSetup?: RunFixSetup;
+  /** Runs the operator's command for a lockfile of a merge. Absent: no lockfile is rebuilt. */
+  readonly rebuildLockfile?: RebuildLockfile;
 }
 
 /** The checkout members of the handlers' agent-step ports. */
@@ -274,21 +279,26 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     let made: { readonly mergedBase: string; readonly commit: string } | null = null;
     const { jobId, onActivity } = request;
     const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
+    const { rebuildLockfile } = options;
+    const merging = (signal: AbortSignal): MergeOptions => ({
+      signal,
+      ...(rebuildLockfile === undefined
+        ? {}
+        : { regenerate: (job) => rebuildLockfile({ ...job, ...forJob, signal }) }),
+    });
     return {
       cwd: workspace.path,
       scratchDir: workspace.tempDir,
       workspaceId: workspace.resourceId,
-      // No command that makes a lockfile again is composed yet.
-      regenerates: false,
       release: (given) => lease.release(given),
-      mergeBase: async () => {
+      mergeBase: async (signal) => {
         const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
         const auth = {
           url: workspace.remoteUrl,
           ...(credentials === null ? {} : { credentials }),
         };
         made = null;
-        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, { signal });
+        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, merging(signal));
         const { kind, theirs: baseSha } = merged;
         theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
@@ -296,10 +306,10 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         return { kind, baseSha, head: merged.head };
       },
       openConflict: () => hostGit.openConflict(workspace, fetched(), signal),
-      conclude: async () => {
+      conclude: async (signal) => {
         const mergedBase = fetched();
         made = null;
-        const done = await hostGit.concludeMerge(workspace, { signal });
+        const done = await hostGit.concludeMerge(workspace, merging(signal));
         if (done.kind === "unresolved") return done;
         made = { mergedBase, commit: done.head };
         return { kind: "merged", head: done.head, untouched: done.untouched };
@@ -587,7 +597,11 @@ export interface ComposeCheckoutsInput {
     ClaimTestOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
   >;
-  /** Runs the operator's checks before a push; see `createFixChecks`. Absent: asking for them fails. */
+  /**
+   * Runs the operator's checks before a push, and the commands that rebuild
+   * lockfiles; see `createFixChecks` and `createLockfileRebuild`. Absent:
+   * asking for the checks fails, and no lockfile is rebuilt.
+   */
   readonly fixChecks?: Pick<
     FixCheckOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
@@ -655,6 +669,10 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     ...(testRuns === undefined ? {} : { testRuns }),
     ...(forChecks === undefined
       ? {}
-      : { runFixChecks: createFixChecks(forChecks), runFixSetup: createFixSetup(forChecks) }),
+      : {
+          runFixChecks: createFixChecks(forChecks),
+          runFixSetup: createFixSetup(forChecks),
+          rebuildLockfile: createLockfileRebuild(forChecks),
+        }),
   });
 }

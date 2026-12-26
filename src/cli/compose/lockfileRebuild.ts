@@ -2,8 +2,12 @@ import path from "node:path";
 
 import type { CleanTreeDeps } from "../../workspace/cleanTree.js";
 import { rebuildLockfile } from "../../workspace/rebuildLockfile.js";
+import type { LockfileRegeneration } from "../../workspace/types.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommandDeps } from "./hostCommands.js";
+
+/** For a rule without a limit of its own; the default of `sync.lockfiles[].timeout`. */
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 /** What {@link createLockfileRebuild} needs. */
 export interface LockfileRebuildDeps extends HostCommandDeps, CleanTreeDeps {
@@ -12,9 +16,8 @@ export interface LockfileRebuildDeps extends HostCommandDeps, CleanTreeDeps {
 
 /** One lockfile to rebuild, with the operator's command for it. */
 export type RebuildJob = Parameters<typeof rebuildLockfile>[1] & {
-  /** The program as a full path, and its arguments (`sync.lockfiles[].regenerate`). */
-  readonly command: readonly string[];
-  readonly timeoutMs: number;
+  /** Its command starts with the program as a full path. */
+  readonly rule: LockfileRegeneration;
   /** Called when the command shows progress. */
   readonly onActivity?: () => void;
 };
@@ -41,7 +44,8 @@ export type RebuildLockfile = (job: RebuildJob) => Promise<string | null>;
  * the worker. Whether it runs scripts of packages is up to the command.
  */
 export function createLockfileRebuild(deps: LockfileRebuildDeps): RebuildLockfile {
-  return async ({ command, timeoutMs, onActivity, ...request }) => {
+  return async ({ rule, onActivity, ...request }) => {
+    const { command = [], timeoutMs = DEFAULT_TIMEOUT_MS } = rule;
     const [program] = command;
     const thread = request.workspace.threadKey;
     if (program === undefined || !path.isAbsolute(program)) {

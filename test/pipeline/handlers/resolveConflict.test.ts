@@ -41,10 +41,10 @@ class FakeResolve implements ResolvePorts {
   readonly counted: { readonly was: string; readonly [key: string]: unknown }[] = [];
   readonly released: unknown[] = [];
   configured = true;
-  regenerates = false;
   conflict: LaidOutConflict = {
     files: [{ ...FILE, text: "both sides\n" }],
     lockfiles: [],
+    withoutCommand: [],
     account: ["CONFLICT (content)"],
   };
   concluded: ConcludedMerge = { kind: "merged", head: RESOLVED, untouched: [] };
@@ -81,7 +81,6 @@ class FakeResolve implements ResolvePorts {
     return {
       ...inner,
       ...{ cwd: "/work/sync", scratchDir: "/work/scratch", workspaceId: "ws-1" },
-      regenerates: this.regenerates,
       openConflict: () => Promise.resolve(this.conflict),
       conclude: () => {
         sync.calls.push("conclude");
@@ -215,7 +214,13 @@ test("a conflict the code host does not show any more is left to the gate", asyn
 test("what no agent may or can settle is one notice before anything is spent", async (t) => {
   const file = { ...FILE, text: "x\n" };
   const conflict = (s: Scene, changed: Partial<LaidOutConflict>): void => {
-    s.ports.conflict = { files: [file], lockfiles: [], account: [], ...changed };
+    s.ports.conflict = {
+      files: [file],
+      lockfiles: [],
+      withoutCommand: [],
+      account: [],
+      ...changed,
+    };
   };
   const cases: readonly (readonly [string, string, (s: Scene) => void])[] = [
     [
@@ -243,14 +248,13 @@ test("what no agent may or can settle is one notice before anything is spent", a
       "a lockfile nobody can make again",
       "lockfile",
       (s) => {
-        conflict(s, { lockfiles: ["deps.lock"] });
+        conflict(s, { lockfiles: ["deps.lock"], withoutCommand: ["deps.lock"] });
       },
     ],
     [
       "a lockfile alone, whose regeneration failed",
       "lockfile",
       (s) => {
-        s.ports.regenerates = true;
         conflict(s, { files: [], lockfiles: ["deps.lock"] });
       },
     ],

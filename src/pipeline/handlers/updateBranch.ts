@@ -5,7 +5,7 @@ import { isOutcome } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
-import { endOnOff } from "./runWatch.js";
+import { endOnOff, runWatched } from "./runWatch.js";
 import { governRound } from "./shared.js";
 import { consentStop, openStage } from "./stageKit.js";
 import { stepJob } from "./stages.js";
@@ -109,11 +109,13 @@ export function createUpdateBranchHandler(kit: HandlerDeps): StepHandler {
     const checkout = await deps.sync.acquire({
       ...{ pull, headSha, threadKey },
       ...{ jobId: ctx.job.id, signal: ctx.signal },
+      onActivity: () => ctx.activity(),
     });
     if ("movedTo" in checkout) return headChanged(update, headSha, checkout.movedTo);
     try {
       await ctx.heartbeat();
-      const merged = await checkout.mergeBase();
+      // The operator's command that rebuilds a lockfile may take minutes, so a stop ends it.
+      const merged = await runWatched(kit, ctx, (signal) => checkout.mergeBase(signal));
       if (merged.kind === "up-to-date") return await idle(update, settings, "contains-base");
       if (merged.kind === "conflict") {
         ctx.log.event("update.conflict", { head: headSha, base: merged.baseSha });

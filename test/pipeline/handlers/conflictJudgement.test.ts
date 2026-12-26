@@ -7,27 +7,30 @@ import type { LaidOutConflict } from "../../../src/pipeline/handlers/syncPorts.j
 const HEAD = "f".repeat(40);
 const TEXT = { path: "src/a.ts", text: "both sides\n" };
 const settings = {
-  regenerates: true,
   isProtected: (path: string): boolean => path.startsWith("protected/"),
 };
 const conflict = (changed: Partial<LaidOutConflict>): LaidOutConflict => ({
-  ...{ files: [TEXT], lockfiles: [], account: [] },
+  ...{ files: [TEXT], lockfiles: [], withoutCommand: [], account: [] },
   ...changed,
 });
 
 test("says before a run which conflicts no agent may or can settle", async (t) => {
-  const cases: readonly (readonly [string, Partial<LaidOutConflict>, boolean, string | null])[] = [
-    ["a text file", {}, true, null],
-    ["a text file, and a lockfile that is made again", { lockfiles: ["d.lock"] }, true, null],
-    ["a lockfile nobody can make again", { lockfiles: ["d.lock"] }, false, "lockfile"],
-    ["a lockfile alone", { files: [], lockfiles: ["d.lock"] }, true, "lockfile"],
-    ["not text", { files: [TEXT, { path: "a.bin", text: null }] }, true, "not-text"],
-    ["protected", { files: [TEXT, { path: "protected/a", text: "" }] }, true, "conflict-protected"],
-    ["a protected lockfile", { lockfiles: ["protected/d.lock"] }, true, "conflict-protected"],
+  const cases: readonly (readonly [string, Partial<LaidOutConflict>, string | null])[] = [
+    ["a text file", {}, null],
+    ["a text file, and a lockfile that is made again", { lockfiles: ["d.lock"] }, null],
+    [
+      "a lockfile nobody can make again",
+      { lockfiles: ["d.lock", "e.lock"], withoutCommand: ["e.lock"] },
+      "lockfile",
+    ],
+    ["a lockfile alone", { files: [], lockfiles: ["d.lock"] }, "lockfile"],
+    ["not text", { files: [TEXT, { path: "a.bin", text: null }] }, "not-text"],
+    ["protected", { files: [TEXT, { path: "protected/a", text: "" }] }, "conflict-protected"],
+    ["a protected lockfile", { lockfiles: ["protected/d.lock"] }, "conflict-protected"],
   ];
-  for (const [name, changed, regenerates, reason] of cases) {
+  for (const [name, changed, reason] of cases) {
     await t.test(name, () => {
-      const found = beyondAnAgent(conflict(changed), { ...settings, regenerates });
+      const found = beyondAnAgent(conflict(changed), settings);
       assert.equal(found?.reason ?? null, reason);
     });
   }
