@@ -340,6 +340,17 @@ describe("GitWorkspaceManager", () => {
     assert.ok(rows.every(({ expiresAt }) => (expiresAt?.getTime() ?? Infinity) <= Date.now()));
   });
 
+  it("leaves the checkout of one job to the janitor when that job says so", async () => {
+    const rig = await makeRig(root, "eph-with-left", { mode: "ephemeral" }, false);
+    const tree = await rig.manager.withWorkspace(request(), (workspace, leave) => {
+      leave();
+      return Promise.resolve(workspace.path);
+    });
+    assert.equal(await pathExists(tree), true);
+    const rows = rig.tracker.active();
+    assert.equal(rows.length, 2);
+  });
+
   it("gives no later job a kept checkout that a process was left in", async () => {
     const rig = await makeRig(root, "kept-left", { mode: "per-thread", ttlMs: 60_000 }, false);
     const first = await rig.manager.acquire(request());

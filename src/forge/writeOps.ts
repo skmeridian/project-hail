@@ -85,6 +85,7 @@ export const FORGE_METHOD_ACCESS = {
   },
   identity: {
     whoami: "read",
+    account: "read",
     isSelf: "read",
     isBotAccount: "read",
     gitCredentials: "read",
@@ -92,7 +93,7 @@ export const FORGE_METHOD_ACCESS = {
     rateBudget: "read",
   },
   webhooks: { verify: "read", parse: "read" },
-  labels: { list: "read", add: "write", remove: "write", ensure: "write" },
+  labels: { list: "read", add: "write", remove: "write", ensure: "write", find: "read" },
   issues: { get: "read", list: "read", create: "write", update: "write" },
   branchSync: { updateFromBase: "write" },
   graph: { behindBy: "read", isAncestor: "read", commit: "read", changedFiles: "read" },
