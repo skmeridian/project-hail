@@ -178,6 +178,7 @@ export function claimRig(): ClaimRig {
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED, WIDGET: PLANTED },
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
       pushPolicyFor: () => TEST_POLICY,
+      lockfilesFor: () => [],
       maxPatchBytes: 100_000,
       claimTests: {
         processHost,
