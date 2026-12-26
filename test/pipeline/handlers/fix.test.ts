@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
@@ -13,6 +13,7 @@ import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
+import { sharedHead } from "../../../src/pipeline/handlers/sharedHead.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
 import { BOT, MONA } from "./harness.js";
 import {
@@ -306,6 +307,22 @@ test("every push outcome is answered", async (t) => {
       preserved: false,
     },
     {
+      name: "refused by the code host for good: one notice that says why, the work is kept",
+      push: { kind: "remote-refused", because: "workflow-files" },
+      kind: "done",
+      reason: "workflow-push-refused",
+      next: ["run.notice"],
+      preserved: true,
+    },
+    {
+      name: "the code host found a secret in it: one notice, the work is not kept",
+      push: { kind: "remote-refused", because: "secret-found" },
+      kind: "done",
+      reason: "secret-push-refused",
+      next: ["run.notice"],
+      preserved: false,
+    },
+    {
       name: "the remote head moved: no notice, planned again at the new head",
       push: { kind: "head-moved", remoteHead: "d".repeat(40) },
       kind: "superseded",
@@ -333,6 +350,14 @@ test("every push outcome is answered", async (t) => {
       assert.deepEqual(followUpKinds(outcome), item.next);
       assert.equal(w.fixCheckouts.calls.includes("preserve"), item.preserved);
       assert.deepEqual(w.posted(), [], "nothing is posted for a fix that was not pushed");
+      if (item.push.kind === "remote-refused") {
+        // Only "pushed" makes an agent an author: this one is recorded as what it was.
+        const ended = w.effects.all().filter((row) => row.kind === "fix-push-outcome");
+        assert.deepEqual(
+          ended.map((row) => row.detail?.["outcome"]),
+          ["remote-refused"],
+        );
+      }
       assert.equal(w.fixCheckouts.released, 1);
     });
   }
@@ -536,6 +561,41 @@ test("rules decide before the model is called", async (t) => {
     assert.equal(w.agents.calls.length, 0);
     assert.equal(notices(outcome)[0]?.["reason"], "fork-head");
     assert.equal(notices(outcome).length, 1);
+  });
+  await t.test("a branch others work from is never pushed to: one notice, no run", async () => {
+    const list = { baseBranches: ["develop"], protectedBranches: ["release/*"] };
+    for (const branch of ["main", "develop", "release/2.0"]) {
+      const w = await ready({
+        head: { branch, sha: "c".repeat(40), cloneUrl: "https://git.example.test/w.git" },
+      });
+      const { settings } = w.harness;
+      assert.ok(settings !== null);
+      w.harness.settings = { ...settings, namedBranches: list };
+      const outcome = await run(w);
+      assert.equal(w.agents.calls.length, 0, branch);
+      assert.deepEqual(
+        notices(outcome).map((notice) => notice["reason"]),
+        ["shared-branch"],
+        branch,
+      );
+    }
+    // Asked again before the push: the base branch may have become the pull request's own.
+    const later = await ready();
+    later.agents.script((...asked) => {
+      later.host.editPr(later.pr, { baseBranch: later.pull().headBranch });
+      return fixed()(...asked);
+    });
+    assert.equal((await run(later)).reason, "shared-branch");
+    assert.ok(!later.fixCheckouts.calls.some((call) => call.startsWith("push")));
+    const { host, pr, harness } = await ready();
+    assert.ok(harness.settings !== null);
+    const scope = { host, repo: pr.repo, settings: harness.settings };
+    const release = { headBranch: "main", baseBranch: "production" };
+    assert.match((await sharedHead(scope, release)) ?? "", /the default branch of the repository/u);
+    const unknown = await ready();
+    unknown.host.fail("repo.defaultBranch", "transient");
+    await assert.rejects(run(unknown));
+    assert.equal(unknown.agents.calls.length, 0);
   });
   await t.test("size findings are not fixable: no run, no second notice", async () => {
     const w = await ready({
@@ -917,6 +977,29 @@ test("a reply whose outcome is unknown is found again by its marker, not by its 
   assert.equal(after?.resolved, true, "and it counts as published");
 });
 
+test("a reply whose outcome is unknown is not repeated while the threads cannot be read", async () => {
+  const w = await ready();
+  const newHead = "1".repeat(40);
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  const marker = formatMarker("hail", "fix-reply", { head: newHead, thread: thread.id });
+  await w.host.threads.reply(w.pr, thread.id, `Renamed.\n\n${marker}`);
+  w.effects.seed(THREAD, "thread-reply", `${newHead}:${thread.id}`, "attempted", newHead);
+  // The read right after the look into the ledger is the one that settles it.
+  const reserve = w.effects.reserve.bind(w.effects);
+  w.effects.reserve = (...args) => {
+    if (args[1] === "thread-reply") w.host.fail("threads.list", "transient", { times: 1 });
+    return reserve(...args);
+  };
+  w.agents.script(
+    fixed({
+      dispositions: withThreads(thread.id),
+      threadReplies: [{ threadId: thread.id, body: "Renamed.", resolves: true }],
+    }),
+  );
+  await assert.rejects(run(w), (error) => isHostError(error, "transient"));
+  assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 1);
+});
+
 test("a reply names its head: in a hidden marker, and in a line where the forge keeps no markers", () => {
   const judged: JudgedClaim = {
     finding: "thread-1",
@@ -960,6 +1043,8 @@ test("without markers, an earlier round's reply is not taken for this round's", 
       threadReplies: [{ ...reply, resolves: true }],
     }),
   );
+  await assert.rejects(run(w), { name: "PostUnsettledError" });
+  w.clock.advance(30_000);
   await run(w);
   assert.equal(w.host.peekThreads(w.pr)[0]?.replies.length, 2, "this round's reply was missing");
 });
@@ -1300,7 +1385,7 @@ test("a repository taken over after the push pauses the job before the next writ
   assert.deepEqual(w.posted(), []);
 });
 
-test("a queued pull request leaves the merge queue before the push, or nothing is pushed", async (t) => {
+test("a queued pull request leaves the merge queue before a fixer starts, or nothing is run", async (t) => {
   const queued = async (): Promise<World> => {
     const w = await ready();
     w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
@@ -1311,8 +1396,18 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
   const pushed = (w: World): boolean =>
     w.fixCheckouts.calls.some((call) => call.startsWith("push"));
 
-  await t.test("dequeued first, then pushed", async () => {
-    const w = await queued();
+  await t.test("dequeued first, then run and pushed", async () => {
+    const w = await ready();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.host.setQueueState(w.pr, "queued");
+    let outAtStart = -1;
+    w.agents.script((...asked) => {
+      outAtStart = w.host.callsTo("mergeQueue.dequeue").length;
+      // Somebody queues it again while the agent works: it is taken out once more before the push.
+      w.host.setQueueState(w.pr, "queued");
+      w.host.editQueueEntry(w.pr, { enqueuedAt: "2026-01-01T01:00:00.000Z" });
+      return fixed()(...asked);
+    });
     let inQueue: unknown = "not pushed";
     const onPushed = w.fixCheckouts.onPushed;
     w.fixCheckouts.onPushed = (head) => {
@@ -1320,17 +1415,69 @@ test("a queued pull request leaves the merge queue before the push, or nothing i
       onPushed(head);
     };
     assert.equal((await run(w)).reason, "fix-pushed");
-    assert.equal(inQueue, 1);
+    assert.equal(outAtStart, 1);
+    assert.equal(inQueue, 2);
   });
   for (const op of ["mergeQueue.dequeue", "mergeQueue.entry"] as const) {
     await t.test(`${op} fails`, async () => {
       const w = await queued();
       w.host.fail(op, "transient", { times: 1 });
       await assert.rejects(run(w), HostError);
+      assert.equal(w.agents.calls.length, 0);
       assert.equal(pushed(w), false);
-      assert.ok(w.fixCheckouts.calls.includes("preserve"));
+      assert.deepEqual(w.runs.started, [], "no run to give back");
+      assert.deepEqual(w.budget.reserved, [], "and no budget");
     });
   }
+  await t.test("people are told in the summary, once, and not about Hail's own entry", async () => {
+    const said = /took this pull request out of the merge queue to work on it\./u;
+    const theirs = await queued();
+    assert.equal((await run(theirs)).reason, "fix-pushed");
+    assert.equal(theirs.posted().filter((body) => said.test(body)).length, 1);
+    assert.equal(theirs.posted().length, 1, "no comment of its own");
+
+    const own = await queued();
+    const [id = ""] = own.deps.self(own.pr.repo.forgeId).accountIds;
+    own.host.editQueueEntry(own.pr, { enqueuedBy: { id, login: "hail-bot", isBot: true } });
+    assert.equal((await run(own)).reason, "fix-pushed");
+    assert.ok(!own.posted().some((body) => said.test(body)));
+  });
+  await t.test("a stop says it in its notice, any other end in one short comment", async () => {
+    const again =
+      /out of the merge queue to work on it; nothing was pushed, so it can be queued again\./u;
+    const stopped = await queued();
+    stopped.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    const [notice, ...more] = notices(await run(stopped));
+    assert.match(JSON.stringify(notice?.["what"]), again);
+    assert.deepEqual(more, []);
+    assert.deepEqual(stopped.posted(), []);
+
+    const moved = await queued();
+    moved.fixCheckouts.pushOutcome = { kind: "head-moved", remoteHead: "d".repeat(40) };
+    assert.equal((await run(moved)).reason, "head-moved");
+    assert.equal(moved.posted().length, 1);
+    assert.match(moved.posted()[0] ?? "", again);
+  });
+  await t.test("a job that failed after it left the queue: the next one says it", async () => {
+    const w = await queued();
+    w.fixCheckouts.pushOutcome = { kind: "unknown" };
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.posted(), []);
+    w.fixCheckouts.pushOutcome = { kind: "refused", violations: [] };
+    w.agents.script(fixed());
+    assert.match(JSON.stringify(notices(await run(w))[0]?.["what"]), /can be queued again/u);
+  });
+  await t.test("queued again before the push is refused: tried again, no notice", async () => {
+    const w = await ready();
+    w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+    w.agents.script(fixed());
+    w.fixCheckouts.pushOutcome = () => {
+      w.host.setQueueState(w.pr, "queued");
+      return { kind: "remote-refused", because: "branch-rules" };
+    };
+    await assert.rejects(run(w), TransientError);
+    assert.deepEqual(w.posted(), []);
+  });
   await t.test("the repository changes hands after the dequeue: nothing is pushed", async () => {
     const w = await queued();
     const confirm = w.effects.confirm.bind(w.effects);
@@ -1452,6 +1599,19 @@ test("a repository where the fixer may not run yet stops with one notice of its 
   assert.deepEqual(w.host.writes(), [], "no write");
   w.host.editPr(w.pr, { state: "closed" });
   assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
+});
+
+test("an agent that may read outside its checkout is not started, and the pull request is told once", async () => {
+  const w = await ready();
+  w.agent.readingRefusal = "public";
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "agent-reads-outside");
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "agent-reads-outside"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
 });
 
 for (const advice of ["Set the example setting.", undefined]) {

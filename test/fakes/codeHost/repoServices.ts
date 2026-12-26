@@ -146,6 +146,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.stableId", repo);
         return Promise.resolve(world.repo(repo).id);
       },
+      isPublic: (repo) => {
+        world.enter("repo.isPublic", repo);
+        return Promise.resolve(world.repo(repo).isPublic);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);
@@ -192,8 +196,8 @@ export function fakeIdentity(world: World): Identity {
   const bare = (login: string): string => login.toLowerCase().replace(/\[bot\]$/u, "");
   return settled<Identity>(
     {
-      whoami: (as) => {
-        world.enter("identity.whoami", as);
+      whoami: (as, repo) => {
+        world.enter("identity.whoami", as, repo);
         return Promise.resolve(copy(world.actor(as)));
       },
       account: (id, repo) => {
@@ -348,6 +352,10 @@ export function fakeCiPipelines(world: World): CiPipelines {
         bytes.length <= maxBytes ? log : bytes.subarray(bytes.length - maxBytes).toString("utf8"),
       );
     },
+    brokenOff: (repo, runId) => {
+      world.enter("ci.brokenOff", repo, runId);
+      return Promise.resolve(copy([...(world.repo(repo).brokenOffJobs.get(runId) ?? [])]));
+    },
   });
 }
 
@@ -366,6 +374,7 @@ export function fakeCiReruns(world: World): CiReruns {
         ref: run.ref,
         headSha: run.headSha,
         status: "queued",
+        ...(run.attempt === undefined ? {} : { attempt: run.attempt + 1 }),
       };
       return Promise.resolve();
     },

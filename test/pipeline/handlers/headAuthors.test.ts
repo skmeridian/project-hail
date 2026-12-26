@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { EffectRecord, JsonObject } from "../../../src/core/types.js";
 import type { PullCommit } from "../../../src/forge/types.js";
-import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
+import { FIX_AUTHOR_EFFECT, UPDATE_PUSH_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
 import { FIX_PUSH_EFFECT } from "../../../src/pipeline/handlers/fixPush.js";
 import { decideHeadAuthors, headAuthors } from "../../../src/pipeline/handlers/headAuthors.js";
 import type { HeadAuthorFacts } from "../../../src/pipeline/handlers/headAuthors.js";
@@ -27,7 +27,13 @@ const by = (key: string, runner: string, startHead = "p1"): EffectRecord =>
 const decide = (facts: Partial<HeadAuthorFacts> = {}) =>
   decideHeadAuthors({
     ...{ head: "p2", commits: [commit("p1", ["base"], "u-1"), commit("p2", ["p1"], "u-1")] },
-    ...{ threadKnown: true, authored: [], settled: new Map(), selfIds: [HAIL] },
+    ...{
+      threadKnown: true,
+      authored: [],
+      settled: new Map(),
+      updates: new Set<string>(),
+      selfIds: [HAIL],
+    },
     ...facts,
   });
 
@@ -74,6 +80,23 @@ test("a branch update has no author; what it brought in is judged on its own", (
   assert.deepEqual(decide({ ...fixed, authored: [by("p1", "alpha", "base")] }), {
     ...{ kind: "runners", runners: ["alpha"] },
   });
+});
+
+test("an update that did not arrive leaves the authors as they were", () => {
+  const commits = [commit("p1", ["base"], "u-1"), commit("p2", ["p1"], HAIL)];
+  const fix = by("p2", "alpha");
+  // The code host refused the merge commit m1, and what became of m2 is not known.
+  const updates = new Set(["m1", "m2"]);
+  const authored = [fix, by("m1", "alpha", "p2"), by("m2", "alpha", "p2")];
+  assert.deepEqual(decide({ commits, authored, updates }), { kind: "runners", runners: ["alpha"] });
+  // It is no sign of a rebase either: a commit of Hail's own without a record stays unknown.
+  const stray = [commit("p1", ["base"], HAIL), commit("p2", ["p1"], HAIL)];
+  const lost = decide({ commits: stray, authored, updates });
+  assert.deepEqual(lost, { kind: "unknown", runners: ["alpha"], why: "own-commit-without-record" });
+  // One that arrived is a commit like any other push.
+  const arrived = [...commits, commit("m1", ["p2", "base2"], HAIL)];
+  const facts = { head: "m1", commits: arrived, authored, updates };
+  assert.deepEqual(decide(facts), { kind: "runners", runners: ["alpha"] });
 });
 
 test("what cannot be established is unknown, and known agents are still named", () => {
@@ -130,6 +153,15 @@ test("the records are read from the store, for a commit in any pull request", as
       assert.equal((await ask()).kind, "not-hail");
     },
   );
+  await t.test("a branch update that the code host refused", async () => {
+    const { w, ask } = await ready();
+    const merge = "e".repeat(40);
+    await w.effects.confirm(THREAD, FIX_AUTHOR_EFFECT, w.head(), agent);
+    await w.effects.confirm(THREAD, FIX_AUTHOR_EFFECT, merge, { ...agent, startHead: w.head() });
+    assert.equal((await ask()).kind, "unknown", "a fix without an outcome would be");
+    await w.effects.confirm(THREAD, UPDATE_PUSH_EFFECT, merge, { from: w.head() });
+    assert.deepEqual(await ask(), { kind: "runners", runners: ["alpha"] });
+  });
   await t.test("a push on record whose author is lost", async () => {
     const { w, ask } = await ready();
     await w.effects.confirm(THREAD, FIX_PUSH_EFFECT, w.head(), { files: 1 });

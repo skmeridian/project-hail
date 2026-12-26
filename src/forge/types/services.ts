@@ -349,6 +349,12 @@ export interface RepoMeta {
    * be owned, and an instance that serves them refuses to start.
    */
   stableId?(repo: RepoRef): Promise<string>;
+  /**
+   * Whether anybody can read the repository, read now. False only when the
+   * forge says that it is not public. Absent on an adapter that cannot tell;
+   * a caller then takes the repository for public.
+   */
+  isPublic?(repo: RepoRef): Promise<boolean>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
@@ -401,7 +407,12 @@ export interface PushCredentials extends GitCredentials {
 
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
-  whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account Hail works as. `repo` selects the credential, as everywhere:
+   * give it when one is at hand, because some credentials (a GitHub App's) are
+   * always for one repository and cannot answer without it.
+   */
+  whoami(as?: ForgeIdentity, repo?: RepoRef): Promise<Actor>;
   /**
    * The account with this stable id, or null when the forge shows none.
    * `repo` selects the credential. Optional: absent on an adapter that cannot

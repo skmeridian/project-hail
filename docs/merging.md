@@ -253,13 +253,13 @@ Hail makes no branches of its own, and it deletes none of a pull request that so
 Whether a head that is behind its base must be updated is one decision (`decideBaseDrift`), asked by the gate's `mergeable` predicate:
 
 - If being up to date is not required (`merge.sync.require_up_to_date` is off and the strategy is not `fast-forward`), drift is ignored. Conflicts are checked first, by the same predicate.
-- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update (no step does that yet, so it ends in a notice), `require-human` and `never` ask a person.
+- If it is required, `merge.sync.policy` decides: `merge-base` routes to a branch update, `require-human` and `never` ask a person.
 - "Could not find out" is never read as "up to date": it is a wait with an expiry, and a refusal with a notice after it.
 
 Two rules keep this safe:
 
 - **A branch update is a merge of the base into the head. Never a rebase, never a force-push.** A review binds to a commit, and history that was reviewed is not rewritten.
-- **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again.
+- **A branch is updated only at the review/gate point,** never in reaction to every push to the base. A new head voids the review; updating on every base push would make busy pull requests invalidate each other without end. After an update, the approval either carries (when the update is provably a clean merge that does not touch the pull request's files) or the head is reviewed again. **Carrying is not built yet:** today every update needs a new review and a new approval, whatever `approval.carry_on_base_merge` says.
 
 ## Carrying out a plan
 
@@ -310,7 +310,7 @@ Its own entry Hail tracks step by step (`nextQueueStep`):
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it. That holds also when a hold, a request for changes or a stop came before Hail saw the eviction: an entry that is gone and that Hail did not take out itself counts as thrown out, and so does one whose reason is not known. On another base branch than the one it was queued for, the same commit may be queued again: what the queue did there says nothing about the new branch.
 - **The notice says what failed in the queue.** The checks of a queue run on a commit the queue builds, so they do not show on the pull request. Hail reads the last removal from the code host, the failed checks at that commit, and what failed first in each: the test, or the file that did not load, with its error, file and line. The line comes from the remarks a check attaches to the code (annotations) and is named only when they belong to that failure. A queue can test several pull requests in one commit, so the notice does not say whose fault it is. What cannot be read is said to be unread. Only the GitHub adapter reads this today.
-- **A failure outside the code can be run again.** It counts as one only when the log proves it for every failed check: the runner reports that it was lost, or the only steps that failed prepare the job (the checkout, setting up a tool, installing dependencies) and show a network error. A network error in any other step, a check that names a file of the repository, one that ran out of time and everything unclear count as a real failure. Then Hail asks the code host to run the failed jobs again. It then waits, at most `checks.wait_timeout`, and posts its one notice at the end: they passed, they failed again, or there was no result in time. `checks.rerun.infrastructure` bounds the re-runs per commit, over all attempts of the queue. A re-run does not put the pull request back into the queue; a person does that with a retry. This needs a code host adapter that may start runs again, and none is set up yet, so today the notice says that it was not done.
+- **A failure outside the code can be run again.** It counts as one only when that is proven for every failed check: GitHub's record of the job shows that the runner went away or was shut down while no step had failed, or the only steps that failed prepare the job (the checkout, setting up a tool, installing dependencies) and show a network error. A network error in any other step, a check that names a file of the repository, one that ran out of time and everything unclear count as a real failure. Then Hail asks the code host to run the failed jobs again. It then waits, at most `checks.wait_timeout`, and posts its one notice at the end: they passed, they failed again, or there was no result in time. `checks.rerun.infrastructure` bounds the re-runs per commit, over all attempts of the queue. A re-run does not put the pull request back into the queue; a person does that with a retry. This is off by default. It needs `allow_ci_reruns: true` on a GitHub forge and a permission that Hail does not ask for otherwise; see [Re-running checks](forges/github.md#re-running-checks). Without it the notice says that it was not done.
 - **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description, and so do a person's [request for changes](#when-a-person-requests-changes) and a review thread that is open or in which somebody [objected to Hail's answer](reviewers.md#a-comment-after-hails-answer). Such a thread counts here when the external reviewer, any other bot or app, or somebody who can write to the repository or has a role in Hail opened it or wrote in it, and when Hail cannot tell who did or cannot read their access. A thread in which only people without such access wrote does not take a queued pull request out. Every look reads the comments too, so a hold that no job has handled counts. Hail looks as soon as the comment, the edit or the review arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again for a while (below) and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
 - **A changed base branch takes it out as well.** At every look Hail compares the base branch with the one it queued the pull request for, and checks that it still merges into that branch. It does not count on the code host to drop the entry. The gate then decides again.
 - **A stop takes Hail's entry out.** When consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode, is switched off or taken out of the configuration, or the kill switch is switched on, Hail takes its own entry out of the queue. After a stop it writes nothing else, except the one answer to an `off` ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md), [ADR 0013](decisions/0013-off-by-comment-is-a-full-stop.md)). A label, a comment and the kill switch act at once, a changed configuration at the next look, within five minutes.
@@ -336,19 +336,19 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
 
-| Key                             | Meaning                                                         |
-| ------------------------------- | --------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.         |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                  |
-| `merge.base_branches`           | Branches merged into besides the default branch.                |
-| `merge.delete_branch`           | Delete the head branch after a merge, where safe.               |
-| `merge.protected_branches`      | Names or globs of branches never deleted. `*` also matches `/`. |
-| `merge.title_template`          | Commit title template.                                          |
-| `merge.body_template`           | Commit body template.                                           |
-| `merge.trailers`                | Trailer lines appended to the commit body.                      |
-| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                       |
-| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.          |
-| `merge.windows`                 | Weekly merge windows.                                           |
-| `merge.freeze`                  | Freeze periods.                                                 |
-| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.   |
-| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                |
+| Key                             | Meaning                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.                      |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                               |
+| `merge.base_branches`           | Branches merged into besides the default branch.                             |
+| `merge.delete_branch`           | Delete the head branch after a merge, where safe.                            |
+| `merge.protected_branches`      | Names or globs of branches never deleted or pushed to. `*` also matches `/`. |
+| `merge.title_template`          | Commit title template.                                                       |
+| `merge.body_template`           | Commit body template.                                                        |
+| `merge.trailers`                | Trailer lines appended to the commit body.                                   |
+| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                                    |
+| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.                       |
+| `merge.windows`                 | Weekly merge windows.                                                        |
+| `merge.freeze`                  | Freeze periods.                                                              |
+| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.                |
+| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                             |

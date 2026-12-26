@@ -104,6 +104,8 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
+      /** What the adapter says about reading outside the checkout in a review. */
+      readonly reads?: "yes";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
       readonly instructions?: { readonly file: string };
@@ -114,13 +116,22 @@ describe("composeAgentStep", () => {
     const agents: Record<string, unknown> = {};
     for (const mode of modes) {
       const adapter = path.join(root.dir, `${mode}-${String(runNo)}.json`);
+      // Node stands in for the CLI, so its version is the one that was tried.
+      const inside = {
+        ...{ enforcement: "sandboxed", reads_outside: "no" },
+        refusal_tried_on: { platforms: [process.platform], from_version: "22.0" },
+      };
       const spec = {
         command: process.execPath,
+        version_args: ["--version"],
         prompt: { via: "stdin" },
         args: [[AGENT, mode, record]],
         profiles: {
-          "read-only": { enforcement: "sandboxed" },
-          "workspace-write": { enforcement: "sandboxed" },
+          "read-only":
+            options.reads === undefined
+              ? inside
+              : { enforcement: "sandboxed", reads_outside: "yes" },
+          "workspace-write": inside,
         },
         auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
         output: { format: "text", final: { from: ["stdout"] } },
@@ -586,6 +597,12 @@ describe("composeAgentStep", () => {
       sourceId: "app:4242",
     });
     assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
+  });
+
+  it("does not start for a live repository with an agent that reads outside its checkout", async () => {
+    const w = await realWorld();
+    await assert.rejects(compose(w, ["review"], { reads: "yes" }), /can read files outside/u);
+    await compose(w, ["review"], { reads: "yes", mode: "shadow" });
   });
 
   it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {

@@ -5,6 +5,7 @@
  * verifies the fixer's claims and only then answers and resolves threads.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import type { HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
@@ -19,11 +20,13 @@ import { answerFixCommand } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
 import type { FixPromptInput } from "./fixPrompt.js";
-import { FIX_STEP } from "./fixPush.js";
+import { FIX_STEP, leaveMergeQueue } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
 import { fixTurn, runFixRound } from "./fixRound.js";
 import { finishLostRound } from "./fixRecovery.js";
+import { leftQueueSentence, tellLeftQueue, toldLeftQueue } from "./leftQueue.js";
+import type { LeftQueue } from "./leftQueue.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { logRepoInstructions } from "./repoInstructions.js";
 import { waitNotices } from "./pausedNotice.js";
@@ -51,11 +54,13 @@ import {
   internalAt,
   nextStageKind,
   ownershipLost,
+  refusalReason,
   refusalStop,
   stopNotice,
   stopWith,
   withoutConsent,
 } from "./shared.js";
+import { SHARED_BRANCH, sharedHead } from "./sharedHead.js";
 import { stepJob } from "./stages.js";
 import { reviewersAt } from "./turns.js";
 import { runShadowFix } from "./shadowFix.js";
@@ -85,10 +90,14 @@ const NO_WORK_EFFECT = "fix-no-work";
  * - A gate that keeps sending a head the fixer finds nothing at is stopped
  *   with one notice, never answered for ever.
  * - A person whose command finds nothing to fix gets one answer, per comment.
- * - Hail never pushes to a fork, and the round governor is asked before
+ * - Hail never pushes to a fork or to a branch others work from
+ *   (`sharedBranch`), and the round governor is asked before
  *   every round.
  * - A pull request on hold is not worked on: the holds are read before the
  *   round and again before the push.
+ * - A queued pull request leaves the merge queue before a run is paid for,
+ *   and people are told once, in the comment the round posts anyway if there
+ *   is one (`tellLeftQueue`).
  * - The agent never pushes. The host commits leftovers, scans the diff for
  *   secrets, applies its push policy and pushes with a head guard.
  * - Review text reaches the fixer only from an account that may use the fix
@@ -130,7 +139,11 @@ const NO_WORK_EFFECT = "fix-no-work";
  */
 export function createFixHandler(kit: HandlerDeps): StepHandler {
   const deps = agentStepDeps(kit);
-  return async (ctx): Promise<OutcomeWithFollowUps> => {
+  /** `queue` names the head as soon as it is known: from then on the merge queue may have been left. */
+  const work = async (
+    ctx: HandlerContext,
+    queue: { at?: LeftQueue },
+  ): Promise<OutcomeWithFollowUps> => {
     const { job, log, clock } = ctx;
     const entry = await enterStep(deps, ctx, "fix.skipped");
     if (!("scope" in entry)) return entry;
@@ -151,6 +164,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
     const at = { threadKey, head: headSha, retryTag: scope.settings.tags.retry };
+    const left: LeftQueue = { kit, ctx, scope, threadKey, head: headSha };
+    queue.at = left;
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(FIX_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -336,6 +351,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         "the head lives in a fork; nothing was run",
       );
     }
+    const shared = await sharedHead(scope, pull);
+    if (shared !== null) {
+      skipped(SHARED_BRANCH);
+      return stopWith(
+        fixRejectedNotice(at, SHARED_BRANCH, shared),
+        "the head is a branch others work from; nothing was run",
+      );
+    }
 
     const held = await heldStop(kit, scope, at, log, "start", pull);
     if (held !== null) {
@@ -398,15 +421,21 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped("request-gone");
       return requestGone;
     }
+    // A queued pull request could merge with the findings still open, and its branch takes no push.
+    // Before the ticket: when this fails, no run and no budget has to be given back.
+    if (writeModeOf(host, pr.repo) === "live") {
+      await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
+    }
     const turn: TurnInput = {
       ...(await fixTurn(deps, scoped, fix, fixRuns, consent.authorTrusted, () =>
         reviewersAt(history, headSha),
       )),
+      look: deps.readingLook(),
       ...waitNotices(kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) {
-      skipped(ticket.kind === "halt" ? "no-usable-runner" : "budget-exhausted");
+      skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
     const scene: FixScene = {
@@ -454,12 +483,25 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fix,
       readable,
     );
-    await postFixSummary(
+    const leftQueue = await leftQueueSentence(left, pushed);
+    const summary = renderFixSummary(
+      newHead,
+      result.summary,
+      judged,
+      unanswered,
+      settings,
+      pushed,
+      checks,
+    );
+    const posted = await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, checks),
+      leftQueue === null ? summary : `${summary}\n\n${leftQueue}`,
       pushed,
     );
+    if (leftQueue !== null && (posted === "posted" || posted === "already")) {
+      await toldLeftQueue(left);
+    }
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
     if (mode === "shadow") {
       // The remote head never moved: nothing is queued at a head that does not exist there, and the
@@ -526,5 +568,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       summary: `fix pushed as ${newHead.slice(0, 12)}; ${tally}`,
       followUps: [stepJob(nextStageKind("fix", settings.stages), threadKey, newHead)],
     };
+  };
+  return async (ctx) => {
+    const queue: { at?: LeftQueue } = {};
+    const outcome = await work(ctx, queue);
+    return queue.at === undefined ? outcome : tellLeftQueue(queue.at, outcome);
   };
 }

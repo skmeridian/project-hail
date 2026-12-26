@@ -41,6 +41,7 @@ import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
+import { assertAgentReading, createReadingLook } from "./agentReading.js";
 import { toTrustPolicy } from "./access.js";
 import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -53,13 +54,14 @@ import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
-import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
 import { runLogPath } from "./runLogs.js";
 import { agentKeyValues, composeRunners } from "./runners.js";
+import { versionProbe } from "./versionProbe.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -237,8 +239,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     configDir: input.configDir,
     platform: input.platform,
     processHost: host,
+    probe: versionProbe(host, layout.hostRoot, env, input.platform),
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
+  await assertAgentReading(
+    { config, registry: runners.registry, platform: input.platform, forges },
+    ({ path, message }) => {
+      log.event("agents.reading.accepted", { path, message });
+    },
+  );
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
@@ -411,6 +420,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
+    readingLook: createReadingLook({
+      ...{ config, registry: runners.registry, platform: input.platform, forges },
+    }),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates, metrics: input.metrics },
@@ -442,6 +454,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     sync: {
+      settingsFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toSyncSettings(found);
+      },
       acquire: async (request) => {
         assertShadow(request.pull.ref.repo, "branch updates");
         return composed.syncCheckouts.acquire(request);

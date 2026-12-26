@@ -4,6 +4,7 @@ import { looksLikeSecret } from "../util/redact.js";
 import { able, familyNotes } from "./checks/families.js";
 import { sameToolWarnings } from "./checks/sameTool.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
+import { ciRerunNotes } from "./checks/ciReruns.js";
 import { claimTestNotes } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { geminiSettingsNotes } from "./checks/geminiSettings.js";
@@ -361,6 +362,7 @@ export function checkConfig(
       ...checkFindings.notes,
       ...fixCheckNotes(config),
       ...claimTestNotes(config),
+      ...ciRerunNotes(config),
       ...unreadHostRuleNotes(config),
       ...repoOffNotes(config),
       ...sharedWordNotes(config),

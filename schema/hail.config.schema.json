@@ -617,6 +617,7 @@
         "bot_login": { "$ref": "#/$defs/__schema2" },
         "bot_id": { "$ref": "#/$defs/__schema10" },
         "operator_token": { "$ref": "#/$defs/__schema1" },
+        "allow_ci_reruns": { "default": false, "type": "boolean" },
         "foreign_bots": {
           "default": [],
           "type": "array",
@@ -2206,6 +2207,11 @@
         "forge": { "$ref": "#/$defs/__schema7" },
         "enabled": { "default": true, "type": "boolean" },
         "mode": { "type": "string", "enum": ["live", "shadow", "off"] },
+        "accept_agents_read_worker_files": {
+          "default": [],
+          "type": "array",
+          "items": { "type": "string", "enum": ["review", "fix", "resolve", "external"] }
+        },
         "trust": { "$ref": "#/$defs/__schema46" },
         "authz": { "$ref": "#/$defs/__schema47" },
         "consent": { "$ref": "#/$defs/__schema50" },

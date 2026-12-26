@@ -17,7 +17,8 @@ import {
   windowElapsed,
 } from "./shared.js";
 import type { ReviewerAccount } from "./shared.js";
-import { mayRepostSummon, SummonUnsettledError } from "./summonReadback.js";
+import { SummonUnsettledError } from "./summonReadback.js";
+import { provesAbsent } from "../util/readBack.js";
 import type {
   ExternalReviewer,
   ExternalVerdict,
@@ -220,7 +221,7 @@ export function findUnmarkedSummon(
  * nothing does not allow a second post, because the list may lag: the
  * absence is recorded and the summon stops with {@link SummonUnsettledError}
  * (posting nothing) until a later read-back, at least
- * `SUMMON_READBACK_GAP_SECONDS` after the first, finds nothing either.
+ * `READ_BACK_GAP_SECONDS` after the first, finds nothing either.
  * The start of the post is recorded before it is sent and the comment id
  * straight after. A failed read or write stops the summon with nothing
  * (more) posted.
@@ -240,7 +241,7 @@ async function summonWithoutMarker(
       await record.confirm(existing);
       return;
     }
-    if (!mayRepostSummon(state.absentSince, context.now)) {
+    if (!provesAbsent(state.absentSince, context.now)) {
       await record.noteAbsent(context.now);
       throw new SummonUnsettledError();
     }

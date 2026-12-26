@@ -102,6 +102,15 @@ export function createReadOnlyTransport(options: {
   };
 }
 
+/**
+ * What the verification needs of a host. The write guard offers only the
+ * shared contract, so a read that is GitHub's own may be missing behind it.
+ */
+export type VerifiableHost = Omit<GitHubCodeHost, "checks"> & {
+  readonly checks: Omit<GitHubCodeHost["checks"], "atPullRequestHead"> &
+    Partial<Pick<GitHubCodeHost["checks"], "atPullRequestHead">>;
+};
+
 type Step = readonly [capability: string, call: string, run: () => Promise<string>];
 
 class Skip extends Error {}
@@ -113,7 +122,7 @@ class Skip extends Error {}
  * with the reason, never as a pass.
  */
 export async function verifyGitHubReads(
-  host: GitHubCodeHost,
+  host: VerifiableHost,
   repo: RepoRef,
   options: { readonly pr?: number } = {},
 ): Promise<VerifyRow[]> {
@@ -163,7 +172,7 @@ export async function verifyGitHubReads(
     return `null for a missing file; README.md: ${readme?.kind ?? "none"}`;
   });
   await step("identity.whoami", "GraphQL query viewer", async () => {
-    const me = await host.identity.whoami();
+    const me = await host.identity.whoami("bot", repo);
     if (!host.identity.isSelf(me.login)) throw new Error("whoami is not recognised as self");
     return me.isBot === true ? "bot account" : "user account";
   });
@@ -343,7 +352,9 @@ export async function verifyGitHubReads(
       "checks.atPullRequestHead",
       "GraphQL query pullRequest { commits { statusCheckRollup } }",
       async () => {
-        const { checks, headSha: head } = await host.checks.atPullRequestHead(pr);
+        const read = host.checks.atPullRequestHead?.(pr);
+        if (read === undefined) throw new Skip("not offered behind the write guard");
+        const { checks, headSha: head } = await read;
         if (head !== headSha) throw new Error("the head changed during verification");
         return `${count(checks, "results")}, ${String(checks.filter((c) => c.required === true).length)} required, ${String(checks.filter((c) => c.workflowMatchesBase === true).length)} from workflows unchanged from the base`;
       },

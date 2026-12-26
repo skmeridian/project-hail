@@ -38,8 +38,8 @@ const VIEWER_QUERY = `query { viewer { __typename login databaseId } }`;
 /**
  * Builds the identity service.
  *
- * - `whoami` asks GitHub; it works for a personal token and for an App
- *   installation token alike.
+ * - `whoami` asks GitHub. A personal token answers without a repository; an
+ *   App's token is always for one, so with an App `repo` must be given.
  * - `isSelf` compares canonical logins, so `name` and `name[bot]` are one
  *   account. It is true only for configured logins and for answers `whoami`
  *   already gave for the bot identity.
@@ -51,8 +51,12 @@ export function createIdentity(options: GitHubIdentityOptions): Identity {
   const self = new Set((options.selfLogins ?? []).map(canonicalLogin).filter((l) => l !== ""));
 
   return {
-    async whoami(as: ForgeIdentity = "bot"): Promise<Actor> {
-      const data = await api.graphql(VIEWER_QUERY, {}, { identity: as });
+    async whoami(as: ForgeIdentity = "bot", repo?: RepoRef): Promise<Actor> {
+      const data = await api.graphql(
+        VIEWER_QUERY,
+        {},
+        { identity: as, ...(repo === undefined ? {} : { repo }) },
+      );
       const viewer = reqRecord(data, "viewer", "GitHub response");
       const login = reqString(viewer, "login", "GitHub response");
       if (as === "bot") self.add(canonicalLogin(login));

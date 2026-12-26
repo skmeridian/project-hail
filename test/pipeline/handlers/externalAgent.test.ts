@@ -258,6 +258,7 @@ describe("run.external-agent handler", () => {
     s.h.agent.agents.script(fails("usage-exhausted"), reviewed("pass"));
     assert.equal((await s.ask()).job.outcome?.reason, "external-agent-approved");
     assert.deepEqual(s.ranOn(), ["alpha", "beta"]);
+    assert.equal(s.h.agent.looks, 1, "one look at what the agents may read, for both");
 
     const alone = scene({ runners: ["alpha"] });
     alone.h.agent.agents.script(fails("usage-exhausted"));
@@ -379,6 +380,16 @@ describe("run.external-agent handler", () => {
     assert.equal(s.only(asked, "run.external-agent").payload["attempt"], 2);
     assert.equal((await s.agentRun(2)).job.outcome?.reason, "external-agent-approved");
     assert.equal((await s.external()).job.outcome?.reason, "external-approved");
+  });
+
+  it("an agent that may read outside its checkout is not started, and the notice says why", async () => {
+    const s = scene();
+    s.h.agent.readingRefusal = "public";
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-unavailable");
+    assert.equal(s.h.agent.agents.calls.length, 0);
+    const ended = await s.external();
+    assert.equal(ended.job.outcome?.reason, "external-stalled");
+    assert.match(s.notice(ended), /read files outside its checkout/u);
   });
 
   it("the agent that wrote the change never reviews it; with no other the review is unavailable", async () => {
