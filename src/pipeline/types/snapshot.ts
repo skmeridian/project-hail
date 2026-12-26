@@ -71,12 +71,16 @@ export function retryAtOf(reads: readonly Readable<unknown>[]): Date | null {
   return latest;
 }
 
-/** Whether a human has opted this pull request in, under the configured consent policy. */
+/** Whether Hail may act on this pull request, under the configured consent policy. */
 export interface ConsentState {
   /** True only when the opt-in was positively observed. */
   readonly granted: boolean;
-  /** True only when the author is on the trusted-author allowlist. Checked before any other read. */
+  /** True when Hail may work for this author: a trusted person, or a listed bot. */
   readonly authorTrusted: boolean;
+  /** The author is a listed bot. Their text and the checkout's own configuration stay untrusted. */
+  readonly listedBot?: true;
+  /** Why a listed bot's pull request is not opted in, when a person needs that sentence. */
+  readonly note?: string;
 }
 
 /** Why the `Spec:` lines of a body are not used. */

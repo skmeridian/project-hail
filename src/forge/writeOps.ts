@@ -127,6 +127,7 @@ export const FORGE_METHOD_ACCESS = {
     bodyHistory: "read",
     labelAddedAt: "read",
     labelAppliedBy: "read",
+    reviewRequestedBy: "read",
   },
   permissionLookup: { permissionOf: "read", isTeamMember: "read" },
 } as const satisfies AccessShape;

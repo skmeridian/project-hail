@@ -7,11 +7,16 @@ export const ref: PrRef = { repo: { forgeId: "main", slug: "octo-org/widgets" },
 export const THREAD = "octo-org/widgets#7";
 
 /** Invented stable account ids. A login not listed here has no id. */
+export const BUILDER = "builder-bot[bot]";
+export const OTHER_BOT = "helper-bot[bot]";
+
 export const IDS: Readonly<Record<string, string>> = {
   alice: "1001",
   bob: "1003",
   mallory: "1666",
   [BOT]: "4100",
+  [BUILDER]: "9001",
+  [OTHER_BOT]: "9002",
 };
 
 /** The actor the forge would report for an invented login. */

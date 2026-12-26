@@ -30,14 +30,20 @@ export type ConsentReason =
 
 /**
  * The answer to "may Hail act on this pull request right now?".
- * `granted` is true only for reason `granted`, which also implies a trusted
- * author; every other reason, including every failure to read, is a "no".
+ * `granted` is true only for reason `granted`, which also implies
+ * `authorTrusted`; every other reason, including every failure to read, is a "no".
  * A decision is valid only for a side effect performed right after it.
  */
 export interface ConsentDecision {
   readonly mode: ConsentMode;
   readonly granted: boolean;
+  /**
+   * True when Hail may work for this author: a trusted person, or a bot
+   * listed for that one purpose. A listed bot is not a trusted author.
+   */
   readonly authorTrusted: boolean;
+  /** The author is a listed bot. Set on every decision about that pull request. */
+  readonly listedBot?: true;
   readonly reason: ConsentReason;
   /** Host-written detail for logs. Never contains untrusted text. */
   readonly detail?: string;
@@ -120,6 +126,18 @@ export interface ConsentFacts {
   readonly requestedReviewers: Readable<readonly Actor[]>;
   readonly headBranch: Readable<string>;
   readonly command: Readable<CommandConsentRecord | null>;
+  /** True when the head is in a fork. Set from a pull request that was read. */
+  readonly headIsFork?: boolean;
+  /**
+   * Whether every commit the host lists is linked only to the listed bot.
+   * Read only for a listed bot, and only when an opt-in signal is present.
+   */
+  readonly botCommits?: Readable<boolean>;
+  /**
+   * Who requested the bot as a reviewer, for a listed bot under `reviewer`.
+   * Absent when that question was not asked.
+   */
+  readonly reviewGrant?: Readable<ConsentGrant | null>;
 }
 
 /** An account the forge identified by its stable id. */
@@ -151,6 +169,11 @@ export interface ConsentContext {
    * the bot's own account never opts a pull request in.
    */
   mayOptIn?(actor: IdentifiedActor): boolean;
+  /**
+   * True when the account is listed in `trust.bot_authors`, by stable id.
+   * Such an account is not a trusted author. Absent or false: nothing changes.
+   */
+  isListedBotAuthor?(actor: IdentifiedActor): boolean;
 }
 
 /**
@@ -227,6 +250,12 @@ export function isTrustedAccount(ctx: ConsentContext, actor: Actor | null | unde
 
 const NOT_READ = unreadable("unreadable", "not read");
 
+/** Facts a listed-bot read adds. Omitted for a person, so that read is not asked. */
+export interface ListedBotFacts {
+  readonly botCommits?: Readable<boolean>;
+  readonly reviewGrant?: Readable<ConsentGrant | null>;
+}
+
 /**
  * Builds consent facts from a pull request that was just read. Pass the
  * `command` and `labelGrant` facts separately; each defaults to unreadable,
@@ -237,6 +266,7 @@ export function consentFactsFrom(
   pr: Readable<PullRequest>,
   command: Readable<CommandConsentRecord | null> = NOT_READ,
   labelGrant: Readable<ConsentGrant | null> = NOT_READ,
+  extras?: ListedBotFacts,
 ): ConsentFacts {
   if (!pr.ok) {
     return {
@@ -255,12 +285,35 @@ export function consentFactsFrom(
     requestedReviewers: readable(pr.value.requestedReviewers),
     headBranch: readable(pr.value.headBranch),
     command,
+    headIsFork: pr.value.headIsFork,
+    ...(extras?.botCommits === undefined ? {} : { botCommits: extras.botCommits }),
+    ...(extras?.reviewGrant === undefined ? {} : { reviewGrant: extras.reviewGrant }),
   };
 }
 
-/** The snapshot form of a decision's two flags. */
+/**
+ * Whether a checkout's own configuration may be trusted. A listed bot's
+ * pull request never qualifies, and neither does a fork.
+ */
+export function repoContentTrusted(
+  consent: { readonly authorTrusted: boolean; readonly listedBot?: true },
+  headIsFork = false,
+): boolean {
+  return consent.authorTrusted && consent.listedBot !== true && !headIsFork;
+}
+
+/** The snapshot form of a decision. A listed bot's refusal keeps its sentence. */
 export function toConsentState(decision: ConsentDecision): ConsentState {
-  return { granted: decision.granted, authorTrusted: decision.authorTrusted };
+  const note =
+    decision.listedBot === true && !decision.granted && decision.detail !== undefined
+      ? decision.detail
+      : undefined;
+  return {
+    granted: decision.granted,
+    authorTrusted: decision.authorTrusted,
+    ...(decision.listedBot === true ? { listedBot: true } : {}),
+    ...(note === undefined ? {} : { note }),
+  };
 }
 
 /**

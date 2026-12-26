@@ -195,6 +195,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         isTrustedAuthor: trusted,
         selfAccountIds: ownAccountIds(forge),
         mayOptIn: trusted,
+        isListedBotAuthor: (actor) =>
+          settings.trust.bot_authors.some((entry) => entry.id === actor.id),
       },
       ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
@@ -253,6 +255,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       }
       const host = forges.get(pr.repo.forgeId);
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
+      const reviewRequestedBy = host.editHistory?.reviewRequestedBy?.bind(host.editHistory);
+      const commitsOf = host.prs.commits?.bind(host.prs);
       return createConsentReader({
         ...settings.consentContext,
         ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
@@ -262,6 +266,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         commandStore: stores.commandConsent,
         stopsOf: (ref) => activeStops(stores, threadKeyOf(ref)),
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
+        ...(reviewRequestedBy === undefined ? {} : { reviewRequestedBy }),
+        ...(commitsOf === undefined ? {} : { commitsOf }),
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),

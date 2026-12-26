@@ -8,6 +8,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
+import { repoContentTrusted } from "../consent/types.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
@@ -234,7 +235,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fix !== null &&
       work.findings.length === 0 &&
       job.payload["reason"] === CHANGES_REQUESTED &&
-      consent.authorTrusted
+      repoContentTrusted(consent, pull.headIsFork)
         ? await requestsThatStart(kit, scope, threadKey, pull, asking)
         : [];
     const wanted = (): Promise<boolean> => stillRequested(kit, scope, threadKey, startedBy);
@@ -427,8 +428,13 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
     }
     const turn: TurnInput = {
-      ...(await fixTurn(deps, scoped, fix, fixRuns, consent.authorTrusted, () =>
-        reviewersAt(history, headSha),
+      ...(await fixTurn(
+        deps,
+        scoped,
+        fix,
+        fixRuns,
+        repoContentTrusted(consent, pull.headIsFork),
+        () => reviewersAt(history, headSha),
       )),
       look: deps.readingLook(),
       ...waitNotices(kit, ctx, scope, at),

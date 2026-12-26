@@ -6,7 +6,7 @@
 
 **Rules:**
 
-- **Deny by default.** With no configuration nobody holds a role, and role `none` is refused for every action. No setting can open an action to everyone.
+- **Deny by default.** With no configuration nobody holds a role, and role `none` is refused for every action. No setting can open an action to everyone. Accounts in `trust.bot_authors` are on the bot list and hold no role.
 - **Roles come from positive reads only:** explicit account lists, the forge's permission level and team membership. Never a display name, an e-mail address or an association string from an event payload. An unreadable source grants nothing.
 - **Accounts are identified by the forge's stable account id, never the login.** Roles, role reads, rate limits and notice records all key on `Account.id`; the login is for display. A renamed account keeps its role and a re-registered login inherits nothing.
 - **`authorizeCommand` is the one command-trust predicate.** No other module decides whether comment text is a command. A comment whose edit history is not positively known (`EditState` `unknown`) is never a command.
