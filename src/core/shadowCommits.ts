@@ -69,7 +69,7 @@ export interface ShadowCommitStore {
    *
    * `change` is stored beside the commit and outlives it: the newest
    * {@link SHADOW_PATCHES_KEPT} stay until the pull request has been closed
-   * for `retention.shadow_patches`. No step of the loop reads it, so the commit
+   * for `retention.shadow_patches`. The loop reads only the names of its files, and does without them, so the commit
    * is stored without one when `change` is null.
    *
    * The caller has scanned the commit for secrets and applied the push policy.
@@ -186,6 +186,27 @@ export type ShadowPatch =
   | { readonly kind: "patch"; readonly remoteSha: string; readonly patch: Uint8Array }
   /** `none`: nothing is stored. `too-large`: only its files are. `damaged`: the digest does not match. */
   | { readonly kind: "none" | "too-large" | "damaged" };
+
+/**
+ * The names of all files that a stored commit changes against `remoteSha`, or
+ * null when they are not all on record.
+ */
+export async function readShadowFiles(
+  db: Pick<Db, "query">,
+  threadKey: string,
+  headSha: string,
+  remoteSha: string,
+): Promise<readonly string[] | null> {
+  const { rows } = await db.query<{ files: readonly ShadowFile[]; file_count: number }>(
+    `SELECT files, file_count FROM shadow_patch
+      WHERE thread_key = $1 AND head_sha = $2 AND remote_sha = $3`,
+    [threadKey, headSha, remoteSha],
+  );
+  const [row] = rows;
+  return row?.files.length === row?.file_count
+    ? (row?.files.map(({ path }) => path) ?? null)
+    : null;
+}
 
 /** Reads a stored patch, also of a repository that is live now: it only ever goes to a person. */
 export async function readShadowPatch(

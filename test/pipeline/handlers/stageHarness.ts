@@ -4,7 +4,7 @@ import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKi
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
-import { scanHandler } from "../../../src/pipeline/handlers/scan.js";
+import { scanHandler } from "../../../src/pipeline/handlers/scanStep.js";
 import type {
   GateAdvisory,
   GateDeps,

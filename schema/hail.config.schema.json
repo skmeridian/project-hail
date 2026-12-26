@@ -401,7 +401,9 @@
               "type": "object",
               "properties": {
                 "exporter": { "type": "string", "const": "prometheus" },
-                "path": { "default": "/metrics", "$ref": "#/$defs/__schema2" }
+                "host": { "default": "127.0.0.1", "$ref": "#/$defs/__schema2" },
+                "port": { "default": 9464, "type": "integer", "minimum": 1, "maximum": 65535 },
+                "path": { "default": "/metrics", "type": "string", "pattern": "^\\/[^\\s?#]*$" }
               },
               "required": ["exporter"],
               "additionalProperties": false
@@ -1005,6 +1007,8 @@
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema41" },
         "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema41" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema41" },
+        "unhold": { "default": "bot:unhold", "$ref": "#/$defs/__schema41" },
+        "clear_review": { "default": "bot:clear-review", "$ref": "#/$defs/__schema41" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema41" }
       },
       "additionalProperties": false
@@ -1445,7 +1449,12 @@
       "type": "object",
       "properties": {
         "human_approvals": { "default": 0, "$ref": "#/$defs/__schema12" },
-        "carry_on_base_merge": { "default": true, "type": "boolean" }
+        "carry_on_base_merge": { "default": true, "type": "boolean" },
+        "change_requests": {
+          "default": "writers",
+          "type": "string",
+          "enum": ["writers", "everyone"]
+        }
       },
       "additionalProperties": false
     },
@@ -1823,6 +1832,7 @@
         },
         "setup": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
         "commands": { "default": [], "type": "array", "items": { "$ref": "#/$defs/__schema75" } },
+        "recheck_timeout": { "default": "30m", "$ref": "#/$defs/__schema3" },
         "claim_tests": {
           "default": [],
           "type": "array",
