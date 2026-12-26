@@ -3,7 +3,12 @@ import { redact } from "../util/redact.js";
 import { etagCacheKey } from "./etagCache.js";
 import type { EtagCache } from "./etagCache.js";
 import { DEFAULT_BUCKET, headerRatePolicy } from "./rateBudget.js";
-import type { RateBudgetTracker, RatePolicy, RequestEffect } from "./rateBudget.js";
+import type {
+  RateBudgetTracker,
+  RateLimitSignal,
+  RatePolicy,
+  RequestEffect,
+} from "./rateBudget.js";
 import { HostError, RateLimited } from "./types.js";
 import type { AccessToken, HostErrorKind, HttpRequest } from "./types.js";
 import type { HttpResponse, HttpTransport, TokenProvider } from "./types.js";
@@ -313,6 +318,14 @@ export class FetchTransport implements HttpTransport {
     if (validator !== undefined) headers["if-none-match"] = validator;
 
     const raw = await this.send(request, url, headers, body);
+    const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
+    const refused = async (limit: RateLimitSignal): Promise<RateLimited> => {
+      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
+      const met = past && paused !== undefined && paused !== null ? "read" : effect;
+      budget?.block(limit, met, clock.now());
+      await budget?.share();
+      return new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
+    };
     budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
     if (raw.status === 304) {
@@ -330,6 +343,8 @@ export class FetchTransport implements HttpTransport {
     if (raw.status >= 200 && raw.status < 300) {
       if (request.tailBytes !== undefined) return { ...raw, json: undefined, notModified: false };
       const json = parseJson(raw.text, raw.headers["content-type"], raw.status);
+      const found = request.limitIn?.({ ...raw, json, notModified: false }) ?? null;
+      if (found !== null) throw await refused({ ...found, bucket });
       const etag = raw.headers["etag"];
       if (cacheKey !== undefined && etag !== undefined && raw.status === 200) {
         etagCache?.set(cacheKey, { etag, status: 200, headers: raw.headers, text: raw.text });
@@ -338,14 +353,7 @@ export class FetchTransport implements HttpTransport {
     }
 
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
-    const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
-    if (limit !== null) {
-      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
-      const met = past && paused !== undefined && paused !== null ? "read" : effect;
-      budget?.block(limit, met, clock.now());
-      await budget?.share();
-      throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
-    }
+    if (limit !== null) throw await refused(limit);
     const detail = describeBody(raw.text);
     throw new HostError(
       errorKindForStatus(raw.status),
