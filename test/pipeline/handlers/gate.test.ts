@@ -3,15 +3,16 @@ import { describe, it } from "node:test";
 
 import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import { TransientError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import { holdWords } from "../../../src/util/holdTag.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
-import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/fixAfter.js";
 import { executeJob, gateHandler, PARK_LOOK_MS } from "../../../src/pipeline/handlers/gate.js";
 import type { LoopQuestion } from "../../../src/pipeline/handlers/deps.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
+import { THREAD_SETTLED_EFFECT } from "../../../src/pipeline/handlers/threadRecord.js";
 import { composeGate } from "../../../src/policy/compose.js";
 import {
   ruleAdvisories,
@@ -20,7 +21,7 @@ import {
 } from "../../../src/policy/rules/index.js";
 import type { RuleFacts } from "../../../src/policy/rules/index.js";
 import { applyNoticeTemplates } from "../../../src/policy/rules.js";
-import { BOT } from "./harness.js";
+import { BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -555,14 +556,58 @@ describe("run.merge handler: the gate", () => {
     });
     const { queued } = await s.run();
     assert.equal(notices(queued)[0]?.payload["reason"], "threads-unanswered");
-    const record = async (id: string): Promise<void> => {
-      await s.h.effects.reserve(s.key, THREAD_SETTLED_EFFECT, id, s.pr.headSha);
-      await s.h.effects.confirm(s.key, THREAD_SETTLED_EFFECT, id, {});
-    };
-    await record("another-thread");
-    assert.notEqual((await s.run()).job.outcome?.reason, "gate-pass");
+    const reply = thread.replies[0]?.id ?? "";
+    const record = (of: string, detail = { head: s.pr.headSha }): Promise<unknown> =>
+      s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, of, detail);
+    await record(`another-thread:${reply}`);
+    await record(`${thread.id}:another-reply`);
     await record(thread.id);
+    assert.notEqual((await s.run()).job.outcome?.reason, "gate-pass");
+    await record(`${thread.id}:${reply}`);
     assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+
+  it("a trusted person's comment after Hail's answer holds the merge, and the notice says who settles it", async () => {
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      ...{ author: BOT, resolved: true, resolvedBy: BOT },
+      replies: [
+        { author: BOT, body: "Declined. Spec: caching is opt-in", published: true },
+        { author: MONA, body: "Thanks!", published: true },
+      ],
+    });
+    const settled = `${thread.id}:${thread.replies[0]?.id ?? ""}`;
+    await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "threads-unresolved");
+    assert.deepEqual(kinds(queued), ["run.notice"], "and no fixer");
+    const text = JSON.stringify(notices(queued)[0]?.payload);
+    assert.match(text, /Only a maintainer named in Hail's configuration can settle it/u);
+  });
+
+  it("a comment after Hail's answer holds the merge when its author can write here, or nobody can tell", async () => {
+    const eve: Actor = { login: "eve", id: "u-eve" };
+    const s = scene();
+    const thread = s.h.host.addThread(s.pr.ref, {
+      ...{ author: BOT, resolved: true, resolvedBy: BOT },
+      replies: [
+        { author: BOT, body: "Declined. Spec: caching is opt-in", published: true },
+        { author: eve, body: "No, wrong.", published: true },
+      ],
+    });
+    const settled = `${thread.id}:${thread.replies[0]?.id ?? ""}`;
+    await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+    const reason = async () => (await s.run()).job.outcome?.reason;
+    assert.equal(await reason(), "gate-pass", "a stranger");
+    s.h.permissions.failTransiently();
+    const { job, queued } = await s.run();
+    assert.notEqual(job.state, "done", "read again");
+    assert.deepEqual(notices(queued), []);
+    s.h.permissions.failWith = null;
+    s.h.permissions.setPermission("u-eve", "write");
+    assert.equal(await reason(), "threads-unresolved");
+    s.h.permissions.failWith = new HostError("forbidden", "no access", 403);
+    assert.equal(await reason(), "threads-unresolved", "a failure that stays");
   });
 
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {

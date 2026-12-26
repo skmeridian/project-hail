@@ -34,7 +34,12 @@ export interface ConfigNow {
  */
 export function followConfig(
   first: HailConfig,
-  source: { readonly origin: ConfigOrigin; readonly files: ConfigFiles },
+  source: {
+    readonly origin: ConfigOrigin;
+    readonly files: ConfigFiles;
+    /** Told once for each text that cannot be used, for a person who reads no log. */
+    readonly onUnusable?: (reason: string) => void;
+  },
   log: Logger,
 ): ConfigNow {
   const { origin, files } = source;
@@ -44,6 +49,7 @@ export function followConfig(
   const refuse = (text: string | null, reason: string): never => {
     if (seen?.reason !== reason || seen.text !== text) {
       log.event("config.reread-failed.warn", { reason });
+      source.onUnusable?.(reason);
     }
     seen = { text, reason };
     throw new ComposeError(`the configuration file cannot be used (${reason})`);
@@ -79,5 +85,39 @@ export function followConfig(
       });
       return reading;
     },
+  };
+}
+
+/**
+ * What the file says now, for the one question whether a repository is still
+ * to be served. While the file cannot be used it is what was read last: a
+ * typing mistake must not stop every repository. That keeps serving one that
+ * was taken out in the same edit, so the warning says exactly this.
+ */
+export function followRemovals(
+  first: HailConfig,
+  source: { readonly origin: ConfigOrigin; readonly files: ConfigFiles },
+  { log, warn }: { readonly log: Logger; readonly warn: (text: string) => void },
+): () => Promise<HailConfig> {
+  const current = followConfig(
+    first,
+    {
+      ...source,
+      onUnusable: (reason) => {
+        warn(
+          `WARNING: the configuration file cannot be used (${reason}), so this worker goes on with ` +
+            "what it read before. A repository that you took out of the file in the same edit is " +
+            "STILL SERVED. Repair the file, or stop the worker.\n",
+        );
+      },
+    },
+    log,
+  );
+  return async () => {
+    try {
+      return await current.reread();
+    } catch {
+      return current.known();
+    }
   };
 }
