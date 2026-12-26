@@ -337,7 +337,7 @@ async function routeConsented(
     );
   }
   // A hold written or a review given while the pull request sits in the merge queue: look now, whatever else follows.
-  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarker).length > 0) {
+  if (ctx.job.kind === "review" || bodyHolds(pr.body, scope.settings.holdMarkers).length > 0) {
     followUps = [...followUps, ...(await lookAtQueueNow(deps, threadKey, head))];
   }
   const state = await covered(followUps);
