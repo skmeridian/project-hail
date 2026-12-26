@@ -32,6 +32,7 @@ import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
+import { baseDetailOf } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -130,7 +131,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const fix = deps.fixSettingsFor(scope.repo);
     if (unpushed !== null) return runShadowFix(deps, scoped, entry, pull, unpushed, fix);
     const headSha = pull.headSha;
-    const at = { threadKey, head: headSha };
+    const at = { threadKey, head: headSha, retryTag: scope.settings.tags.retry };
     const skipped = (reason: string): void => {
       const event = aiSkippedEvent(FIX_STEP, threadKey, { run: false, reason });
       if (event !== null) log.event(event.name, event.fields);
@@ -284,7 +285,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped("fork-head");
       return stopWith(
         fixRejectedNotice(
-          { ...at, retryTag: settings.retryTag },
+          at,
           "fork-head",
           "The head of this pull request is in a fork, and the host never pushes to a fork.",
         ),
@@ -375,7 +376,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!("newHead" in ended)) return ended;
 
     // The round ended. What follows is outward text: consent is read once more.
-    const { newHead, result, judged, mode, unanswered } = ended;
+    const { newHead, result, judged, mode, unanswered, unstable } = ended;
     const again = await readConsentOrRetry(kit, pr);
     if (!again.granted) return withoutConsent(again);
     const audience = { ctx, scope, threadKey, newHead };
@@ -393,7 +394,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     await postFixSummary(
       deps,
       audience,
-      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed),
+      renderFixSummary(newHead, result.summary, judged, unanswered, settings, pushed, unstable),
       pushed,
     );
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
@@ -430,6 +431,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
               .filter((claim) => work.internalIds.includes(claim.finding))
               .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
             ...(shadow ? { [SHADOW_FLAG]: true } : {}),
+            // The pass stands on what that review read, whenever the answers came.
+            ...baseDetailOf(recorded),
           },
           specLines: [...instructions.specLines],
         });

@@ -3,8 +3,7 @@ import { LeaseLostError, TransientError } from "../../core/types.js";
 import type { HandlerContext, JsonObject, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { INFORMATIONAL_NOTICES, buildNotice } from "../notices.js";
-import { tagHint } from "../notices.js";
+import { INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
@@ -16,13 +15,13 @@ import { gateDepsOf } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
+import { withPossibleRetry } from "./retryAdvice.js";
 import { recordStop } from "./shadowDecision.js";
-import { FIX_LIVE_UNSUPPORTED } from "./shared.js";
 
 /** How often a stop is tried again only because its row in the list of shadow decisions could not be written. */
 const RECORD_TRIES = 3;
 
-/** What stopped, per notice kind. Host text; the reason and the detail say why. */
+/** What stopped, per notice kind, for a job that does not say it. Host text; the reason and the detail say why. */
 const WHAT: Readonly<Record<NoticeKind, string>> = {
   "gate-blocked": "The pull request was not merged.",
   "review-unusable": "The review of this commit did not count.",
@@ -42,6 +41,7 @@ const WHAT: Readonly<Record<NoticeKind, string>> = {
   "wait-expired": "Hail stopped waiting and will not continue this pull request on its own.",
   merged: "The pull request was merged.",
   resumed: "The pause that had stopped this pull request was ended.",
+  "step-waiting": "The next step of this pull request has not started.",
 };
 
 function isNoticeKind(value: unknown): value is NoticeKind {
@@ -53,13 +53,17 @@ function text(payload: JsonObject, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** What a person can do. Where a plain retry would only reach the same stop again, the reason says it. */
-function actionsFor(kind: NoticeKind, reason: string, retry: string): readonly string[] {
-  if (INFORMATIONAL_NOTICES.includes(kind)) return [];
-  if (kind === "limit-reached" || kind === "limit-parked" || reason === FIX_LIVE_UNSUPPORTED) {
-    return ["Take one of the steps named in the reason above."];
-  }
-  return [`Comment ${retry} to try again at this commit, or push a new commit.`];
+/** Most actions one notice lists. With the cap per line it keeps the comment within what a code host accepts. */
+const MAX_ACTIONS = 20;
+
+/** What the stop itself says a person can do; empty when the job says nothing usable. */
+function ownActions(payload: JsonObject): readonly string[] {
+  const { actions } = payload;
+  if (!Array.isArray(actions)) return [];
+  const listed: readonly unknown[] = actions;
+  return listed
+    .filter((action): action is string => typeof action === "string" && action.trim() !== "")
+    .slice(0, MAX_ACTIONS);
 }
 
 const SWITCH_UNREAD =
@@ -79,7 +83,9 @@ async function failureDetail(deps: HandlerDeps, payload: JsonObject): Promise<st
 
 /**
  * Builds the notice a `run.notice` job asks for, or null when the payload
- * names no known notice kind or no valid reason code.
+ * names no known notice kind or no valid reason code. What stopped and what a
+ * person can do are the stop's own words where the job carries them. A failed
+ * job, an expired wait and a job of an earlier version carry none.
  */
 export async function noticeFor(
   deps: HandlerDeps,
@@ -96,6 +102,7 @@ export async function noticeFor(
     kind === "job-failed" && text(payload, "detail") === null
       ? await failureDetail(deps, payload)
       : (text(payload, "detail") ?? "No further detail was recorded.");
+  const own = ownActions(payload);
   try {
     return buildNotice({
       kind,
@@ -103,9 +110,9 @@ export async function noticeFor(
       head,
       reason,
       ...(step === null ? {} : { step }),
-      what: WHAT[kind],
+      what: text(payload, "what") ?? WHAT[kind],
       why,
-      actions: actionsFor(kind, reason, tagHint(scope.settings.tags.retry)),
+      actions: own.length > 0 ? own : usualActions(kind, scope.settings.tags.retry),
     });
   } catch {
     return null;
@@ -129,6 +136,8 @@ function invalid(ctx: HandlerContext): Outcome {
  *   outbound guard, and whom it mentions: see `postNotice`.
  * - A repository that is lost before the post goes out puts the job back in
  *   the queue; its owner then posts the notice, still only once.
+ * - It never recommends a retry that a limit would stop at once: see
+ *   `withPossibleRetry`.
  * - A stop is about one head. When the pull request has moved on, the
  *   notice is void and is not posted.
  * - A stop that was posted is recorded as the thread's terminal notice at
@@ -149,15 +158,16 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const threadKey = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
   const { payload } = ctx.job;
   const head = text(payload, "headSha") ?? pr.headSha;
-  const notice = await noticeFor(deps, scope, threadKey, payload, head);
-  if (notice === null) return invalid(ctx);
-  const informational = INFORMATIONAL_NOTICES.includes(notice.kind);
-  if (pr.state !== "open" && notice.kind !== "merged") {
+  const asked = await noticeFor(deps, scope, threadKey, payload, head);
+  if (asked === null) return invalid(ctx);
+  const informational = INFORMATIONAL_NOTICES.includes(asked.kind);
+  if (pr.state !== "open" && asked.kind !== "merged") {
     return ignore(ctx, "notice.skipped", "pr-closed", "the pull request is not open");
   }
   if (!informational && head !== pr.headSha) {
     return ignore(ctx, "notice.skipped", "head-moved", "the stop was at a commit the head left");
   }
+  const notice = await withPossibleRetry({ deps, scope, log: ctx.log }, asked, payload);
   // A wait that runs out after a stop was announced at this head tells nobody anything new: the
   // human already has the next move, and one stop is one notice.
   const terminal = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };

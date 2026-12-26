@@ -1,0 +1,1 @@
+Changed: `hail config check` now warns about settings it accepted in silence. An `advisory` rule and a risky change with the action `finding` report nothing yet, a `required` rule and a risky change with `require-approval` make `hail worker` refuse every merge, and teams give nobody a role on GitHub.

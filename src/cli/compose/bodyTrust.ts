@@ -1,8 +1,9 @@
 import type { HailConfig, RepoConfig } from "../../config/types.js";
-import type { PullRequest } from "../../forge/types.js";
+import type { BodyRevision, PullRequest } from "../../forge/types.js";
 import { assessBody, DEFAULT_BODY_MARKERS } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
 import type { BodyTrust } from "../../pipeline/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import { toTrustPolicy } from "./access.js";
 
 /**
@@ -19,6 +20,7 @@ export function trustOfBody(
   repo: RepoConfig,
   pull: PullRequest,
   stored: StoredBodyState | null = null,
+  revisions?: readonly BodyRevision[],
 ): BodyTrust {
   const { body, author, bodyLastEditor } = pull;
   const nobody = repo.trust.body_trust === "none";
@@ -29,11 +31,12 @@ export function trustOfBody(
       stored: nobody && stored !== null ? { ...stored, trusted: false, specLines: [] } : stored,
       lastEditor: bodyLastEditor ?? null,
       editHistoryKnown: bodyLastEditor !== undefined,
+      ...(revisions === undefined ? {} : { revisions }),
     },
     nobody ? { ...policy, trustedAuthors: [] } : policy,
     {
       ...DEFAULT_BODY_MARKERS,
-      hold: repo.commands.hold,
+      hold: holdWords(repo.commands.hold, repo.commands.default_hold_words),
       requireEvidence: repo.commands.require_evidence,
     },
   );

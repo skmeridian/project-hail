@@ -2,7 +2,7 @@
 
 **Responsibility:** polling ingest. Compare a repository's pull request listing with what the previous poll saw and turn the difference into the same `NormalisedEvent`s, with the same dedupe keys, that webhooks produce. It is the forge-neutral baseline for an installation without inbound webhooks and a safety net beside them.
 
-**Run by:** a running worker when it is due, `hail tick`, and `hail poll --once`. Each has one task per polled forge (`ingest.poll:<forge>`), so every forge keeps its own `polling.interval`. The caller can pass `claimRepo`: a repository that another process is polling is then left out of the pass (`poll.repo.busy`).
+**Run by:** a running worker when it is due, `hail tick`, and `hail poll --once`. Each has one task per polled forge (`ingest.poll:<forge>`), so every forge keeps its own `polling.interval`. The caller can pass `claimRepo`: a repository that another process is polling is then left out of the pass (`poll.repo.busy`). It can also pass `heldId`: a repository whose name is held for confirmation is read once, for a cursor to start from, and then left out (`poll.repo.held`) until it is confirmed. The cursor waits, so the next poll finds what happened meanwhile.
 
 **Allowed dependencies:** `src/core` (types and the database boundary), `src/forge` (types), `src/pipeline/types`, `src/util`.
 

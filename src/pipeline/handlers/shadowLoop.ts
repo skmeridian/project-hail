@@ -45,8 +45,8 @@ const SHADOW_SCAN_EFFECT = "shadow-scan";
  * A job about a commit of shadow mode. Its key names the commit, so it never
  * merges with an ordinary job or with one about another commit.
  */
-function unpushedJob(
-  kind: "run.internal-review" | "run.fixer" | "run.merge",
+export function unpushedJob(
+  kind: "run.internal-review" | "run.fixer" | "run.scan" | "run.merge",
   threadKey: string,
   remoteSha: string,
   commit: string,
@@ -144,11 +144,12 @@ export const COMMIT_GONE = {
 
 /** Ends the loop of shadow mode in one notice about the head a person can see. */
 export function shadowStop(
-  scene: Pick<Scene, "threadKey">,
+  scene: Pick<Scene, "scope" | "threadKey">,
   pull: PullRequest,
   why: typeof TOO_LARGE,
 ): OutcomeWithFollowUps {
-  const at = { threadKey: scene.threadKey, head: pull.headSha };
+  const { threadKey, scope } = scene;
+  const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
   return stopWith(stopNotice("fix-failed", at, why), `shadow mode: ${why.reason}`);
 }
 
@@ -201,7 +202,7 @@ export function afterShadowReview(
         followUps: [unpushedFixJob(threadKey, pull.headSha, review.headSha)],
       };
     case "size":
-      return sizeStop({ threadKey, head: pull.headSha }, findings);
+      return sizeStop({ threadKey, head: pull.headSha, retryTag: settings.retryTag }, findings);
     case "onward":
       return toShadowGate(scene, pull, review.headSha);
   }

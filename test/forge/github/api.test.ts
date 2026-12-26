@@ -162,6 +162,21 @@ describe("GitHubApi: GraphQL", () => {
     });
   });
 
+  it("believes no time that lies more than two hours ahead", async () => {
+    for (const far of [
+      { "retry-after": "9".repeat(20) },
+      { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "9".repeat(20) },
+    ]) {
+      const { api, transport } = setup();
+      transport.onGraphql("viewer", () => ({ json: { errors: [{}] }, headers: far }));
+      await assert.rejects(api.graphql("query { viewer { login } }", {}), (err) => {
+        assert.ok(err instanceof RateLimited);
+        assert.equal(err.resetAt.getTime(), now().getTime() + 2 * 3_600_000);
+        return true;
+      });
+    }
+  });
+
   it("reads every page of a connection", async () => {
     const { api, transport } = setup();
     transport.onGraphql("things", (variables) =>

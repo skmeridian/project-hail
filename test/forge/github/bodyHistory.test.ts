@@ -5,7 +5,7 @@ import { GitHubApi } from "../../../src/forge/github/api.js";
 import { createEditHistory } from "../../../src/forge/github/editHistory.js";
 import { createPullRequestReads } from "../../../src/forge/github/pulls.js";
 import { HostError, RateLimited, isHostError } from "../../../src/forge/types.js";
-import type { Actor } from "../../../src/forge/types.js";
+import type { Actor, BodyRevision } from "../../../src/forge/types.js";
 import { assessBody } from "../../../src/pipeline/trust.js";
 import { R, pr, pullJson } from "./restFixtures.js";
 import { API, StubTransport, data } from "./stubTransport.js";
@@ -13,6 +13,10 @@ import type { StubReply } from "./stubTransport.js";
 
 const BODY = "Adds a widget.\r\n\r\nSpec: docs/widget.md\r\n";
 const EDITED = "2026-01-02T00:00:00Z";
+const OPENED = "2026-01-01T00:00:00Z";
+const edits = (nodes: readonly Record<string, unknown>[], totalCount = nodes.length): unknown => ({
+  ...{ totalCount, nodes: nodes.map((edit) => ({ deletedAt: null, ...edit })) },
+});
 const account = (login: string, databaseId?: number, type = "User"): unknown => ({
   __typename: type,
   login,
@@ -32,7 +36,10 @@ function untouched(overrides: Record<string, unknown> = {}): Record<string, unkn
 function editedBy(editor: unknown, overrides: Record<string, unknown> = {}): unknown {
   return untouched({
     ...{ lastEditedAt: EDITED, editor },
-    userContentEdits: { totalCount: 2, nodes: [{ editedAt: EDITED, editor }] },
+    userContentEdits: edits([
+      { editedAt: EDITED, editor, diff: BODY },
+      { editedAt: OPENED, editor: alice, diff: "Adds a widget." },
+    ]),
     ...overrides,
   });
 }
@@ -40,6 +47,7 @@ function editedBy(editor: unknown, overrides: Record<string, unknown> = {}): unk
 interface Read {
   /** `"unknown"` when the adapter says undefined. */
   readonly editor: Actor | null | "unknown";
+  readonly revisions: readonly BodyRevision[] | undefined;
   /** The `Spec:` lines a policy that trusts only accounts 101 and 102 takes from the body. */
   readonly specLines: readonly string[];
   readonly graphqlCalls: number;
@@ -57,12 +65,13 @@ async function read(
   const api = new GitHubApi({ transport, apiUrl: API });
   const pull = await createPullRequestReads(api).get(pr);
   assert.equal(transport.requests.length, 1, "reading the pull request itself never asks");
-  const editor = await createEditHistory(api).bodyEditor(pull, options);
+  const { editor, revisions } = await createEditHistory(api).bodyHistory(pull, options);
   const { specLines } = assessBody(
     {
       ...{ body: pull.body, author: pull.author, stored: null },
       lastEditor: editor ?? null,
       editHistoryKnown: editor !== undefined,
+      ...(revisions === undefined ? {} : { revisions }),
     },
     {
       trustedAuthors: [
@@ -74,6 +83,7 @@ async function read(
   );
   return {
     editor: editor === undefined ? "unknown" : editor,
+    revisions,
     specLines,
     graphqlCalls: transport.requests.filter((request) => request.method === "POST").length,
   };
@@ -109,6 +119,70 @@ describe("GitHub pull requests: who last edited the body", () => {
     const result = await read(node(editedBy(account("helper", 102, "Bot"))));
     assert.deepEqual(result.editor, { login: "helper[bot]", id: "102", isBot: true });
     assert.deepEqual(result.specLines, []);
+  });
+
+  it("gives every version, newest first, with the author's own text last", async () => {
+    const opened = await read(node(untouched()));
+    assert.deepEqual(
+      opened.revisions?.map(({ body, editor }) => [body, editor?.id]),
+      [[BODY, "101"]],
+    );
+    const edited = await read(node(editedBy(bob)));
+    assert.deepEqual(
+      edited.revisions?.map(({ body, editor, editedAt }) => [body, editor?.id, editedAt]),
+      [
+        [BODY, "102", EDITED],
+        ["Adds a widget.", "101", OPENED],
+      ],
+    );
+    const gone = edits([
+      { editedAt: EDITED, editor: bob, diff: BODY },
+      { editedAt: "2026-01-01T12:00:00Z", editor: null, diff: BODY },
+      { editedAt: OPENED, editor: alice, diff: "Adds a widget." },
+    ]);
+    const unnamed = await read(node(editedBy(bob, { userContentEdits: gone })));
+    assert.equal(unnamed.revisions?.[1]?.editor, null);
+    assert.deepEqual(unnamed.specLines, [], "nobody knows who wrote the line");
+  });
+
+  it("gives no versions, and so takes no line, when they are not all there", async () => {
+    const newest = { editedAt: EDITED, editor: bob, diff: BODY };
+    const first = { editedAt: OPENED, editor: alice, diff: "Adds a widget." };
+    const incomplete: Record<string, unknown> = {
+      "more versions than were read": edits([newest, first], 101),
+      "a deleted version": edits([newest, { ...first, deletedAt: EDITED, diff: null }]),
+      "a deleted version with its text": edits([newest, { ...first, deletedAt: EDITED }]),
+      "a version without a text": edits([newest, { ...first, diff: null }]),
+      "a newest version that is a summary": edits([{ ...newest, diff: "+Spec: docs/w" }, first]),
+      "a newest version that was cut": edits([{ ...newest, diff: BODY.slice(0, -6) }, first]),
+    };
+    for (const [what, userContentEdits] of Object.entries(incomplete)) {
+      const result = await read(node(editedBy(bob, { userContentEdits })));
+      assert.equal(result.revisions, undefined, what);
+      assert.notEqual(result.editor, "unknown", what);
+      assert.deepEqual(result.specLines, [], what);
+    }
+  });
+
+  it("gives no versions when the oldest is not the text that the author opened with", async () => {
+    const newest = { editedAt: EDITED, editor: bob, diff: BODY };
+    const first = { editedAt: OPENED, editor: alice, diff: BODY };
+    const missing: Record<string, unknown> = {
+      // The author's line would pass for one of bob, who is trusted.
+      "only the edit is on record": edits([newest]),
+      "the opener's account is gone": edits([newest, { ...first, editor: null }]),
+      "another account has the author's login": edits([
+        newest,
+        { ...first, editor: account("alice", 999) },
+      ]),
+    };
+    for (const [what, userContentEdits] of Object.entries(missing)) {
+      const result = await read(node(editedBy(bob, { userContentEdits })));
+      assert.equal(result.revisions, undefined, what);
+      assert.deepEqual(result.specLines, [], what);
+    }
+    const whole = await read(node(editedBy(bob, { userContentEdits: edits([newest, first]) })));
+    assert.deepEqual(whole.specLines, ["docs/widget.md"]);
   });
 
   it("asks about a body without instructions only when told to", async () => {
