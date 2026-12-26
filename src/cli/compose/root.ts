@@ -210,7 +210,8 @@ export async function composeWorker(
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
-    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    ...{ hostname: runtime.hostname, env: runtime.env, platform: runtime.platform },
+    identity: commitIdentity(config),
     tracker: new PgResourceStore({
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),

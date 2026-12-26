@@ -21,7 +21,7 @@ import {
   writeAgentRepo,
 } from "./agentRepo.js";
 import type { CommitIdentity, GitAuth, GitRunner } from "./git.js";
-import { splitOutput } from "./git.js";
+import { GitError, splitOutput } from "./git.js";
 import { pathMatcher } from "./glob.js";
 import { readHistory } from "./history.js";
 import { readPushFacts } from "./inspect.js";
@@ -29,6 +29,7 @@ import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
+import { countNewlyIgnored, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, takeFiles } from "./treeMerge.js";
 import type {
   HostGit,
@@ -91,14 +92,19 @@ export class GitHost implements HostGit {
     const agent = await readAgentHead(workspace.path);
     const hostHead = await this.verifiedHostHead(workspace, agent, signal);
     if (agent.sha === null || agent.sha === hostHead) return agent;
-    const refused = await importAgentCommit(git, {
+    const commit = {
       agentDir: path.dirname(workspace.path),
       repoName: path.basename(workspace.path),
       tempDir: path.join(workspace.hostDir, "tmp"),
       host: local,
       sha: agent.sha,
-      vouched: [hostHead, workspace.headSha],
-    });
+      vouched: [hostHead, workspace.headSha] as const,
+    };
+    let refused = await importAgentCommit(git, commit);
+    // A file may have changed while it was copied. Work is not given up for that: once more.
+    if (refused === "not-plain" || refused === "unreadable") {
+      refused = await importAgentCommit(git, commit);
+    }
     if (refused !== null) {
       log.event("workspace.commit.refused", { thread: workspace.threadKey, reason: refused });
       return { branch: agent.branch, sha: null };
@@ -411,16 +417,34 @@ export class GitHost implements HostGit {
     message: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const { git, identity } = this.options;
+    const { git, identity, log } = this.options;
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const agent = await this.adoptAgentHead(workspace, signal);
     if (agent.sha === null || agent.branch !== workspace.branch) return false;
+    const local = at(workspace, signal);
     // From an index the host just made: only the working tree is the agent's.
     await this.rebuildIndex(workspace, agent.sha, signal);
     const tree = inTree(workspace, signal);
-    await git.run(["add", "--all"], tree);
-    if (await git.test(["diff", "--cached", "--quiet", "--no-ext-diff"], tree)) return false;
-    await git.run(["commit", "--no-verify", "--quiet", "-m", message], { ...tree, identity });
+    const staged = await stageTree(git, tree);
+    // Only told, never judged by: a count git cannot give must not cost the work.
+    const hidden = await countNewlyIgnored(git, tree, workspace.headSha).catch((error: unknown) => {
+      if (error instanceof GitError) return "unknown";
+      throw error;
+    });
+    // Said whether or not anything is left to commit: these files stay behind.
+    if (hidden !== 0 || staged.nested > 0) {
+      log.event("workspace.leftovers.skipped", {
+        thread: workspace.threadKey,
+        ignored_by_new_rules: hidden,
+        nested_repositories: staged.nested,
+      });
+    }
+    if (staged.after === staged.before) return false;
+    const commit = await git.text(["commit-tree", "-p", agent.sha, "-m", message, staged.after], {
+      ...local,
+      identity,
+    });
+    await git.run(["update-ref", "HEAD", commit, agent.sha], local);
     await this.publishToAgent(workspace, signal);
     return true;
   }
