@@ -54,7 +54,13 @@ describe("the longest a job may take", () => {
         },
       ],
     };
-    assert.equal(bound("run.fixer", { fix: { enabled: true }, checks }), 100 + 12 + 2 * (5 + 6));
+    const plain = 100 + 12 + 2 * (5 + 6);
+    const fixer = (fix: Raw, more: Raw = {}) =>
+      bound("run.fixer", { fix: { enabled: true, ...fix }, checks: { ...checks, ...more } });
+    assert.equal(fixer({}), plain + 30, "a failed command runs again, and without the fix");
+    assert.equal(fixer({}, { recheck_timeout: "8m" }), plain + 8);
+    assert.equal(fixer({ verify_checks: false }), plain, "nothing is run again");
+    assert.equal(fixer({}, { commands: [] }), plain - 7, "nothing to run again");
   });
 
   it("counts every audit twice for a scan: at the head and where the branch started", () => {

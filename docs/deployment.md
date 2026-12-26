@@ -158,16 +158,16 @@ How long a platform lets a process run is in its own documentation, and it chang
 
 What Hail counts for one job, as if every command ran into its own `timeout`:
 
-| Job    | Time                                                                                                                                                                      |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                    |
-| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, and one claimed test with the fix and without it                                   |
-| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                          |
-| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute |
+| Job    | Time                                                                                                                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                 |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, `checks.recheck_timeout` when there are commands to run again, and one claimed test with the fix and without it |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                       |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                              |
 
 With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
 
-A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, nothing is lost. The job's lease runs out and another worker takes the job.
+A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, what the agent did in that job is lost, and its tokens are spent. The job's lease runs out and another worker starts it again. Such a claim counts: after three of them for one step at one commit, the next one ends the job with one notice (`claims-abandoned`).
 
 Two notes on the agent worker:
 
