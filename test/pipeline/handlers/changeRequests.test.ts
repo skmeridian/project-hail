@@ -182,9 +182,9 @@ describe("a request for changes by an account without write access and without a
 
   it("is read again, and nobody is asked to settle it, while the access cannot be read for a moment", async () => {
     for (const dismissed of [false, true]) {
-      for (const [failure, state] of [
+      for (const [failure, expected] of [
         [new HostError("transient", "bad gateway"), "retry"],
-        [new RateLimited("slow down", "primary", new Date("2100-01-01")), "rate-limited"],
+        [new RateLimited("slow down", "primary", new Date("2100-01-01")), "requeued"],
       ] as const) {
         const s = stranger();
         const { id } = s.ask(BOB);
@@ -195,11 +195,10 @@ describe("a request for changes by an account without write access and without a
           grant(s.h, { forgePermission: DEFAULT_FORGE_PERMISSION_ROLES }, ["u-bob"]);
         }
         s.h.permissions.failWith = failure;
-        const { blocked, text, job, result } = await s.gate();
+        const { blocked, text, result } = await s.gate();
         assert.ok(!blocked && !text.includes('"execute":true'), text);
         assert.ok(!text.includes("run.notice") && s.said().length === 0);
-        if (state === "retry") assert.equal(result, "retry");
-        else assert.equal(job.outcome?.reason, "rate-limited");
+        assert.equal(result, expected);
         s.h.permissions.failWith = null;
         assert.ok((await s.gate()).text.includes('"execute":true'));
       }

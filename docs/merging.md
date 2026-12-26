@@ -153,7 +153,7 @@ The notice names each such reviewer by account id (the first five) and says whet
 
 **A fault that may pass is no answer.** After a rate limit or an error of the code host Hail reads the role again and merges nothing until it knows; nobody gets a notice about a request then. In the merge queue the entry stays during that time, [but not for long](#the-merge-queue).
 
-On a public repository anybody can submit a review, so a stranger's request alone does not stop your merges. The comment gives the id of the account and of the review, mentions the people in [`mentions`](configuration.md#mentions), and says how to stop the merge. It never repeats the review, and the text of the review never reaches the fixer. **Hail does not wait for an answer to that comment.** If a person has to look first, use the setting below or a [merge mode](#strategy-and-mode) in which a person merges.
+On a public repository anybody can submit a review, so a stranger's request alone does not stop your merges. The comment gives the id of the account and of the review, mentions the people in [`mentions`](configuration.md#mentions), and says how to stop the merge. It never repeats the review, and the text of the review never reaches the fixer. Only the request does not block: a comment thread that the review opened stops the merge, like every thread, until somebody resolves it. **Hail does not wait for an answer to that comment.** If a person has to look first, use the setting below or a [merge mode](#strategy-and-mode) in which a person merges.
 
 To let every person's request block, set this for the repository:
 
