@@ -7,7 +7,8 @@ import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { isHostError, isListedBot } from "../../forge/types.js";
 import type { Actor, CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
-import { standingRefusal } from "../../pipeline/gate/hostRules.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
+import { PUSH_UNKNOWN_TEXT, standingRefusal } from "../../pipeline/gate/hostRules.js";
 import { listedBots } from "./access.js";
 import type { CloneAnswer, CloneProbe } from "./cloneProbe.js";
 import { composeForges } from "./forges.js";
@@ -90,11 +91,14 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
   try {
     const rules = await host.checks.requiredFor(repo, branch);
     const { mode, strategy } = settings.merge;
+    const shadow = writeModeOf(host, repo) === "shadow";
+    const { pushUnknown = false } = rules;
     const refusal = standingRefusal(
       {
         sources: rules.leftToHost ?? [],
         hidden: hiddenRules(rules),
         seesSignatures: host.prs.unsignedCommits !== undefined,
+        ...(pushUnknown ? { pushUnknown: shadow ? "leave-open" : "refuse" } : {}),
       },
       { mode, strategy },
     );
@@ -106,6 +110,12 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
       found.warnings.push({ path, message });
     }
     if (refusal !== null || unknown > 0) return;
+    if (pushUnknown) {
+      const message =
+        `${PUSH_UNKNOWN_TEXT} In shadow mode this stays an open condition: Hail says at best that it would merge ` +
+        "once that is known. In live mode it would refuse every merge into the default branch until its account may write contents";
+      found.warnings.push({ path, message });
+    }
     const parts = rules.unread?.parts.map((part) => `${part.rules} (needs ${part.permission})`);
     found.notes.push({
       path,

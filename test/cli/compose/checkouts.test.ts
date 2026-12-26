@@ -138,6 +138,29 @@ describe("composeCheckouts", () => {
     assert.deepEqual(tracker.active(), [], "both directories are gone from the ledger");
   };
 
+  it("reads what the base did to the same files, from the remote and at that moment", async () => {
+    const ports = await compose();
+    const request = await requestFor({ "src/shared.txt": "ours\n" });
+    const checkout = await ports.checkouts.acquire(request);
+    try {
+      const limits = { maxFiles: 20, maxLines: 200 };
+      assert.equal(await checkout.baseChanges(limits), null);
+      const baseTip = await origin.commit(
+        "main",
+        { "src/shared.txt": "on the base\n" },
+        "base work",
+      );
+      const found = await checkout.baseChanges(limits);
+      assert.equal(found?.baseTip, baseTip);
+      assert.deepEqual(
+        found.files.map(({ path: file, diff }) => [file, /^\+on the base$/mu.test(diff ?? "")]),
+        [["src/shared.txt", true]],
+      );
+    } finally {
+      await checkout.release();
+    }
+  });
+
   it("keeps the commit a dry run accepted, and no other", async () => {
     mode = "shadow";
     const ports = await compose();

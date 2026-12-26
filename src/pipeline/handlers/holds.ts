@@ -5,7 +5,7 @@ import { isBotIdentity, resolveRole } from "../../authz/roles.js";
 import type { Account, RoleFacts } from "../../authz/types.js";
 import type { HoldRecord } from "../../core/types.js";
 import type { Actor, BodyRevision, Comment, PullRequest } from "../../forge/types.js";
-import { holdMarks, holdWords } from "../../util/holdTag.js";
+import { holdMarks } from "../../util/holdTag.js";
 import type { HoldMark } from "../../util/holdTag.js";
 import { mentionsTag } from "../../util/tags.js";
 import { tagHint } from "../notices.js";
@@ -42,14 +42,14 @@ const DESCRIPTION = "description:";
 export const HOLD_LINE_GONE_EFFECT = "hold-line-gone";
 
 /** Every word that holds in a comment: the command, and what holds in a description. Pure. */
-export function holdTagsOf(settings: Pick<Scope["settings"], "holdMarker" | "tags">): string[] {
-  return [settings.tags.hold, ...holdWords(settings.holdMarker)];
+export function holdTagsOf(settings: Pick<Scope["settings"], "holdMarkers" | "tags">): string[] {
+  return [settings.tags.hold, ...settings.holdMarkers];
 }
 
 /** Whether a comment asks for a hold: the command, or a tag of the description in any of its forms. Pure. */
 export function asksToHold(
   body: string,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "holdMarkers" | "tags">,
 ): boolean {
   return (
     mentionsTag(body, settings.tags.hold) ||
@@ -80,7 +80,7 @@ async function mayLift(deps: HoldDeps, scope: Scope, by: Account): Promise<boole
 export function removersOf(
   { body }: Pick<PullRequest, "body">,
   revisions: readonly BodyRevision[] | undefined,
-  marker: string,
+  markers: readonly string[],
   since: Date | null,
 ): (Actor | null)[] {
   const lines = (text: string): string => text.replaceAll("\r\n", "\n");
@@ -89,7 +89,7 @@ export function removersOf(
     ({ editedAt }) => since !== null && Date.parse(editedAt ?? "") < since.getTime(),
   );
   const seen = older < 0 ? revisions : revisions.slice(0, older + 1);
-  const holds = seen.map((version) => bodyHolds(version.body, marker).length);
+  const holds = seen.map((version) => bodyHolds(version.body, markers).length);
   return seen
     .filter((_, index) => (holds[index] ?? 0) < (holds[index + 1] ?? 0))
     .map(({ editor }) => editor);
@@ -138,7 +138,7 @@ export async function descriptionHold(
   threadKey: string,
   pull: PullRequest,
 ): Promise<HoldRecord | null> {
-  const [mark] = bodyHolds(pull.body, scope.settings.holdMarker);
+  const [mark] = bodyHolds(pull.body, scope.settings.holdMarkers);
   const known = (await deps.holds.history(threadKey)).filter(({ id }) =>
     id.startsWith(DESCRIPTION),
   );
@@ -155,11 +155,11 @@ export async function descriptionHold(
   }
   if (open === undefined) return null;
   if ((await deps.effects.get(threadKey, HOLD_LINE_GONE_EFFECT, open.id)) !== null) return open;
-  const { holdEndsWithLine, holdMarker } = scope.settings;
+  const { holdEndsWithLine, holdMarkers } = scope.settings;
   const history = holdEndsWithLine
     ? await scope.host.editHistory?.bodyHistory?.(pull, { anyText: true })
     : undefined;
-  const removers = removersOf(pull, history?.revisions, holdMarker, open.saidAt);
+  const removers = removersOf(pull, history?.revisions, holdMarkers, open.saidAt);
   const may = await allMayLift(deps, scope, removers);
   const last = removers[0] ?? null;
   if (last !== null && may === true) {
@@ -249,7 +249,7 @@ export async function holdsInForce(
   );
   return {
     byCommand: [...placed.map(({ id, reason }) => ({ id, reason })), ...unsure],
-    inBody: bodyHolds(pull.body, scope.settings.holdMarker),
+    inBody: bodyHolds(pull.body, scope.settings.holdMarkers),
   };
 }
 
@@ -268,7 +268,7 @@ function listed(places: readonly string[]): string {
  */
 export function describeHolds(
   { byCommand, inBody }: HoldsInForce,
-  settings: Pick<Scope["settings"], "holdMarker" | "tags">,
+  settings: Pick<Scope["settings"], "holdMarkers" | "tags">,
 ): string[] {
   const unhold = tagHint(settings.tags.unhold);
   const places = (holds: readonly PlacedHold[]): string =>
@@ -298,7 +298,7 @@ export function describeHolds(
       : []),
     ...(lines.length > 0
       ? [
-          `The description holds the merge with ${holdWords(settings.holdMarker).map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there, then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
+          `The description holds the merge with ${settings.holdMarkers.map(tagHint).join(" or ")} on line ${listed(lines)}. Remove it there. Then comment ${tagHint(settings.tags.retry)}. If Hail cannot tell that a person who may lift a hold removed it, ${unhold} is needed as well.`,
         ]
       : []),
   ];

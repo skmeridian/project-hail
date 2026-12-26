@@ -182,6 +182,15 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
     "Check that the required checks are triggered for this branch, or correct the list of required checks.",
     "Hail continues by itself when the checks report.",
   ],
+  "checks-workflow-outdated": [
+    "Merge the base branch into this branch (do not rebase), then push. The checks run again with the current workflow file.",
+  ],
+  "checks-workflow-changed": [
+    "Look at the change to the workflow file, then merge this pull request by hand.",
+  ],
+  "checks-workflow-differs": [
+    "Bring the default branch's version of the workflow file into this branch, or merge by hand.",
+  ],
   "external-pending": [
     "Ask the external reviewer again, or check that it is installed and running.",
     "Ask for a retry once it has answered.",
@@ -189,6 +198,10 @@ const ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "new-comments": [
     "Check that a worker is running: a command in a comment was not handled.",
     "Ask for a retry; Hail reads the comments again.",
+  ],
+  "command-role-unread": [
+    "Look at the pull request's comments for `on` and `off`, and answer them with a newer command.",
+    "Check the code host's status and the bot's permissions, then ask for a retry.",
   ],
   "mergeability-unknown": [
     "Open the pull request on the code host; viewing it or pushing an empty commit usually makes the host recompute.",

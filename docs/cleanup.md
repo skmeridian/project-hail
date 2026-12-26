@@ -78,7 +78,7 @@ The second way ends the agent as soon as a worker starts again. It is not used w
 
 A worker that runs keeps its agent, even when its claim ran out, for example because the database did not answer for some minutes. It learns that at its next heartbeat and stops the agent itself. The ledger row names that worker by process id and start time, and the cleaning pass keeps to the same rule: it leaves the process, and the files of ended jobs wait for the next pass. The protection ends with the expiry of the row, so a worker that hangs does not keep an agent for ever.
 
-The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone` or `owner-gone`. A process that would not end stays in the ledger and is tried again by the cleaning pass.
+The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone`, `owner-gone` or `expired`. `expired` is no crash: the worker still runs, but the time limit of the row has passed, for example because the worker hangs or the machine slept. The cleaning pass uses the same word for every row past its time limit. A process that would not end stays in the ledger and is tried again by the cleaning pass.
 
 The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
 
@@ -176,6 +176,8 @@ The janitor is idempotent and safe to run late, twice, or on several machines at
 
 - In loop mode when it starts (`cleanup.on_worker_start`, on by default) and every 15 minutes after that, beside its jobs.
 - In run-once and drain mode after its last job, when 15 minutes have passed since the last pass on this host, and for at most a minute. What is left waits for the next pass.
+
+**A closed pull request needs no job of its own.** Every job removes its checkout and its directories when it ends, so a normal close leaves nothing on a disk. Only a worker that was killed leaves something, and only a worker on the same host can reach it. A job in the queue goes to any host, so it could not do this; the cleaning pass runs on each host, whether or not the pull request is closed. The shared object cache stays until it expires, because it belongs to the repository and not to one pull request.
 
 The time of the last pass stands in the database for each host name (`scheduled_task`), so several workers on one host share one pass. With `cleanup.on_worker_start: false` a starting worker cleans only when that is due. Database retention has its own schedule and does not wait for the disk.
 

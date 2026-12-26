@@ -64,6 +64,11 @@ export interface LoopQuestion {
    */
   readonly planning?: true;
   /**
+   * Nothing is started with the answer; it goes into a text. No extension is
+   * spent, so a `continue` that needs one is as good as any other.
+   */
+  readonly onlyAsking?: true;
+  /**
    * For `update`: the tip of the base branch that would be merged in, as the
    * router or the gate read it from the code host. The base branch can move
    * while the job waits, so the handler that runs the update asks again with
@@ -249,8 +254,8 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
-  /** The configured word that holds the merge, in the description and in comments. The default word holds as well. */
-  readonly holdMarker: string;
+  /** The words that hold the merge, in the description and in comments: the configured one first. */
+  readonly holdMarkers: readonly string[];
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
   readonly holdEndsWithLine: boolean;
   /** Whose request for changes blocks a merge (`approval.change_requests`). */

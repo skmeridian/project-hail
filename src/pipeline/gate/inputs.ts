@@ -37,6 +37,14 @@ export type HostRules =
       readonly unsigned: Readable<readonly string[]> | null;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
+      /**
+       * Whether Hail's account may push to the branch is not known
+       * (`RequiredChecks.pushUnknown`). `refuse`: the condition does not hold.
+       * `leave-open`: it lets the gate pass, so that shadow mode goes on to its
+       * end. Only for a repository in shadow mode, where no merge is sent: the
+       * merge step ends at it (`openPush`) and never says "would merge".
+       */
+      readonly pushUnknown?: "refuse" | "leave-open";
     }
   /** The read failed just now. */
   | { readonly state: "unread"; readonly cause: Unread };
@@ -62,7 +70,8 @@ export interface ChecksInput {
    * no producer, and `required-unread` that some rules of the code host could
    * not be read while the bot account may be able to bypass them; no amount
    * of waiting can fix either. `required-workflow` and `unknown-rule` mean
-   * the code host has a rule that Hail cannot evaluate.
+   * the code host has a rule that Hail cannot evaluate, and
+   * `checks-other-workflow` that a result does not count (`otherWorkflow`).
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
@@ -77,6 +86,19 @@ export interface ChecksInput {
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
+  /**
+   * With `checks-other-workflow`: the workflow files that ran in another
+   * version than the default branch has now, and why. `outdated`: only that
+   * branch changed them, and the pull request goes into it. `changed`: the
+   * pull request changes one of them. `differs`: neither is known.
+   */
+  readonly otherWorkflow?: {
+    /** Untrusted text. */
+    readonly paths: readonly string[];
+    /** The default branch. */
+    readonly branch?: string;
+    readonly why: "outdated" | "changed" | "differs";
+  };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
   readonly unevaluated?: readonly {
     readonly kind: "workflow" | "unknown";
@@ -122,12 +144,24 @@ export interface VerifiedFixInput {
   readonly at: "measured" | "contained";
 }
 
+/** The base branch of the pull request, read just now. */
+export interface BaseInput {
+  /** Its name. Untrusted text. */
+  readonly branch: string;
+  /** True for the default branch and for one the operator listed. */
+  readonly mergesInto: boolean;
+  /** The open pull request whose head is the base branch. Null: none is open, or `mergesInto`. */
+  readonly stackedOn: number | null;
+}
+
 /** Everything the gate reads besides the snapshot. */
 export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
   readonly budget: BudgetInput;
+  /** Whether Hail merges into the branch the pull request points at. */
+  readonly base: Readable<BaseInput>;
   /**
    * True when a trusted instruction is newer than the review verdict: fix
    * work is still queued for this thread.
@@ -137,8 +171,10 @@ export interface GateInputs {
   /**
    * True while a comment, or an event about the pull request, that nobody
    * handled yet could change the decision. Merging then would overtake it.
+   * `role-unread` when only an `off` is left of which nobody can tell whether
+   * it counts, because a role could not be read.
    */
-  readonly newComments: Readable<boolean>;
+  readonly newComments: Readable<boolean | "role-unread">;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or

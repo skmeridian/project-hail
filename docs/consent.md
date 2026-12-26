@@ -24,7 +24,7 @@ A consent policy has one of four modes. One policy applies per repository.
 | `command`  | Somebody who may opt in commenting `bot:on`          | Comments (every code host has them)       | The same people commenting `bot:off` |
 | `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below  |
 
-The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`.
+The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`. The `on` tag is a command only with `command`; with any other mode a comment that says it does nothing.
 
 ### Accounts are identified by id
 
@@ -78,7 +78,7 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 - Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
 - The bot's own comments are never commands.
 - A comment that contains both tags means `off`, and so do an `on` and an `off` of the same second.
-- Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command.
+- Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command. When that gives consent back, Hail starts again at the current head.
 - **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
 - **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).
 - Hiding a comment sends no event. Hail notices it when the next comment on the pull request arrives.
