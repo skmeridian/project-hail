@@ -16,6 +16,7 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `quote.ts`           | Wrapping untrusted text in a fenced block it cannot break out of                            |
 | `redact.ts`          | Detecting and redacting secret-shaped text                                                  |
 | `textEnd.ts`         | Where the last run of characters of one kind begins                                         |
+| `storable.ts`        | Text without the characters Postgres refuses                                                |
 | `ownValue.ts`        | Reading a table by a name from outside, without what every object inherits                  |
 | `duration.ts`        | Strict durations (`90s`, `5m`, `2h`)                                                        |
 | `headPlaceholder.ts` | `{head}` and `{head_sha}` in a configured text                                              |

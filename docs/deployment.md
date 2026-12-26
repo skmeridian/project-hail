@@ -152,6 +152,20 @@ Hail knows a machine by its host name. A container gets a new one each time it i
 
 **Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
 
+### When a worker does not start
+
+It says why on standard error, exits 1 and has claimed nothing. No message contains a credential, a host name or a user name; it names the setting.
+
+| Message                                                                     | What to do                                                                                              |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Hail needs Node ... or newer`                                              | Update Node.                                                                                            |
+| `the configuration does not allow it`, then one line for each setting       | `hail config check` shows the same list, without a database or a credential.                            |
+| `the workspace directories cannot be used:`, then one line for each problem | Create the directories, or correct `workspace.root` and `workspace.host_root`. Hail does not make them. |
+| `forges.main.auth.token cannot be read: ...`                                | The text after the colon names the variable, the file or the declared secret that is missing.           |
+| `the database refused the user or the password in HAIL_DATABASE_URL`        | Correct the variable. It is a URL: a special character in the password has to be percent-encoded.       |
+| `no database answers at the host and port in HAIL_DATABASE_URL`             | Start Postgres, or correct the variable. In a container `localhost` is the container itself.            |
+| `the database schema is not current`                                        | Run `hail migrate`, or the newer build that migrated it.                                                |
+
 ### Memory
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
