@@ -18,7 +18,7 @@ import type { ReviewStagePolicy } from "./ports.js";
 import { newestReviewAt, OWN_SOURCES } from "./reviewAtHead.js";
 import { storedFindings } from "./reviewPrompt.js";
 import type { StoredFinding } from "./reviewPrompt.js";
-import { isSizeFinding } from "./shared.js";
+import { isSizeFinding, isSuperseded } from "./shared.js";
 
 /**
  * The record that an external finding was declined on a trusted instruction,
@@ -231,7 +231,8 @@ function advisoryFilter(rule: AdvisoryRule): (severity: Severity) => boolean {
 
 /**
  * What one internal review leaves to do: everything it left open, what the
- * fixer is handed (never a size finding), and the ids that block. Pure.
+ * fixer is handed (never a size finding, and nothing at all while a finding
+ * says that the change is superseded), and the ids that block. Pure.
  */
 export function internalWork(
   review: VerdictRecord | null,
@@ -249,7 +250,7 @@ export function internalWork(
   );
   return {
     open,
-    findings: own.filter((finding) => !isSizeFinding(finding)),
+    findings: open.some(isSuperseded) ? [] : own.filter((finding) => !isSizeFinding(finding)),
     blockingIds: required ? own.map((finding) => finding.id) : [],
   };
 }
@@ -278,6 +279,13 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   const internal = stages.internal === "off" ? null : newestReviewAt(history, head, shadow);
   const own = internalWork(internal, input);
   const { findings, blockingIds: internalBlockingIds } = own;
+  if (internalBlockingIds.length > 0 && own.open.some(isSuperseded)) {
+    // A person decides first whether the change is needed at all, so nothing else is read either.
+    // An advisory stage holds nothing up: what the others ask for goes on below.
+    const none = { declined: 0, declinedChecks: 0, checks: [], unreadable: 0 };
+    const ids = { internalIds: [], blockingIds: internalBlockingIds, internalBlockingIds };
+    return { findings, ...ids, ...none };
+  }
   const internalIds = findings.map((finding) => finding.id);
   const blockingIds = [...internalBlockingIds];
   let declined = 0;

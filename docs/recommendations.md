@@ -101,13 +101,13 @@ These scale in different ways, because merge conflicts happen inside a repositor
 - Finish before you start. A pull request that is nearly done should come before a new one.
 - Use a merge queue (below).
 
-**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. The new risk is unfairness: one busy repository can take all the capacity.
+**Over many repositories, work runs in parallel.** Two pull requests in different repositories do not conflict, so you can run more in total. The limits become the machine, the model allowance and the code host. One busy repository cannot make the others wait for ever, because repositories take turns: a free slot goes to the one served longest ago ([several repositories](deployment.md#several-repositories)). It can still fill every slot while the others have nothing to do, and they then wait until one is free.
 
 - Keep the half-dozen limit for each repository, and add a total limit for the installation.
 - Give each repository its own daily budget (a `budgets.limits` entry with `scope: repo` and no `id`).
 - If two changes in different repositories depend on each other, merge them in order by hand. Hail treats them as unrelated.
 
-**Planned:** a cap on pull requests being worked on, per repository and in total; fair claiming between repositories; and ordering of pull requests that touch the same files. Today `jobs.concurrency` is the only setting for this. It counts agent jobs for each worker, not pull requests or repositories, so two workers double it. Until the rest exists, control the flow with the opt-in: opt in only as many pull requests as you want worked on.
+**Planned:** a cap on pull requests being worked on, per repository and in total, and ordering of pull requests that touch the same files. Today `jobs.concurrency` is the only setting for such a cap. It counts agent jobs for each worker, not pull requests or repositories, so two workers double it. Until the rest exists, control the flow with the opt-in: opt in only as many pull requests as you want worked on.
 
 ## Splitting work so pull requests do not collide
 

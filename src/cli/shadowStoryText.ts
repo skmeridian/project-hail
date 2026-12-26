@@ -7,7 +7,12 @@ import { SUMMON_EFFECT } from "../pipeline/handlers/externalChain.js";
 import { REVIEW_POST_EFFECT } from "../pipeline/handlers/reviewPost.js";
 import { UNPUSHED_SOURCE, INTERNAL_SOURCE } from "../pipeline/handlers/reviewAtHead.js";
 import { SHADOW_FIX_SUMMARY_EFFECT } from "../pipeline/handlers/shadowLoop.js";
-import type { HeadStory, StoryFix, StoryReview } from "../pipeline/stores/shadowStory.js";
+import type {
+  HeadStory,
+  StoryFix,
+  StoryKeptWork,
+  StoryReview,
+} from "../pipeline/stores/shadowStory.js";
 import type { StoryWrite, StoryWriteKind } from "../pipeline/stores/shadowWrites.js";
 import { againstLine, dueSentence, openLine, OUTCOME_SENTENCE } from "./shadowWords.js";
 import { quoted, visible } from "./untrustedText.js";
@@ -145,6 +150,19 @@ function writeLines(writes: readonly StoryWrite[]): string[] {
   return [`HAIL WOULD ALSO HAVE done this, and did not: ${done.join(", ")}.`, ""];
 }
 
+/** Work that is stored and is no fix, each with the command that writes it to a file. */
+function keptLines(kept: readonly StoryKeptWork[]): string[] {
+  if (kept.length === 0) return [];
+  return [
+    "WORK HAIL KEPT from a run that ended without a fix. Hail did not accept it, so read it before you use it.",
+    ...kept.map(
+      ({ id, commit, bytes, at }) =>
+        `  made on ${short(commit)}, ${String(bytes)} bytes, ${time(at)}. To write it to a file: hail patch export ${visible(id)}`,
+    ),
+    "",
+  ];
+}
+
 /** The newest fix of a story that has a commit: with it come all fixes before it. */
 export function lastFix(story: HeadStory): StoryFix | null {
   const fixes = story.steps.flatMap((step) => (step.kind === "fix" ? [step] : []));
@@ -177,7 +195,7 @@ function headLines(
   legend: readonly string[],
   hint: string,
 ): string[] {
-  const { decision, steps, comments, writes, head } = story;
+  const { decision, steps, comments, writes, kept, head } = story;
   // One patch holds every fix since the pushed commit, so only the last one is written.
   const last = lastFix(story);
   return [
@@ -193,6 +211,7 @@ function headLines(
           : fixLines(step, step === last ? hint : "it is part of the last fix below");
       return [`${String(index + 1)}. ${lines[0] ?? ""}`, ...lines.slice(1), ""];
     }),
+    ...keptLines(kept),
     ...writeLines(writes),
     ...(comments.length === 0
       ? []
