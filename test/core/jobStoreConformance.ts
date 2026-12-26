@@ -46,7 +46,7 @@ export const POISON_FIELD = "conformancePoison";
 /**
  * The per-kind mergers every factory is asked to install:
  * `run.merge` drops the head-bound `verdictId` when the head changes, and
- * `run.cleanup-workspace` rejects a merge whose incoming payload is poisoned.
+ * `run.update-branch` rejects a merge whose incoming payload is poisoned.
  */
 export const CONFORMANCE_MERGERS: PayloadMergers = {
   "run.merge": (queued, incoming) => {
@@ -57,7 +57,7 @@ export const CONFORMANCE_MERGERS: PayloadMergers = {
     const { verdictId, ...rest } = queued;
     return { ...(moved || verdictId === undefined ? rest : queued), ...incoming };
   },
-  "run.cleanup-workspace": (queued, incoming) => {
+  "run.update-branch": (queued, incoming) => {
     if (incoming[POISON_FIELD] === true) throw new Error("conformance: merge refused");
     return { ...queued, ...incoming };
   },
@@ -497,8 +497,8 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
     it("finishes with follow-ups as one write: a follow-up that cannot be stored undoes the finish", () =>
       withStore(async ({ store }) => {
         // A queued row the poisoned follow-up will try to merge into.
-        const cleanup = job("run.cleanup-workspace", { keep: true }, OTHER_THREAD);
-        await store.enqueue(cleanup);
+        const other = job("run.update-branch", { keep: true }, OTHER_THREAD);
+        await store.enqueue(other);
         await store.enqueue(job("run.internal-review"));
         const claimed = await store.claim({
           workerId: WORKER_A,
@@ -506,7 +506,7 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
         });
         assert.ok(claimed !== null);
         const good = job("run.merge", { headSha: "h1" });
-        const poisoned = { ...cleanup, payload: { [POISON_FIELD]: true } };
+        const poisoned = { ...other, payload: { [POISON_FIELD]: true } };
         await assert.rejects(
           store.finish(claimed.lease, { kind: "done", summary: "ok" }, [good, poisoned]),
         );
@@ -569,12 +569,12 @@ export function jobStoreConformance(name: string, make: JobStoreFactory): void {
 
     it("fails with its notice as one write", () =>
       withStore(async ({ store }) => {
-        const cleanup = job("run.cleanup-workspace", { keep: true }, OTHER_THREAD);
-        await store.enqueue(cleanup);
+        const other = job("run.update-branch", { keep: true }, OTHER_THREAD);
+        await store.enqueue(other);
         await store.enqueue(job("run.fixer"));
         const claimed = await store.claim({ workerId: WORKER_A, includeKinds: ["run.fixer"] });
         assert.ok(claimed !== null);
-        const poisoned = { ...cleanup, payload: { [POISON_FIELD]: true } };
+        const poisoned = { ...other, payload: { [POISON_FIELD]: true } };
         await assert.rejects(
           store.fail(claimed.lease, { error: "broken", retry: false, followUps: [poisoned] }),
         );

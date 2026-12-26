@@ -14,13 +14,11 @@ export interface TranscriptOptions {
   /** Facts for the first line (runner, role, model…). Values are redacted like everything else. */
   readonly header: Readonly<Record<string, string | null | undefined>>;
   /** Upper bound on the transcript's size. Past it, one notice is written and further lines are dropped. */
-  readonly maxBytes?: number;
+  readonly maxBytes: number;
   /** Removes credentials known by value; the shapes of unknown ones are removed in any case. */
-  readonly scrub?: (text: string) => string;
+  readonly scrub: (text: string) => string;
 }
 
-/** Default size cap of one transcript. */
-export const DEFAULT_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024;
 const TEXT_LIMIT = 2_000;
 const DETAIL_LIMIT = 500;
 /** The most of the closing line's own text, in characters. */
@@ -92,7 +90,9 @@ function oneLine(text: string, redactor: LineRedactor): string {
  * Invariants: every line is redacted before it is clipped (a clip could cut a
  * secret's shape and hide it from the detector); no control character of the
  * agent's text reaches the file; the file never grows past
- * its cap; and a transcript that cannot be written never fails the run.
+ * its cap; and a transcript that cannot be written never fails the run. Lines
+ * that could not be written are dropped and counted, and the log goes on, with
+ * the count, as soon as writing works again.
  */
 export class Transcript {
   private readonly sink: TranscriptSink;
@@ -102,18 +102,22 @@ export class Transcript {
   private readonly redactor = new LineRedactor();
   private written = 0;
   private full = false;
-  private broken = false;
+  /** The first line, until it is in the file: a file without it is not taken for a log. */
+  private header = "";
+  /** Lines lost since the last one that could be written. */
+  private lost = 0;
   private readonly openCalls = new OpenCalls();
 
   constructor(options: TranscriptOptions) {
     this.sink = options.sink;
     this.now = options.now;
-    this.maxBytes = options.maxBytes ?? DEFAULT_TRANSCRIPT_MAX_BYTES;
-    this.scrub = options.scrub ?? ((text) => text);
+    this.maxBytes = options.maxBytes;
+    this.scrub = options.scrub;
     const facts = Object.entries(options.header)
       .filter(([, value]) => value !== null && value !== undefined && value !== "")
       .map(([name, value]) => `${name}=${oneLine(this.scrub(String(value)), new LineRedactor())}`);
-    this.write(`# hail transcript ${facts.join(" ")}`.trimEnd(), true);
+    this.header = `${this.now().toISOString()} ${`# hail transcript ${facts.join(" ")}`.trimEnd()}\n`;
+    this.append("");
   }
 
   /** True once the size cap was reached and lines are being dropped. */
@@ -146,11 +150,18 @@ export class Transcript {
         line("tool", `${event.name} ${inline(event.input)}`, DETAIL_LIMIT);
         break;
       case "tool-result": {
+        const named = event.name === undefined ? "" : `${event.name} `;
         const what =
-          ended === undefined ? "" : `${ended.name} after=${seconds(at.getTime() - ended.since)} `;
+          ended === undefined
+            ? named
+            : `${ended.name} after=${seconds(at.getTime() - ended.since)} `;
+        const exit = event.exitCode === undefined ? "" : `exit=${String(event.exitCode)} `;
+        const output = inline(event.output);
+        const bytes =
+          event.output === undefined ? "" : `bytes=${String(Buffer.byteLength(output))} `;
         line(
           "tool-result",
-          `${what}ok=${String(event.ok ?? "unknown")} ${inline(event.output)}`,
+          `${what}ok=${String(event.ok ?? "unknown")} ${exit}${bytes}${output}`,
           DETAIL_LIMIT,
         );
         break;
@@ -202,7 +213,6 @@ export class Transcript {
   }
 
   private write(body: string, reserved: boolean, at: Date = this.now()): void {
-    if (this.broken) return;
     const text = `${at.toISOString()} ${body}\n`;
     const bytes = Buffer.byteLength(text, "utf8");
     if (!reserved) {
@@ -218,12 +228,20 @@ export class Transcript {
     this.append(text);
   }
 
-  private append(text: string): void {
+  private append(line: string): void {
+    // A write that failed half way leaves half a line, so what follows a gap starts on a new one.
+    const gap =
+      this.lost === 0
+        ? ""
+        : `${this.header === "" ? "\n" : ""}${this.now().toISOString()} # lines missing here because they could not be written: ${String(this.lost)}\n`;
+    const text = `${this.header}${gap}${line}`;
     try {
       this.sink.append(text);
       this.written += Buffer.byteLength(text, "utf8");
+      this.header = "";
+      this.lost = 0;
     } catch {
-      this.broken = true;
+      if (line !== "") this.lost += 1;
     }
   }
 }

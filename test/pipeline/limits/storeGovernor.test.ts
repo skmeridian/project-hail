@@ -142,6 +142,52 @@ describe("storeGovernor", () => {
     }
   });
 
+  describe("rounds whose commit the host could not check", () => {
+    const mark = (s: Awaited<ReturnType<typeof setup>>, key: string, detail: JsonObject = {}) =>
+      s.effects.record(THREAD, "fix-size", key, {
+        ...{ size: null, unjudged: "infrastructure" },
+        ...detail,
+      });
+    const STOP = "stop limit-fix-max-rounds-per-head";
+
+    it("do not count at the commit, at most two of them", async () => {
+      const s = await setup();
+      for (const key of ["h1", "h1:2"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), "continue");
+      const [event] = s.log.events.filter(({ name }) => name === "limit.rounds-forgiven");
+      assert.deepEqual(event?.fields, { threadKey: THREAD, head: "h1", count: 2 });
+      for (const key of ["h1:3", "h1:4"]) {
+        await s.fix("h1");
+        await mark(s, key);
+      }
+      assert.equal(await s.may("fix", "h1"), STOP, "a host that stays broken buys no more");
+    });
+
+    it("count for the pull request", async () => {
+      const s = await setup();
+      for (let i = 0; i < MAX.fix.perPr.max; i += 1) {
+        await s.fix(`g${i}`);
+        await mark(s, `g${i}`);
+      }
+      assert.match(await s.may("fix", "h1"), /limit-fix-max-rounds-per-pr$/u);
+    });
+
+    it("only the mark of the host is one, in the mode it was made in", async () => {
+      const s = await setup();
+      for (let i = 0; i < 2; i += 1) await s.fix("h1");
+      assert.equal(await s.may("fix", "h1"), STOP, "no row");
+      await mark(s, "h1", { unjudged: "other" });
+      assert.equal(await s.may("fix", "h1"), STOP, "another value");
+      await mark(s, "h2");
+      assert.equal(await s.may("fix", "h1"), STOP, "another commit");
+      await mark(s, "h1", { shadow: true });
+      assert.equal(await s.may("fix", "h1"), STOP, "a round of shadow mode");
+    });
+  });
+
   it("a branch that is updated and reviewed again and again stops, with no fix round spent", async () => {
     const s = await setup();
     const { max } = MAX.update.perPr;
@@ -439,6 +485,21 @@ describe("storeGovernor", () => {
     assert.equal(await t.may("review", "h1"), "continue", "only running jobs count");
   });
 
+  it("a question that starts nothing says what an extension allows and spends none", async () => {
+    const s = await setup();
+    for (let i = 0; i < MAX.fix.perHead.max; i += 1) await s.spend("fix", "h1");
+    const about = { threadKey: THREAD, headSha: "h1", step: "fix", planning: true } as const;
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "stop");
+    s.grants.add(THREAD, "c1", "h1", START);
+    const spentOn = () => s.grants.rows.map(({ use }) => use?.limit);
+    assert.equal((await s.ask({ ...about, onlyAsking: true })).action, "continue");
+    assert.deepEqual(spentOn(), [undefined]);
+    const told = s.log.events.filter(({ name }) => /^limit\.(reached|extended)$/u.test(name));
+    assert.deepEqual(told, []);
+    assert.equal((await s.ask(about)).action, "continue");
+    assert.deepEqual(spentOn(), ["fix.max_rounds_per_head"]);
+  });
+
   it("refuses to answer for a change nobody could measure, and stops one that is too large", async () => {
     const totals = { changedLines: null, files: null };
     const unmeasured = { unmeasured: "checkout-unreadable", totals } as const;
@@ -549,10 +610,11 @@ describe("storeGovernor", () => {
     });
 
     it("a size extension adds the configured limit once more, for every later head", async () => {
-      const s = await setup({ measure: () => Promise.resolve(sized(1900)) });
+      const limit = DEFAULT_LOOP_LIMITS.size.pr.maxChangedLines.max;
+      const s = await setup({ measure: () => Promise.resolve(sized(2 * limit - 100)) });
       s.grants.add(THREAD, "c1", "h1", START);
       assert.equal(await s.may("review", "h1"), "continue");
-      assert.equal(s.grants.rows[0]?.use?.amount, 1000);
+      assert.equal(s.grants.rows[0]?.use?.amount, limit);
       assert.equal(await s.may("review", "h2"), "continue");
     });
 

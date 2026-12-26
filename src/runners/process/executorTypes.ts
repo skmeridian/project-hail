@@ -6,9 +6,11 @@ import type {
   TwoPhaseResourceTracker,
 } from "../../core/types.js";
 import type {
+  AgentEvent,
   FailureVerdict,
   ModelClient,
   ProcessHost,
+  ProcessNote,
   RunRequest,
   RunResult,
   Runner,
@@ -39,6 +41,10 @@ export interface RunRequestExtras {
    * of the git safety files must be outside all of them.
    */
   readonly agentWritableDirs?: readonly string[];
+  /** Called with every event of the run, after it is in the log. */
+  readonly onEvent?: (event: AgentEvent) => void;
+  /** When the tool call that is open longest began (epoch milliseconds), or null. */
+  readonly openCallSince?: () => number | null;
 }
 
 /** A run request as the executor reads it. */
@@ -77,11 +83,15 @@ export interface ExecutorLimits {
   readonly resultReadTimeoutMs?: number;
   /** How much of each output stream is kept in memory for the adapter (the tail). Default 4 MiB of characters. */
   readonly maxCaptureChars?: number;
-  /** Size cap of one transcript. */
-  readonly transcriptMaxBytes?: number;
   readonly loop?: LoopLimits;
   /** How long past its wall-clock limit a process row stays before the janitor may remove it. Default 1 hour. */
   readonly ledgerSlackMs?: number;
+}
+
+/** What is free on the host, in bytes; null where it could not be read. */
+export interface FreeSpace {
+  readonly disk: number | null;
+  readonly memory: number | null;
 }
 
 /** Everything the executor needs from outside. */
@@ -132,7 +142,11 @@ export interface ExecutorDeps {
    */
   readonly transcriptRoot?: string;
   /** Removes the host's known credentials from a transcript line, whatever their shape. */
-  readonly scrub?: (text: string) => string;
+  readonly scrub: (text: string) => string;
+  /** Size cap of one transcript. */
+  readonly transcriptMaxBytes: number;
+  /** Reads what is free on this host, for the first and the last line of a transcript. */
+  readonly freeSpace: () => Promise<FreeSpace>;
   readonly platform?: NodeJS.Platform;
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */
@@ -156,12 +170,16 @@ export interface RunEnding {
   readonly timedOut: boolean;
   readonly idleKilled: boolean;
   readonly postFinalKilled: boolean;
+  /** True when the process was still there after every attempt to end it. */
+  readonly processLeft?: true;
   /** The result file the run was told to write, when there was one. */
   readonly resultPath?: string;
   /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */
   readonly finalMessageTruncated?: boolean;
   /** Set when the run was cut short in a way that may have left work behind. */
   readonly interrupted?: InterruptReason;
+  /** The processes of a run the host ended for its silence, as they were before that. */
+  readonly processes?: readonly ProcessNote[];
 }
 
 /** Re-exported so callers of the executor need one import. */

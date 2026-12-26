@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
-import { MAX_SHADOW_BUNDLE_BYTES } from "../../core/shadowCommits.js";
+import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -11,6 +11,7 @@ import type {
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
 import type {
+  Checkout,
   CheckoutPort,
   CheckoutRequest,
   UnpushedCheckout,
@@ -18,9 +19,14 @@ import type {
   UnpushedCheckoutRequest,
 } from "../../pipeline/handlers/ports.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
+import { measureChange } from "../../pipeline/limits/measure.js";
+import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
+import { readBaseChanges } from "../../workspace/baseChanges.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
+import { readChangeFacts } from "../../workspace/changeFacts.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
+import { commitChange } from "../../workspace/commitChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -38,6 +44,7 @@ import type {
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -84,9 +91,12 @@ export interface CheckoutPortOptions {
   hostGitFor(repo: RepoRef): HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save">;
+  /** What the size limits of a repository leave out. */
+  sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   /** Where the commit of a shadow run is kept. */
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly clock: Clock;
+  readonly log: Logger;
   /** A larger patch is not stored. */
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
@@ -171,13 +181,33 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       signal: request.signal,
     });
   };
-  const directories = (lease: WorkspaceLease) => ({
+  /** The tip of the base branch, read from the remote now. */
+  const baseTipOf = async (request: CheckoutRequest, workspace: Workspace): Promise<string> => {
+    const { repo } = request.pull.ref;
+    const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
+    const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+    const hostGit = options.hostGitFor(repo);
+    return hostGit.baseTip(workspace, request.pull.baseBranch, auth, request.signal);
+  };
+  /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
+  const directories = (
+    request: CheckoutRequest,
+    lease: WorkspaceLease,
+    workspace: Workspace = lease.workspace,
+  ): Checkout => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
-    release: () => lease.release(),
+    baseChanges: async (limits) =>
+      readBaseChanges(git, workspace, await baseTipOf(request, workspace), limits, request.signal),
+    contains: (sha: string) =>
+      options
+        .hostGitFor(request.pull.ref.repo)
+        .contains(workspace, workspace.headSha, sha, request.signal),
+    workspaceId: lease.workspace.resourceId,
+    release: (options?: ReleaseOptions) => lease.release(options),
   });
 
-  /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
+  /** As in {@link directories}. */
   const fixCheckout = (
     request: CheckoutRequest,
     lease: WorkspaceLease,
@@ -194,19 +224,28 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     /** The commit a dry run accepted: the only one that may be kept. */
     let accepted: string | null = null;
     let base: Promise<string> | undefined;
-    const readBaseTip = async (): Promise<string> => {
-      const credentials = await host.identity.gitCredentials(repo);
-      const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
-      return hostGit.baseTip(workspace, request.pull.baseBranch, auth, signal);
-    };
     /** The tip of the base branch, read once per checkout and only when something needs it. */
-    const baseTip = (): Promise<string> => (base ??= readBaseTip());
+    const baseTip = (): Promise<string> => (base ??= baseTipOf(request, workspace));
     return {
-      ...directories(lease),
+      ...directories(request, lease, workspace),
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
-      runChecks: async (commit) => {
+      measure: async (commit) => {
+        const exclusions = options.sizeExclusionsFor(repo);
+        const { lockfiles } = exclusions;
+        const baseSha = await baseTip();
+        const at = { ...workspace, headSha: commit };
+        const measured = async (since: { readonly since?: string }) => {
+          const facts = await readChangeFacts(git, at, { baseSha, lockfiles, signal, ...since });
+          return measureChange(facts.files, exclusions, facts);
+        };
+        return {
+          round: await measured({ since: workspace.headSha }),
+          pull: await measured({}),
+        };
+      },
+      runChecks: async (commit, signal) => {
         // Nothing was committed, so nothing would be pushed.
         if (commit === workspace.headSha) return { kind: "none" };
         const { jobId, onActivity } = request;
@@ -253,7 +292,19 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const limits = { maxBytes: MAX_SHADOW_BUNDLE_BYTES, signal };
         const bundled = await bundleCommit(git, workspace, commit, limits);
         if (bundled === "too-large") return bundled;
-        await options.shadowCommits.save(request.threadKey, bundled, clock.now());
+        // Only people read the patch, so the round goes on without one.
+        const change = await commitChange(
+          git,
+          workspace,
+          { from: remoteSha, to: accepted },
+          { maxBytes: MAX_SHADOW_PATCH_BYTES, signal },
+        ).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          const reason = error instanceof Error ? error.name : "unknown";
+          options.log.event("fix.shadow-patch-missing", { head: bundled.headSha, reason });
+          return null;
+        });
+        await options.shadowCommits.save(request.threadKey, bundled, change, clock.now());
         return "kept";
       },
       preserve: (reason) =>
@@ -284,14 +335,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           return { shaOnBranch: null, testExists: null, run: { kind: "not-run" } };
         }
         const tip = await baseTip();
+        const full = await hostGit.resolveCommit(workspace, sha, signal);
         // A commit the base already has is not this pull request's work.
         const shaOnBranch =
-          (await hostGit.contains(workspace, landed, sha, signal)) &&
-          !(await hostGit.contains(workspace, tip, sha, signal));
+          full !== null &&
+          (await hostGit.contains(workspace, landed, full, signal)) &&
+          !(await hostGit.contains(workspace, tip, full, signal));
         const testExists =
           test === undefined || !isRepoPath(test)
             ? null
-            : await hostGit.hasFile(workspace, sha, test, signal);
+            : full !== null && (await hostGit.hasFile(workspace, full, test, signal));
         const { runClaimedTest } = options;
         const run: FixClaimObservation["run"] =
           runClaimedTest !== undefined &&
@@ -300,7 +353,15 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           test !== undefined &&
           testName !== undefined
             ? await runClaimedTest({
-                ...{ workspace, sha, base: tip, test, testName, signal, jobId: request.jobId },
+                ...{
+                  workspace,
+                  sha: full,
+                  base: tip,
+                  test,
+                  testName,
+                  signal,
+                  jobId: request.jobId,
+                },
                 startHead: workspace.headSha,
                 ...(request.onActivity === undefined ? {} : { onActivity: request.onActivity }),
               })
@@ -315,20 +376,13 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     request: UnpushedCheckoutRequest,
     use: (lease: WorkspaceLease, placed: Workspace) => T,
   ): Promise<(T & Pick<UnpushedCheckout, "files" | "diff">) | null> => {
-    const { pull, threadKey, commitSha, signal } = request;
+    const { threadKey, commitSha, signal } = request;
     const stored = await options.shadowCommits.read(threadKey, commitSha);
     if (stored?.remoteSha !== request.headSha) return null;
     const lease = await acquire(request);
     try {
-      const { repo } = pull.ref;
       await unbundleCommit(git, lease.workspace, stored, signal);
-      const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
-      const auth = {
-        url: lease.workspace.remoteUrl,
-        ...(credentials === null ? {} : { credentials }),
-      };
-      const hostGit = options.hostGitFor(repo);
-      const base = await hostGit.baseTip(lease.workspace, pull.baseBranch, auth, signal);
+      const base = await baseTipOf(request, lease.workspace);
       const placed = await placeCommit(git, lease.workspace, commitSha, signal);
       const change = await changeAgainst(git, placed, base, signal);
       return { ...use(lease, placed), ...change };
@@ -339,14 +393,15 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     }
   };
   const unpushedCheckouts: UnpushedCheckoutPort = {
-    acquire: (request) => openStored(request, directories),
+    acquire: (request) =>
+      openStored(request, (lease, placed) => directories(request, lease, placed)),
     acquireFix: (request) =>
       openStored(request, (lease, placed) => fixCheckout(request, lease, placed)),
   };
 
   return {
     unpushedCheckouts,
-    checkouts: { acquire: async (request) => directories(await acquire(request)) },
+    checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     fixCheckouts: {
       acquire: async (request) => {
         const lease = await acquire(request);
@@ -381,6 +436,8 @@ export interface ComposeCheckoutsInput {
   readonly identity: CommitIdentity;
   /** What may leave the host for a repository, from configuration only. */
   pushPolicyFor(repo: RepoRef): PushPolicy;
+  /** What the size limits of a repository leave out, from configuration only. */
+  sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   readonly maxPatchBytes: number;
   readonly lockfiles?: readonly LockfileRegeneration[];
   /**
@@ -435,14 +492,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     input.claimTests === undefined
       ? input.runClaimedTest
       : createClaimTestRunner({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
   const runFixChecks =
     input.fixChecks === undefined
       ? undefined
       : createFixChecks({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.fixChecks,
         });
   return createCheckoutPorts({
@@ -458,7 +515,8 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
-    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
+    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });

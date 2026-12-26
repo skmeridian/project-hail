@@ -1,0 +1,1 @@
+Security: **Behaviour change:** a command in a comment that Hail has not handled yet now makes the merge wait. Hail reads the comments again right before it merges, so `bot:off`, `bot:fix` or any other command counts although its event is late or got lost. An event that is still queued makes the merge wait for up to 10 minutes.

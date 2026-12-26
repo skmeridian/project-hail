@@ -178,6 +178,51 @@ describe("GitHub labels and reviews", () => {
     ]);
   });
 
+  it("reads each review's text with who changed it", async () => {
+    const { transport, api } = setup();
+    const bob = { __typename: "User", login: "bob", databaseId: 5 };
+    const node = (id: string, lastEditedAt: string | null, editor: unknown): unknown => ({
+      ...{ fullDatabaseId: id, author: bob, body: "Text.", lastEditedAt, editor },
+    });
+    const at = "2026-01-03T00:00:00Z";
+    transport.onGraphql("reviews(first", ({ after }) => {
+      const nodes =
+        after === null ? [node("1", null, null), node("2", at, bob)] : [node("3", at, null)];
+      const reviews = page(nodes, after === null ? "c1" : null);
+      return data({ repository: { pullRequest: { reviews } } });
+    });
+    const author = { login: "bob", id: "5", isBot: false };
+    const base = { author, body: "Text." };
+    assert.deepEqual(await createReviewReads(api).texts(pr), [
+      { ...base, reviewId: "1", edited: false },
+      { ...base, reviewId: "2", edited: true, lastEditor: author },
+      { ...base, reviewId: "3", edited: true, lastEditor: null },
+    ]);
+  });
+
+  it("reads who dismissed a review, what it had said, and whether a push did it", async () => {
+    const { transport, api } = setup();
+    const dismissed = (review_id: number, actor: unknown, more: object = {}): unknown => ({
+      event: "review_dismissed",
+      actor,
+      dismissed_review: { review_id, state: "changes_requested", ...more },
+    });
+    transport.on("GET", /\/issues\/7\/events/u, {
+      json: [
+        { event: "labeled", actor: user("bob") },
+        dismissed(1, { login: "alice", id: 5, type: "User" }),
+        dismissed(2, user("bob"), { dismissal_commit_id: HEAD }),
+        dismissed(3, null, { state: "something-new" }),
+      ],
+    });
+    const base = { previous: "changes_requested", stale: false };
+    assert.deepEqual(await createReviewReads(api).dismissals(pr), [
+      { ...base, reviewId: "1", by: { login: "alice", id: "5", isBot: false } },
+      { ...base, reviewId: "2", by: { login: "bob", isBot: false }, stale: true },
+      { ...base, reviewId: "3", by: null, previous: null },
+    ]);
+  });
+
   it("rejects a review state it does not know", async () => {
     const { transport, api } = setup();
     transport.on("GET", /\/reviews/u, {
@@ -377,6 +422,78 @@ describe("GitHub repository facts", () => {
     await assert.rejects(meta.branchHead(repo, "broken"), (err) => isHostError(err, "transient"));
   });
 
+  describe("a file at a commit", () => {
+    // The commit is a part of the scripted path: a read at anything else is refused by the stub.
+    const FILE = `${R}/contents/docs/agent%20rules.md?ref=${HEAD}`;
+    const read = (json: unknown, max = 100) => {
+      const { transport, api } = setup();
+      transport.on("GET", FILE, { json });
+      return createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, max);
+    };
+    const file = (raw: Uint8Array, over: object = {}) => ({
+      ...{ type: "file", encoding: "base64", size: raw.length, ...over },
+      content: Buffer.from(raw)
+        .toString("base64")
+        .replace(/(.{8})/gu, "$1\n"),
+    });
+
+    it("reads it at exactly that commit", async () => {
+      const { transport, api } = setup();
+      const text = "Use the metric system.\r\nGrüße\n";
+      const raw = Buffer.from(text);
+      transport.on("GET", FILE, { json: file(raw) });
+      const found = await createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, 100);
+      assert.deepEqual(found, { kind: "text", text, bytes: raw.length });
+    });
+
+    it("does not cut a file above the limit, and gives no text of what is not text", async () => {
+      const raw = Buffer.from("0123456789");
+      assert.deepEqual(await read(file(raw), 9), { kind: "too-large", bytes: 10 });
+      assert.equal((await read(file(raw), 10))?.kind, "text");
+      // From one megabyte on GitHub sends the size and no content.
+      const huge = { type: "file", encoding: "none", size: 2_000_000, content: "" };
+      assert.deepEqual(await read(huge), { kind: "too-large", bytes: 2_000_000 });
+      for (const other of [
+        [{ type: "file", path: "docs/agent rules.md/a" }],
+        { type: "submodule", size: 0 },
+        file(Uint8Array.of(0xff, 0xfe, 0x41)),
+        file(Buffer.from("a\0b")),
+      ]) {
+        assert.deepEqual(await read(other), { kind: "not-text" });
+      }
+      await assert.rejects(read(file(raw, { size: 11 })), (err) => isHostError(err, "transient"));
+    });
+
+    it("answers null only when the commit is there and the file is not", async () => {
+      const gone = new HostError("not_found", "Not Found", 404);
+      const ask = (commit: HostError | null, first = gone) => {
+        const { transport, api } = setup();
+        transport
+          .on("GET", FILE, first)
+          .on("GET", `${R}/git/commits/${HEAD}`, commit ?? { json: { sha: HEAD } });
+        return createRepoReads(api).fileAt(repo, "docs/agent rules.md", HEAD, 100);
+      };
+      assert.equal(await ask(null), null);
+      await assert.rejects(ask(gone), (err) => isHostError(err, "transient"));
+      const refused = new HostError("forbidden", "no", 403);
+      await assert.rejects(ask(null, refused), (err) => isHostError(err, "forbidden"));
+    });
+
+    it("asks for nothing outside the repository, and at no branch", async () => {
+      const { transport, api } = setup();
+      for (const [path, commit] of [
+        ["../../user", HEAD],
+        ["AGENTS.md", "main"],
+        ["AGENTS.md", HEAD.slice(0, 12)],
+      ] as const) {
+        await assert.rejects(createRepoReads(api).fileAt(repo, path, commit, 100), (err) =>
+          isHostError(err, "validation"),
+        );
+      }
+      assert.equal(transport.requests.length, 0);
+    });
+  });
+
   it("builds URLs without credentials", () => {
     const meta = createRepoReads(
       new GitHubApi({ transport: new StubTransport() }),
@@ -448,5 +565,38 @@ describe("GitHub identity", () => {
     assert.deepEqual(await createIdentity({ api, tokens }).rateBudget(), [
       { bucket: "core", remaining: 4990, limit: 5000, resetAt: new Date(1767230000 * 1000) },
     ]);
+  });
+});
+
+describe("GitHub label and account by name and id", () => {
+  it("answers a label as the repository spells it, and null for none", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", `${R}/labels/Needs%20Work`, { json: { name: "needs work" } })
+      .on("GET", `${R}/labels/absent`, new HostError("not_found", "no label", 404))
+      .on("GET", `${R}/labels/boom`, new HostError("transient", "bad gateway", 502));
+    const labels = createLabelReads(api);
+    assert.equal(await labels.find(repo, "Needs Work"), "needs work");
+    assert.equal(await labels.find(repo, "absent"), null);
+    await assert.rejects(labels.find(repo, "boom"), (error) => isHostError(error, "transient"));
+  });
+
+  it("answers the account with an id, and null for none or for what is no id of GitHub", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", "/user/4000", { json: { id: 4000, login: "hail-bot[bot]", type: "Bot" } })
+      .on("GET", "/user/9", new HostError("not_found", "no account", 404));
+    const tokens: TokenProvider = {
+      token: () => assert.fail("the transport brings the credential"),
+      invalidate: () => undefined,
+    };
+    const identity = createIdentity({ api, tokens });
+    assert.deepEqual(await identity.account?.("4000", repo), {
+      ...{ id: "4000", login: "hail-bot[bot]", isBot: true },
+    });
+    assert.equal(await identity.account?.("9", repo), null);
+    const before = transport.requests.length;
+    assert.equal(await identity.account?.("../repos", repo), null);
+    assert.equal(transport.requests.length, before);
   });
 });

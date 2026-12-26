@@ -184,7 +184,10 @@ describe("hail gc against Postgres and real directories", () => {
     await withRoots(async () => {
       const missing = await gc({ root: work, host_root: path.join(base, "missing") }, []);
       assert.equal(missing.code, EXIT_FAILURE);
-      assert.match(missing.err, /gc cannot start: workspace\.root and workspace\.host_root must/u);
+      assert.match(
+        missing.err,
+        /gc cannot start: workspace\.host_root: the directory does not exist/u,
+      );
     });
   });
 
@@ -385,6 +388,10 @@ describe("hail gc against Postgres and real directories", () => {
       "a cleaning pass a quarter of an hour ago": [
         "UPDATE resource_host SET last_seen_at = now() + interval '105 minutes'",
         /gave a sign of life at/u,
+      ],
+      "a sign of life older than half an hour, but not older than a leftover must be": [
+        "UPDATE resource_host SET last_seen_at = now() + interval '40 minutes'",
+        /silent for 90 minutes/u,
       ],
     };
     for (const [what, [sql, why]] of Object.entries(alive)) {

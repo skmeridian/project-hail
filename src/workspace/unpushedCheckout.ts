@@ -70,7 +70,7 @@ export async function changeAgainst(
   assertFullSha(baseTip, "the base tip");
   await assertSealed(workspace.gitDir, workspace.gitDirSeal);
   const local = {
-    ...{ cwd: workspace.hostDir, gitDir: workspace.gitDir, workTree: workspace.path },
+    ...{ cwd: workspace.hostDir, gitDir: workspace.gitDir },
     ...(signal === undefined ? {} : { signal }),
   };
   const { headSha } = workspace;

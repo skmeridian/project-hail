@@ -20,6 +20,8 @@ import type {
   RateBudget,
   RepoRef,
   Review,
+  ReviewText,
+  ReviewDismissal,
   ReviewThread,
   Sha,
   Target,
@@ -114,11 +116,28 @@ export interface Labels {
     repo: RepoRef,
     label: { name: string; color: string; description?: string },
   ): Promise<"exists" | "created">;
+  /**
+   * A label the repository offers, as it spells the name, or null when it has
+   * none. A host may find it whatever the letter case. Optional: absent on an
+   * adapter that cannot ask.
+   */
+  find?(repo: RepoRef, name: string): Promise<string | null>;
 }
 
 /** Reviews and approvals. */
 export interface Reviews {
   list(pr: PrRef): Promise<Review[]>;
+  /**
+   * The text of every review with who changed it, or `truncated`. Optional:
+   * where it is absent nobody can tell whether a review's text is still its
+   * author's.
+   */
+  texts?(pr: PrRef): Promise<ReviewText[]>;
+  /**
+   * Every dismissal of a review, oldest first, or `truncated`. Optional: where
+   * it is absent nobody can tell who dismissed a review or what it had said.
+   */
+  dismissals?(pr: PrRef): Promise<ReviewDismissal[]>;
   /**
    * Approves as the bot, at one commit. `expectedHead` is mandatory, like the
    * merge guard: an approval is a verdict, a verdict binds to a commit, and an
@@ -240,6 +259,13 @@ export interface RequiredChecks {
   readonly unevaluated?: readonly UnevaluatedRule[];
   /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
   readonly leftToHost?: readonly RulesLeftToHost[];
+  /**
+   * True when the host says that the account may not push to the branch and
+   * nothing shows that its credential may write contents at all. That "no"
+   * then says nothing about the rules of the branch, so nobody knows whether
+   * one keeps the account out. A caller must not merge. Absent: not so.
+   */
+  readonly pushUnknown?: true;
 }
 
 /** Check results. */
@@ -277,6 +303,16 @@ export type WebTarget =
   | { readonly kind: "commit"; readonly repo: RepoRef; readonly sha: Sha }
   | { readonly kind: "repo"; readonly repo: RepoRef };
 
+/**
+ * What stands at a path of a commit. `too-large`: above the caller's limit,
+ * so it was not read. `not-text`: a directory, a submodule or a file that is
+ * not UTF-8.
+ */
+export type RepoFile =
+  | { readonly kind: "text"; readonly text: string; readonly bytes: number }
+  | { readonly kind: "too-large"; readonly bytes: number }
+  | { readonly kind: "not-text" };
+
 /** Repository facts and URL building. */
 export interface RepoMeta {
   /**
@@ -288,6 +324,12 @@ export interface RepoMeta {
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
+  /**
+   * The file at `path` as it is at `commit`, a full commit id. Null only when
+   * that commit exists and has nothing there; a read that failed throws.
+   * Absent on an adapter that cannot read one.
+   */
+  fileAt?(repo: RepoRef, path: string, commit: Sha, maxBytes: number): Promise<RepoFile | null>;
   /** Deletes a branch. The caller has already checked that no open pull request targets it. */
   deleteBranch(repo: RepoRef, branch: string): Promise<void>;
   /** HTTPS clone URL with no credentials in it. */
@@ -326,6 +368,12 @@ export interface PushCredentials extends GitCredentials {
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
   whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account with this stable id, or null when the forge shows none.
+   * `repo` selects the credential. Optional: absent on an adapter that cannot
+   * ask. For telling a person about a mistyped id, never for a decision.
+   */
+  account?(id: string, repo: RepoRef): Promise<Actor | null>;
   /** True for the bot's own account in any spelling the forge uses. */
   isSelf(login: string): boolean;
   /** True for accounts the forge knows to be automation. */
