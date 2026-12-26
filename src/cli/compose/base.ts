@@ -1,7 +1,9 @@
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import { createLogger } from "../../core/log.js";
+import { PgForgePauses } from "../../core/forgePauses.js";
 import type { Logger } from "../../core/types.js";
+import { SharedPauses } from "../../forge/sharedPauses.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { composeForges } from "./forges.js";
@@ -129,9 +131,11 @@ export async function composeBase(
 ): Promise<ProcessBase> {
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
-  const forgeDeps = { secrets, log, fetch: runtime.fetch, clock: runtime.clock };
+  const pauses = new SharedPauses({ clock: runtime.clock, log });
+  const forgeDeps = { secrets, log, pauses, fetch: runtime.fetch, clock: runtime.clock };
   const forges = await composeForges(config, forgeDeps);
   const db = await logging.openDb();
+  pauses.use(new PgForgePauses(db));
   return {
     ...{ log, forges, forgeDeps, db },
     secrets: secrets.registry,
