@@ -53,6 +53,7 @@
 | `restoreTree.ts`      | `restoreTree`: puts a working tree back to its index, never through a link; ignored files stay                                       |
 | `submodules.ts`       | `countMovedSubmodules`: which submodules are at another commit, read as data                                                         |
 | `policy.ts`           | `evaluatePushPolicy`: the pure diff policy applied before every push                                                                 |
+| `defaultBranch.ts`    | The last look before a push: where the branch is, and that it is not the default one; unknown is a refusal                           |
 | `remoteRefusal.ts`    | Why the remote refused a push, read from what git printed; a closed list, everything else is tried again                             |
 | `history.ts`          | `readHistory`: each commit object of a range (message, names, headers) and what each commit adds, as text                            |
 | `scanTrees.ts`        | `writeScanTree`: the files of a commit for a scanner, without links, with scanner settings from the base branch only                 |
