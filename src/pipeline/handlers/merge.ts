@@ -235,7 +235,7 @@ async function decide(run: MergeRun, gateFacts: GateFacts): Promise<MergePlan | 
  */
 async function leftOpen(
   run: MergeRun,
-  mode: MergeMode,
+  mergeMode: MergeMode,
   open: Pick<Blocker, "predicate" | "reason">,
   { snapshot }: GateFacts,
 ): Promise<StageOutcome> {
@@ -243,11 +243,14 @@ async function leftOpen(
   if (writeModeOf(run.scope.host, run.scope.repo) !== "shadow") {
     return replan(run, run.head, reason, RECHECK_MS);
   }
-  const byHand = mode === "manual" || mode === "dry-run";
+  const byHand = mergeMode === "manual" || mergeMode === "dry-run";
   await recordDecision(run, {
     ...reviewsUsed(snapshot),
     outcome: "would-merge-if",
-    onlyIf: [{ condition, reason }, ...(byHand ? [{ condition: "merge-mode", reason: mode }] : [])],
+    onlyIf: [
+      { condition, reason },
+      ...(byHand ? [{ condition: "merge-mode", reason: mergeMode }] : []),
+    ],
   });
   return ended(reason, "shadow mode: one condition stays open; nothing was sent");
 }
