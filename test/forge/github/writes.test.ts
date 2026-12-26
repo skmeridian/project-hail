@@ -263,27 +263,46 @@ describe("GitHub comments, labels and reviews: writes", () => {
     assert.deepEqual(transport.requests[0]?.body, { reviewers: ["bob"] });
   });
 
-  it("deletes a branch idempotently and reports a refusal", async () => {
-    const gone = setup();
-    gone.transport
-      .on(
-        "DELETE",
-        `${R}/git/refs/heads/feature/widget`,
-        new HostError("validation", "no ref", 422),
-      )
-      .on("GET", `${R}/git/ref/heads/feature/widget`, new HostError("not_found", "no ref", 404));
-    await gone.host.repo.deleteBranch(repo, "feature/widget");
+  it("deletes a branch only at the expected commit, idempotently, and reports a refusal", async () => {
+    const tipIs = (sha: string | null) => {
+      const made = setup();
+      made.transport
+        .onGraphql("repository(owner", () => ({ json: { data: { repository: { id: "R_1" } } } }))
+        .onGraphql("updateRefs", () => ({
+          json: { data: null, errors: [{ type: "UNPROCESSABLE" }] },
+        }))
+        .on(
+          "GET",
+          `${R}/git/ref/heads/feature/widget`,
+          sha === null
+            ? new HostError("not_found", "no ref", 404)
+            : { json: { ref: "refs/heads/feature/widget", object: { sha } } },
+        );
+      return made;
+    };
+    const gone = tipIs(null);
+    await gone.host.repo.deleteBranch(repo, "feature/widget", HEAD);
+    const sent = gone.transport.writes.map(
+      ({ body }) => (body as { variables: unknown }).variables,
+    );
+    const name = "refs/heads/feature/widget";
+    assert.deepEqual(sent, [{ repo: "R_1", name, expected: HEAD, zero: "0".repeat(40) }]);
 
-    const refused = setup();
-    refused.transport
-      .on("DELETE", `${R}/git/refs/heads/main`, new HostError("validation", "refused", 422))
-      .on("GET", `${R}/git/ref/heads/main`, {
-        json: { ref: "refs/heads/main", object: { sha: BASE } },
-      });
-    await assert.rejects(refused.host.repo.deleteBranch(repo, "main"), (err) => {
-      assert.ok(err instanceof ProtectedBranchRefused);
-      assert.equal(err.kind, "protected_branch");
-      return true;
-    });
+    await assert.rejects(tipIs(BASE).host.repo.deleteBranch(repo, "feature/widget", HEAD), (err) =>
+      isHostError(err, "head_moved"),
+    );
+    await assert.rejects(
+      tipIs(HEAD).host.repo.deleteBranch(repo, "feature/widget", HEAD),
+      (err) => {
+        assert.ok(err instanceof ProtectedBranchRefused);
+        assert.equal(err.kind, "protected_branch");
+        return true;
+      },
+    );
+    const short = setup();
+    await assert.rejects(short.host.repo.deleteBranch(repo, "feature/widget", "abc"), (err) =>
+      isHostError(err, "validation"),
+    );
+    assert.deepEqual(short.transport.requests, []);
   });
 });
