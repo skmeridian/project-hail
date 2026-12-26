@@ -16,6 +16,7 @@ import { BOB, BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const MINUTE = 60_000;
 
@@ -49,7 +50,7 @@ function internal(s: Scene, verdict: "pass" | "changes"): Promise<unknown> {
     source: "internal",
     verdict,
     cycle: 1,
-    detail: {},
+    detail: ON_MAIN,
   });
 }
 

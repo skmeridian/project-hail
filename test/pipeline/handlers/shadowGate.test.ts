@@ -22,6 +22,7 @@ import { answer } from "./support.js";
 import type { ScriptedStep } from "./support.js";
 import type { StageHarness } from "./stageHarness.js";
 import { createStageHarness } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const DIFF = "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-old\n+round 1\n";
 const COMMIT = "c1".repeat(20);
@@ -71,7 +72,7 @@ async function scene(
   };
   if (verdict !== null) {
     const at = { threadKey: key, headSha: COMMIT, source: UNPUSHED_SOURCE };
-    await h.verdicts.record({ ...at, verdict, cycle: 1, detail: { shadow: true } });
+    await h.verdicts.record({ ...at, verdict, cycle: 1, detail: { shadow: true, ...ON_MAIN } });
   }
   await fact("fix-shadowed", pr.headSha, { commit: COMMIT });
   await fact("shadow-scan", COMMIT, { outcome: "clean" });
@@ -132,7 +133,7 @@ describe("the gate at a commit that was not pushed", () => {
     });
     await s.h.verdicts.record({
       ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
-      ...{ verdict: "pass", cycle: 1, detail: {} },
+      ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
     });
     await s.run();
     assert.deepEqual((await s.row())?.onlyIf, OPEN);

@@ -26,6 +26,7 @@ import {
   world,
 } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const KIND = "run.fixer";
 const COMMIT = "c".repeat(40);
@@ -93,7 +94,10 @@ function recordVerdict(
     source: "internal",
     verdict,
     cycle: 1,
-    detail: verdictDetail("Problems found.", verdict === "changes" ? findings : [], false),
+    detail: {
+      ...verdictDetail("Problems found.", verdict === "changes" ? findings : [], false),
+      ...ON_MAIN,
+    },
   });
 }
 
@@ -1023,7 +1027,7 @@ test("a pass from accepted declines keeps the base branch of the review it stand
   const w = await answering(decline(SPEC));
   const [review] = w.verdicts.rows;
   assert.ok(review !== undefined);
-  const base = { branch: "main", tip: "a".repeat(40) };
+  const base = { branch: "main", diff: "d".repeat(64), tip: "a".repeat(40) };
   await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
   assert.equal((await run(w)).reason, "fix-answered");
   const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
