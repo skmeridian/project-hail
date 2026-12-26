@@ -85,7 +85,7 @@ export const METRIC_CATALOGUE = [
     name: "hail_reconcile_total",
     type: "counter",
     unit: "count",
-    help: "Opted-in pull requests found without any work, by result (planned, or lost-again after a plan at the same commit). Each is a lost event or a defect.",
+    help: "Opted-in pull requests found without any work, by result (planned, lost-again after a plan at the same commit, or off-resumed for a stop whose work was lost). Each is a lost event or a defect.",
     labels: ["result"],
   },
   {

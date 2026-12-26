@@ -17,6 +17,7 @@ import type { HandlerDeps } from "./deps.js";
 import { factOf, isDone, recordFact, standingRow } from "./effect.js";
 import { finishedAt } from "./finished.js";
 import { DESCRIPTION, holdsInForce } from "./holds.js";
+import { finishOffJob, unfinishedOff } from "./offCommand.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage } from "./stages.js";
 
@@ -32,6 +33,8 @@ export const LEFT_ALONE_EVENT = "reconcile.skipped-pr";
 export const PLANNED_EVENT = "reconcile.planned";
 /** Log event of a pull request whose work was lost again after {@link PLANNED_EVENT}. The notice names it. */
 export const LOST_AGAIN_EVENT = "reconcile.lost-again";
+/** Log event of an `off` whose work was lost and is finished now. */
+export const OFF_RESUMED_EVENT = "reconcile.off-resumed";
 /** The record that a head was planned again (key: the head): `{ at, jobId }`. */
 export const RECONCILE_EFFECT = "reconcile-planned";
 
@@ -67,9 +70,9 @@ type LeftAlone =
   | "too-many-jobs"
   | "left";
 /** What the run found or did, and what it counts as in the closing log line. */
-type Finding = LeftAlone | "planned" | "lost";
+type Finding = LeftAlone | "planned" | "lost" | "off-resumed";
 /** Findings without a line of their own: these are at work, not Hail's, or logged as what they are. */
-const NO_LINE: readonly Finding[] = ["carried", "not-ours", "planned", "lost"];
+const NO_LINE: readonly Finding[] = ["carried", "not-ours", "planned", "lost", "off-resumed"];
 
 /** The step the router starts a commit with, in words for a person. */
 const STARTS_WITH: Readonly<Record<ReturnType<typeof firstStage>, string>> = {
@@ -217,6 +220,11 @@ async function heldNow(deps: HandlerDeps, scope: Scope, pr: PullRequest): Promis
  * - A pull request Hail knows is looked at however old it is, one it has
  *   never seen only within `reconcile.lookback`. A closing that was lost is
  *   the task `threads.unseen`'s.
+ * - An `off` on record whose work was lost is finished: the opt-in is still
+ *   open, or the answer is missing. The job is the one its comment made; it
+ *   reads everything again, posts at most the one answer and starts nothing.
+ *   At most {@link RECONCILE_PER_RUN} of these in one run, and only one with no
+ *   job on its way.
  * - Every plan and every second loss is logged and counted: each is a lost
  *   event or a defect. Whoever is left alone for another reason than a job or
  *   a wait has a line with that reason.
@@ -255,10 +263,30 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
     (await deps.readConsent(pr.ref)).granted;
 
   const toPlan: PullRequest[] = [];
+  let resumed = 0;
+  /** Has an `off` finished whose work was lost. Null: there is none. Reads the database only. */
+  const finishOff = async (threadKey: string): Promise<Finding | null> => {
+    const off = await unfinishedOff(deps, scope, threadKey);
+    if (off === null) return null;
+    const jobs = await deps.jobs.list({ threadKey, limit: JOBS_READ });
+    if (jobs.length >= JOBS_READ) return "too-many-jobs";
+    if (jobs.some(({ state }) => state === "queued" || state === "claimed")) return "carried";
+    if (resumed >= RECONCILE_PER_RUN) return "left";
+    const seen = jobs.map(({ id }) => id);
+    if (!(await deps.jobs.enqueueIfIdle(finishOffJob(scope, threadKey, off), seen))) {
+      return "carried";
+    }
+    resumed += 1;
+    deps.metrics.inc("hail_reconcile_total", { result: "off-resumed" });
+    ctx.log.event(OFF_RESUMED_EVENT, { thread_key: threadKey });
+    return "off-resumed";
+  };
   /** A first look at one pull request of the list. Null: nothing carries it, and it is in `toPlan`. */
-  const lookAt = async (pr: PullRequest): Promise<LeftAlone | null> => {
+  const lookAt = async (pr: PullRequest): Promise<Finding | null> => {
     const updated = Date.parse(pr.updatedAt);
     if (updated > settled.getTime()) return "settling"; // Its own event may still be on the way.
+    const stopped = await finishOff(keyOf(pr));
+    if (stopped !== null) return stopped;
     if ((await deps.optIns.get(keyOf(pr))) === null) {
       const opted = label === null || pr.labels.some((name) => name.toLowerCase() === label);
       if (!opted) return "not-ours";
@@ -354,8 +382,9 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   ctx.log.event("reconcile.done", { open: open.length, ...counts });
   const outcome: OutcomeWithFollowUps = {
     kind: "done",
-    reason: (counts.planned ?? 0) + (counts.lost ?? 0) > 0 ? "work-was-lost" : "all-carried",
-    summary: `${String(counts.planned ?? 0)} pull request(s) planned again, ${String(counts.lost ?? 0)} told that the work was lost again, ${String(counts.left ?? 0)} left for the next run`,
+    reason:
+      (counts.planned ?? 0) + (counts.lost ?? 0) + resumed > 0 ? "work-was-lost" : "all-carried",
+    summary: `${String(counts.planned ?? 0)} pull request(s) planned again, ${String(counts.lost ?? 0)} told that the work was lost again, ${String(resumed)} stop(s) finished, ${String(counts.left ?? 0)} left for the next run`,
     followUps,
   };
   return outcome;

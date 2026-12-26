@@ -397,6 +397,11 @@ async function runComment(
     const id = ctx.job.payload["commentId"];
     const of = { kind: "pr" as const, ...scope.pr };
     const read = typeof id === "string" ? await scope.host.comments.get(scope.repo, id, of) : null;
+    if (read === null && typeof id === "string") {
+      // An `off` on record needs no author any more.
+      const at = threadKeyFor(scope.pr, deps.forges.defaultForgeId);
+      return (await resumeOff({ deps, ctx, scope, threadKey: at }, id, false)) ?? self;
+    }
     if (read === null) return self;
     return { ...self, followUps: await lookAfterComment(deps, ctx, scope, read) };
   }

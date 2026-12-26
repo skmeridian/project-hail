@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 
 import type { NewBreaker, NewJob } from "../../../src/core/types.js";
 import { repoKeyFor } from "../../../src/forge/types.js";
+import { stopIdOf } from "../../../src/pipeline/consent/index.js";
+import { noteOptedIn } from "../../../src/pipeline/handlers/offCommand.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
@@ -553,3 +555,100 @@ describe("reconcile.repo", () => {
 function later(h: Harness, ms: number): Date {
   return new Date(h.clock.now().getTime() + ms);
 }
+
+describe("an off on record whose work was lost", () => {
+  /** Stopped as by a worker that died after the record: the comment is gone too. */
+  async function stopped(options: HarnessOptions = {}, by = "u-mona") {
+    const s = scene(options);
+    const { h, pr, key } = s;
+    await h.run(h.jobFor("pr.opened", pr.ref));
+    await h.store.supersedeQueued(key, "test");
+    h.clock.advance(MINUTE);
+    const saidAt = h.clock.now();
+    await noteOptedIn(h.deps, key, "77", saidAt);
+    await h.holds.place(
+      key,
+      stopIdOf("77", saidAt, true),
+      "off by command",
+      { id: by, login: "mona" },
+      saidAt,
+    );
+    h.clock.advance(5 * MINUTE);
+    const posted = async (): Promise<string[]> =>
+      (await h.host.comments.list({ kind: "pr", ...pr.ref })).map(({ body }) => body);
+    /** One look, and then the job it queued. */
+    const round = async (): Promise<number> => {
+      const { queued } = await s.look();
+      for (const { kind, payload } of queued) {
+        assert.equal(kind, "comment");
+        await h.store.supersedeQueued(key, "test", ["comment"]);
+        await h.run(h.jobFor("comment", pr.ref, payload, "77"));
+      }
+      return queued.length;
+    };
+    return { ...s, posted, round };
+  }
+
+  for (const [who, by] of [
+    ["an account with an id", "u-mona"],
+    ["an account the code host gave no id", ""],
+  ] as const) {
+    it(`is finished from the record, once, for ${who}`, async () => {
+      const { h, key, posted, round } = await stopped({}, by);
+      assert.notEqual(await h.optIns.get(key), null);
+      assert.equal(await round(), 1);
+      assert.equal(await h.optIns.get(key), null);
+      const [answer, ...more] = await posted();
+      assert.match(answer ?? "", /^Hail is off on this pull request, stopped by `mona`/u);
+      assert.deepEqual(more, []);
+      assert.deepEqual(h.metrics.slice(-1), ["hail_reconcile_total{result=off-resumed}"]);
+      assert.equal(events(h, "reconcile.off-resumed").length, 1);
+      h.clock.advance(HOUR);
+      assert.equal(await round(), 0);
+      assert.equal((await posted()).length, 1);
+    });
+  }
+
+  it("tries an answer that cannot be posted once per look, until it is there", async () => {
+    const { h, posted, round } = await stopped();
+    h.host.fail("comments.post", "transient");
+    for (let look = 0; look < 3; look += 1) {
+      assert.equal(await round(), 1);
+      h.clock.advance(HOUR);
+    }
+    h.host.clearFailures();
+    assert.equal(await round(), 1);
+    assert.equal((await posted()).length, 1);
+    assert.equal(await round(), 0);
+  });
+
+  it("waits while a job of the pull request is on its way", async () => {
+    const { h, pr, look } = await stopped();
+    await h.store.enqueue(h.jobFor("comment", pr.ref, { commentId: "77" }, "77"));
+    assert.equal((await look()).queued.length, 1, "that one alone");
+    assert.equal(events(h, "reconcile.off-resumed").length, 0);
+  });
+
+  it("does not make up in live mode for an answer that shadow mode held back", async () => {
+    const { h, pr, key } = scene();
+    h.mode = "shadow";
+    await h.run(h.jobFor("pr.opened", pr.ref));
+    await h.store.supersedeQueued(key, "test");
+    h.clock.advance(MINUTE);
+    const target = { kind: "pr" as const, ...pr.ref };
+    const { id } = h.host.addComment(target, { id: "u-mona", login: "mona" }, "bot:off");
+    await h.run(h.jobFor("comment", pr.ref, { commentId: id }, id));
+    h.clock.advance(HOUR);
+    h.mode = "live";
+    assert.deepEqual((await h.run(jobOf(h, pr))).queued, []);
+    assert.deepEqual(h.host.writes(), []);
+  });
+
+  it("leaves a closed pull request alone", async () => {
+    const { h, pr, posted, round } = await stopped();
+    h.host.editPr(pr.ref, { state: "closed" });
+    h.clock.advance(5 * MINUTE);
+    assert.equal(await round(), 0);
+    assert.deepEqual(await posted(), []);
+  });
+});
