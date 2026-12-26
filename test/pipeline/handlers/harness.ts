@@ -55,6 +55,7 @@ const UNREAD_FACTS: GateFactSources = {
   runScans: () => Promise.reject(new Error("nothing to scan with")),
   budget: () => Promise.resolve({ stopped: false, statuses: [] }),
   body: () => Promise.reject(new Error("no body source")),
+  baseBranches: () => [],
   trustedIds: () => [],
   bots: () => ({ ids: [], logins: [] }),
   killSwitch: () => Promise.resolve(true),

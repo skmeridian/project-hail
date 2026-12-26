@@ -249,6 +249,68 @@ describe("a hold on a pull request in the merge queue", () => {
     });
   });
 
+  describe("a base branch that changed", () => {
+    it("takes the entry out, also when Hail merges into the new branch", async () => {
+      for (const listed of [[], ["release"]]) {
+        const s = scene();
+        s.h.world.baseBranches = listed;
+        await s.merge();
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        const { job, queued } = await s.merge();
+        assert.equal(job.outcome?.reason, "base-changed");
+        assert.equal(await s.queue(), null);
+        assert.equal(s.sent("mergeQueue.dequeue"), 1);
+        assert.equal(merges(queued)[0]?.payload["execute"], undefined, "the gate decides again");
+        const next = await s.merge(false);
+        assert.equal(
+          next.job.outcome?.reason,
+          listed.length > 0 ? "gate-pass" : "base-not-allowed",
+        );
+      }
+    });
+
+    it("takes the entry out when the operator no longer lists the branch", async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
+      await s.merge();
+      await s.merge();
+      assert.notEqual(await s.queue(), null);
+      s.h.world.baseBranches = [];
+      assert.equal((await s.merge()).job.outcome?.reason, "base-changed");
+      assert.equal(await s.queue(), null);
+    });
+
+    it("is read again before the entry comes out when it cannot be read", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.fail("repo.defaultBranch", "transient");
+      assert.equal((await s.merge()).job.outcome?.reason, "hold-unreadable");
+      assert.notEqual(await s.queue(), null);
+      s.h.clock.advance(120_000);
+      await s.merge();
+      assert.equal(await s.queue(), null);
+    });
+
+    it("leaves an entry by somebody else's hand and says so", async () => {
+      const s = scene();
+      await s.merge();
+      s.h.host.editQueueEntry(s.pr.ref, { enqueuedBy: BOB });
+      s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+      const told = (await s.merge()).queued.filter(({ kind }) => kind === "run.notice");
+      assert.deepEqual(
+        told.map(({ payload }) => payload["reason"]),
+        ["held-in-queue"],
+      );
+      assert.match(
+        JSON.stringify(told[0]?.payload),
+        /no longer points at the branch it was queued/u,
+      );
+      assert.notEqual(await s.queue(), null);
+    });
+  });
+
   it("keeps the merge record and looks again while the entry is still there", async () => {
     const s = scene();
     await s.merge();

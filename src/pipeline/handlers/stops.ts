@@ -1,6 +1,7 @@
 import type { Decision } from "../../authz/types.js";
 import type { HoldActor, HoldRecord } from "../../core/types.js";
 import type { Comment } from "../../forge/types.js";
+import { mentionsTag } from "../../util/tags.js";
 import {
   countsFrom,
   isStopId,
@@ -135,6 +136,24 @@ export async function unansweredOffs(
   const who = { ...consentContext, ...(optInByRole === undefined ? {} : { optInByRole }) };
   const off = await standingOff(who, consent, scope.pr, threadKey, comments);
   return off === null ? due : [...due, off];
+}
+
+/**
+ * Whether an `off` stops the pull request that an `on` in `comment` could
+ * lift: one on record, or one whose event has not been handled yet. Asks the
+ * code host only about a comment that says `on` where that gives no consent.
+ */
+export async function stopToLift(
+  deps: StopDeps,
+  scope: Pick<Scope, "host" | "permissions" | "pr" | "repo" | "settings">,
+  threadKey: string,
+  comment: Comment,
+): Promise<boolean> {
+  const { consent, tags } = scope.settings;
+  if (consent.mode === "command" || !mentionsTag(comment.body, tags.on)) return false;
+  if ((await activeStops(deps, threadKey)).length > 0) return true;
+  const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+  return (await stopsDue(deps, scope, threadKey, comments)).length > 0;
 }
 
 /** Records a stop, once per id. */

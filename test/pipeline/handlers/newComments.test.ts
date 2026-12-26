@@ -311,6 +311,7 @@ describe("consent by command, for an account that may opt in only by its role", 
     );
     // The role says now that this account may not stop anything.
     s.answer = () => Promise.resolve(false);
+    s.h.permissions.setPermission(EVE.id, "read");
     assert.equal(reason(await s.run()), "gate-pass");
   });
 });

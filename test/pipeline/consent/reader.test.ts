@@ -295,6 +295,7 @@ describe("opting in by a role on the code host", () => {
   }
   const labelled = (author: string, role: ReturnType<typeof asked>, by = grant) =>
     createConsentReader({
+      stopsOf: noStops,
       ...{ ...ctx, policy: label, threadKeyOf: () => THREAD, optInByRole: role.optInByRole },
       getPr: () => Promise.resolve(pull({ labels: ["bot"], author: actor(author) })),
       labelAppliedBy: () => Promise.resolve(by),
@@ -336,6 +337,7 @@ describe("opting in by a role on the code host", () => {
     const { optInByRole } = role;
     await refreshCommandConsent({ ...shared, store, listComments, optInByRole }, ref);
     const read = createConsentReader({
+      stopsOf: noStops,
       ...{ ...shared, commandStore: store, optInByRole: asked(now).optInByRole },
       getPr: () => Promise.resolve(pull()),
     });

@@ -123,11 +123,12 @@ async function unhandled(
   const others = (name: CommandName): boolean => name !== "hold" && !(byCommand && name === "on");
   const factsOf = commandFactsReader(scope);
   let optIn: { readonly at: string } | null | undefined;
+  const offs = await unansweredOffs(deps, scope, threadKey, comments);
   const found: Unhandled[] = [];
   for (const comment of comments) {
     const { author } = comment;
     if (author.id !== undefined && self.includes(author.id)) continue;
-    const names = commandsIn(comment.body, settings).filter(others);
+    const names = commandsIn(comment.body, settings, offs.length > 0).filter(others);
     // A text that says `off` and more means off.
     if (names.length === 0 || names.includes("off")) continue;
     const row = await deps.effects.get(
@@ -146,7 +147,6 @@ async function unhandled(
     });
     if (counts) found.push({ comment, off: false, unsure: false });
   }
-  const offs = await unansweredOffs(deps, scope, threadKey, comments);
   return [...found, ...offs.map(({ comment, unsure }) => ({ comment, off: true, unsure }))];
 }
 
