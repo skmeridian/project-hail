@@ -2,11 +2,17 @@
 import { isHostError } from "../../src/forge/types.js";
 import { MERGE_STEPS } from "./mergeSteps.js";
 import { PUSH_STEPS } from "./pushSteps.js";
+import { QUEUE_STEPS } from "./queueSteps.js";
 import { FIRST_STEPS, NOT_TRIED, NotTriedError } from "./steps.js";
 import type { RunContext, Step } from "./steps.js";
 
 /** All steps, in order. */
-export const STEPS: readonly Step[] = [...FIRST_STEPS, ...MERGE_STEPS, ...PUSH_STEPS];
+export const STEPS: readonly Step[] = [
+  ...FIRST_STEPS,
+  ...MERGE_STEPS,
+  ...PUSH_STEPS,
+  ...QUEUE_STEPS,
+];
 
 /** How one step ended. */
 export interface Answer {

@@ -4,9 +4,12 @@
  */
 import { at } from "../../src/forge/github/json.js";
 import { isFullCommitId } from "../../src/util/commitId.js";
-import { OWN_PREFIX, OWN_TITLE } from "./safety.js";
+import { OWN_PREFIX, OWN_TITLE, RULES_BRANCH, RULES_CHECK } from "./safety.js";
 
-/** A branch or label of the tool. No other name passes, so neither the default branch nor {@link RULES_BRANCH} does. */
+/**
+ * A branch or label of the tool. No other name passes, so neither the default branch nor
+ * {@link RULES_BRANCH} does. The latter may only be the base of a new pull request.
+ */
 const own = (name: unknown): boolean =>
   typeof name === "string" && /^[a-z0-9]+(?:[/-][a-z0-9]+)*$/u.test(ownPart(name));
 const ownPart = (name: string): string =>
@@ -43,7 +46,7 @@ const RULES: readonly WriteRule[] = [
     path: /^\/pulls$/u,
     body: (body) =>
       own(at(body, "head")) &&
-      own(at(body, "base")) &&
+      (own(at(body, "base")) || at(body, "base") === RULES_BRANCH) &&
       String(at(body, "title")).startsWith(OWN_TITLE),
   },
   {
@@ -51,7 +54,7 @@ const RULES: readonly WriteRule[] = [
     path: /^\/pulls\/\d+$/u,
     body: (body) => at(body, "base") === undefined || own(at(body, "base")),
   },
-  // The base of a pull request is one of the tool's branches, by the rules above.
+  // The base of a pull request is one of the tool's branches or the prepared one, by the rules above.
   {
     method: "PUT",
     path: /^\/pulls\/\d+\/merge$/u,
@@ -61,6 +64,11 @@ const RULES: readonly WriteRule[] = [
     method: "PUT",
     path: /^\/pulls\/\d+\/update-branch$/u,
     body: (body) => isCommit(at(body, "expected_head_sha")),
+  },
+  {
+    method: "POST",
+    path: /^\/statuses\/(?:[0-9a-f]{40}|[0-9a-f]{64})$/u,
+    body: (body) => at(body, "context") === RULES_CHECK,
   },
   { method: "POST", path: /^\/pulls\/\d+\/(?:comments|reviews)$/u },
   { method: "POST", path: /^\/issues\/\d+\/comments$/u },
@@ -106,6 +114,7 @@ const MUTATIONS: ReadonlySet<string> = new Set([
   "submitPullRequestReview",
   "resolveReviewThread",
   "unresolveReviewThread",
+  "dequeuePullRequest",
 ]);
 
 /** The one way the adapter calls `updateRefs`: one ref, from a commit it names. */
@@ -125,12 +134,18 @@ const isOwnDeletion = (query: string, variables: unknown): boolean => {
   );
 };
 
+/** An entry in the queue ends in a merge, so like one it must name the commit. */
+const namesHead = (query: string, variables: unknown): boolean =>
+  /\bexpectedHeadOid: \$head\b/u.test(query) && isCommit(at(variables, "head"));
+
 /** Whether a GraphQL document is exactly one mutation on the list. */
 export function isListedMutation(query: string, variables: unknown): boolean {
   const name = /^\s*mutation\s*\([^)]*\)\s*\{\s*(\w+)\s*\(\s*input\s*:/u.exec(query)?.[1];
   return (
     name !== undefined &&
-    (MUTATIONS.has(name) || (name === "updateRefs" && isOwnDeletion(query, variables))) &&
+    (MUTATIONS.has(name) ||
+      (name === "updateRefs" && isOwnDeletion(query, variables)) ||
+      (name === "enqueuePullRequest" && namesHead(query, variables))) &&
     query.split(/\binput\s*:/u).length === 2 &&
     query.split(/\b(?:mutation|query|subscription)\b/u).length === 2
   );
