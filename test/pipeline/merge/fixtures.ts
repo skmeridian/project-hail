@@ -1,3 +1,4 @@
+import { NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateInputs } from "../../../src/pipeline/gate/index.js";
 import { gateForMerge, readEligibility } from "../../../src/pipeline/merge/index.js";
 import type {
@@ -33,7 +34,7 @@ export const PR: MergePrFacts = {
 };
 
 export function checks(verdict: ChecksInput["verdict"], head: string = HEAD): ChecksInput {
-  return { verdict, head };
+  return { verdict, head, hostRules: NO_HOST_RULES };
 }
 
 /** One real review thread: resolved and answered unless a test says otherwise. */
@@ -192,6 +193,7 @@ export const CONFIG: MergeConfig = {
   checksWaitMs: 30 * 60_000,
   externalWaitMs: 2 * 60 * 60_000,
   externalReviewRequired: false,
+  retryTag: "bot:retry",
 };
 
 /** {@link CONFIG} for a repository with an external reviewer chain. */

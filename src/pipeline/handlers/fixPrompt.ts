@@ -6,8 +6,11 @@ import { renderPrompt } from "../prompts.js";
 import type { DataBlock, RenderedPrompt } from "../prompts.js";
 import { identifySpecLines } from "../protocol/claims.js";
 import type { Finding } from "../types.js";
+import { testNames } from "./fixCheckStop.js";
+import type { TestNames } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { RoleSettings, TrustedInstructions } from "./ports.js";
+import { repoInstructionParts } from "./repoInstructions.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
 
 /** A configured check that failed on commits the fixer already made. */
@@ -16,6 +19,10 @@ export interface FailedCheck {
   readonly name: string;
   /** The end of what it printed. Untrusted. */
   readonly output: string;
+  /** The operator's names of commands that failed and then passed on the same commit: not the fixer's to repair. */
+  readonly unstable?: readonly string[];
+  /** Tests of it that fail without the fixer's commits too, or only now and then. Untrusted names. */
+  readonly notItsFault?: TestNames;
 }
 
 /** What a fix prompt is built from. */
@@ -91,7 +98,19 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
       : [
           {
             kind: "failed-host-check" as const,
-            text: `Command: ${failedCheck.name}\n${failedCheck.output}`,
+            text: [
+              `Command: ${failedCheck.name}`,
+              "It failed twice with your commits, and not in the same way without them.",
+              ...(failedCheck.unstable ?? []).map(
+                (name) => `Not yours, fails now and then on the same commit: ${name}`,
+              ),
+              ...(failedCheck.notItsFault === undefined
+                ? []
+                : [
+                    `Not yours either, these tests fail without your commits too or only now and then: ${testNames(failedCheck.notItsFault)}`,
+                  ]),
+              failedCheck.output,
+            ].join("\n"),
             maxChars: checkOutputRoom(settings.maxDataChars),
           },
         ]),
@@ -110,6 +129,7 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     });
   }
   data.push({ kind: "diff", text: fitted.text, files: fitted.shown, omittedFiles: fitted.omitted });
+  const rules = repoInstructionParts(input.instructions);
   return renderPrompt({
     template: settings.template,
     specLines: identifySpecLines(input.instructions.specLines),
@@ -118,9 +138,10 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     run: {
       head: input.headSha,
       startHead: input.headSha,
+      ...rules.run,
       ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
     },
     nonce: input.nonce,
-    ...(input.instructions.overlay === undefined ? {} : { overlay: input.instructions.overlay }),
+    ...rules.overlay,
   });
 }

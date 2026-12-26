@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { decideStop, evaluateGate } from "../../../src/pipeline/gate/evaluate.js";
+import { APPROVAL_WAITS } from "../../../src/pipeline/merge/eligibility.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
 import type { GatePredicate, PrSnapshot } from "../../../src/pipeline/types.js";
 import { applyNoticeTemplates, composeGate, validatePolicy } from "../../../src/policy/index.js";
@@ -9,6 +10,7 @@ import {
   ruleAdvisories,
   RuleConfigError,
   ruleNoticePolicy,
+  rulePredicateId,
   RULES,
   toRulePredicates,
 } from "../../../src/policy/rules/index.js";
@@ -24,7 +26,7 @@ function facts(over: Partial<RuleFacts> = {}): RuleFacts {
     files: readable(files("src/widget.ts")),
     commits: readable([]),
     waivers: readable([]),
-    botLogins: ["hail-bot[bot]"],
+    bots: { ids: [], logins: ["hail-bot[bot]"] },
     ...over,
   };
 }
@@ -107,6 +109,39 @@ describe("toRulePredicates", () => {
     const labels: RulesConfig = { "required-labels": { mode: "required", labels: ["bot"] } };
     assert.equal(decide(labels).kind, "merge");
     assert.equal(decide(labels, facts(), snapshot({ labels: unreadable() })).kind, "wait");
+  });
+
+  it("waits quietly where only an approval helps, after every rule somebody can put right now", () => {
+    const manifest = facts({ files: readable(files("package.json")) });
+    const both: RulesConfig = {
+      "human-approvals": { mode: "required", count: 2 },
+      "dependency-added-needs-approval": "required",
+    };
+    const waits = decide(both, manifest);
+    assert.equal(waits.kind, "park");
+    assert.ok(waits.kind === "park" && !waits.notice);
+    assert.deepEqual(
+      waits.blockers.map(({ reason }) => reason),
+      ["rule-human-approvals", "rule-dependency-added-needs-approval"],
+    );
+    assert.match(waits.blocker.message, /0 of 2 required .* by people who may approve merges/u);
+    // `forbidden-paths` comes after `human-approvals` in the catalogue.
+    const refused = decide(
+      { ...both, "forbidden-paths": { mode: "required", paths: ["package.json"] } },
+      manifest,
+    );
+    assert.equal(refused.kind, "refuse");
+    assert.equal(refused.blocker.reason, "rule-forbidden-paths");
+  });
+
+  it("the gate knows every rule that waits for an approval", () => {
+    const waiting = RULES.filter((rule) => rule.waitsForApproval === true).map(({ id }) => id);
+    assert.deepEqual(
+      APPROVAL_WAITS.filter((reason) => reason.startsWith("rule-")).sort(),
+      waiting.map(rulePredicateId).sort(),
+    );
+    const asks = RULES.filter(({ needs }) => needs.includes("approval")).map(({ id }) => id);
+    assert.deepEqual(waiting, asks);
   });
 
   it("refuses when a rule fails to run", () => {
@@ -228,7 +263,9 @@ describe("ruleNoticePolicy", () => {
       /An operator can waive .* `bot:waive forbidden-paths`/u,
     );
     const plain = ruleNoticePolicy().definition.noticeTemplates ?? {};
-    assert.equal(Object.keys(plain).length, RULES.length);
+    const reasons = Object.keys(plain);
+    assert.equal(reasons.filter((reason) => !reason.endsWith("-expired")).length, RULES.length);
+    assert.ok(reasons.includes("rule-human-approvals-expired"), "the end of a wait is told");
     assert.doesNotMatch(JSON.stringify(plain), /waive/u);
   });
 });

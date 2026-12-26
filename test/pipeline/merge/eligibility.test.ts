@@ -130,6 +130,10 @@ describe("gateConfigForMerge", () => {
     assert.equal(config.externalReview, "required");
     assert.equal(config.internalReview, "required");
     assert.deepEqual(config.expiryMs, {
+      "approvals-missing": 14 * 24 * 60 * 60_000,
+      "rule-human-approvals": 14 * 24 * 60 * 60_000,
+      "rule-dependency-added-needs-approval": 14 * 24 * 60 * 60_000,
+      "risky-change-unapproved": 14 * 24 * 60 * 60_000,
       "checks-pending": CONFIG.checksWaitMs,
       "checks-missing": CONFIG.checksWaitMs,
       "external-pending": CONFIG.externalWaitMs,

@@ -2,12 +2,12 @@
   "item": "`hail worker`",
   "level": "integration",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-25",
   "evidence": [
     "test/e2e/shadowOnce.dbtest.ts",
     "test/cli/worker.test.ts",
     "test/cli/compose/root.test.ts"
   ],
-  "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; only the router, command, notice, internal-review, fix, external-review and gate handlers are real. A fix is made and checked, never pushed. Tested against Postgres 17 with an in-memory network; never run against github.com.",
+  "limits": "Shadow mode only: a live repository is refused at start. GitHub only. Claims jobs from Postgres and runs them; every handler is real except the ones for push events, conflict resolution, update-branch, workspace cleanup and reconcile, which are placeholders. A fix is made and checked, never pushed. Tested against Postgres 17 with an in-memory network. Hail has read pull requests of a real repository on GitHub in shadow mode and sent nothing. No write to a real code host has been made.",
   "covers": ["command:worker"]
 }

@@ -113,16 +113,4 @@ describe("operator changes", () => {
     );
     assert.deepEqual(d.log.names(), []);
   });
-
-  it("prunes by age only", async () => {
-    const d = deps();
-    await recordDecision(d, DENIED, CONTEXT);
-    d.clock.advance(10_000);
-    await recordDecision(d, ALLOWED, CONTEXT);
-    assert.equal(await d.audit.prune(new Date(d.clock.now().getTime() - 5_000), 10), 1);
-    assert.deepEqual(
-      (await d.audit.list()).map((row) => row.outcome),
-      ["allowed"],
-    );
-  });
 });

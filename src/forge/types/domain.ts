@@ -96,13 +96,26 @@ export interface Actor {
   readonly isBot?: boolean;
 }
 
+const hasId = ({ id }: Actor): boolean => id !== undefined && id !== "";
+
 /**
- * True when two actors are the same account: by stable id when both carry
- * one, otherwise by login. Never true on a login match that the ids contradict.
+ * True when two actors are known to be the same account: both carry a stable
+ * id, and it is the same one. For everything that GRANTS something, such as
+ * taking an edited comment for its author's own words. A login proves
+ * nothing: it can be renamed, and registered again by somebody else.
  */
-export function sameAccount(a: Actor, b: Actor): boolean {
-  if (a.id !== undefined && b.id !== undefined) return a.id === b.id;
-  return a.login === b.login;
+export function surelySameAccount(a: Actor, b: Actor): boolean {
+  return hasId(a) && a.id === b.id;
+}
+
+/**
+ * True unless two actors are known to be different accounts: by stable id
+ * when both carry one, otherwise by login in any case. For everything that
+ * STOPS something, such as the rule that nobody approves an own pull request.
+ */
+export function maybeSameAccount(a: Actor, b: Actor): boolean {
+  if (hasId(a) && hasId(b)) return a.id === b.id;
+  return a.login.toLowerCase() === b.login.toLowerCase();
 }
 
 /** Pull request lifecycle state. */
@@ -178,6 +191,8 @@ export interface ApprovalRecord {
   readonly state: "approved" | "changes_requested";
   /** The commit the approval applied to, when the forge records it. Without it the approval binds to nothing. */
   readonly commit?: Sha;
+  /** Whether this account may give an approval that counts. Undefined: the forge does not say, and it does not count where Hail checks the rule itself. */
+  readonly canApprove?: boolean;
   readonly at: IsoTime;
 }
 
@@ -201,6 +216,37 @@ export interface ChangedFile {
   readonly previousPath?: string;
   /** Unified-diff text when the forge includes it. */
   readonly patch?: string;
+}
+
+/** What a forge says about later changes to a text, and whether somebody hid it. */
+export interface EditState {
+  /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
+  readonly edited?: boolean;
+  /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
+  readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). Undefined: the forge does not tell. */
+  readonly minimized?: boolean;
+}
+
+/**
+ * Whether a text was changed after it was posted: what the forge says, or
+ * else whether its two times differ. Undefined when neither tells.
+ */
+export function wasEdited(text: {
+  readonly edited?: boolean;
+  readonly createdAt?: string | null;
+  readonly updatedAt?: string | null;
+}): boolean | undefined {
+  if (text.edited !== undefined) return text.edited;
+  if (!text.createdAt || !text.updatedAt) return undefined;
+  return text.updatedAt !== text.createdAt;
+}
+
+/** The account that all of `actors` are, told by its id where it has one; null when they differ or one has no name. */
+export function sameActor(actors: readonly (Actor | null)[]): Actor | null {
+  const [first = null] = actors;
+  const key = (actor: Actor | null): string | undefined => actor?.id ?? actor?.login;
+  return actors.every((actor) => actor !== null && key(actor) === key(first)) ? first : null;
 }
 
 /** A conversation comment. `body` is untrusted. */
@@ -241,22 +287,27 @@ export interface Comment {
  * Fail closed: the edit state comes from `edited` when the forge reports it
  * and from the timestamps otherwise, never from the absence of an editor. A
  * trusted author's comment edited by anyone else, or by nobody the forge can
- * name, is data, not instruction.
+ * name, is data, not instruction. An editor without an account id is somebody
+ * else, whatever the login.
  */
 export function commandAuthors(comment: Comment): readonly Actor[] | null {
   if (comment.minimized === true) return null;
   const editor = comment.lastEditor;
   if (editor !== undefined && editor !== null) {
-    return sameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
+    return surelySameAccount(editor, comment.author) ? [comment.author] : [comment.author, editor];
   }
   // No editor is named. Only a comment KNOWN to be unedited can be a command:
   // the forge says so, or it reports both timestamps and they agree. When it
   // reports neither, the edit state is unknown and unknown is not "unedited".
-  const unedited =
-    comment.edited === undefined
-      ? comment.updatedAt !== undefined && comment.updatedAt === comment.createdAt
-      : !comment.edited;
-  return unedited ? [comment.author] : null;
+  return wasEdited(comment) === false ? [comment.author] : null;
+}
+
+/** The text of a submitted review as it is now, with who changed it, from one read. */
+export interface ReviewText extends EditState {
+  readonly reviewId: string;
+  readonly author: Actor | null;
+  /** Untrusted. */
+  readonly body: string;
 }
 
 /** A submitted review. */
@@ -270,11 +321,26 @@ export interface Review {
   readonly submittedAt: IsoTime;
 }
 
+/** One dismissal of a submitted review. */
+export interface ReviewDismissal {
+  readonly reviewId: string;
+  /** Who dismissed it, or null when the code host does not say. */
+  readonly by: Actor | null;
+  /** What the review said before; null when the code host does not say. */
+  readonly previous: "approved" | "changes_requested" | "commented" | null;
+  /** True when a new commit caused it: the code host did it by rule, whoever it names. */
+  readonly stale: boolean;
+}
+
 /** One reply in a review thread. `published: false` means only its author can see it. */
-export interface ThreadReply {
+export interface ThreadReply extends EditState {
+  /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
+  readonly id?: string;
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;
+  /** Undefined when the forge gave no time. */
+  readonly createdAt?: IsoTime;
 }
 
 /**
@@ -282,16 +348,21 @@ export interface ThreadReply {
  * review threads, resolvable discussions, comment threads with a status, and
  * inline comments.
  */
-export interface ReviewThread {
+export interface ReviewThread extends EditState {
   readonly id: string;
   readonly resolved: boolean;
+  /**
+   * Who resolved it last. Null when the forge names nobody (an app, a deleted
+   * account). Undefined on an unresolved thread, and where the forge never says.
+   */
+  readonly resolvedBy?: Actor | null;
   /** The anchored code has since changed. Undefined: the forge does not report it. */
   readonly outdated?: boolean;
   readonly path: string | null;
   readonly line: number | null;
   /** Author of the first comment. */
   readonly author: Actor | null;
-  /** Body of the first comment. */
+  /** Body of the first comment. `edited` and `lastEditor` are about this text. */
   readonly body: string;
   readonly createdAt: IsoTime | null;
   readonly reviewId?: string;
@@ -316,6 +387,8 @@ export type CheckConclusion =
 
 /** One named result at a commit: a check run, a commit status, a pipeline job, a build policy. */
 export interface CheckRun {
+  /** Why `sourceId` is missing, when the host knows the producer and does not vouch for it. */
+  readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
   readonly conclusion?: CheckConclusion;
@@ -323,6 +396,8 @@ export interface CheckRun {
   readonly source?: string;
   /** The pipeline or workflow run it belongs to, when there is one. */
   readonly pipelineId?: string;
+  /** What `Checks.annotations` reads its remarks by. Absent: it has none to read. */
+  readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
   /** The commit the result is for. A result for another commit says nothing about the head. */
@@ -343,6 +418,37 @@ export interface CheckRun {
   readonly required?: boolean;
 }
 
+/** A remark a check attached to a place in the commit it tested. Untrusted text, not redacted. */
+export interface CheckAnnotation {
+  /** A path in the repository, as the check wrote it. */
+  readonly path: string;
+  readonly line?: number;
+  readonly level: "failure" | "warning" | "notice" | "unknown";
+  readonly title?: string;
+  readonly message?: string;
+}
+
+/**
+ * A result from a commit with another version of its workflow file than the default
+ * branch has now, or with one that branch does not have.
+ *
+ * Invariant: this explains why the result does not count. It is never a reason
+ * to count it, so nothing may use `withheldSourceId` as a producer.
+ */
+export interface OtherWorkflow {
+  /** The `sourceId` the result would have. */
+  readonly withheldSourceId: string;
+  /** The workflow file. Untrusted text; quote it. */
+  readonly path: string;
+  /** The branch whose version was compared: the default branch. Absent when a commit was given instead. */
+  readonly branch?: string;
+  /**
+   * Which side changed the file since the two parted. `head`: the commits that
+   * were checked, whatever the branch did. `branch`: only the branch. Absent: not known.
+   */
+  readonly changedBy?: "head" | "branch";
+}
+
 /**
  * Reduces check results to the ones that count: for each `(sourceId, name)`
  * only the newest attempt, and only results that state they are for `head`.
@@ -356,7 +462,8 @@ export function currentChecks(checks: readonly CheckRun[], head: Sha): CheckRun[
   const newest = new Map<string, CheckRun>();
   for (const check of checks) {
     if (check.headSha === undefined || check.headSha !== head) continue;
-    const key = JSON.stringify([check.sourceId ?? null, check.name]);
+    const withheld = check.otherWorkflow?.withheldSourceId ?? null;
+    const key = JSON.stringify([check.sourceId ?? null, withheld, check.name]);
     const seen = newest.get(key);
     if (seen === undefined || isNewerCheck(check, seen)) newest.set(key, check);
   }

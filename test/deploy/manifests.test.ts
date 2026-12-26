@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { parseAllDocuments } from "yaml";
+
+import { parseArgs } from "../../src/cli/args.js";
+import { findCommand } from "../../src/cli/commands.js";
+import { ENV_DATABASE_URL } from "../../src/cli/compose/base.js";
+import { COMMANDS } from "../../src/cli/run.js";
+
+const DEPLOY = fileURLToPath(new URL("../../deploy", import.meta.url));
+
+const read = (...parts: string[]): string => readFileSync(path.join(DEPLOY, ...parts), "utf8");
+
+/** Every list of words under `key`, at any depth. */
+function wordLists(value: unknown, key: string): string[][] {
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([name, inner]: [string, unknown]) =>
+    name === key && Array.isArray(inner) ? [inner.map(String)] : wordLists(inner, key),
+  );
+}
+
+/** The arguments every container in a file hands to the image, whose entry point is `hail`. */
+const fromYaml = (text: string, key: string): string[][] =>
+  parseAllDocuments(text, { merge: true }).flatMap((document) => wordLists(document.toJS(), key));
+
+/** The arguments of a unit; the template unit is started once for each capability. */
+const fromUnit = (text: string): string[][] =>
+  text.split(/\r?\n/u).flatMap((line) => {
+    const [, words] = /^ExecStart=\/usr\/local\/bin\/hail (.+)$/u.exec(line) ?? [];
+    if (words === undefined) return [];
+    const instances = words.includes("%i") ? ["short", "agent"] : [""];
+    return instances.map((name) => words.replace("%i", name).split(" "));
+  });
+
+/** Why the program would refuse these arguments, or null. The flags are those of the real commands. */
+function refusal(argv: readonly string[]): string | null {
+  const found = findCommand(COMMANDS, argv);
+  if (found === null) return "no such command";
+  const parsed = parseArgs(found.command, found.rest);
+  if (!parsed.ok) return parsed.message;
+  // Every flag is optional to the parser; the worker itself refuses to start without this one.
+  const noMode = argv[0] === "worker" && parsed.args.flags["mode"] === undefined;
+  return noMode ? "worker needs --mode" : null;
+}
+
+describe("the files under deploy/", () => {
+  const files = (dir: string, ending: string): string[] =>
+    readdirSync(path.join(DEPLOY, dir)).filter((name) => name.endsWith(ending));
+  const shapes: readonly (readonly [string, readonly string[][]])[] = [
+    ["compose", fromYaml(read("compose", "docker-compose.yml"), "command")],
+    ...files("kubernetes", ".yaml").map(
+      (name) => [name, fromYaml(read("kubernetes", name), "args")] as const,
+    ),
+    ...files("systemd", ".service").map((name) => [name, fromUnit(read("systemd", name))] as const),
+  ];
+
+  for (const [name, commands] of shapes) {
+    it(`${name} starts only commands the program accepts`, () => {
+      assert.ok(commands.length > 0, "no command was found, so nothing was checked");
+      const refused = commands.map((argv) => [argv.join(" "), refusal(argv)] as const);
+      assert.deepEqual(
+        refused.filter(([, why]) => why !== null),
+        [],
+      );
+    });
+  }
+
+  it("notices a flag that no command has", () => {
+    assert.notEqual(refusal(["worker", "--loop"]), null);
+    assert.notEqual(refusal(["worker", "--capabilities", "short"]), null);
+    assert.equal(refusal(["worker", "--mode", "loop"]), null);
+  });
+
+  it("the example environment files set the database URL the program reads", () => {
+    for (const text of [read("compose", ".env.example"), read("systemd", "hail.env.example")]) {
+      assert.ok(text.split(/\r?\n/u).includes(`${ENV_DATABASE_URL}=`));
+    }
+  });
+});

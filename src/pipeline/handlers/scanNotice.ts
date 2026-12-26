@@ -1,6 +1,7 @@
 import type { NewJob } from "../../core/types.js";
+import type { GateDecision } from "../gate/evaluate.js";
 import type { ScanInput } from "../gate/index.js";
-import { UNFINISHED_SCAN } from "../gate/predicates.js";
+import { unfinishedScans } from "../gate/predicates.js";
 import { noticeKey } from "../notices.js";
 import type { NoticeKind } from "../types.js";
 
@@ -8,7 +9,7 @@ import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT, noticeJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { isDone, standingRow } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
-import type { ScanFacts } from "./scan.js";
+import type { ScanReading } from "./scan.js";
 
 /** Reason of the message that the scans finished after all. */
 export const SCANS_FINISHED = "scans-finished";
@@ -16,17 +17,19 @@ export const SCANS_FINISHED = "scans-finished";
 const AGAIN = "-again";
 
 /** What people were told about the scans of one head. */
-export interface ScanStory {
+interface ScanStory {
   /** Whether a notice that the scans did not finish is the last word. */
   readonly stopped: boolean;
   /** Whether people were told that they finished after all. */
   readonly finished: boolean;
 }
 
+type Where = Pick<Scope, "host" | "repo">;
+
 /** Reads what the notices at this head said about the scans. A shadow notice does not count once live. */
-export async function scanStory(
+async function scanStory(
   deps: GateDeps,
-  scope: Pick<Scope, "host" | "repo">,
+  scope: Where,
   threadKey: string,
   head: string,
 ): Promise<ScanStory> {
@@ -37,14 +40,33 @@ export async function scanStory(
     }
     return false;
   };
-  const again = UNFINISHED_SCAN.map((reason) => `${reason}${AGAIN}`);
+  const reasons = unfinishedScans();
   const finished = await told("resumed", [SCANS_FINISHED]);
-  return { finished, stopped: await told("gate-blocked", finished ? again : UNFINISHED_SCAN) };
+  const stops = finished ? reasons.map((reason) => `${reason}${AGAIN}`) : reasons;
+  return { finished, stopped: await told("gate-blocked", stops) };
 }
 
-/** The reason to announce a scan stop under: another one after people heard that the scans had finished. Pure. */
-export function scanStopReason(reason: string, story: ScanStory): string {
-  return story.finished ? `${reason}${AGAIN}` : reason;
+/**
+ * The decision under the reason people know it by. A stop because a scan did
+ * not finish has a reason of its own once they heard that the scans had
+ * finished, so it is told although the first one was. `told` says that they
+ * know this stop already. Every other decision comes back as it is.
+ */
+export async function scanStop(
+  deps: GateDeps,
+  scope: Where,
+  threadKey: string,
+  head: string,
+  decision: GateDecision,
+): Promise<{ readonly decision: GateDecision; readonly told: boolean }> {
+  if (decision.kind !== "refuse" || !unfinishedScans().includes(decision.blocker.reason)) {
+    return { decision, told: false };
+  }
+  const { finished, stopped } = await scanStory(deps, scope, threadKey, head);
+  if (!finished) return { decision, told: stopped };
+  const blocker = { ...decision.blocker, reason: `${decision.blocker.reason}${AGAIN}` };
+  const blockers = [blocker, ...decision.blockers.slice(1)];
+  return { decision: { ...decision, blocker, blockers }, told: stopped };
 }
 
 /**
@@ -52,8 +74,10 @@ export function scanStopReason(reason: string, story: ScanStory): string {
  * finish, and found nothing that blocks. Empty when there is nothing to take back.
  *
  * Invariants:
- * - Only for scans that are clean or switched off. A scan that found
- *   something has its own notice, which says more.
+ * - Only when the searches for secrets and vulnerabilities are clean or
+ *   switched off. One that found something has its own notice, which says
+ *   more. The scan of the CI scripts only has to have an answer: what the
+ *   answer means is for the rule that asks for an approval, in its own words.
  * - At most once per head. A scan stop after it is announced once more, so
  *   the last word is not that all is well; then it stays at that.
  * - The mark that a person has the next move goes with the notice, unless it
@@ -61,22 +85,24 @@ export function scanStopReason(reason: string, story: ScanStory): string {
  */
 export async function scansFinished(
   deps: GateDeps,
-  scope: Pick<Scope, "host" | "repo">,
+  scope: Where,
   threadKey: string,
   head: string,
-  scans: Pick<ScanFacts, "secrets" | "vulnerabilities">,
+  { secrets, vulnerabilities, scripts }: ScanReading,
 ): Promise<NewJob[]> {
   const fine = ({ outcome }: ScanInput): boolean =>
     outcome === "clean" || outcome === "not-scanned";
-  if (!fine(scans.secrets) || !fine(scans.vulnerabilities)) return [];
+  if (!fine(secrets) || !fine(vulnerabilities)) return [];
+  if (scripts !== undefined && !fine(scripts) && scripts.outcome !== "blocked") return [];
   const story = await scanStory(deps, scope, threadKey, head);
   if (story.finished || !story.stopped) return [];
   const key = { threadKey, kind: TERMINAL_NOTICE_EFFECT, key: head, head };
   const reason = (await standingRow(deps, scope, key))?.detail?.["reason"];
-  if (UNFINISHED_SCAN.some((unfinished) => unfinished === reason)) {
+  if (unfinishedScans().some((unfinished) => unfinished === reason)) {
     await deps.effects.clearHead(threadKey, TERMINAL_NOTICE_EFFECT, head);
   }
+  const what = "The stop because of the security scans is over.";
   const detail =
-    "The security scans of this commit have finished and found nothing that blocks. The earlier notice that they did not finish no longer applies.";
-  return [noticeJob(threadKey, { kind: "resumed", reason: SCANS_FINISHED, head, detail })];
+    "The security scans of this commit have finished and found no secret and no vulnerability that blocks. The earlier notice that they did not finish no longer applies.";
+  return [noticeJob(threadKey, { kind: "resumed", reason: SCANS_FINISHED, head, detail, what })];
 }

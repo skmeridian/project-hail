@@ -1,40 +1,54 @@
 import type { JobKind } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
-import type { Blocker, InvariantPredicate, Readable, StopKind, StrictBlocker } from "../types.js";
+import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
-import { decideThreadResolution } from "../protocol/claims.js";
-import type { ThreadResolutionInput } from "../protocol/claims.js";
 
-import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import { describeChangeRequests } from "./changeRequests.js";
+import { hostRules, unreadRules } from "./hostRules.js";
+import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
+import type { Predicate } from "./predicateKit.js";
+import { blockingThreads } from "./threadAnswers.js";
 
-/**
- * A gate predicate over the snapshot and the other modules' results. Every
- * universal predicate guards an invariant, so none can be written to pass on
- * an unreadable input.
- */
-export type Predicate = InvariantPredicate<GateContext>;
-
-/**
- * Reads a snapshot field inside a predicate's `check`. The evaluator calls
- * `check` only when every declared input is readable, so reaching the throw
- * means a predicate read a field it did not declare.
- */
-function need<T>(field: Readable<T>): T {
-  if (!field.ok) throw new TypeError("gate predicate read an input it did not declare");
-  return field.value;
-}
-
-function block(
-  predicate: string,
-  reason: string,
-  message: string,
-  stop: Exclude<StopKind, "route">,
-): StrictBlocker {
-  return { predicate, reason, message, stop };
-}
+export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** The reason of the wait for the pull request that this one is stacked on. */
+export const BASE_STACKED = "base-stacked";
+
+/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
+function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
+  return text.replace(set, "?").slice(0, 160);
+}
+
+/** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
+function unboundText(checks: readonly UnboundCheck[]): string {
+  const quoted = (text: string): string => `\`${plain(text, /[^A-Za-z0-9 ._/+:*-]/gu)}\``;
+  const some = (texts: readonly string[]): string => {
+    const more = texts.length - MAX_PLACES;
+    return [...texts.slice(0, MAX_PLACES), ...(more > 0 ? [`${String(more)} more`] : [])].join(
+      ", ",
+    );
+  };
+  const lines = checks
+    .slice(0, MAX_PLACES)
+    .map(({ name, reportedBy }) =>
+      reportedBy.length === 0
+        ? `${quoted(name)}: nothing with an id has reported it at this commit.`
+        : `${quoted(name)}: reported at this commit by ${some(reportedBy.map(quoted))}.`,
+    );
+  const more = checks.length - lines.length;
+  const known = checks.some(({ reportedBy }) => reportedBy.length > 0);
+  return [
+    ...lines,
+    ...(more > 0 ? [`${String(more)} more.`] : []),
+    ...(known
+      ? ["Anyone who can post a check can choose its name, so look at who that is first."]
+      : []),
+  ].join(" ");
+}
 
 /**
  * Where the threads are, as `file:line`, for a notice. Pure.
@@ -45,32 +59,10 @@ const MAX_PLACES = 5;
 function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
   const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
     if (path === null) return "one not tied to a file";
-    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
-    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-}
-
-/**
- * The blocker for a value read inside `check` that could not be read: a
- * transient failure is retried quietly, anything else waits (with an expiry).
- */
-function unread(
-  predicate: string,
-  read: { readonly why: string; readonly retryAt?: Date },
-  message: string,
-): StrictBlocker {
-  if (read.why === "transient") return block(predicate, "read-transient", message, "retry");
-  if (read.why === "rate-limited" && read.retryAt !== undefined) {
-    return { ...block(predicate, "rate-limited", message, "wait"), retryAt: read.retryAt };
-  }
-  return block(
-    predicate,
-    read.why === "rate-limited" ? "rate-limited" : "unreadable",
-    message,
-    "wait",
-  );
 }
 
 function route(
@@ -153,19 +145,19 @@ export const hold: Predicate = {
 };
 
 /**
- * No human has requested changes. A person's request outranks every
- * automated approval. Bot accounts' reviews are judged by the review
- * predicates, not here.
+ * No person's request for changes stands. It outranks every automated
+ * approval, and it stands across new commits (`standingReviews`). Bot
+ * accounts' reviews are judged by the review predicates, not here.
  */
 export const noHumanChangesRequested: Predicate = {
   id: "human-review",
-  inputs: ["approval"],
-  check: (snapshot) =>
-    need(snapshot.approval).approvers.some(
-      (record) => record.state === "changes_requested" && record.approver.isBot !== true,
-    )
-      ? block("human-review", "changes-requested", "A human reviewer requested changes.", "refuse")
-      : "pass",
+  inputs: ["changeRequests"],
+  check: (snapshot) => {
+    const requests = need(snapshot.changeRequests);
+    return requests.standing.length === 0
+      ? "pass"
+      : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
+  },
   onUnreadable: "wait",
   onFail: "refuse",
   recheckAtMerge: true,
@@ -306,67 +298,17 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,40})\b/iu;
-const NAMES_TEST = /\btests?\s*:\s*\S/iu;
-const DECLINED = /^\s*declined\b[\s\S]*\bspec:\s*\S/iu;
-const DEFERRED = /^\s*deferred to\s+#\d+/iu;
-
-/** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
-export function namedFix(body: string): string | null {
-  return FIXED_IN.exec(body)?.[1]?.toLowerCase() ?? null;
-}
+const OPENED_AGAIN =
+  "Somebody commented after Hail's answer who is trusted, can write to the repository, or whose access Hail could not read, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
 
 /**
- * The claim a reply written by the bot rests on, for `decideThreadResolution`:
- * `Fixed in <sha>` naming a test (`Test: ...`) is `verified` when the commit
- * is one of `verifiedFixes` and `refuted` otherwise; `Declined ... Spec:
- * ...` and `Deferred to #<n>` are `accepted`; anything else rests on no
- * claim (`null`). Pure; accepts `\n` and `\r\n`.
- *
- * Invariant: "Fixed in" is verified only by the host's own record of the
- * commits whose fix claim it checked, never by what the reply says.
- */
-export function replyClaim(
-  body: string,
-  verifiedFixes: readonly string[],
-): ThreadResolutionInput["claim"] {
-  const named = namedFix(body);
-  if (named !== null) {
-    const verified =
-      NAMES_TEST.test(body) && verifiedFixes.some((sha) => sha.toLowerCase().startsWith(named));
-    return verified ? "verified" : "refuted";
-  }
-  return DECLINED.test(body) || DEFERRED.test(body) ? "accepted" : null;
-}
-
-/**
- * True when a reply written by the bot answers its thread: the same rule by
- * which the host resolves a thread (`decideThreadResolution`), so the gate
- * never counts a reply the host itself would not have resolved on.
- */
-export function isCanonicalReply(
-  body: string,
-  verifiedFixes: readonly string[],
-  published = true,
-): boolean {
-  return decideThreadResolution({
-    requested: true,
-    claim: replyClaim(body, verifiedFixes),
-    replyPublished: published,
-  }).resolve;
-}
-
-/**
- * Every review thread is resolved, and every current thread was answered. A
- * thread is answered by a qualifying reply: published (visible to everyone,
- * not pending), with text, and written by the bot's own account or a
- * trusted account, matched by the code host's account id and never by
- * login. The bot's own reply must also be canonical ({@link isCanonicalReply}):
- * an agent's "done" is a claim, and only a verified fix, a decline against a
- * `Spec:` line or a deferral to an issue answers a thread. A trusted
- * person's reply is that person's decision and needs no form. A reply from
- * anyone else, the thread's opener included, answers nothing; nor does a
- * thread somebody clicked "resolve" on without a word. A thread the forge
+ * Every review thread is resolved, and every current thread was answered:
+ * by a trusted person, or by Hail in the canonical form
+ * (`isCanonicalReply`) that the host has on record. An agent's "done" is
+ * a claim: only a verified fix, a decline against a `Spec:` line or a deferral
+ * to an issue answers a thread. `standOf` decides about each thread, also what
+ * a comment after Hail's answer does. A thread somebody clicked "resolve" on
+ * without a word is not answered. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
  * resolved. An unreadable thread list counts as unresolved.
  */
@@ -375,32 +317,32 @@ export const threadsResolved: Predicate = {
   inputs: ["threads"],
   check: (snapshot, context) => {
     const threads = need(snapshot.threads);
-    const { botId, trustedIds, verifiedFixes } = context.inputs.replyAuthors;
-    const known = (id: string | undefined): id is string => id !== undefined && id !== "";
-    const answers = (reply: (typeof threads)[number]["replies"][number]): boolean => {
-      const id = reply.author?.id;
-      if (!reply.published || reply.body.trim() === "" || !known(id)) return false;
-      if (trustedIds.includes(id)) return true;
-      return id === botId && isCanonicalReply(reply.body, verifiedFixes ?? [], reply.published);
-    };
-    const open = threads.filter((thread) => !thread.resolved);
+    // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
+    const { internalReview: internal, externalReview: external } = context.config;
+    const reviewed = internal === "required" || external === "required";
+    const by = context.inputs.replyAuthors;
+    const { open, objected, silent } = blockingThreads(threads, by, reviewed);
     if (open.length > 0) {
+      const how =
+        "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
+      const again = objected.length === 0 ? [] : [`About ${placesOf(objected)}: ${OPENED_AGAIN}`];
       return block(
         "threads-resolved",
         "threads-unresolved",
-        `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}. Read each one on the code host, then resolve it there. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.`,
+        [
+          `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}.`,
+          ...(open.length > objected.length ? [how] : []),
+          ...again,
+        ].join(" "),
         "refuse",
       );
     }
-    const silent = threads.filter(
-      (thread) => thread.outdated !== true && !thread.replies.some(answers),
-    ).length;
-    return silent === 0
+    return silent.length === 0
       ? "pass"
       : block(
           "threads-resolved",
           "threads-unanswered",
-          `${String(silent)} review thread(s) were resolved without a published answer: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account.`,
+          `${String(silent.length)} review thread(s) were resolved without a published answer that stands: a verified fix, a decline or a deferral from Hail, or a reply from a trusted account that is not hidden and that nobody else changed. Hail's answer no longer stands when the external reviewer comments after it and gives no passing verdict on this commit. A reply by a trusted person in the thread settles it.`,
           "refuse",
         );
   },
@@ -409,9 +351,13 @@ export const threadsResolved: Predicate = {
   recheckAtMerge: true,
 };
 
+const ROLE_UNREAD =
+  "The role of an account that wrote an `on` or `off` command could not be read on the code host. While that is so, its `off` counts and its `on` does not. A maintainer named in the configuration can decide with a newer `on` or `off` command.";
+
 /**
- * No trusted instruction is newer than the review, and no fix work is
- * queued. Merging past one would skip work a human asked for.
+ * No trusted instruction is newer than the review: no fix work is queued,
+ * and every comment that could change the decision was handled. Merging past
+ * one would skip work a human asked for, or a command to stop.
  */
 export const noPendingInstruction: Predicate = {
   id: "pending-instruction",
@@ -425,13 +371,24 @@ export const noPendingInstruction: Predicate = {
         "Could not determine whether an instruction is pending.",
       );
     }
-    return pending.value
-      ? route(
-          "pending-instruction",
-          "instruction-pending",
-          "A trusted instruction is newer than the review.",
-          "run.fixer",
-        )
+    if (pending.value) {
+      return route(
+        "pending-instruction",
+        "instruction-pending",
+        "A trusted instruction is newer than the review.",
+        "run.fixer",
+      );
+    }
+    const { newComments } = context.inputs;
+    if (!newComments.ok) {
+      const message = "Could not determine whether a comment holds a new command.";
+      return unread("pending-instruction", newComments, message);
+    }
+    if (newComments.value === "role-unread") {
+      return block("pending-instruction", "command-role-unread", ROLE_UNREAD, "wait");
+    }
+    return newComments.value
+      ? block("pending-instruction", "new-comments", "Hail is reading new comments.", "wait")
       : "pass";
   },
   onUnreadable: "wait",
@@ -439,20 +396,72 @@ export const noPendingInstruction: Predicate = {
   recheckAtMerge: true,
 };
 
-/** The notice about rules of the code host that could not be read. Pure. */
-function unreadRulesText(parts: NonNullable<ChecksInput["unread"]>): string {
-  const which = parts.map(({ rules, permission }) => `${rules} (needs ${permission})`).join(", ");
-  return (
-    `The checks the code host requires could not all be read${which === "" ? "" : `: ${which}`}. ` +
-    "Hail does not merge, because the bot account may be able to bypass the rules it cannot see. " +
-    "Give the bot account that read permission. Naming the checks in checks.required does not lift this."
+/** The notice about rules of the code host that Hail read and cannot evaluate. Pure. */
+function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string {
+  const names = (kind: string): string => {
+    const all = rules.filter((rule) => rule.kind === kind).map((rule) => inlineName(rule.name));
+    const more = all.length > 5 ? ` and ${String(all.length - 5)} more` : "";
+    return `${all.slice(0, 5).join(", ")}${more}`;
+  };
+  const has = (kind: string): boolean => rules.some((rule) => rule.kind === kind);
+  return [
+    ...(has("workflow")
+      ? [
+          `A ruleset of the code host requires a workflow: ${names("workflow")}. Hail does not evaluate required workflows yet.`,
+        ]
+      : []),
+    ...(has("unknown")
+      ? [`The code host has a type of rule that Hail does not know: ${names("unknown")}.`]
+      : []),
+    "Hail does not merge, because it cannot tell whether the rule is met. A person can merge this pull request.",
+  ].join(" ");
+}
+
+const MAX_WORKFLOWS = 3;
+
+/** The reason for each way a workflow file can differ, and what helps. */
+const WORKFLOW_DIFFERS = {
+  outdated: {
+    reason: "checks-workflow-outdated",
+    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+  },
+  changed: {
+    reason: "checks-workflow-changed",
+    help: "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
+  },
+  differs: {
+    reason: "checks-workflow-differs",
+    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+  },
+} as const;
+
+/**
+ * A required check reported and does not count, because the branch holds another
+ * version of its workflow file. Nothing that is waited for changes that, so a person is
+ * told now. Pure.
+ */
+function otherWorkflowBlocker(
+  id: string,
+  { paths, branch, why }: NonNullable<ChecksInput["otherWorkflow"]>,
+): StrictBlocker {
+  const more =
+    paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
+  const files = `${paths.slice(0, MAX_WORKFLOWS).map(inlineName).join(", ")}${more}`;
+  const where = branch === undefined ? "" : ` (${inlineName(branch)})`;
+  const { reason, help } = WORKFLOW_DIFFERS[why];
+  return block(
+    id,
+    reason,
+    `A required check reported a result that does not count: the branch holds another version of this workflow file than the default branch${where} has now: ${files}. ${help}`,
+    "refuse",
   );
 }
 
 /**
  * Required checks are green for exactly this head. Pending parks until a
  * check event; a missing required check is not success, and one that names
- * no producer can never be satisfied, so it refuses at once. A verdict for
+ * no producer can never be satisfied, so it refuses at once, and so does one
+ * whose workflow file the branch holds in another version. A verdict for
  * another commit, or one that failed transiently, is retried quietly.
  */
 export const checksGreen: Predicate = {
@@ -499,14 +508,30 @@ export const checksGreen: Predicate = {
           return block(
             id,
             "required-unbound",
-            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            [
+              "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              ...(checks.unbound === undefined ? [] : [unboundText(checks.unbound)]),
+            ].join(" "),
             "refuse",
           );
         }
         if (checks.reason === "required-unread") {
-          return block(id, "required-unread", unreadRulesText(checks.unread ?? []), "refuse");
+          return unreadRules(id, checks.unread ?? []);
         }
-        return block(id, "checks-missing", "A required check has not reported.", "park");
+        if (checks.reason === "required-workflow" || checks.reason === "unknown-rule") {
+          return block(id, checks.reason, unevaluatedText(checks.unevaluated ?? []), "refuse");
+        }
+        if (checks.otherWorkflow !== undefined) {
+          return otherWorkflowBlocker(id, checks.otherWorkflow);
+        }
+        return block(
+          id,
+          "checks-missing",
+          checks.reason === "no-checks-configured"
+            ? "No check is required, here or on the code host, so nothing shows that this commit was tested. Name one in checks.required, or set checks.allow_no_checks."
+            : "A required check has not reported.",
+          "park",
+        );
       case "red":
         return context.config.fixOnRedChecks
           ? route(id, "checks-red", "A required check failed.", "run.fixer")
@@ -520,14 +545,14 @@ export const checksGreen: Predicate = {
 
 /** Ends the reason of a wait for a scan that has no result yet. */
 const SCAN_PENDING = "-pending";
+/** Begins the reasons of the scan for changed scripts that CI calls. No predicate here has them. */
+const SCRIPTS = "ci-scripts";
+/** The reason of a wait for that scan's result. */
+export const SCRIPTS_PENDING = `${SCRIPTS}${SCAN_PENDING}`;
 
 /** Whether a gate stop waits for the scan job, which wakes the gate. */
-export function awaitsScan(blocker: Blocker): boolean {
-  const { predicate, reason } = blocker;
-  return (
-    (predicate === secretsClean.id || predicate === vulnsWithinPolicy.id) &&
-    reason === `${predicate}${SCAN_PENDING}`
-  );
+export function awaitsScan({ reason }: Blocker): boolean {
+  return scanReasons([SCAN_PENDING]).includes(reason);
 }
 
 /** Ends the reason of a wait for a scan whose outcome could not be read. */
@@ -536,11 +561,25 @@ const SCAN_UNREADABLE = "-unreadable";
 const SCAN_FAILED = "-failed";
 
 const scanReasons = (endings: readonly string[]): readonly string[] =>
-  [secretsClean.id, vulnsWithinPolicy.id].flatMap((id) => endings.map((end) => `${id}${end}`));
+  [secretsClean.id, vulnsWithinPolicy.id, SCRIPTS].flatMap((id) =>
+    endings.map((end) => `${id}${end}`),
+  );
 
-/** Whether a gate stop waits for a result of either security scan, for whatever reason there is none. */
+/** Whether a gate stop waits for a result of a security scan, for whatever reason there is none. */
 export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
+}
+
+/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
+export function unfinishedScans(): readonly string[] {
+  return scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
+}
+
+/** Why a scan has no result, for the notice that ends the wait. */
+export function noResultYet(name: string, { tried }: Pick<ScanInput, "tried">): string {
+  return tried === true
+    ? `The ${name} of the current commit did not complete and is tried again.`
+    : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
 }
 
 function scanPredicate(
@@ -560,10 +599,7 @@ function scanPredicate(
         return block(id, `${id}-stale`, "The security scan is for another commit.", "retry");
       }
       if (scan.outcome === "pending") {
-        const why = scan.tried
-          ? `The ${name} of the current commit did not complete and is tried again.`
-          : `There is no result of the ${name} for the current commit and base branch: no worker with a workspace has completed it. Check that one is running (\`hail worker --capabilities agent\`), and whether the base branch moves faster than a scan takes.`;
-        return block(id, `${id}${SCAN_PENDING}`, why, "wait");
+        return block(id, `${id}${SCAN_PENDING}`, noResultYet(name, scan), "wait");
       }
       if (scan.outcome === "unreadable" && scan.tried === true) {
         const why = `The ${name} of the current commit failed every time it was tried.`;
@@ -578,9 +614,13 @@ function scanPredicate(
           "wait",
         );
       }
-      return scan.outcome === "clean" || scan.outcome === "not-scanned"
-        ? "pass"
-        : block(id, blockedReason, blockedMessage, "refuse");
+      if (scan.outcome === "clean" || scan.outcome === "not-scanned") return "pass";
+      const found = scan.found ?? [];
+      const message =
+        found.length === 0
+          ? blockedMessage
+          : [`The ${name} stops this pull request:`, ...found].join("\n");
+      return block(id, blockedReason, message, "refuse");
     },
     onUnreadable: "wait",
     onFail: "refuse",
@@ -605,13 +645,6 @@ export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",
 );
-
-/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
-export const UNFINISHED_SCAN: readonly string[] = scanReasons([
-  SCAN_FAILED,
-  `${SCAN_PENDING}-expired`,
-  `${SCAN_UNREADABLE}-expired`,
-]);
 
 /**
  * The pull request merges cleanly. A conflict routes to the resolver; a
@@ -682,6 +715,41 @@ export const mergeable: Predicate = {
   recheckAtMerge: true,
 };
 
+/**
+ * The pull request points at a branch Hail merges into: the default branch,
+ * or one the operator listed. Anything else is reviewed like every pull
+ * request and never merged.
+ *
+ * Invariant: it waits only for a pull request that is open now. When that one
+ * is merged or closed, the next look finds none and this refuses, so nothing
+ * waits for something that is gone.
+ */
+export const baseBranch: Predicate = {
+  id: "base-branch",
+  inputs: [],
+  check: (_snapshot, { inputs }) => {
+    if (!inputs.base.ok) {
+      return unread(
+        "base-branch",
+        inputs.base,
+        "Could not read whether Hail merges into the base branch of the pull request.",
+      );
+    }
+    const { branch, mergesInto, stackedOn } = inputs.base.value;
+    if (mergesInto) return "pass";
+    const base = { branch: cleanName(branch), stackedOn };
+    if (stackedOn !== null) {
+      const message = `The base branch is ${inlineName(branch)}, the branch of pull request ${String(stackedOn)}, which is still open. Hail does not merge into it. Once that one is merged, point this pull request at the branch it was merged into; Hail then goes on by itself, unless it has posted another notice about the base branch in between: then it needs a retry. It asks for approvals only after that.`;
+      return { ...block("base-branch", BASE_STACKED, message, "park"), base };
+    }
+    const message = `The base branch is ${inlineName(branch)}, and that is not a branch Hail merges into. Point the pull request at the default branch, or ask the operator to list this one in \`merge.base_branches\`. Hail does not go on by itself after that: it needs a retry or a new commit.`;
+    return { ...block("base-branch", "base-not-allowed", message, "refuse"), base };
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
+
 /** No budget that covers this thread has stopped it. The budget module's exhaustion policy decides; the gate only obeys. */
 export const budgetAvailable: Predicate = {
   id: "budget",
@@ -726,5 +794,8 @@ export const UNIVERSAL_PREDICATES: readonly Predicate[] = [
   secretsClean,
   vulnsWithinPolicy,
   checksGreen,
+  // Before what people are asked for: nobody is asked to approve what is not merged there.
+  baseBranch,
+  hostRules,
   mergeable,
 ];

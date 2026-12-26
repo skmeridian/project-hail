@@ -22,10 +22,14 @@ const direct: InProcessRunner = {
 };
 
 describe("trustedRepoConfigTable", () => {
+  // An adapter that reads configuration from the checkout in one of its modes only.
+  const example = exampleSpec;
+  const subscription = { ...example.auth.subscription, requires_trusted_repo_config: true };
+  const spec = { ...example, auth: { ...example.auth, subscription } };
   const registry = createRunnerRegistry([
-    { id: "open-sub", adapter: "aider" },
-    { id: "open-key", adapter: "aider" },
-    { id: "open-unknown", adapter: "aider" },
+    { id: "open-sub", spec },
+    { id: "open-key", spec },
+    { id: "open-unknown", spec },
     { id: "reviewer", adapter: "claude-code" },
   ]);
   const modes: Record<string, "subscription" | "api-key"> = {
@@ -35,7 +39,7 @@ describe("trustedRepoConfigTable", () => {
   };
   const table = trustedRepoConfigTable(registry, (id) => modes[id]);
 
-  it("flags aider in subscription mode, and an unknown mode as if it were", () => {
+  it("flags the mode that reads the checkout, and an unknown mode as if it were", () => {
     assert.deepEqual(table, {
       "open-sub": true,
       "open-key": false,
@@ -44,7 +48,7 @@ describe("trustedRepoConfigTable", () => {
     });
   });
 
-  it("makes assignment refuse aider subscription mode for an untrusted pull request", () => {
+  it("makes assignment refuse that mode for an untrusted pull request", () => {
     const input = {
       assignment: {
         role: "fix",

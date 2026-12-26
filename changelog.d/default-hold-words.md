@@ -1,0 +1,1 @@
+Added: `commands.default_hold_words: false` lets a repository with a word of its own for holds ignore `bot:hold` and `bot:hold-merge`, so that Hail and another bot can be held one by one. By default both words still hold.

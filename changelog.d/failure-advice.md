@@ -1,0 +1,1 @@
+Changed: when a runner fails for a cause its adapter knows, the notice of the stopped review or fix says the adapter's own sentence about it, such as which Gemini CLI setting is missing. It never shows what the tool printed.

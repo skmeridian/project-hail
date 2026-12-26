@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { LeaseLostError, TransientError } from "../../src/core/types.js";
+import { LeaseLostError, LeaseUnreadableError, TransientError } from "../../src/core/types.js";
 import type { EffectStore, OnceOptions, OnceResult } from "../../src/core/types.js";
 import {
   WOULD_TEXT_LIMIT,
@@ -254,6 +254,11 @@ describe("onceWhenLive", () => {
     // Recorded as done, bound to the head, flagged, and with no id of anything on the forge.
     assert.deepEqual(await row(effect.key), ["confirmed", world.head, { shadow: true }]);
     assert.deepEqual(fake.writes(), []);
+    // The text of a write is kept whole, however long, with nothing Postgres would refuse.
+    const long = "word ".repeat(1_000);
+    await onceWhenLive(target, { ...effect, key: "text", text: `${long}\0\ud800` }, post, options);
+    const kept = { shadow: true, text: `${long}\uFFFD\uFFFD` };
+    assert.deepEqual(await row("text"), ["confirmed", world.head, kept]);
     // A repeat in shadow is answered as already done, exactly as it would be live.
     assert.deepEqual(await onceWhenLive(target, effect, post, options), {
       ran: false,
@@ -331,6 +336,40 @@ describe("onceWhenLive", () => {
     assert.equal((await onceWhenLive(target, absent, quiet, none)).ran, true);
     assert.equal(fake.writes().length, 2);
   });
+
+  for (const arrived of [true, false]) {
+    it(`a live attempt behind a shadow row is settled in shadow too when it ${arrived ? "arrived" : "never left"}`, async () => {
+      let mode: WriteMode = "shadow";
+      const { fake, host, world } = setup(() => mode);
+      const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+      const target = { host, repo: world.repo, effects };
+      const post = (): Promise<unknown> =>
+        host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+      const options = {
+        probe: () => Promise.resolve({ happened: fake.writes().length > 0 }),
+      } as OnceOptions<unknown>;
+      const live = () => effects.get(effect.threadKey, effect.kind, `${effect.key}:live`);
+      await onceWhenLive(target, effect, post, options);
+      mode = "live";
+      const lost = async (): Promise<unknown> => {
+        if (arrived) await post();
+        throw new Error("no answer");
+      };
+      await assert.rejects(onceWhenLive(target, effect, lost, options), /no answer/u);
+      assert.equal((await live())?.state, "attempted");
+
+      mode = "shadow";
+      const known = { ran: false, state: "confirmed" };
+      assert.deepEqual(await onceWhenLive(target, effect, post, options), known);
+      const settled = await live();
+      assert.equal(settled?.state, arrived ? "confirmed" : undefined);
+      assert.notEqual(settled?.detail?.["shadow"], true);
+
+      mode = "live";
+      assert.equal((await onceWhenLive(target, effect, post, options)).ran, !arrived);
+      assert.equal(fake.writes().length, 1, "sent once in all");
+    });
+  }
 
   it("a mode that flips to shadow while the write runs neither loses it nor sends it twice", async () => {
     let mode: WriteMode = "live";
@@ -428,7 +467,7 @@ describe("leaveQueueAfterStop", () => {
     state: "confirmed",
     head: "c1",
     detail: { mode: "queue", state: "requested" },
-    updatedAt: new Date(0),
+    ...{ updatedAt: new Date(0), readAt: new Date(0) },
   } as const;
   const scene = (mode: WriteMode) => {
     const { fake, host, log } = setup(mode);
@@ -447,6 +486,32 @@ describe("leaveQueueAfterStop", () => {
       );
       assert.deepEqual(log.names(), ["effect.after_stop"]);
     }
+  });
+
+  it("reads the lease before the request in both modes, and passes its error on", async () => {
+    for (const mode of ["live", "shadow"] as const) {
+      const { fake, host, log, pr, row } = scene(mode);
+      const lost = (): Promise<void> => Promise.reject(new LeaseUnreadableError());
+      await assert.rejects(
+        withSendCheck(lost, () => leaveQueueAfterStop(host, pr, row, "kill-switch")),
+        LeaseUnreadableError,
+      );
+      assert.deepEqual([fake.writes(), log.names()], [[], []]);
+    }
+  });
+
+  it("a repository that is off after the lease was read gets no request", async () => {
+    let mode: WriteMode = "shadow";
+    const { fake, host } = setup(() => mode);
+    const pr = fake.addPr().ref;
+    const row = { ...made, threadKey: `octo-org/widgets#${String(pr.number)}` };
+    const check = (): Promise<void> => {
+      mode = "off";
+      return Promise.resolve();
+    };
+    const leave = (): Promise<void> => leaveQueueAfterStop(host, pr, row, "shadow");
+    await assert.rejects(withSendCheck(check, leave), WriteRefusedError);
+    assert.deepEqual(fake.writes(), []);
   });
 
   it("refuses an unguarded host, writes that are off, and any row that is not Hail's live request", async () => {

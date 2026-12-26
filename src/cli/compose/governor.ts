@@ -7,11 +7,13 @@ import { PgWorkLog } from "../../core/workLog.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
+import type { FixTotalsDeps } from "../../pipeline/limits/fixGrowth.js";
 import { measurePullRequest } from "../../pipeline/limits/measurePullRequest.js";
 import { storeGovernor } from "../../pipeline/limits/storeGovernor.js";
 import type { ThreadLimits } from "../../pipeline/limits/storeGovernor.js";
 import { sizeReader } from "../../pipeline/limits/storedSize.js";
 import type { BaseTip, SizeReaderDeps } from "../../pipeline/limits/storedSize.js";
+import { shadowStateOf } from "../../pipeline/stores/index.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import type { Exec } from "../../workspace/exec.js";
@@ -101,11 +103,13 @@ export function threadLimits(
   };
 }
 
-/** The change measure over a checkout of the host's own. */
+/** What the governor learns from a checkout of the host's own: the size of the change, and which commits it has. */
 async function composeMeasure(
   { forges, clock, log }: Pick<LoopGovernorInput, "forges" | "clock" | "log">,
   input: MeasuringInput,
-): Promise<NonNullable<SizeReaderDeps["measure"]>> {
+): Promise<
+  Pick<Required<SizeReaderDeps>, "measure"> & Pick<Required<FixTotalsDeps>, "isOnCodeHost">
+> {
   const { shared, tracker } = input;
   const git = new GitRunner({ exec: input.exec ?? new NodeExec(), hostEnv: input.hostEnv });
   const lock = new KeyedLock(
@@ -128,7 +132,10 @@ async function composeMeasure(
     git,
     clock,
   });
-  return (question, limits) => measurePullRequest(source, question, limits.size, log);
+  return {
+    measure: (question, limits) => measurePullRequest(source, question, limits.size, log),
+    isOnCodeHost: (threadKey, commit) => source.isOnCodeHost(threadKey, commit),
+  };
 }
 
 /**
@@ -154,8 +161,8 @@ export async function composeLoopGovernor(
   input: LoopGovernorInput,
 ): Promise<HandlerDeps["loopGovernor"]> {
   const { config, forges, stores, effects, clock, log, measuring } = input;
-  const measure =
-    measuring === undefined ? {} : { measure: await composeMeasure(input, measuring) };
+  const { measure, isOnCodeHost } =
+    measuring === undefined ? {} : await composeMeasure(input, measuring);
   const baseOf = async (threadKey: string): Promise<BaseTip> => {
     const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
     if (pr === null) throw new Error("the thread key names no pull request");
@@ -170,11 +177,13 @@ export async function composeLoopGovernor(
     verdicts: stores.verdicts,
     steps: stores.steps,
     effects,
+    isShadow: shadowStateOf(forges),
+    ...(isOnCodeHost === undefined ? {} : { isOnCodeHost }),
     conflicts: stores.conflicts,
     optIns: stores.optIns,
     workLog: new PgWorkLog(input.db),
     grants: stores.limitGrants,
-    measure: sizeReader({ effects, baseOf, ...measure }),
+    measure: sizeReader({ effects, baseOf, ...(measure === undefined ? {} : { measure }) }),
     clock,
     log,
   });

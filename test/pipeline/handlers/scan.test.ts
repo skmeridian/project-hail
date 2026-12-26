@@ -279,6 +279,58 @@ describe("run.scan: the scans as a job of their own", () => {
     assert.deepEqual(await quiet.queued("run.notice"), []);
   });
 
+  it("takes the notice back when the late scan of the CI scripts asks for an approval only", async () => {
+    const s = scene();
+    s.h.scripts = { stored: "pending", finds: "blocked", found: ["ci/build.sh"] };
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    await s.gate();
+    await post(s);
+    await s.scan();
+    assert.equal(reasons((await s.gate()).queued)[0], "scans-finished");
+  });
+
+  it("in shadow mode the row of a second stop names the notice that was told for it", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    await s.gate();
+    await post(s);
+    await s.scan();
+    await s.gate();
+    assert.equal(await post(s), "scans-finished");
+    moveBase(s, "base-2");
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    await s.gate();
+    const again = "secrets-clean-pending-expired-again";
+    assert.equal(await post(s), again);
+    await s.gate();
+    const row = await s.h.shadowDecisions.read(s.h.threadKey(s.pr.ref), s.pr.headSha);
+    assert.deepEqual([row?.because[0]?.reason, row?.notice?.reason], [again, again]);
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("in shadow mode a failure that was told already is still what the pull request's row says", async () => {
+    const s = scene();
+    s.h.mode = "shadow";
+    await s.gate();
+    s.h.clock.advance(60 * MINUTE);
+    const notice = (await s.gate()).queued.find((job) => job.kind === "run.notice");
+    assert.ok(notice);
+    const { kind, threadKey, payload, dedupeKey } = notice;
+    await s.h.run({ kind, threadKey, payload, dedupeKey: dedupeKey ?? "" });
+    await useUp(s);
+    await wake(s);
+    assert.deepEqual(await s.queued("run.notice"), []);
+    const row = await s.h.shadowDecisions.read(threadKey, s.pr.headSha);
+    assert.equal(row?.outcome, "would-not-merge");
+    assert.equal(row.because[0]?.reason, "secrets-clean-failed");
+    assert.equal(row.notice?.reason, "secrets-clean-failed");
+    assert.deepEqual(s.h.host.writes(), []);
+  });
+
   it("a used-up scan says nothing about a newer head, or while another scan is queued", async () => {
     const s = scene();
     await s.gate();

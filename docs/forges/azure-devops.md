@@ -214,6 +214,15 @@ Hail's trust decisions fail closed on these fields, so this section states where
 
 **No permission lookup.** Azure DevOps has no "permission level of account X on repository Y" read. Access is a set of permission bits in access control lists per security namespace, keyed by identity descriptors, with inheritance through groups; answering for another account means translating its id to a descriptor through the identity service (a different host) and evaluating the lists. That is not implemented and nothing stands in for it: the adapter exports no lookup, so the forge-permission and team sources are unreadable on this forge and grant nothing. Roles come from the explicit account id lists only.
 
+### Text that the fixer may read
+
+Hail passes a review comment to the fixer only when nobody but trusted accounts changed it ([rules](../authorization.md#whose-review-comments-the-fixer-reads)). On Azure DevOps:
+
+- **Who changed a comment:** cannot be told. A changed comment is withheld, even when its author changed it.
+- **Whether the text was changed:** `lastContentUpdatedDate` is about the text alone, so a change of the thread's status does not matter.
+- **Hidden comments:** the API has no such state.
+- **Who resolved a thread:** is not told. A trusted person's comment after Hail's answer is therefore the decision itself, and Hail does not open the thread again ([rules](../reviewers.md#a-comment-after-hails-answer)).
+
 ### Service-hook events: author id and edit version
 
 Checked against the service hook events page on **2026-12-24**.
@@ -226,21 +235,21 @@ Checked against the service hook events page on **2026-12-24**.
 
 ## Capability declaration
 
-| Capability        | Value                          | Why                                                                                                                                                                 |
-| ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `labels`          | `true`                         | Pull request labels                                                                                                                                                 |
-| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database                                                                              |
-| `threadResolve`   | `true`                         | Thread status                                                                                                                                                       |
-| `drafts`          | `native`                       | `isDraft`                                                                                                                                                           |
-| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                                                                                                     |
-| `mergeQueue`      | `false`                        |                                                                                                                                                                     |
-| `checks`          | `true`                         | Statuses and policy evaluations                                                                                                                                     |
-| `requiredChecks`  | `false`                        | Policies are read as evaluations of a pull request. The reference gives no fixed shape for the settings of a status policy, so no list of names is derived from it. |
-| `approvals`       | `unbound`                      | Votes do not name a commit                                                                                                                                          |
-| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                                                                                       |
-| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields"                                                                        |
-| `reviewerRequest` | `true`                         | By identity id                                                                                                                                                      |
-| `branchSync`      | `false`                        | The host merges the base locally and pushes                                                                                                                         |
+| Capability        | Value                          | Why                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `labels`          | `true`                         | Pull request labels                                                                                                                                                                                                                                                                                 |
+| `hiddenMarkers`   | `false`                        | Not documented that HTML comments survive in comment text; state lives in the database                                                                                                                                                                                                              |
+| `threadResolve`   | `true`                         | Thread status                                                                                                                                                                                                                                                                                       |
+| `drafts`          | `native`                       | `isDraft`                                                                                                                                                                                                                                                                                           |
+| `mergeHeadGuard`  | `emulated`                     | See "Completing a pull request"                                                                                                                                                                                                                                                                     |
+| `mergeQueue`      | `false`                        |                                                                                                                                                                                                                                                                                                     |
+| `checks`          | `true`                         | Statuses and policy evaluations                                                                                                                                                                                                                                                                     |
+| `requiredChecks`  | `false`                        | Policies are read as evaluations of a pull request. The reference gives no fixed shape for the settings of a status policy, so no list of names is derived from it.                                                                                                                                 |
+| `approvals`       | `unbound`                      | Votes do not name a commit                                                                                                                                                                                                                                                                          |
+| `webhookAuth`     | `basic-auth` or `token-header` | As configured                                                                                                                                                                                                                                                                                       |
+| `editHistory`     | `false`                        | Neither who last edited a description nor who applied a label is exposed; see "Trust fields" Who changed a comment is not told either, so a reply in a review thread that somebody else changed cannot be recognised and still [answers the thread](../reviewers.md#a-reply-that-somebody-changed). |
+| `reviewerRequest` | `true`                         | By identity id                                                                                                                                                                                                                                                                                      |
+| `branchSync`      | `false`                        | The host merges the base locally and pushes                                                                                                                                                                                                                                                         |
 
 ## Conformance
 

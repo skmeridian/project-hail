@@ -4,12 +4,12 @@ import type { MergeMode } from "../merge/types.js";
 import { buildNotice } from "../notices.js";
 import type { Notice } from "../types.js";
 
+import { stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { executeJob } from "./gate.js";
 import type { GateDeps, GateSetup } from "./gateFacts.js";
 import { MERGE_EFFECT } from "./mergeIo.js";
 import { stepJob } from "./stages.js";
-import { stopJob } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 /** How soon an unconfirmed merge or a gate job handed back is looked at again. */
@@ -88,9 +88,27 @@ export function ended(
   return { kind: "done", reason, summary, followUps };
 }
 
+/** A notice in the words of the repository's notice templates. */
+export function noticeOf(run: MergeRun, notice: Notice): Notice {
+  return run.setup.notice?.(notice) ?? notice;
+}
+
 /** The one notice job of a built notice, through the repository's notice templates. */
 export function tellNotice(run: MergeRun, notice: Notice): NewJob {
-  return stopJob(run.setup.notice?.(notice) ?? notice);
+  return stopJob(noticeOf(run, notice));
+}
+
+/** The notice of a stop, in host wording. */
+export function stopNotice(
+  run: MergeRun,
+  reason: string,
+  why: string,
+  actions: readonly string[],
+): Notice {
+  const { threadKey, head } = run;
+  const what = "The pull request was not merged by Hail.";
+  const about = { threadKey, head, reason, what, why, actions: [...actions] };
+  return buildNotice({ kind: "gate-blocked", ...about });
 }
 
 /** The one notice job of a stop, in host wording. */
@@ -100,20 +118,7 @@ export function tell(
   why: string,
   actions: readonly string[],
 ): NewJob {
-  const { threadKey, head } = run;
-  const what = "The pull request was not merged by Hail.";
-  return tellNotice(
-    run,
-    buildNotice({
-      kind: "gate-blocked",
-      threadKey,
-      head,
-      reason,
-      what,
-      why,
-      actions: [...actions],
-    }),
-  );
+  return tellNotice(run, stopNotice(run, reason, why, actions));
 }
 
 /** Hands `head` back to the gate, which decides again on fresh facts. */

@@ -12,7 +12,9 @@ import type { ScanKind, ScanResult, ScanSubject } from "../../../src/core/scanRe
 import { RateLimitedError } from "../../../src/core/types.js";
 import type { SecuritySection, SecuritySettings } from "../../../src/security/fromConfig.js";
 import { securitySettingsFromConfig } from "../../../src/security/fromConfig.js";
+import { DEFAULT_RISK_RULES } from "../../../src/security/riskyChanges.js";
 import type { Vulnerability, VulnScanOutcome } from "../../../src/security/vuln/types.js";
+import type { CiFiles } from "../../../src/workspace/ciFiles.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
@@ -67,7 +69,8 @@ describe("scanHead", () => {
   let atHead: VulnScanOutcome | Error;
   let atBase: VulnScanOutcome;
   let checkouts: number;
-  let same: Record<ScanKind, boolean> | Error;
+  let same: Record<Exclude<ScanKind, "scripts">, boolean> | Error;
+  let ciFiles: CiFiles | Error;
   beforeEach(() => {
     clock = new FakeClock();
     store = new MemoryScanResultStore(clock);
@@ -77,11 +80,16 @@ describe("scanHead", () => {
     atBase = report();
     checkouts = 0;
     same = { secrets: false, vulnerabilities: false };
+    ciFiles = {
+      changed: ["src/a.ts", "tools/release.sh"],
+      definitions: [{ path: "ci/build.yml", text: "run: ./tools/release.sh\n" }],
+    };
   });
 
   const checkout: ScanCheckout = {
     base: BASE,
     history: () => (history instanceof Error ? Promise.reject(history) : Promise.resolve(history)),
+    ciFiles: () => (ciFiles instanceof Error ? Promise.reject(ciFiles) : Promise.resolve(ciFiles)),
     sameInputSince: () => (same instanceof Error ? Promise.reject(same) : Promise.resolve(same)),
     trees: () => Promise.resolve({ head: "/head", base: "/base", mergeBase: BASE }),
     sources: [
@@ -143,6 +151,10 @@ describe("scanHead", () => {
     assert.match(seen, /github-token/u);
     assert.match(seen, /src\/a\.ts/u);
     assert.ok(!seen.includes(SECRET.secret));
+    // Read from the store, as the gate does it: the notice still says where.
+    const stored = await scanHead({ store, clock, log }, requestWith({ checkout: null }));
+    assert.match(stored.secrets.found?.join() ?? "", /^- src\/a\.ts:\d+ \[github-token\] [^,]*$/u);
+    assert.ok(!JSON.stringify(stored).includes(SECRET.secret));
     const allow = [{ path: "src/a.ts", rule: "github-token", reason: "invented" }];
     assert.deepEqual(await ask({ settings: settings({ allow }) }), ["clean", "clean"]);
   });
@@ -276,6 +288,52 @@ describe("scanHead", () => {
     atHead = report();
     assert.deepEqual(await ask(at(BASE)), ["clean", "clean"], "a result that blocks is not kept");
     assert.equal(scanned(), 8);
+  });
+
+  describe("the scripts that CI calls", () => {
+    const watched = (): SecuritySettings => ({
+      ...settings(),
+      riskRules: DEFAULT_RISK_RULES,
+    });
+    const scripts = async (overrides: Partial<HeadScanRequest> = {}) => {
+      const request = requestWith({ settings: watched(), ...overrides });
+      return (await scanHead({ store, clock, log }, request)).scripts;
+    };
+
+    it("are looked at only where a rule asks, and the changed ones are named", async () => {
+      const without = await scanHead({ store, clock, log }, requestWith());
+      assert.equal(without.scripts, undefined);
+      const found = { head: HEAD, outcome: "blocked", found: ["tools/release.sh"] };
+      assert.deepEqual(await scripts(), found);
+      assert.deepEqual(await scripts({ checkout: null }), found, "remembered");
+      const elsewhere = { baseTip: () => Promise.resolve("e".repeat(40)), checkout: null };
+      assert.deepEqual(await scripts(elsewhere), { head: HEAD, outcome: "pending" });
+    });
+
+    it("are looked at again whenever the base moved: the definitions are its", async () => {
+      ciFiles = { changed: ["tools/release.sh"], definitions: [] };
+      assert.equal((await scripts())?.outcome, "clean");
+      same = { secrets: true, vulnerabilities: true };
+      const base = "e".repeat(40);
+      const definitions = [{ path: "ci/build.yml", text: "run: ./tools/release.sh" }];
+      const moved = await scripts({
+        baseTip: () => Promise.resolve(base),
+        checkout: (use) =>
+          use({
+            ...checkout,
+            base,
+            ciFiles: () => Promise.resolve({ changed: ["tools/release.sh"], definitions }),
+          }),
+      });
+      assert.equal(moved?.outcome, "blocked");
+    });
+
+    it("are unreadable, and nothing is remembered, when they cannot be told", async () => {
+      ciFiles = new Error("too large");
+      assert.equal((await scripts())?.outcome, "unreadable");
+      assert.equal((await scripts({ checkout: null }))?.outcome, "pending");
+      assert.equal((await scripts({ repoId: null }))?.outcome, "unreadable");
+    });
   });
 
   it("keeps the two kinds of result apart", async () => {
