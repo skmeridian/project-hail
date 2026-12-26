@@ -165,10 +165,16 @@ describe("checksInputOf", () => {
 });
 
 describe("bodyTrustOf", () => {
-  const trust = (patch: Parameters<typeof pull>[0]) => {
-    const config = configured({ commands: { hold: "bot-hold" } });
+  const trust = (patch: Parameters<typeof pull>[0], commands: object = {}) => {
+    const config = configured({ commands: { hold: "bot-hold", ...commands } });
     return bodyTrustOf(config, repoOf(config), pull({ author: ALICE, ...patch }));
   };
+
+  it("counts the default hold word beside a renamed one, unless it is switched off", () => {
+    const body = "bot-hold ours\nbot:hold-merge theirs";
+    assert.deepEqual(trust({ body }).holds, ["ours", "theirs"]);
+    assert.deepEqual(trust({ body }, { default_hold_words: false }).holds, ["ours"]);
+  });
 
   it("trusts a body by the id of its last editor, and never without an edit history", () => {
     const body = "Spec: keep it small";

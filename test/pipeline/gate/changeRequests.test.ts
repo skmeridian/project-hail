@@ -148,7 +148,8 @@ test("what people are told about a request that does not block holds ids and com
   const text = describeUncounted({
     ...{ accountId: "42", reviewIds: ["7", "`@x`"], holdTag: "bot:hold" },
   });
-  assert.match(text, /does NOT block the merge/u);
+  assert.match(text, /that request does NOT block the merge/u);
+  assert.match(text, /starts no merge while one is open/u);
   assert.match(text, /account with id 42 .*Review: 7, /u);
   assert.match(text, /comment `bot:hold`/u);
   assert.match(text, /`approval\.change_requests` to `everyone`/u);
