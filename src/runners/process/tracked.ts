@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { Logger, ResourceOwner, TwoPhaseResourceTracker } from "../../core/types.js";
+import { starterNote } from "../../core/processRemover.js";
 import type { ProcessHost, SpawnSpec, SpawnedProcess } from "../types.js";
 import { RUN_MARKER_ENV } from "./marker.js";
 
@@ -34,6 +35,8 @@ export interface TrackedSpawnOptions {
   readonly owner: ResourceOwner;
   /** When the janitor may remove the process whatever its owner's state. */
   readonly expiresAt?: Date;
+  /** The ledger's row of the directory it runs in, which must outlive it. */
+  readonly dependsOn?: string;
 }
 
 /**
@@ -85,12 +88,16 @@ export async function withTrackedProcess<T>(
   use: (child: SpawnedProcess) => Promise<T>,
 ): Promise<T> {
   const marker = randomUUID();
+  // Who starts it. While that process lives, it ends the child itself (`starterLives`).
+  const starter = await deps.inspect?.(process.pid).catch(() => null);
   const record = await deps.ledger.registerIntent({
     kind: "process",
     host: deps.hostName,
     owner: options.owner,
     marker,
+    ...(starter ? { meta: starterNote({ ...starter, pid: process.pid }) } : {}),
     ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
+    ...(options.dependsOn === undefined ? {} : { dependsOn: options.dependsOn }),
   });
   let child: SpawnedProcess | undefined;
   let gone = false;

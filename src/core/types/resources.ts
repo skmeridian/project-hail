@@ -48,6 +48,12 @@ export interface NewResource {
    * registered one. Without it, a pid is never killed on the ledger's word alone.
    */
   readonly generation?: string;
+  /**
+   * The id of the row this resource needs. The janitor removes that one only
+   * after this one is gone: a workspace after every process that runs in it.
+   * Registering fails when that row is no longer active.
+   */
+  readonly dependsOn?: string;
 }
 
 /**
@@ -63,6 +69,8 @@ export interface ResourceIntent extends Omit<NewResource, "locator" | "generatio
    * janitor finds the child by this marker instead of by a pid it never learnt.
    */
   readonly marker: string;
+  /** What else a later look at the row needs, such as who started the process. */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -80,9 +88,10 @@ export interface TwoPhaseResourceTracker extends ResourceTracker {
 }
 
 /** A ledger row. */
-export interface ResourceRecord extends NewResource {
+export interface ResourceRecord extends Omit<NewResource, "dependsOn"> {
   readonly id: string;
   readonly state: ResourceState;
+  readonly dependsOn?: string | null;
   /** Set for a resource registered as a {@link ResourceIntent}; `locator` is empty until attached. */
   readonly marker?: string;
   readonly createdAt: Date;
@@ -102,16 +111,9 @@ export interface ResourceTracker {
   register(resource: NewResource): Promise<ResourceRecord>;
   /** Marks a resource as released after it was removed. Idempotent. */
   release(resourceId: string): Promise<void>;
-  /** Extends a time-to-live, for a resource reused on purpose. This counts as a use. */
-  extend(resourceId: string, expiresAt: Date): Promise<void>;
-}
-
-/** {@link ResourceTracker} that can also say who still uses a resource of another owner. */
-export interface HoldingTracker extends ResourceTracker {
   /**
-   * Names a holder. The janitor keeps a held resource while its holder is
-   * alive, and a path while a process of the holder may still write there.
-   * False when the resource is no longer active.
+   * Extends a time-to-live, for a resource reused on purpose. This counts as a
+   * use. False when the resource is no longer active: do not use it.
    */
-  hold(resourceId: string, holder: ResourceOwner): Promise<boolean>;
+  extend(resourceId: string, expiresAt: Date): Promise<boolean>;
 }

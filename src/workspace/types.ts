@@ -145,7 +145,11 @@ export interface Workspace {
   /** The commit that was checked out and verified. */
   readonly headSha: Sha;
   readonly remoteUrl: string;
-  /** The ledger row for `agentDir`. The host's directory has its own row. */
+  /**
+   * The ledger row for `agentDir`. The row of every process that runs in the
+   * workspace depends on it. The host's directory has a row of its own, on
+   * which this one depends.
+   */
   readonly resourceId: string;
   /** True when an existing per-thread checkout was reused. */
   readonly reused: boolean;
@@ -153,10 +157,10 @@ export interface Workspace {
   readonly fromCache: boolean;
 }
 
-/** Whose process may still be alive, and may still write where it ran. */
-export interface LeftProcess {
-  /** The agent run it belongs to. Null: it belongs to the job that asked for the workspace. */
-  readonly runId: string | null;
+/** What the user of a workspace knows when it gives the workspace back. */
+export interface ReleaseOptions {
+  /** A process that ran in it could not be ended and may still write there. */
+  readonly processLeft?: boolean;
 }
 
 /** A workspace and the duty to give it back. */
@@ -168,11 +172,11 @@ export interface WorkspaceLease {
    * Idempotent, and it never throws: a removal that fails is logged and left
    * to the janitor, so cleanup cannot hide the job's own result.
    *
-   * `left` names a run whose process could not be ended. Then nothing is
-   * removed and no later job gets this workspace: the janitor takes it away
-   * once that process is gone. Only the first call counts.
+   * With `processLeft` nothing is removed and no later job gets this
+   * workspace: the janitor takes it away once every process whose ledger row
+   * depends on `resourceId` is gone. Only the first call counts.
    */
-  release(left?: LeftProcess): Promise<void>;
+  release(options?: ReleaseOptions): Promise<void>;
 }
 
 /**
@@ -182,10 +186,14 @@ export interface WorkspaceLease {
 export interface WorkspaceManager {
   /** Prepares a workspace. The caller must call `release` in a `finally`. */
   acquire(request: WorkspaceRequest): Promise<WorkspaceLease>;
-  /** Prepares a workspace, runs `fn`, and releases the workspace whether `fn` resolved or threw. */
+  /**
+   * Prepares a workspace, runs `fn`, and releases the workspace whether `fn`
+   * resolved or threw. `fn` calls `leave` when a process that ran in it could
+   * not be ended ({@link ReleaseOptions.processLeft}).
+   */
   withWorkspace<T>(
     request: WorkspaceRequest,
-    fn: (workspace: Workspace, leave: (left: LeftProcess) => void) => Promise<T>,
+    fn: (workspace: Workspace, leave: () => void) => Promise<T>,
   ): Promise<T>;
 }
 

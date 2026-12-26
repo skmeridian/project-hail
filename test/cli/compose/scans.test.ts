@@ -113,6 +113,7 @@ describe("composeScans", () => {
       fence: unfenced("the store is a fake"),
       forges: { get: () => guardWrites(host, () => "shadow", { log }) },
       ...{ tracker, clock: systemClock, log, hostname: "host-a", identity: TEST_IDENTITY, roots },
+      platform: process.platform,
       leaseKeyOf: () => "https://forge.example#id:101",
       env: { ...process.env, WIDGET_API_TOKEN: "invented", HAIL_APP_KEY: "invented" },
       boundaries: { store },

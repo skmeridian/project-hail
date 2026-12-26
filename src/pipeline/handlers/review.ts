@@ -83,7 +83,7 @@ async function runReview(
     await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: "launch" });
     throw error;
   }
-  let left: { readonly runId: string } | undefined;
+  let processLeft = false;
   try {
     await ctx.heartbeat();
     const run = {
@@ -91,9 +91,13 @@ async function runReview(
       nonce,
       cwd: checkout.cwd,
       scratchDir: checkout.scratchDir,
+      workspaceId: checkout.workspaceId,
       headSha: subject.headSha,
       signal: ctx.signal,
       onActivity: () => ctx.activity(),
+      onProcessLeft: () => {
+        processLeft = true;
+      },
     };
     const first = await runTurn(deps, turn, run, ticket);
     if (first.kind !== "ran") return first;
@@ -103,7 +107,6 @@ async function runReview(
       detail: "the run did not reach a final answer",
     };
     let { result } = first;
-    if (result.processLeft === true) left = { runId: first.ticket.runId };
     if (result.ok) {
       // Counted before the answer is judged: a run that cannot be used was paid for all the same.
       const { headSha } = subject;
@@ -122,13 +125,12 @@ async function runReview(
       if (repair.kind === "ran") {
         result = repair.result;
         used = repair.ticket;
-        if (result.processLeft === true) left = { runId: used.runId };
         parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
       }
     }
     return { parsed, result, ticket: used };
   } finally {
-    await checkout.release(left);
+    await checkout.release({ processLeft });
   }
 }
 
@@ -324,6 +326,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       excludeIsPreference: settings.distinctFromFixer === "prefer",
       onHeld: (held) => announcePause(kit, ctx, scope, at, held),
       now: clock.now(),
+      queuedAt: job.createdAt,
       log,
     };
     const ticket = await openTicket(deps, turn);

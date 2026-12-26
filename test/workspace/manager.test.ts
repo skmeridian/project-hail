@@ -323,37 +323,36 @@ describe("GitWorkspaceManager", () => {
   it("leaves a checkout with a process in it to the janitor", async () => {
     const rig = await makeRig(root, "eph-left", { mode: "ephemeral" }, false);
     const lease = await rig.manager.acquire(request());
-    await lease.release({ runId: "run-1" });
+    await lease.release({ processLeft: true });
     await lease.release(); // the first call counts
     assert.equal(await pathExists(lease.workspace.path), true);
     const rows = rig.tracker.active();
-    assert.equal(rows.length, 2);
-    for (const { id } of rows) {
-      assert.deepEqual(rig.tracker.holders.get(id), { kind: "run", id: "run-1" });
-    }
+    // The janitor removes the host's half after the agent's, and that one after its processes.
+    const [host, agent, ...others] = rows;
+    assert.equal(agent?.id, lease.workspace.resourceId);
+    assert.deepEqual([host?.dependsOn, agent.dependsOn, others], [undefined, host?.id, []]);
   });
 
   it("leaves the checkout of one job to the janitor when that job says so", async () => {
     const rig = await makeRig(root, "eph-with-left", { mode: "ephemeral" }, false);
     const tree = await rig.manager.withWorkspace(request(), (workspace, leave) => {
-      leave({ runId: null });
+      leave();
       return Promise.resolve(workspace.path);
     });
     assert.equal(await pathExists(tree), true);
     const rows = rig.tracker.active();
     assert.equal(rows.length, 2);
-    for (const { id, owner } of rows) assert.deepEqual(rig.tracker.holders.get(id), owner);
   });
 
   it("gives no later job a kept checkout that a process was left in", async () => {
     const rig = await makeRig(root, "kept-left", { mode: "per-thread", ttlMs: 60_000 }, false);
     const first = await rig.manager.acquire(request());
     const { agentDir, hostDir, path: tree } = first.workspace;
-    await first.release({ runId: "run-1" });
+    await first.release({ processLeft: true });
     const rows = rig.tracker.active();
     assert.equal(rows.length, 2);
-    for (const { id, expiresAt } of rows) {
-      assert.deepEqual(rig.tracker.holders.get(id), { kind: "run", id: "run-1" });
+    assert.equal(rows[1]?.dependsOn, rows[0]?.id);
+    for (const { expiresAt } of rows) {
       assert.ok((expiresAt?.getTime() ?? Infinity) <= Date.now(), "the janitor need not wait");
     }
 
@@ -372,6 +371,19 @@ describe("GitWorkspaceManager", () => {
     await rm(agentDir, { recursive: true });
     for (const { id } of rows) await rig.tracker.release(id);
     assert.equal(await next(), tree);
+  });
+
+  it("makes a new checkout when the janitor has begun to remove the kept one", async () => {
+    const rig = await makeRig(root, "kept-going", { mode: "per-thread", ttlMs: 60_000 }, false);
+    const first = await rig.manager.acquire(request());
+    await first.release();
+    const row = rig.tracker.records.get(first.workspace.resourceId);
+    assert.ok(row !== undefined);
+    rig.tracker.records.set(row.id, { ...row, state: "releasing" });
+    const second = await rig.manager.acquire(request());
+    assert.notEqual(second.workspace.resourceId, row.id);
+    assert.equal(second.workspace.reused, false);
+    await second.release();
   });
 
   it("trusts nothing left in a kept checkout's git directory between jobs", async () => {

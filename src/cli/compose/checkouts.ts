@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { ArtifactStore } from "../../core/artifacts.js";
 import { MAX_SHADOW_BUNDLE_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
-import type { Clock, HoldingTracker, Logger } from "../../core/types.js";
+import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type {
   FixCheckout,
@@ -35,10 +35,10 @@ import type {
   CachePolicy,
   CommitIdentity,
   HostGit,
-  LeftProcess,
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
+  ReleaseOptions,
   Workspace,
   WorkspaceLease,
   WorkspaceManager,
@@ -175,7 +175,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   const directories = (lease: WorkspaceLease) => ({
     cwd: lease.workspace.path,
     scratchDir: lease.workspace.tempDir,
-    release: (left?: LeftProcess) => lease.release(left),
+    workspaceId: lease.workspace.resourceId,
+    release: (options?: ReleaseOptions) => lease.release(options),
   });
 
   /** `workspace` is the lease's own, or that workspace moved to a commit of shadow mode. */
@@ -380,7 +381,7 @@ export interface ComposeCheckoutsInput {
   readonly hostRoot: string;
   /** The guarded registry of `composeForges`. */
   readonly forges: Pick<ForgeRegistry, "get">;
-  readonly tracker: HoldingTracker;
+  readonly tracker: ResourceTracker;
   readonly artifacts: Pick<ArtifactStore, "save">;
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly clock: Clock;

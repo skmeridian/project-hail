@@ -81,6 +81,13 @@ export interface JanitorDeps {
    */
   readonly removers?: Removers;
   /**
+   * True when the worker that started the process of a row still runs. Such a
+   * worker ends the process itself, also after its claim ran out, so the
+   * process and the files without a live owner wait for a later run. Absent:
+   * no worker is looked for.
+   */
+  readonly starterLives?: (row: ResourceRecord) => Promise<boolean>;
+  /**
    * Takes the lock under which a shared store (a `cache` row, or an entry of
    * a `cache` or `deps` root) is used, by its path, without waiting. Null when
    * somebody holds it: the store is then kept for a later run.
@@ -369,10 +376,29 @@ export async function runJanitor(
     }
   }
 
+  let kept = false;
+  /**
+   * True for a process whose worker still runs, and from then on for every
+   * row without a live owner: a process depends on the row of its checkout,
+   * but the rows do not tell of every file it writes to. Processes
+   * come first in a plan. In doubt a process stays: a list that cannot be
+   * read could not confirm its end either.
+   */
+  const inHand = async (row: ResourceRecord): Promise<boolean> => {
+    if (row.kind === "process") {
+      const lives = (await deps.starterLives?.(row).catch(() => true)) ?? false;
+      kept ||= lives;
+      return lives;
+    }
+    return kept;
+  };
+
   const items: JanitorItem[] = [];
   const byId = new Map(resources.map((row) => [row.id, row]));
   // Processes and containers this run tried to stop and could not confirm stopped.
   const unstopped: ResourceRecord[] = [];
+  // Rows this run meant to remove and did not. What they depend on stays as well.
+  const stayed = new Set<string>();
   for (const action of plan.actions) {
     if (dryRun) {
       const bytes = action.type === "forget" ? 0 : (action.bytes ?? 0);
@@ -386,6 +412,13 @@ export async function runJanitor(
     } else if (row !== undefined && unstopped.some((runner) => mayWriteTo(runner, row))) {
       // Never delete under a writer that may still be alive; retried next run.
       outcome = { status: "skipped", bytes: 0, detail: "its process could not be stopped" };
+    } else if (
+      row !== undefined &&
+      resources.some((r) => r.dependsOn === row.id && stayed.has(r.id))
+    ) {
+      outcome = { status: "skipped", bytes: 0, detail: "a resource that needs it is still there" };
+    } else if (row !== undefined && action.reason === "owner-gone" && (await inHand(row))) {
+      outcome = { status: "skipped", bytes: 0, detail: "a worker that started a process runs" };
     } else {
       const mtime =
         action.type === "remove-path" ? scannedMtime.get(path.resolve(action.path)) : undefined;
@@ -399,7 +432,10 @@ export async function runJanitor(
         }),
       );
     }
-    if (row !== undefined && isRunningKind(row) && outcome.status !== "done") unstopped.push(row);
+    if (row !== undefined && outcome.status !== "done") {
+      stayed.add(row.id);
+      if (isRunningKind(row)) unstopped.push(row);
+    }
     items.push({ action, ...outcome });
     deps.log?.event(outcome.status === "failed" ? "gc.failed" : `gc.${action.type}`, {
       target: action.type === "remove-path" ? action.path : action.locator,

@@ -144,13 +144,13 @@ export class MemoryResourceStore implements ResourceStore {
     return Promise.resolve();
   }
 
-  extend(id: string, expiresAt: Date): Promise<void> {
-    this.update(
+  extend(id: string, expiresAt: Date): Promise<boolean> {
+    const extended = this.update(
       id,
       (row) => row.state === "active",
       () => ({ expiresAt, lastUsedAt: this.now() }),
     );
-    return Promise.resolve();
+    return Promise.resolve(extended !== null);
   }
 
   get(id: string): Promise<ResourceRecord | null> {
