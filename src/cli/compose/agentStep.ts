@@ -359,7 +359,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
     leftCheckouts: (threadKey) =>
-      countLeftCheckouts(db, { host: hostname, threadKey, now: clock.now() }),
+      countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),

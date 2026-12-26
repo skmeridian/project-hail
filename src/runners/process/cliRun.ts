@@ -339,6 +339,7 @@ async function runPrepared(
         hostName: deps.hostName,
         log: deps.log,
         ...(deps.inspectProcess === undefined ? {} : { inspect: deps.inspectProcess }),
+        ...(request.onProcessLeft === undefined ? {} : { onLeft: request.onProcessLeft }),
       },
       spec,
       {
