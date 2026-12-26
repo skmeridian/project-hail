@@ -32,7 +32,11 @@ beforeEach(async () => {
   await scratch.db.query(
     "TRUNCATE job, thread_wait, thread, repo_ownership, worker_presence CASCADE",
   );
-  await createRepoOwnershipStore(scratch.db).claim(`${LEASE}101`, "instance-a", 24 * HOUR);
+  await createRepoOwnershipStore(scratch.db, "process-1").claim(
+    `${LEASE}101`,
+    "instance-a",
+    24 * HOUR,
+  );
 });
 
 const store = () =>
@@ -74,9 +78,9 @@ function looks(
     jobs: new PgJobStore(scratch.db, { fence: decisions.check, onExhausted: () => [] }),
     decide: async (repo) => {
       if (!listed()) return { allowed: false, reason: "not-listed" };
-      const held = await createRepoOwnershipStore(scratch.db).owner(leaseKeyOf(repo));
-      return held?.instanceId === "instance-a"
-        ? { allowed: true, mode: "live", epoch: held.epoch }
+      const held = await createRepoOwnershipStore(scratch.db, "process-1").owner(leaseKeyOf(repo));
+      return held?.instanceId === "instance-a" && held.share !== null
+        ? { allowed: true, mode: "live", epoch: held.epoch, share: held.share }
         : { allowed: false, reason: "owned-by-another-instance" };
     },
   });

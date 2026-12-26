@@ -43,9 +43,10 @@ beforeEach(async () => {
 });
 
 const ownership = () =>
-  createRepoOwnershipStore({
-    query: async (text, values) => testDb.db.query(text, values as string[]),
-  });
+  createRepoOwnershipStore(
+    { query: async (text, values) => testDb.db.query(text, values as string[]) },
+    "process-1",
+  );
 
 async function take(instanceId: string): Promise<void> {
   await testDb.db.query(
