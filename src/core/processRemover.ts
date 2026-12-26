@@ -40,19 +40,18 @@ export function starterNote({ pid, generation }: ProcessIdentity): Record<string
  * ends a claim and no worker. Such a worker notices at its next heartbeat and
  * stops its agent itself, so nobody else has to.
  *
- * A row without the note proves nothing: false. Past its expiry a row has no
- * protection either: a worker that hangs must not keep its agent for ever.
+ * A row without the note proves nothing: false. A caller must not wait for
+ * the worker past the row's expiry: one that hangs must not keep its agent
+ * for ever.
  *
  * @throws when the process list cannot be read.
  */
 export async function starterLives(
   control: Pick<ProcessControl, "inspect">,
-  { meta, expiresAt }: Pick<ResourceRecord, "meta" | "expiresAt">,
-  now: Date,
+  { meta }: Pick<ResourceRecord, "meta">,
 ): Promise<boolean> {
   const starter = meta["starter"];
   if (typeof starter !== "object" || starter === null) return false;
-  if (expiresAt.getTime() <= now.getTime()) return false;
   if (!("pid" in starter) || !("generation" in starter)) return false;
   const { pid, generation } = starter;
   if (typeof pid !== "number" || typeof generation !== "string") return false;

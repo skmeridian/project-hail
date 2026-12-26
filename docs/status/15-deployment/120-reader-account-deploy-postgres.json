@@ -1,0 +1,9 @@
+{
+  "item": "Account that only reads, for `hail status` (`deploy/postgres/reader.sql`)",
+  "level": "integration",
+  "wired": "yes",
+  "date": "2026-12-25",
+  "evidence": ["test/cli/reader.dbtest.ts", "docs/ask-hail.md"],
+  "limits": "The shipped file runs on Postgres 17 in tests: the account is refused every table and every write, and the views hold none of the texts put behind them. An administrator runs it by hand, once for each database. The account sees all repositories.",
+  "covers": ["deploy:postgres"]
+}

@@ -37,9 +37,11 @@ export function parseSince(text: string, now: Date): Date | null {
 }
 
 /** Text from the database, made safe for a terminal: no control, direction or other invisible character. */
-const plain = (text: string): string => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
-const time = (at: Date): string => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const short = (sha: string | null): string => (sha === null ? "-" : sha.slice(0, 12));
+export const plain = (text: string): string => text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
+/** A time to the minute, in UTC. */
+export const time = (at: Date): string => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+/** The beginning of a commit, enough to tell it by. */
+export const short = (sha: string | null): string => (sha === null ? "-" : sha.slice(0, 12));
 
 function named({ condition, reason, names }: ShadowReason): string {
   const who = names === undefined || names.length === 0 ? "" : ` (${names.join(", ")})`;
