@@ -217,6 +217,17 @@ test("a run whose process could not be ended: nothing is taken from its checkout
   assert.equal(w.agents.calls[0]?.request.workspaceId, "res-1");
 });
 
+test("a run that throws with its process still there: nothing is taken from its checkout", async () => {
+  const w = await ready();
+  w.agents.script((_runner, request) => {
+    request.onProcessLeft?.();
+    return Promise.reject(new Error("host failure"));
+  });
+  await assert.rejects(run(w), /host failure/u);
+  assert.deepEqual(w.fixCheckouts.calls, []);
+  assert.deepEqual(w.fixCheckouts.left, [true]);
+});
+
 test("a head that moved during the run: nothing is pushed, the work is preserved, the thread is planned again", async () => {
   const w = await ready();
   w.agents.script((runner, request) => {

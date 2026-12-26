@@ -52,7 +52,15 @@ A forge permission or a membership that cannot be read grants nothing. What the 
 - **Membership of a named team is not read.** That needs a permission on the whole organisation that Hail does not ask for, so `roles.<role>.teams` grants nothing on GitHub. Give the team a role in the repository and turn on `forge_permission.enabled`: its members then have that role in GitHub's answer. Or list the people by account id.
 - An older GitHub Enterprise Server whose answer has no `role_name` counts as "cannot be read", so nobody gets a role from it.
 
-A role from the forge lets an account command Hail and approve a merge. Whose pull requests Hail acts on, and who may opt one in, still comes only from the listed maintainers.
+A role from the forge lets an account command Hail and approve a merge.
+
+**It also decides who may opt a pull request in.** With `forge_permission.enabled`, whoever holds `maintain` or `admin` on the repository may do that as well, by the label or by `bot:on`. **These people can start paid work that may end in a merge.** Turn the setting on only when you trust everybody with that access.
+
+- `write` and less never opt in, whatever role you give those levels. If you map `maintain` or `admin` to less than `maintainer`, or set `opt-in` to `operator`, that level does not opt in either.
+- The role is read each time consent is read, so it ends when the access ends. When it cannot be read, there is no consent. Each such read is one more request to the code host.
+- Whose pull requests Hail acts on still comes only from the listed maintainers. A role never makes the author of a pull request a trusted one.
+- There is no separate switch for this.
+- The log names the account behind every opt-in by its id (`consent.opted-in`, field `by`).
 
 ### Bots
 

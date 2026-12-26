@@ -433,7 +433,7 @@ describe("leaveQueueAfterStop", () => {
     state: "confirmed",
     head: "c1",
     detail: { mode: "queue", state: "requested" },
-    updatedAt: new Date(0),
+    ...{ updatedAt: new Date(0), readAt: new Date(0) },
   } as const;
   const scene = (mode: WriteMode) => {
     const { fake, host, log } = setup(mode);
