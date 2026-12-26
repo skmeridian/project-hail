@@ -49,6 +49,10 @@ export interface MergeOptions {
   readonly method: MergeMethod;
   /** Mandatory. The merge happens only if the head is still this commit. */
   readonly expectedHead: Sha;
+  /**
+   * Asks the forge to delete the head branch with the merge, where its merge
+   * call can do that. GitHub's cannot; see {@link RepoMeta.deleteBranch}.
+   */
   readonly deleteBranch?: boolean;
   /**
    * Title and body of the commit a squash or merge writes, built by the host
@@ -83,6 +87,12 @@ export interface PullRequests {
    * read them. Messages are untrusted text.
    */
   commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
+  /**
+   * Whether the base branch has, now, commits that exactly this head lacks.
+   * For a forge whose {@link mergeability} does not always say. Optional:
+   * absent where it does, or where the adapter cannot tell.
+   */
+  behindBase?(pull: PullRequest): Promise<boolean>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;

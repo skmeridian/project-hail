@@ -382,7 +382,11 @@ describe("a comment that nobody handled yet, right before the merge", () => {
     const s = scene();
     await s.run(true);
     assert.equal(merged(s), 1);
-    assert.equal(s.h.host.callsTo("comments.list").length, 3, "plan, facts again, last look");
+    assert.equal(
+      s.h.host.callsTo("comments.list").length,
+      4,
+      "plan, facts again, last look, its turn",
+    );
   });
 
   it("takes a pull request out of the merge queue for an off, and not for another command", async () => {

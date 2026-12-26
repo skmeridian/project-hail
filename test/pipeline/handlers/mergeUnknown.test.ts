@@ -76,7 +76,9 @@ function unanswered(s: Scene, from: WriteMode, modes: readonly WriteMode[]): voi
     if (args[1] === MERGE_EFFECT) {
       effects.markAttempted = mark;
       left = [...modes];
-      host.fail("prs.get", "transient", { times: 1 });
+      host.whenSent("prs.merge", () => {
+        host.fail("prs.get", "transient", { times: 1 });
+      });
     }
     return marked;
   };
