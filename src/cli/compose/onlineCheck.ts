@@ -1,4 +1,3 @@
-import { knownBotIds, rolePath } from "../../config/checks/botRoles.js";
 import { formatPath, issueLines } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
@@ -6,9 +5,10 @@ import { accountOf } from "../../config/types.js";
 import type { AccountEntry, HailConfig, RepoConfig } from "../../config/types.js";
 import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
-import { isHostError } from "../../forge/types.js";
+import { isHostError, isListedBot } from "../../forge/types.js";
 import type { Actor, CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { standingRefusal } from "../../pipeline/gate/hostRules.js";
+import { listedBots } from "./access.js";
 import type { CloneAnswer, CloneProbe } from "./cloneProbe.js";
 import { composeForges } from "./forges.js";
 import { toConsentPolicy } from "./loop.js";
@@ -147,6 +147,17 @@ async function labelFindings({ settings, repo, host, found }: Asked): Promise<vo
 /** A login for comparing: GitHub writes an App's account with and without `[bot]`. */
 const plain = (login: string): string => login.toLowerCase().replace(/\[bot\]$/u, "");
 
+/** Where the accounts of a role are written. `trust` is shorthand for two of them, and most files use it. */
+function rolePath({ slug }: RepoConfig, role: "contributor" | "maintainer" | "operator"): string {
+  const shorthand = { contributor: "command_authors", maintainer: "maintainers", operator: null };
+  const short = shorthand[role];
+  return formatPath(
+    short === null
+      ? ["repos", slug, "authz", "roles", role, "users"]
+      : ["repos", slug, "trust", short],
+  );
+}
+
 /** One account id a repository depends on. */
 interface Named {
   readonly path: string;
@@ -199,17 +210,17 @@ async function accountFindings(asked: Asked, ask: AskAccount): Promise<void> {
   };
   const { maintainers, others } = accountsOf(asked);
   for (const named of others) await look(named);
-  const bots = knownBotIds(config, settings.forge);
+  const forge = config.forges[settings.forge];
+  const bots = forge === undefined ? { ids: [], logins: [] } : listedBots(forge);
   const blocked = new Set(settings.authz.blocked.map(({ id }) => id));
   let able = settings.authz.roles.maintainer.teams.length > 0;
   able ||= settings.authz.forge_permission.enabled;
   for (const named of maintainers) {
     const account = await look(named);
-    const { id } = named.entry;
+    const { id, login } = named.entry;
+    const isBot = account?.isBot === true || isListedBot({ id, login: account?.login ?? login }, bots);
     // An account that could not be asked about is given the benefit of the doubt.
-    if (account !== null && account?.isBot !== true && !bots.has(id) && !blocked.has(id)) {
-      able = true;
-    }
+    if (account !== null && !isBot && !blocked.has(id)) able = true;
   }
   if (able) return;
   found.problems.push({

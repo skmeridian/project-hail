@@ -205,12 +205,14 @@ export interface ChangedFile {
   readonly patch?: string;
 }
 
-/** What a forge says about later changes to a text. */
+/** What a forge says about later changes to a text, and whether somebody hid it. */
 export interface EditState {
   /** Whether the text was changed after it was posted. Undefined: the forge does not tell. */
   readonly edited?: boolean;
   /** The account that changed it last, when the forge names one. Its absence never means "not edited". */
   readonly lastEditor?: Actor | null;
+  /** Hidden or collapsed on the forge (spam, outdated, resolved). Undefined: the forge does not tell. */
+  readonly minimized?: boolean;
 }
 
 /**
@@ -277,6 +279,14 @@ export function commandAuthors(comment: Comment): readonly Actor[] | null {
   // the forge says so, or it reports both timestamps and they agree. When it
   // reports neither, the edit state is unknown and unknown is not "unedited".
   return wasEdited(comment) === false ? [comment.author] : null;
+}
+
+/** The text of a submitted review as it is now, with who changed it, from one read. */
+export interface ReviewText extends EditState {
+  readonly reviewId: string;
+  readonly author: Actor | null;
+  /** Untrusted. */
+  readonly body: string;
 }
 
 /** A submitted review. */
