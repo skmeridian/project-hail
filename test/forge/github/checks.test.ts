@@ -254,6 +254,7 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       .onGraphql("statusCheckRollup", () =>
         rollup([node(1, CI), node(2, ADDED), node(3, CI, { name: "lint" }), node(4, EDITED)]),
       )
+      .on("GET", COMPARE, { json: { merge_base_commit: { sha: PARTED } } })
       .onGraphql("object(expression", blobs([EDITED], [ADDED], asked));
     const { checks } = await host.checks.atPullRequestHead(pr);
     assert.deepEqual(
@@ -267,7 +268,7 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
         ["build", undefined, false],
       ],
     );
-    assert.equal(asked.length, 3, "one comparison per workflow file");
+    assert.equal(asked.length, 5, "one comparison per workflow file, and one more for the cause");
     assert.deepEqual(asked[0], [`${HEAD}:${CI}`, `${BASE}:${CI}`]);
   });
 

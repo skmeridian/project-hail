@@ -485,14 +485,20 @@ function unevaluatedText(rules: NonNullable<ChecksInput["unevaluated"]>): string
 
 const MAX_WORKFLOWS = 3;
 
-/** What helps against each way a workflow file can differ. */
-const WORKFLOW_WAY_ON = {
-  outdated:
-    "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
-  changed:
-    "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
-  differs:
-    "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+/** The reason for each way a workflow file can differ, and what helps. */
+const WORKFLOW_DIFFERS = {
+  outdated: {
+    reason: "checks-workflow-outdated",
+    help: "The pull request does not change that file; the default branch has moved on. Bring this branch up to date with its base: merge the base into it (do not rebase) and push. The checks then run with the current file.",
+  },
+  changed: {
+    reason: "checks-workflow-changed",
+    help: "The pull request itself changes that file, so its own checks cannot vouch for it. A person has to look at that change and merge this pull request.",
+  },
+  differs: {
+    reason: "checks-workflow-differs",
+    help: "Compare the file with the one on the default branch. Bring that version into this branch, or let a person merge this pull request.",
+  },
 } as const;
 
 /**
@@ -508,10 +514,11 @@ function otherWorkflowBlocker(
     paths.length > MAX_WORKFLOWS ? ` and ${String(paths.length - MAX_WORKFLOWS)} more` : "";
   const files = `${paths.slice(0, MAX_WORKFLOWS).map(inlineName).join(", ")}${more}`;
   const where = branch === undefined ? "" : ` (${inlineName(branch)})`;
+  const { reason, help } = WORKFLOW_DIFFERS[why];
   return block(
     id,
-    `checks-workflow-${why}`,
-    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${WORKFLOW_WAY_ON[why]}`,
+    reason,
+    `A required check reported a result that does not count: it ran with another version of the workflow file than the default branch${where} has now: ${files}. ${help}`,
     "refuse",
   );
 }

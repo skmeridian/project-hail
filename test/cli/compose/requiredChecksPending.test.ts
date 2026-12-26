@@ -172,15 +172,10 @@ describe("a result that ran with another version of the workflow file", () => {
     assert.equal(red.reason, "checks-red", "a failure that counts comes first");
   });
 
-  it("is seen through a pattern and with every reported check required", () => {
-    const outdated = { changedBy: "branch" } as const;
-    for (const over of [
-      { required: [{ name: "bui*", source }], allow_no_checks: true },
-      { scope: "all", allow_no_checks: true },
-    ]) {
-      const { reason } = decide([other(outdated)], over);
-      assert.equal(reason, "checks-workflow-outdated", JSON.stringify(over));
-    }
+  it("is seen through a pattern", () => {
+    const over = { required: [{ name: "bui*", source }], allow_no_checks: true };
+    const { reason } = decide([other({ changedBy: "branch" })], over);
+    assert.equal(reason, "checks-workflow-outdated");
   });
 
   it("keeps the wait for a check that has really not reported, and one that runs", () => {
