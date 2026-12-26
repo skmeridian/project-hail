@@ -64,7 +64,8 @@ export type OwnershipRefusal =
   | "ownership-unreadable"
   | "unclaimed"
   | "lease-lapsed"
-  | "owned-by-another-instance";
+  | "owned-by-another-instance"
+  | "served-by-another-worker";
 
 /**
  * The answer of {@link mayActOn}. `mode` is passed on to the forge write
@@ -147,13 +148,13 @@ export type HoldResult = "held" | "taken" | "denied" | "unreadable";
 export async function holdOwnership(
   store: Pick<RepoOwnershipStore, "claim">,
   repoIds: readonly string[],
-  instance: { readonly instanceId: string; readonly ttlMs: number },
+  instance: { readonly instanceId: string; readonly ttlMs: number; readonly ending?: boolean },
   log: Logger,
 ): Promise<Map<string, HoldResult>> {
   const results = new Map<string, HoldResult>();
   for (const repoId of repoIds) {
     try {
-      const claim = await store.claim(repoId, instance.instanceId, instance.ttlMs);
+      const claim = await store.claim(repoId, instance.instanceId, instance.ttlMs, instance);
       if (!claim.held) {
         results.set(repoId, "denied");
         log.event("ownership.denied", { repoId, owner: claim.owner?.instanceId ?? null });
