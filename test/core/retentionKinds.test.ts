@@ -84,6 +84,7 @@ const GOES: readonly string[] = [
   "notice",
   "notice.mention",
   "notice.terminal",
+  "post-absent",
   "queue-rerun",
   "queue-rerun-round",
   "queue-reviewer-role",
