@@ -89,6 +89,8 @@ describe("tool settings: pnpm", () => {
       { engines: { runtime: { name: "node", version: "24", onFail: "download" } } },
       { pnpm: { configDependencies: { widget: "1.0.0" } } },
       { scripts: { test: "a", prepare: "b" } },
+      { volta: { node: "24.0.0" } },
+      { volta: { extends: "./versions.json" } },
     ]) {
       assert.equal(asks(before, after(more)), true, json(more));
     }
@@ -132,6 +134,18 @@ describe("tool settings: other tools", () => {
       ...["gradle/wrapper/gradle-wrapper.properties", "settings.gradle.kts", "app/build.gradle"],
       ...["Gemfile", ".bundle/config", ".cargo/config.toml", "rust-toolchain.toml"],
       ...[".yarn/releases/yarn.cjs", "yarn.config.cjs", ".env.yarn", ".corepack.env"],
+      // Version managers behind the operator's program.
+      ...[
+        ".tool-versions",
+        "mise.toml",
+        ".mise.toml",
+        "mise.local.toml",
+        ".config/mise/config.toml",
+      ],
+      ...[".mise/config.toml", ".nvmrc", "packages/a/.node-version", ".ruby-version"],
+      // .NET, where a project file is a program.
+      ...["global.json", "src/A.csproj", "A.fsproj", "A.vbproj", "Directory.Build.props"],
+      "build/own.targets",
     ]) {
       assert.equal(asks({ [file]: "before" }, { [file]: "after" }), true, file);
       assert.equal(asks({ [file]: "same" }, { [file]: "same" }), false, file);
