@@ -2,7 +2,7 @@ import { isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JobKind, TimerHandle } from "../../core/types.js";
 import { RateLimited } from "../../forge/types.js";
 import type { PrRef } from "../../forge/types.js";
-import { deriveCommandConsent, refreshCommandConsent } from "../consent/index.js";
+import { deriveCommandConsent, refreshCommandConsent, withCommanders } from "../consent/index.js";
 import type { ConsentDecision } from "../consent/index.js";
 
 import { prOf } from "./common.js";
@@ -46,7 +46,8 @@ const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled"
  * Invariant: the store is written only when the comments no longer opt in, and
  * then from the list that was just read. A refresh marks the store as stale
  * first; one that failed here, with no event queued to repeat it, would leave
- * consent closed for everybody after this look.
+ * consent closed for everybody after this look. So who may opt in by role is
+ * asked before that, and the refresh works with those answers.
  */
 async function consentNow(
   deps: HandlerDeps,
@@ -54,14 +55,16 @@ async function consentNow(
   pr: PrRef,
   threadKey: string,
 ): Promise<ConsentDecision> {
-  const { consent: policy, consentContext } = settings;
+  const { consent: policy, consentContext, optInByRole } = settings;
   if (policy.mode === "command") {
     const { comments } = deps.forges.get(pr.repo.forgeId);
     const listed = await comments.list({ kind: "pr", ...pr });
-    if (deriveCommandConsent(policy, threadKey, listed, consentContext).record?.state !== "on") {
+    const { record: before } = await deps.commandConsent.get(threadKey);
+    const ctx = await withCommanders(consentContext, optInByRole, policy, pr, listed, before);
+    if (deriveCommandConsent(policy, threadKey, listed, ctx).record?.state !== "on") {
       await refreshCommandConsent(
         {
-          ...{ ...consentContext, policy, store: deps.commandConsent },
+          ...{ ...ctx, policy, store: deps.commandConsent },
           listComments: () => Promise.resolve(listed),
           threadKeyOf: () => threadKey,
         },

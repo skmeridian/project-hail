@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 
 import { LeaseLostError, RunnersPausedError } from "../../../src/core/types.js";
 import type { JobKind, JsonObject, Outcome } from "../../../src/core/types.js";
-import type { Comment } from "../../../src/forge/types.js";
+import { HostError } from "../../../src/forge/types.js";
+import type { Actor, Comment } from "../../../src/forge/types.js";
+import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import {
   CONSENT_LOOK_MS,
@@ -75,20 +77,23 @@ describe("a running agent", () => {
   });
 
   describe("under consent by command", () => {
-    const byCommand = async () => {
+    const byCommand = async (who: Actor = MONA, optInByRole?: OptInByRole) => {
       const w = world();
       const { harness } = w;
       assert.ok(harness.settings);
       harness.settings = {
         ...harness.settings,
         consent: { mode: "command", on: "bot:on", off: "bot:off" },
+        ...(optInByRole === undefined ? {} : { optInByRole }),
       };
       const target = { kind: "pr" as const, ...w.pr };
-      const on = w.host.addComment(target, MONA, "bot:on");
-      await harness.run(harness.jobFor("comment", w.pr, { commentId: on.id, authorId: "u-mona" }));
+      const on = w.host.addComment(target, who, "bot:on");
+      await harness.run(
+        harness.jobFor("comment", w.pr, { commentId: on.id, authorId: who.id ?? "" }),
+      );
       const off = (): Comment => {
         w.clock.advance(1_000);
-        return w.host.addComment(target, MONA, "bot:off");
+        return w.host.addComment(target, who, "bot:off");
       };
       return { w, off, lists: () => w.host.callsTo("comments.list").length };
     };
@@ -135,6 +140,40 @@ describe("a running agent", () => {
       });
       assert.equal((await review(w)).reason, "no-consent");
       assert.equal(run.stopped, true);
+    });
+
+    describe("when the role on the code host lets an account opt in", () => {
+      const ZED = { login: "zed", id: "u-zed" } as const;
+      const byRole: OptInByRole = (_repo, { id }) => Promise.resolve(id === ZED.id);
+
+      it("goes on after an event, and is ended by the off of that account", async () => {
+        const { w, off } = await byCommand(ZED, byRole);
+        const run = script(w, async (signal) => {
+          await event(w, "comment", { commentId: "1" }, "1");
+          for (let i = 0; i < 3; i += 1) await later(w, RUN_LOOK_MS);
+          assert.equal(signal.aborted, false);
+          const { id } = off();
+          await event(w, "comment", { commentId: id, authorId: ZED.id }, id);
+          await later(w, RUN_LOOK_MS);
+        });
+        assert.equal((await review(w)).reason, "no-consent");
+        assert.equal(run.stopped, true);
+      });
+
+      it("goes on while the role cannot be read, and leaves the consent on record", async () => {
+        let fails = false;
+        const { w } = await byCommand(ZED, (repo, actor) =>
+          fails ? Promise.reject(new HostError("transient", "bad gateway")) : byRole(repo, actor),
+        );
+        const run = script(w, async () => {
+          fails = true;
+          await event(w, "comment", { commentId: "1" }, "1");
+          for (let i = 0; i < 3; i += 1) await later(w, RUN_LOOK_MS);
+          fails = false;
+        });
+        assert.equal((await review(w)).reason, "review-pass");
+        assert.equal(run.stopped, false);
+      });
     });
 
     it("keeps its result when a look without any event failed right before it ended", async () => {
@@ -239,6 +278,17 @@ describe("watchRuns", () => {
       signal.throwIfAborted();
     });
     await assert.rejects(thrown, (error) => error === paused);
+  });
+
+  it("passes a stop of the job itself on to the run at once", async () => {
+    const w = world();
+    const job = new AbortController();
+    const watched = watchRuns(w.deps, { ...w.context(KIND), signal: job.signal }, []);
+    const ended = await watched((signal) => {
+      job.abort();
+      return Promise.resolve(signal.aborted);
+    });
+    assert.deepEqual(ended, { value: true, stopped: null });
   });
 
   it("asks again after a check that failed, and asks the others meanwhile", async () => {
