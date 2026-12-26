@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 
 import { GateRefusedError } from "../../../scripts/live-check/fetchGate.js";
 import { createGitGate, gitRefusal } from "../../../scripts/live-check/gitGate.js";
+import type { GitScope } from "../../../scripts/live-check/gitGate.js";
 import { GitRunner } from "../../../src/workspace/git.js";
 import type { GitRunOptions } from "../../../src/workspace/git.js";
 import type { Exec, ExecResult, ExecSpec } from "../../../src/workspace/exec.js";
@@ -124,11 +127,11 @@ describe("live check: what git may do", () => {
     await run([...PUSH, `${ID}:${OWN}`]);
     const [local, push] = started;
     assert.ok(local && push);
-    assert.equal(gitRefusal(local, scope), null);
-    assert.equal(gitRefusal({ ...local, command: "sh" }, scope), "another program");
+    assert.equal(await gitRefusal(local, scope), null);
+    assert.equal(await gitRefusal({ ...local, command: "sh" }, scope), "another program");
     const more = ["-c", "url.x.insteadOf=y", ...local.args];
     for (const args of [more, local.args.slice(2)]) {
-      assert.equal(gitRefusal({ ...local, args }, scope), "other fixed options");
+      assert.equal(await gitRefusal({ ...local, args }, scope), "other fixed options");
     }
     const withEnv = (spec: ExecSpec, env: Record<string, string>) =>
       gitRefusal({ ...spec, env: { ...spec.env, ...env } }, scope);
@@ -148,15 +151,89 @@ describe("live check: what git may do", () => {
       ["GIT_CONFIG_KEY_0", "url.x.insteadOf"],
       ["GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader"],
     ] as const) {
-      const why = withEnv(push, { [name]: value }) ?? "";
+      const why = (await withEnv(push, { [name]: value })) ?? "";
       assert.ok(why.includes(`the variable ${name}`), `${name}: ${why}`);
     }
-    assert.notEqual(withEnv(local, { GIT_CONFIG_COUNT: "1" }), null, "a header without a remote");
+    assert.notEqual(
+      await withEnv(local, { GIT_CONFIG_COUNT: "1" }),
+      null,
+      "a header without a remote",
+    );
   });
 
   it("is nothing for a host whose environment brings a proxy", async () => {
     const { run, gate } = setup({ hostEnv: { HTTPS_PROXY: "http://invented.example" } });
     await assert.rejects(run(["rev-parse", "HEAD"]), GateRefusedError);
     assert.deepEqual(gate.refused, ["git: the variable HTTPS_PROXY, a proxy"]);
+  });
+});
+
+describe("live check: where git may work", () => {
+  let root: string;
+  let scope: GitScope;
+  const at = (...parts: string[]): string => path.join(root, ...parts);
+  before(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "hail-git-gate-test-"));
+    for (const dir of ["run/tree", "run/git", "other"]) await mkdir(at(dir), { recursive: true });
+    // A junction needs no privilege on Windows; elsewhere the kind is ignored.
+    await symlink(at("other"), at("run", "link"), "junction");
+    await symlink(at("nowhere"), at("run", "dangling"), "junction");
+    scope = { ...setup().scope, folder: at("run") };
+  });
+  after(() => rm(root, { recursive: true }));
+
+  /** A finished command as `GitRunner` builds it, moved to other places. */
+  async function refusal(args: string[], cwd: string, gitDir: string | null, more: Env = {}) {
+    const { run, started } = setup();
+    // The gate of `setup` knows another folder, so what `init` would make is added afterwards.
+    const [first, ...rest] = args;
+    await run(first === "init" ? ["init"] : args);
+    const [spec] = started;
+    assert.ok(spec);
+    const all = first === "init" ? [...spec.args, ...rest] : spec.args;
+    const env = { ...spec.env, ...more } as Record<string, string>;
+    delete env["GIT_DIR"];
+    if (gitDir !== null) env["GIT_DIR"] = gitDir;
+    return gitRefusal({ ...spec, args: all, cwd, env }, scope);
+  }
+
+  const CWD = /^a working directory outside/u;
+  const COMMANDS = [
+    ["clean", "-ffdx"],
+    ["checkout", "--force", "x"],
+    [...PUSH, `${ID}:${OWN}`],
+  ];
+  for (const args of COMMANDS) {
+    it(`${args[0] ?? ""}: only in the run's own folder, and only with a repository named there`, async () => {
+      const [tree, git] = [at("run", "tree"), at("run", "git")];
+      assert.equal(await refusal(args, tree, git), null);
+      assert.equal(await refusal(args, at("run"), at("run", "new", "git")), null, "not made yet");
+      assert.match((await refusal(args, at("other"), git)) ?? "", CWD);
+      assert.match((await refusal(args, root, git)) ?? "", CWD, "the folder above");
+      assert.match((await refusal(args, at("run", "link"), git)) ?? "", CWD, "through a link");
+      assert.match((await refusal(args, at("run", "dangling"), git)) ?? "", CWD);
+      assert.equal(await refusal(args, tree, null), "the variable GIT_DIR is missing");
+      assert.equal(await refusal(args, tree, ""), "the variable GIT_DIR is missing");
+      const outside = "the variable GIT_DIR names a place outside the run's own folder";
+      const places = [at("other"), at("run", "link", "git"), `${at("run", "link")}/../git`];
+      for (const place of [...places, "../../other"]) {
+        assert.equal(await refusal(args, tree, place), outside, place);
+      }
+      const work = { GIT_WORK_TREE: at("run", "link") };
+      assert.match((await refusal(args, tree, git, work)) ?? "", /GIT_WORK_TREE names a place/u);
+    });
+  }
+
+  it("init: may go without a repository, but makes one only in the run's own folder", async () => {
+    const init = (dir: string) => ["init", "--bare", "--", dir];
+    assert.equal(await refusal(init("x"), at("run"), null), null);
+    assert.equal(await refusal(init(at("run", "x")), at("run"), null), null);
+    assert.match((await refusal(init("x"), at("other"), null)) ?? "", CWD);
+    for (const place of [at("other", "x"), at("run", "link", "x")]) {
+      assert.match(
+        (await refusal(init(place), at("run"), null)) ?? "",
+        /^a new repository outside/u,
+      );
+    }
   });
 });
