@@ -181,7 +181,7 @@ export const merge = z
      * `dry-run`; otherwise the configuration does not load.
      */
     allow_unreviewed: z.boolean().default(false),
-    /** Commit title and body. Omitted: the forge's default. */
+    /** Commit title and body. Omitted: the pull request's title when it is trusted, and the head commit. */
     title_template: template.optional(),
     body_template: template.optional(),
     co_author_trailers: z.boolean().default(true),

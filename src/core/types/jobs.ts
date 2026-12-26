@@ -220,6 +220,11 @@ export interface Job {
   /** The delivery that produced this job, when it came from a webhook or a poll. */
   readonly deliveryId: string | null;
   readonly createdAt: Date;
+  /**
+   * When the last wait that is not counted ended (`RequeueOptions.uncounted`).
+   * The job's age is measured from then. Absent: from `createdAt`.
+   */
+  readonly ageFrom?: Date;
 }
 
 /** Input for inserting a job. The store assigns the id, the state and the timestamps. */
