@@ -73,16 +73,4 @@ export class PgReloadRequestStore implements ReloadRequestStore {
     const row = result.rows[0];
     return row === undefined ? null : toRequest(row);
   }
-
-  async pruneCompleted(before: Date, limit: number): Promise<number> {
-    const result = await this.db.query(
-      `DELETE FROM worker_reload_request
-        WHERE id IN (SELECT id FROM worker_reload_request
-                      WHERE completed_at IS NOT NULL AND completed_at < $1
-                      ORDER BY completed_at
-                      LIMIT $2)`,
-      [before, limit],
-    );
-    return result.rowCount ?? 0;
-  }
 }

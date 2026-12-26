@@ -124,23 +124,6 @@ export class PgAuditStore implements AuditStore {
       detail: row.detail,
     }));
   }
-
-  /**
-   * The retention prune. One statement that lifts the append-only trigger
-   * through a transaction-local setting: run on a pool or an autocommit
-   * client, the setting ends with the statement, so no other statement or
-   * session can delete audit rows. Do not call it inside a wider transaction.
-   */
-  async prune(olderThan: Date, limit: number): Promise<number> {
-    const result = await this.db.query(
-      `DELETE FROM audit
-        USING (SELECT set_config('hail.audit_prune', 'on', true) AS flag) AS prune
-        WHERE prune.flag = 'on'
-          AND audit.id IN (SELECT id FROM audit WHERE at < $1 ORDER BY id LIMIT $2)`,
-      [olderThan, clampLimit(limit, 1000, 10_000)],
-    );
-    return result.rowCount ?? 0;
-  }
 }
 
 /** Advisory-lock classes: one keyspace per kind of key, so an account never collides with a pull request. */
@@ -200,14 +183,5 @@ export class PgCommandSpendStore implements CommandSpendStore {
       [key, since],
     );
     return result.rows.map((row) => row["at"]).filter((at): at is Date => at instanceof Date);
-  }
-
-  async prune(before: Date, limit: number): Promise<number> {
-    const result = await this.db.query(
-      `DELETE FROM authz_command_spend
-        WHERE spend_id IN (SELECT spend_id FROM authz_command_spend WHERE at < $1 LIMIT $2)`,
-      [before, clampLimit(limit, 1000, 10_000)],
-    );
-    return result.rowCount ?? 0;
   }
 }

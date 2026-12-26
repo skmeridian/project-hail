@@ -4,8 +4,10 @@ import { describe, it } from "node:test";
 
 import { parse } from "yaml";
 
+import { parseConfig } from "../../src/config/parse.js";
 import { METRIC_CATALOGUE } from "../../src/observability/catalogue.js";
 import type { MetricDefinition } from "../../src/observability/types.js";
+import { minimal } from "../config/fixtures.js";
 
 const DEFINITIONS: readonly MetricDefinition[] = METRIC_CATALOGUE;
 
@@ -145,6 +147,16 @@ interface Rule {
   readonly annotations?: Readonly<Record<string, string>>;
 }
 
+describe("docs/metrics.md", () => {
+  it("names only metrics of the catalogue", () => {
+    const page = readFileSync(new URL("../../docs/metrics.md", import.meta.url), "utf8");
+    metricsIn(page, "docs/metrics.md");
+    for (const [, query = ""] of page.matchAll(/```promql\r?\n([\s\S]*?)```/gu)) {
+      checkExpression(query, [], "docs/metrics.md");
+    }
+  });
+});
+
 describe("example Prometheus alert rules", () => {
   const file = parse(read("prometheus/alerts.yml")) as {
     readonly groups: readonly { readonly name: string; readonly rules: readonly Rule[] }[];
@@ -203,6 +215,21 @@ describe("example Prometheus alert rules", () => {
 });
 
 describe("example collector and scrape configuration", () => {
+  it("scrapes the port and the path that are the defaults", () => {
+    const metrics = parseConfig(minimal({ observability: { metrics: { exporter: "prometheus" } } }))
+      .observability.metrics;
+    assert.ok(metrics.exporter === "prometheus");
+    const [job] = (
+      parse(read("prometheus/scrape.example.yml")) as {
+        scrape_configs: { metrics_path: string; static_configs: { targets: string[] }[] }[];
+      }
+    ).scrape_configs;
+    assert.equal(job?.metrics_path, metrics.path);
+    const targets = job.static_configs.flatMap((entry) => entry.targets);
+    assert.ok(targets.length > 0);
+    for (const target of targets) assert.ok(target.endsWith(`:${String(metrics.port)}`), target);
+  });
+
   it("parses as YAML and contains no credential", () => {
     for (const path of ["prometheus/scrape.example.yml", "otel-collector/config.example.yaml"]) {
       const text = read(path);
