@@ -54,6 +54,27 @@ describe("GitHub checks: which run is current", () => {
   });
 });
 
+it("GitHub checks: says when a run waits for its environment, and not of any other unfinished run", async () => {
+  const { transport, host } = setup();
+  const open = { conclusion: null, started_at: null, completed_at: null };
+  const names = ["waiting", "queued", "in_progress"];
+  transport
+    .on("GET", /check-runs/u, {
+      json: runs(names.map((status, id) => checkRunJson({ ...open, id, name: status, status }))),
+    })
+    .on("GET", /statuses/u, { json: [] })
+    .on("GET", /actions\/runs/u, { json: workflowRuns([]) });
+  const checks = await host.checks.atCommit(repo, HEAD);
+  assert.deepEqual(
+    checks.map(({ name, status, awaitsPerson }) => [name, status, awaitsPerson]),
+    [
+      ["waiting", "queued", true],
+      ["queued", "queued", undefined],
+      ["in_progress", "in_progress", undefined],
+    ],
+  );
+});
+
 describe("GitHub checks: workflow identity at a commit", () => {
   const two = [
     checkRunJson({ id: 1, name: "build", app: ACTIONS, check_suite: { id: 500 } }),
@@ -315,6 +336,16 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       checks.map((check) => check.status),
       ["queued"],
     );
+  });
+
+  it("says when a run waits for its environment", async () => {
+    const { transport, host } = setup();
+    const open = { conclusion: null, startedAt: null, completedAt: null };
+    transport
+      .onGraphql("statusCheckRollup", () => rollup([node(8, CI, { ...open, status: "WAITING" })]))
+      .onGraphql("object(expression", blobs());
+    const { checks } = await host.checks.atPullRequestHead(pr);
+    assert.deepEqual([checks[0]?.status, checks[0]?.awaitsPerson], ["queued", true]);
   });
 });
 

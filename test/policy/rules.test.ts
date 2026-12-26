@@ -195,6 +195,10 @@ describe("riskyChangePredicate", () => {
       "risky-change-unapproved",
       "park",
     ]);
+    const passing = rolesOf(["bob"], "unread").map((role) => ({ ...role, mayPass: true as const }));
+    const holds = (answer: ReturnType<typeof by>) => answer === "pass" || !answer.holdsNobody;
+    assert.equal(holds(by(readable(passing))), true, "a fault that passes keeps the place");
+    assert.equal(holds(by(readable(rolesOf(["bob"], "unread")))), false, "a lasting one does not");
     for (const roles of [rolesOf(["bob"], "unread"), []]) {
       const answer = by(readable(roles));
       assert.deepEqual(reasonOf(answer), ["risky-change-approver-unread", "wait"]);
