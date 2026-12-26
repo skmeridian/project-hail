@@ -643,10 +643,10 @@ describe("run.merge handler: the merge executor", () => {
     });
 
     it("live to shadow after a call without an answer: shadow settles it by reading", async () => {
-      const s = flipping("live", ["live", "live", "live", "shadow"]); // the guard asks twice
+      const s = scene();
+      s.h.host.whenSent("prs.merge", () => (s.h.mode = "shadow"));
       s.h.host.fail("prs.merge", "transient", { times: 1 });
       await s.merge();
-      s.h.mode = "shadow";
       assert.equal((await s.merge()).job.outcome?.reason, "merge-unconfirmed");
       assert.equal((await s.row())?.state, "attempted");
       assert.equal(s.sent("prs.merge"), 1);

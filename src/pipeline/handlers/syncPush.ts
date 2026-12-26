@@ -14,7 +14,13 @@ import { beforePush } from "../merge/queue.js";
 import { ownership, ownershipLost, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, standingRow } from "./effect.js";
-import { authorsOf, recordAuthors, RESOLVE_PUSH_EFFECT, UPDATE_PUSH_EFFECT } from "./fixAuthor.js";
+import {
+  FIX_PUSH_OUTCOME_EFFECT,
+  authorsOf,
+  recordAuthors,
+  RESOLVE_PUSH_EFFECT,
+  UPDATE_PUSH_EFFECT,
+} from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import { agentStepDeps } from "./ports.js";
 import { refusedPush } from "./remoteRefused.js";
@@ -307,6 +313,11 @@ export async function pushMerge(
     () => checkout.push(live ? "send" : "dry-run"),
   );
   ctx.log.event("update.push", { outcome: push.kind, ...detail });
+  if (live && resolved !== null && push.kind !== "unknown") {
+    // As for a fix: a push that was refused must not look like one nobody knows the end of (`headAuthors`).
+    const ended = { ...key, kind: FIX_PUSH_OUTCOME_EFFECT };
+    await markDone(kit, target, ended, { outcome: push.kind });
+  }
   switch (push.kind) {
     case "pushed":
       if (!live) throw new Error("a dry-run push reported that it sent commits");

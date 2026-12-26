@@ -18,13 +18,8 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import {
-  MERGE_EFFECT,
-  MERGE_READ_EFFECT,
-  QUEUED_BASE_EFFECT,
-  READY_EFFECT,
-  countIn,
-} from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, MERGE_WAITED_EFFECT } from "./mergeIo.js";
+import { QUEUED_BASE_EFFECT, READY_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -45,6 +40,8 @@ import { tellUncounted } from "./uncounted.js";
 const EVENT = "merge.skipped";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
+/** Merges of one head that may wait too long for their turn before a person is told. */
+const MAX_WAITS = 5;
 
 /**
  * The facts of the gate. When they cannot be read while Hail follows an entry
@@ -211,7 +208,12 @@ async function mergeHead(
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
     throw new LeaseLostError();
   }
-  const sent = await sendMerge(scope, last, writes);
+  const sent = await sendMerge(deps, scope, last, writes, async () => {
+    const stop = await finalReads(run, last.baseBranch);
+    // Again after those reads, which may take long.
+    if (stop === null) await stillOwned(run);
+    return stop;
+  });
   if (sent.kind !== "held-back") return settle(run, last.mode, sent);
   return shadowMerged(run, last, fresh);
 }
@@ -284,14 +286,15 @@ async function leftOpen(
  * still owns the repository under the epoch the job started with; then, last
  * of all, consent and the holds in force, by command and in a description
  * read once more. This covers every mode: a merge, a place in the queue and
- * the comment that hands the pull request to a person.
+ * the comment that hands the pull request to a person. From the ownership on
+ * it is asked once more when the merge's turn to leave comes (`finalReads`).
  *
  * Invariant: fails closed. What cannot be read is refused or waited for as
  * the gate would, or throws and the job is retried; nothing is sent. The
  * write may go out only for a returned plan.
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
-  const { deps, ctx, scope, threadKey, head } = run;
+  const { deps, ctx, scope, head } = run;
   const facts = await readGateFacts(deps, ctx, scope, earlier);
   const baseOf = ({ snapshot: { pr } }: GateFacts) => (pr.ok ? pr.value.baseBranch : null);
   const now = baseOf(facts);
@@ -301,25 +304,40 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
+  return (await finalReads(run, now)) ?? plan;
+}
+
+/** Throws when the repository is not this installation's any more, or was given back to it since. */
+async function stillOwned({ deps, scope }: MergeRun): Promise<void> {
   const grant = await ownership(deps, scope.repo);
-  if (!grant.allowed || grant.epoch !== scope.epoch) {
-    // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
-    throw ownershipLost();
-  }
+  // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
+  if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
+}
+
+/**
+ * The end of the last look, and what is asked again right before the request
+ * leaves: ownership, the kill switch, consent with the full stop, the base
+ * branch, the holds and new comments. Answers null when the merge may go. It must send nothing: a
+ * write in here would wait for the one it is asked for.
+ */
+async function finalReads(run: MergeRun, base: string | null): Promise<StageOutcome | null> {
+  const { deps, ctx, scope, threadKey, head } = run;
+  await stillOwned(run);
+  // The gate owns what is said about the switch.
+  if (await deps.facts.killSwitch()) return replan(run, head, KILL_SWITCH_REASON);
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
   // The description is read again for this: a hold may have been written since the facts were read.
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
   // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
-  if (pull.baseBranch !== now) return replan(run, head, "base-changed");
+  if (pull.baseBranch !== base) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
   if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
   const news = await readNewComments(deps, scope, threadKey, head, comments);
-  if (news.waits) return replan(run, head, NEW_COMMENTS);
-  return plan;
+  return news.waits ? replan(run, head, NEW_COMMENTS) : null;
 }
 
 /**
@@ -384,6 +402,12 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     await release();
     throw new TransientError("the write mode changed before the merge was sent");
   }
+  if (call.kind === "waited" || call.kind === "stopped" || call.kind === "unread") {
+    await release();
+    ctx.log.event("merge.not-sent", { head, mode, reason: call.kind });
+    if (call.kind === "unread") throw call.error;
+    return call.kind === "stopped" ? call.outcome : waitedTooLong(run);
+  }
   const reads = countIn(await deps.effects.get(threadKey, MERGE_READ_EFFECT, rowKey), "reads");
   const after = await readAfter(run.scope);
   const outcome = interpretMergeResult(
@@ -440,7 +464,7 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
   }
   // A definite answer, or a read that proves it: nothing was merged for this head.
   await release();
-  if (call.kind === "rate-limited" && call.retryAt !== undefined) {
+  if (outcome.reason === "rate-limited" && call.kind === "rate-limited" && call.retryAt) {
     throw new RateLimitedError("merge: rate limited", call.retryAt);
   }
   if (outcome.stop === "retry") throw new TransientError(`merge: ${outcome.reason}`);
@@ -461,6 +485,30 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     tell(run, outcome.reason, "The code host refused to merge the pull request.", [
       `Check the merge requirements on the code host, or merge by hand. When they hold, comment \`${run.scope.settings.tags.retry}\`.`,
     ]),
+  ]);
+}
+
+/**
+ * The merge was not sent, because its turn came too late. The gate looks again
+ * a little later, when fewer writes may be waiting. Out of tries, the one
+ * notice says so, and only a person's `retry` starts the count again.
+ */
+async function waitedTooLong(run: MergeRun): Promise<StageOutcome> {
+  const { deps, threadKey, head } = run;
+  const waits = countIn(await deps.effects.get(threadKey, MERGE_WAITED_EFFECT, head), "waits") + 1;
+  await deps.effects.reserve(threadKey, MERGE_WAITED_EFFECT, head, head);
+  await deps.effects.confirm(threadKey, MERGE_WAITED_EFFECT, head, { waits });
+  if (waits < MAX_WAITS) return replan(run, head, "merge-waited", RECHECK_MS);
+  return ended("merge-waited-often", "the merge waited too long each time", [
+    tell(
+      run,
+      "merge-waited-often",
+      `The merge had to wait too long behind other requests of the same account, ${String(MAX_WAITS)} times. Nothing was sent.`,
+      [
+        `Merge by hand, or comment \`${run.scope.settings.tags.retry}\` when there is less to do.`,
+        "If it happens often, set a shorter `pacing.write_spacing` for this code host.",
+      ],
+    ),
   ]);
 }
 

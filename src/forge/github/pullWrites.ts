@@ -11,17 +11,12 @@ import type { GitHubPullRequestReads } from "./pulls.js";
 import { ProtectedBranchRefused } from "./types.js";
 import type { GitHubPullRequest } from "./types.js";
 
-/** The outcome of a merge, with what happened to the head branch. */
-export interface GitHubMergeResult {
-  readonly mergeCommit?: Sha;
-  /** True when `deleteBranch` was asked for and the branch was deleted. */
-  readonly branchDeleted: boolean;
-}
-
 /** The pull request write operations. */
-export interface GitHubPullRequestWrites extends Pick<PullRequests, "update" | "setDraft"> {
+export interface GitHubPullRequestWrites extends Pick<
+  PullRequests,
+  "update" | "setDraft" | "merge"
+> {
   create(repo: RepoRef, input: Parameters<PullRequests["create"]>[1]): Promise<GitHubPullRequest>;
-  merge(pr: PrRef, options: MergeOptions): Promise<GitHubMergeResult>;
 }
 
 /** What the writes need from the rest of the adapter. */
@@ -29,8 +24,6 @@ export interface PullWriteDeps {
   readonly api: GitHubApi;
   readonly reads: GitHubPullRequestReads;
   readonly pacer: WritePacer;
-  /** Deletes a branch; used only after a merge that asked for it. */
-  readonly deleteBranch: (repo: RepoRef, branch: string, expectedHead: Sha) => Promise<void>;
 }
 
 const READY = `mutation($id: ID!) {
@@ -56,12 +49,14 @@ function messageOf({ method, commitTitle, commitBody }: MergeOptions): Record<st
  * - the expected head is mandatory and is sent as GitHub's own `sha` guard,
  *   so a head that moved is refused by GitHub, not by a race-prone pre-check;
  * - an answer whose outcome is unknown (a server error, a lost connection)
- *   is settled by reading the pull request, never by sending the merge again;
+ *   is settled by reading the pull request, never by sending the merge again.
+ *   When that read fails too, the outcome stays unknown: the error of the read
+ *   says nothing about the merge and is not passed on;
  * - a refusal is classified by reading why: `head_moved`, `conflict`,
  *   {@link ProtectedBranchRefused}, or plain `not_mergeable`;
- * - the head branch is deleted only on request, only for a same-repository
- *   head, and only after confirming that no open pull request targets it.
- *   When that cannot be confirmed the branch stays.
+ * - it does nothing after the merge that could fail and hide it. GitHub's merge
+ *   call cannot delete the head branch, so `deleteBranch` has no effect here:
+ *   the caller deletes it with `RepoMeta.deleteBranch`.
  */
 export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestWrites {
   const { api, reads, pacer } = deps;
@@ -89,22 +84,6 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         cause,
       },
     );
-  }
-
-  async function deleteHeadBranch(pull: GitHubPullRequest, merged: Sha): Promise<boolean> {
-    if (pull.headIsFork) return false;
-    try {
-      const dependants = await reads.list(pull.ref.repo, {
-        state: "open",
-        baseBranch: pull.headBranch,
-      });
-      if (dependants.length > 0) return false;
-      await deps.deleteBranch(pull.ref.repo, pull.headBranch, merged);
-      return true;
-    } catch {
-      // The merge stands; a branch that could not be checked or removed stays.
-      return false;
-    }
   }
 
   return {
@@ -147,7 +126,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
       );
     },
 
-    async merge(pr, options): Promise<GitHubMergeResult> {
+    async merge(pr, options): Promise<{ mergeCommit?: Sha }> {
       const expectedHead = options.expectedHead.toLowerCase();
       if (!isFullCommitId(expectedHead)) {
         throw new HostError("validation", "a merge names the full head commit it expects");
@@ -171,7 +150,9 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
         if (err.kind === "transient") {
           // Unknown outcome (a timeout, an aborted write, a 5xx): the request
           // may have been applied. Read, do not resend.
-          const after = await reads.get(pr);
+          const after = await reads.get(pr).catch(() => {
+            throw err;
+          });
           if (after.state !== "merged" || after.headSha !== expectedHead) throw err;
           mergeCommit = after.mergeCommit;
         } else if (err.status === 409) {
@@ -184,11 +165,7 @@ export function createPullRequestWrites(deps: PullWriteDeps): GitHubPullRequestW
           throw err;
         }
       }
-      const branchDeleted =
-        options.deleteBranch === true
-          ? await deleteHeadBranch(await reads.get(pr), expectedHead)
-          : false;
-      return { ...(mergeCommit === undefined ? {} : { mergeCommit }), branchDeleted };
+      return mergeCommit === undefined ? {} : { mergeCommit };
     },
   };
 }

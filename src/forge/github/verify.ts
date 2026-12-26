@@ -244,6 +244,15 @@ export async function verifyGitHubReads(
       },
     ],
     [
+      "prs.commits",
+      "GET /repos/{owner}/{repo}/pulls/{n}/commits",
+      async () => {
+        // Throws when the list is cut or does not end at the head.
+        const commits = await host.prs.commits(await host.prs.get(pr));
+        return count(commits, "commits");
+      },
+    ],
+    [
       "prs.diff",
       "GET /repos/{owner}/{repo}/pulls/{n} (diff media type)",
       async () => `${String((await host.prs.diff(pr)).length)} characters`,

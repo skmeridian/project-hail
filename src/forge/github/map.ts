@@ -219,6 +219,16 @@ export function mapReview(json: unknown): Review {
   });
 }
 
+/** The accounts GitHub matches to a commit's author and committer. One it cannot match is left out. */
+export function commitAccounts(json: unknown): string[] {
+  const ids = ["author", "committer"].flatMap((role) => {
+    const user = at(json, role);
+    const id = isRecord(user) ? optInt(user, "id", WHAT) : undefined;
+    return id === undefined ? [] : [String(id)];
+  });
+  return [...new Set(ids)];
+}
+
 /**
  * Maps a `review_dismissed` event. A `dismissal_commit_id` means a new commit
  * made the review stale; the actor is then whoever pushed, not a decision.
