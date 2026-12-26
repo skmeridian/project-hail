@@ -152,9 +152,13 @@ export class Transcript {
       case "tool-result": {
         const what =
           ended === undefined ? "" : `${ended.name} after=${seconds(at.getTime() - ended.since)} `;
+        const exit = event.exitCode === undefined ? "" : `exit=${String(event.exitCode)} `;
+        const output = inline(event.output);
+        const bytes =
+          event.output === undefined ? "" : `bytes=${String(Buffer.byteLength(output))} `;
         line(
           "tool-result",
-          `${what}ok=${String(event.ok ?? "unknown")} ${inline(event.output)}`,
+          `${what}ok=${String(event.ok ?? "unknown")} ${exit}${bytes}${output}`,
           DETAIL_LIMIT,
         );
         break;

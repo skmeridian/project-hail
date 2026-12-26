@@ -1,14 +1,11 @@
-import type { Handler, Job, JsonObject, NewJob } from "../../core/types.js";
+import type { Job, JsonObject, NewJob } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { ScanInput } from "../gate/index.js";
 
-import { ignore, isOutcome } from "./common.js";
 import type { Scope } from "./common.js";
 import { recordFact, standingRow } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
 import { stepJob } from "./stages.js";
-import { consentStop, openStage } from "./stageKit.js";
-import type { StageOutcome } from "./stageKit.js";
 
 /**
  * Effect kind of a scan that ended without a result for good, detail the
@@ -19,12 +16,10 @@ import type { StageOutcome } from "./stageKit.js";
 export const SCAN_ENDED_EFFECT = "scan-ended";
 /** Effect kind of one failed try of a head's scans: key `<head>:<n>`, bound to the head. */
 export const SCAN_TRY_EFFECT = "scan-try";
-/** Log event of a scan job that ended without scanning. */
-const EVENT = "scan.skipped";
 /** When a scan that did not complete is tried again. After the last of these it has failed. */
-const RETRY_AFTER_MS = [5 * 60_000, 15 * 60_000] as const;
+export const RETRY_AFTER_MS = [5 * 60_000, 15 * 60_000] as const;
 
-const SCANS = ["secrets", "vulnerabilities"] as const;
+export const SCANS = ["secrets", "vulnerabilities"] as const;
 
 /** The outcomes of both scans of one head. */
 export interface ScanReading {
@@ -49,39 +44,41 @@ export interface ScanFacts extends ScanReading {
  * later try of a scan that failed must not hold back the first scan of a
  * newer head, which would be merged into it.
  */
-function scanJob(threadKey: string, head: string): NewJob {
+export function scanJob(threadKey: string, head: string): NewJob {
   const job = stepJob("run.scan", threadKey, head);
   return { ...job, dedupeKey: `${threadKey}:run.scan:${head}` };
 }
 
-const tryKey = (threadKey: string, head: string, n: number) => ({
-  ...{ threadKey, kind: SCAN_TRY_EFFECT, key: `${head}:${String(n)}`, head },
+/** The row of one failed try. `scanned` names what was scanned, when that is not the head. */
+export const tryKey = (threadKey: string, head: string, n: number, scanned = head) => ({
+  ...{ threadKey, kind: SCAN_TRY_EFFECT, key: `${scanned}:${String(n)}`, head },
 });
 
 /**
  * How many tries in a row failed at this head, over all its scan jobs: a job
  * asked for because the base moved goes on counting.
  */
-async function failedTries(
+export async function failedTries(
   deps: GateDeps,
   scope: Pick<Scope, "host" | "repo">,
   threadKey: string,
   head: string,
+  scanned = head,
 ): Promise<number> {
   let tries = 0;
   while (
     tries <= RETRY_AFTER_MS.length &&
-    (await standingRow(deps, scope, tryKey(threadKey, head, tries + 1))) !== null
+    (await standingRow(deps, scope, tryKey(threadKey, head, tries + 1, scanned))) !== null
   ) {
     tries += 1;
   }
   return tries;
 }
 
-const failedKey = (threadKey: string, head: string) => ({
+export const failedKey = (threadKey: string, head: string) => ({
   ...{ threadKey, kind: SCAN_ENDED_EFFECT, key: head, head },
 });
-const notNeededKey = (threadKey: string, head: string, request: string) => ({
+export const notNeededKey = (threadKey: string, head: string, request: string) => ({
   ...{ threadKey, kind: SCAN_ENDED_EFFECT, key: `${head}:${request}`, head },
 });
 
@@ -130,16 +127,24 @@ export async function readScans(
  * What a scan job that failed for good leaves behind instead of a notice: the
  * job that has the gate record it (`recordFailedScan`) and post the one
  * notice. Null for any other job, and for one that names no head.
+ *
+ * Invariant: a scan of a stored fix wakes the gate of that fix, never the one
+ * of the pushed head.
  */
 export function failedScanWake(job: Pick<Job, "kind" | "threadKey" | "payload">): NewJob | null {
   if (job.kind !== "run.scan") return null;
   const head = job.payload["headSha"];
   if (typeof head !== "string") return null;
   const gate = stepJob("run.merge", job.threadKey, head);
+  const commit = job.payload["unpushedSha"];
+  const unpushed = typeof commit === "string" ? { unpushedSha: commit } : {};
   // A key of its own: merged into a gate job that is queued already, the message could be lost or late.
   return {
-    ...{ ...gate, dedupeKey: `${job.threadKey}:run.merge:scan-failed:${head}` },
-    payload: { headSha: head, scanFailed: true },
+    ...{
+      ...gate,
+      dedupeKey: `${job.threadKey}:run.merge:scan-failed:${unpushed.unpushedSha ?? head}`,
+    },
+    payload: { headSha: head, ...unpushed, scanFailed: true },
   };
 }
 
@@ -167,84 +172,16 @@ export async function recordFailedScan(
   await recordFact(deps, target, failedKey(threadKey, head), detail);
 }
 
-/** The scan job of this head that waits or runs. */
-async function liveScan(deps: GateDeps, threadKey: string, head: string): Promise<Job | undefined> {
+/** The scan job of this head that waits or runs, or that of `commit`, a stored fix built on it. */
+export async function liveScan(
+  deps: GateDeps,
+  threadKey: string,
+  head: string,
+  commit?: string,
+): Promise<Job | undefined> {
   const states = ["queued", "claimed"] as const;
   const jobs = await deps.jobs.list({ threadKey, states, kinds: ["run.scan"] });
-  return jobs.find((job) => job.payload["headSha"] === head);
-}
-
-/**
- * The handler of `run.scan`: both security scans of the head, on a worker
- * with a workspace. The gate is a short job and only reads what this stores.
- *
- * Invariants:
- * - Nothing is scanned without ownership and consent, both read now, or
- *   for a head that is no longer the current one: the gate of the new head
- *   asks for its own scan.
- * - No notice comes from here. A scan that does not complete is tried again
- *   after a while, a limited number of times in a row per head; then that is recorded, and the
- *   gate, which is woken, posts the one notice. A job that fails, or is used
- *   up, wakes it the same way (`failedScanWake`).
- * - The finished scan wakes the gate at once. A result that blocks does so
- *   without waiting for the other scan's next try.
- * - Results are stored behind the ownership fence, by the scan itself; a job
- *   that is repeated finds them and scans nothing.
- */
-export function scanHandler(deps: GateDeps): Handler {
-  return async (ctx): Promise<StageOutcome> => {
-    const { threadKey, payload } = ctx.job;
-    const target = await openStage(deps, ctx, EVENT);
-    if (isOutcome(target)) return target;
-    const withheld = await consentStop(deps, ctx, EVENT, target.pr);
-    if (withheld !== null) return withheld;
-    const { pull } = target;
-    const head = pull.headSha;
-    const moved = () =>
-      ignore(ctx, EVENT, "head-moved", "the head moved; its push starts its own steps");
-    if (payload["headSha"] !== head) return moved();
-    const reading = await deps.facts.runScans(pull, {
-      ...{ threadKey, jobId: ctx.job.id, signal: ctx.signal },
-    });
-    if (reading.secrets.head !== head || reading.vulnerabilities.head !== head) {
-      return moved();
-    }
-    const outcomes = SCANS.map((scan) => reading[scan].outcome);
-    const wake = stepJob("run.merge", threadKey, head);
-    const failed = outcomes.includes("unreadable");
-    if (failed) {
-      const tries = (await failedTries(deps, target, threadKey, head)) + 1;
-      await recordFact(deps, target, tryKey(threadKey, head, tries), {});
-      const delay = RETRY_AFTER_MS[tries - 1];
-      if (delay !== undefined) {
-        const again: NewJob = {
-          ...scanJob(threadKey, head),
-          availableAt: new Date(deps.clock.now().getTime() + delay),
-        };
-        return {
-          ...{ kind: "done", reason: "scan-again", summary: "a scan did not complete" },
-          followUps: outcomes.includes("blocked") ? [again, wake] : [again],
-        };
-      }
-    } else {
-      await deps.effects.clearHead(threadKey, SCAN_TRY_EFFECT, head);
-      await deps.effects.clearHead(threadKey, SCAN_ENDED_EFFECT, head);
-    }
-    const endedAs = (outcome: ScanInput["outcome"]) => {
-      const scans = SCANS.filter((scan) => reading[scan].outcome === outcome);
-      return scans.length === 0 ? null : Object.fromEntries(scans.map((scan) => [scan, outcome]));
-    };
-    const unreadable = endedAs("unreadable");
-    if (unreadable !== null) {
-      await recordFact(deps, target, failedKey(threadKey, head), unreadable);
-    }
-    const notNeeded = endedAs("not-scanned");
-    if (notNeeded !== null && reading.request !== undefined) {
-      const key = notNeededKey(threadKey, head, reading.request);
-      await recordFact(deps, target, key, notNeeded);
-    }
-    return failed
-      ? { kind: "done", reason: "scan-failed", summary: "a scan failed", followUps: [wake] }
-      : { kind: "done", reason: "scanned", summary: "the head was scanned", followUps: [wake] };
-  };
+  return jobs.find(
+    ({ payload }) => payload["headSha"] === head && payload["unpushedSha"] === commit,
+  );
 }
