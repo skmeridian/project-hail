@@ -34,9 +34,19 @@ const ANSWERS: Readonly<Record<string, unknown>> = {
   [`${base}/tags`]: [],
   [`${base}/releases`]: [],
   [`${base}/pulls`]: [],
+  "/graphql": { data: { viewer: { __typename: "Bot", login: "hail-bot", databaseId: 9001 } } },
 };
 
-async function run(change: Readonly<Record<string, unknown>> = {}, key = KEY.toString()) {
+interface Setting {
+  readonly key?: string;
+  readonly shared?: boolean | null;
+  readonly option?: string;
+}
+
+async function run(
+  change: Readonly<Record<string, unknown>> = {},
+  { key = KEY.toString(), shared = false, option = "" }: Setting = {},
+) {
   const answers: Readonly<Record<string, unknown>> = { ...ANSWERS, ...change };
   const sent: { method: string; path: string; body: string }[] = [];
   const fetch: FetchFn = (url, init) => {
@@ -55,15 +65,17 @@ async function run(change: Readonly<Record<string, unknown>> = {}, key = KEY.toS
   };
   const out: string[] = [];
   const code = await runLiveCheck({
-    argv: [SLUG],
+    argv: option === "" ? [SLUG] : [SLUG, option],
     env: {
       HAIL_LIVE_CHECK_REPOSITORY: SLUG,
       HAIL_LIVE_CHECK_APP_ID: "1001",
+      HAIL_LIVE_CHECK_WRITE: "yes",
       HAIL_LIVE_CHECK_APP_KEY_FILE: "private/place.pem",
     },
     files: {
       readText: () => (key === "" ? Promise.reject(new Error("no")) : Promise.resolve(key)),
     },
+    sharedFile: () => Promise.resolve(shared),
     ...{ fetch, clock: new SteppingClock() },
     write: (line) => out.push(line),
   });
@@ -99,7 +111,7 @@ describe("live check: a run", () => {
     const { code, sent, text } = await run({ [`${base}/branches`]: branches });
     assert.equal(code, EXIT.refused);
     assert.match(text, /1 branch\(es\) that this tool did not make/u);
-    assert.ok(!sent.some(({ path: where }) => where === "/graphql"), "no check began");
+    assert.ok(!sent.some(({ path: where }) => where === "/rate_limit"), "no check began");
   });
 
   it("shows the text of the marker when there is none, and does not write it", async () => {
@@ -121,9 +133,32 @@ describe("live check: a run", () => {
     });
   }
 
+  it("refuses a key file that others can read, and goes on where the system cannot say", async () => {
+    const { code, sent, text } = await run({}, { shared: true });
+    assert.equal(code, EXIT.refused);
+    assert.deepEqual(sent, []);
+    assert.match(text, /APP_KEY_FILE names must belong to you alone/u);
+    assert.notEqual((await run({}, { shared: null })).code, EXIT.refused);
+  });
+
+  it("does nothing when asked to write, which it cannot do yet", async () => {
+    for (const option of ["--write", "--clean"]) {
+      const { code, sent } = await run({}, { option });
+      assert.equal(code, EXIT.refused);
+      assert.deepEqual(sent, []);
+    }
+  });
+
+  it("says which proof of its own pull requests the code host gives", async () => {
+    const opened = { title: "Live check: x", pull_request: {}, user: { id: 9001 } };
+    const { text } = await run({ [`${base}/issues`]: [opened] });
+    assert.match(text, /names the App's own account: yes/u);
+    assert.match(text, /names the App that opened them: 0 of 1/u);
+  });
+
   it("refuses a key that cannot be read, or is none, before anything is sent", async () => {
     for (const key of ["", "not a key"]) {
-      const { code, sent, text } = await run({}, key);
+      const { code, sent, text } = await run({}, { key });
       assert.equal(code, EXIT.refused);
       assert.deepEqual(sent, []);
       assert.match(text, /HAIL_LIVE_CHECK_APP_KEY_FILE/u);

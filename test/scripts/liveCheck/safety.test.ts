@@ -6,6 +6,7 @@ import {
   KEY_FILE_VARIABLE,
   MARKER_PATH,
   REPOSITORY_VARIABLE,
+  WRITE_VARIABLE,
   markerText,
   readRequest,
   refusals,
@@ -21,13 +22,32 @@ const ENV = {
 
 describe("live check: the request", () => {
   it("is complete when the repository is named twice", () => {
-    assert.deepEqual(readRequest([SLUG], ENV), { slug: SLUG, appId: 1001, keyFile: "key.pem" });
+    assert.deepEqual(readRequest([SLUG], ENV), {
+      slug: SLUG,
+      mode: "read",
+      appId: 1001,
+      keyFile: "key.pem",
+    });
+  });
+
+  it("writes only with the argument and the variable together", () => {
+    const env = { ...ENV, [WRITE_VARIABLE]: "yes" };
+    const mode = (...argv: string[]) => {
+      const answer = readRequest(argv, env);
+      return "refused" in answer ? answer.refused : answer.mode;
+    };
+    assert.equal(mode(SLUG), "read", "the variable alone changes nothing");
+    assert.equal(mode(SLUG, "--write"), "write");
+    assert.equal(mode(SLUG, "--clean"), "clean");
   });
 
   const refused: [string, string[], Record<string, string | undefined>, RegExp][] = [
-    ["no argument", [], ENV, /exactly one argument/u],
-    ["an option instead of a repository", ["--write"], ENV, /exactly one argument/u],
-    ["a second argument", [SLUG, "--write"], ENV, /exactly one argument/u],
+    ["no argument", [], ENV, /give the repository/u],
+    ["an option instead of a repository", ["--write"], ENV, /give the repository/u],
+    ["an unknown option", [SLUG, "--force"], ENV, /give the repository/u],
+    ["two options", [SLUG, "--write", "--clean"], ENV, /give the repository/u],
+    ["--write alone", [SLUG, "--write"], ENV, /also needs HAIL_LIVE_CHECK_WRITE/u],
+    ["--clean alone", [SLUG, "--clean"], { ...ENV, [WRITE_VARIABLE]: "1" }, /also needs/u],
     ["a name with a path in it", ["octo-org/x/../widgets-testbed"], ENV, /owner\/name/u],
     ["a name that is no test repository", ["octo-org/widgets"], ENV, /does not end in -testbed/u],
     ["an owner that only looks like one", ["octo-testbed/widgets"], ENV, /does not end in/u],
@@ -56,14 +76,14 @@ describe("live check: the request", () => {
 });
 
 describe("live check: what the repository holds", () => {
-  const own = { title: "Live check: a change", isPullRequest: true, appId: 1001 };
+  const own = { title: "Live check: a change", isPullRequest: true, appId: 1001, openerId: 9001 };
   const good: Inventory = {
     ...{ slug: SLUG, id: 5001, fork: false, archived: false, defaultBranch: "main" },
     marker: markerText(SLUG, 5001),
     branches: ["main", "live-check-rules", "live-check/r1/head"],
     files: [MARKER_PATH],
     rulesFiles: [MARKER_PATH, "live-check/r1.txt"],
-    ...{ tags: 0, releases: 0, items: [own] },
+    ...{ tags: 0, releases: 0, items: [own], selfId: 9001 },
   };
   const judge = (change: Partial<Inventory> = {}): string[] =>
     refusals({ ...good, ...change }, { slug: SLUG, appId: 1001 });
@@ -71,6 +91,14 @@ describe("live check: what the repository holds", () => {
   it("passes when all of it is the tool's own, whatever the line ends are", () => {
     assert.deepEqual(judge(), []);
     assert.deepEqual(judge({ marker: markerText(SLUG, 5001).replaceAll("\n", "\r\n") }), []);
+  });
+
+  it("knows its own pull request by the App or by the App's account, and by nothing else", () => {
+    const items = [{ ...own, appId: null }];
+    assert.deepEqual(judge({ items }), [], "the account is enough");
+    assert.deepEqual(judge({ selfId: null }), [], "the App is enough");
+    assert.equal(judge({ items, selfId: null }).length, 1, "neither is known");
+    assert.equal(judge({ items: [{ ...own, appId: null, openerId: null }] }).length, 1);
   });
 
   const cases: [string, Partial<Inventory>, RegExp][] = [
@@ -91,7 +119,7 @@ describe("live check: what the repository holds", () => {
     ["a tag", { tags: 1 }, /1 tag/u],
     ["a release", { releases: 2 }, /2 release/u],
     ["an issue", { items: [{ ...own, isPullRequest: false }] }, /1 issue/u],
-    ["a person's pull request", { items: [{ ...own, appId: null }] }, /1 issue/u],
+    ["a person's pull request", { items: [{ ...own, appId: null, openerId: 7 }] }, /1 issue/u],
     ["another App's pull request", { items: [{ ...own, appId: 1002 }] }, /1 issue/u],
     [
       "its App's pull request about something else",

@@ -6,6 +6,7 @@
 import type { FetchFn } from "../../src/forge/transport.js";
 import { DEFAULT_API_URL } from "../../src/forge/github/index.js";
 import { at, isRecord } from "../../src/forge/github/json.js";
+import { isListedMutation, isListedWrite } from "./writeRules.js";
 
 /** A `fetch` that lets only the requests of one repository out. */
 export interface FetchGate {
@@ -32,9 +33,10 @@ const parsed = (body: string | undefined): unknown => {
   }
 };
 
-/** Why a GraphQL request may not go out, or null. Only one query about this repository may. */
-function graphqlRefusal(body: unknown, slug: string): string | null {
+/** Why a GraphQL request may not go out, or null: a query about this repository may, a listed mutation with `writes`. */
+function graphqlRefusal(body: unknown, slug: string, writes: boolean): string | null {
   const query = at(body, "query");
+  if (writes && typeof query === "string" && isListedMutation(query)) return null;
   if (typeof query !== "string" || !/^\s*query\b/u.test(query)) return "GraphQL that is no query";
   if (/\b(?:mutation|subscription)\b/u.test(query)) return "GraphQL that is no query";
   const variables = at(body, "variables");
@@ -62,11 +64,12 @@ function tokenRefusal(body: unknown, slug: string): string | null {
  * Invariants:
  * - Only the address of the public API is contacted, and redirects are not
  *   followed: a renamed repository answers with one.
- * - Nothing is written. A `POST` goes out only for a GraphQL query, and for
- *   the App's own token, which must be asked for this repository alone.
+ * - Without `writes` nothing is written: a `POST` goes out only for a GraphQL
+ *   query, and for the App's own token, which must be asked for this
+ *   repository alone. With it, only what `writeRules.ts` lists goes out too.
  * - A path that names a repository names this one.
  */
-export function createFetchGate(fetch: FetchFn, repository: string): FetchGate {
+export function createFetchGate(fetch: FetchFn, repository: string, writes = false): FetchGate {
   const slug = repository.toLowerCase();
   const refused: string[] = [];
   let pinned: string | null = null;
@@ -76,13 +79,18 @@ export function createFetchGate(fetch: FetchFn, repository: string): FetchGate {
     const path = url.pathname.toLowerCase();
     // `URL` resolves a plain `..`. One behind an encoded slash is still there, and a server may resolve it.
     if (/(?:\/|%2f)(?:\.|%2e){2}(?:\/|%2f|$)/u.test(path)) return "a path that leads elsewhere";
-    if (method === "POST" && path === "/graphql") return graphqlRefusal(parsed(body), slug);
+    if (method === "POST" && path === "/graphql") return graphqlRefusal(parsed(body), slug, writes);
     if (method === "POST" && /^\/app\/installations\/\d+\/access_tokens$/u.test(path)) {
       return tokenRefusal(parsed(body), slug);
     }
-    if (method !== "GET") return "a write";
+    const base = `/repos/${slug}`;
+    if (method !== "GET") {
+      if (!writes) return "a write";
+      const below = path.startsWith(`${base}/`) ? url.pathname.slice(base.length) : "";
+      return isListedWrite(method, below, parsed(body)) ? null : "a write that is not on the list";
+    }
     const inside = (prefix: string): boolean => path === prefix || path.startsWith(`${prefix}/`);
-    if (path === "/rate_limit" || inside(`/repos/${slug}`)) return null;
+    if (path === "/rate_limit" || inside(base)) return null;
     if (pinned !== null && inside(`/repositories/${pinned}`)) return null;
     return "a path outside this repository";
   }

@@ -4,6 +4,8 @@
 //   pnpm exec tsx scripts/live-check/main.ts <owner>/<name>-testbed
 //
 // This file is the thin shell; the rules are in safety.ts and fetchGate.ts.
+import { stat } from "node:fs/promises";
+
 import { systemClock } from "../../src/cli/compose/runtime.js";
 import { nodeConfigFiles } from "../../src/config/nodeFiles.js";
 import { runLiveCheck } from "./run.js";
@@ -12,6 +14,12 @@ process.exitCode = await runLiveCheck({
   argv: process.argv.slice(2),
   env: process.env,
   files: nodeConfigFiles,
+  sharedFile: async (file) => {
+    const uid = process.getuid?.();
+    if (uid === undefined) return null;
+    const info = await stat(file);
+    return info.uid !== uid || (info.mode & 0o077) !== 0;
+  },
   fetch: (url, init) => fetch(url, init),
   clock: systemClock,
   write: (line) => {

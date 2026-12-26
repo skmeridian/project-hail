@@ -16,6 +16,8 @@ export interface LiveCheckIo {
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly files: ConfigFiles;
+  /** Whether others than the user could read or replace a file; null where the system cannot say (Windows). */
+  readonly sharedFile: (file: string) => Promise<boolean | null>;
   readonly fetch: FetchFn;
   readonly clock: Clock;
   readonly write: (line: string) => void;
@@ -51,8 +53,14 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
   };
   const request = readRequest(io.argv, io.env);
   if ("refused" in request) return refuse(request.refused);
+  if (request.mode !== "read") return refuse("this version can only read");
   let key: string;
   try {
+    if ((await io.sharedFile(request.keyFile)) === true) {
+      return refuse(
+        `the file that ${KEY_FILE_VARIABLE} names must belong to you alone: your own file, mode 600`,
+      );
+    }
     key = await io.files.readText(request.keyFile);
   } catch {
     return refuse(`the file that ${KEY_FILE_VARIABLE} names cannot be read`);
@@ -81,6 +89,11 @@ export async function runLiveCheck(io: LiveCheckIo): Promise<number> {
     }
     return marked;
   }
+
+  io.write(`The code host names the App's own account: ${found.selfId === null ? "no" : "yes"}`);
+  const named = found.items.filter(({ appId }) => appId !== null).length;
+  const opened = `${String(named)} of ${String(found.items.length)}`;
+  io.write(`Pull requests on which it names the App that opened them: ${opened}`);
 
   // The adapter is GitHub's; the guard leaves out what the shared contract does not name.
   const rows = (await verifyGitHubReads(live.host as VerifiableHost, live.repo)).map(shown);

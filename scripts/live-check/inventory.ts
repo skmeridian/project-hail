@@ -67,9 +67,13 @@ export async function readInventory(
     title: reqString(item, "title", WHAT),
     isPullRequest: isRecord(at(item, "pull_request")),
     appId: optInt(item, "performed_via_github_app.id", WHAT) ?? null,
+    openerId: optInt(item, "user.id", WHAT) ?? null,
   }));
+  // Not `identity.whoami`: it names no repository, and an App's token is always for one.
+  const viewer = await api.graphql("query { viewer { databaseId } }", {}, { repo });
   return {
     ...{ id, defaultBranch, marker, items },
+    selfId: optInt(viewer, "viewer.databaseId", WHAT) ?? null,
     slug: reqString(facts, "full_name", WHAT),
     fork: reqBool(facts, "fork", WHAT),
     archived: reqBool(facts, "archived", WHAT),
