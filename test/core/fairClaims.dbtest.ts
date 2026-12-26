@@ -156,6 +156,68 @@ describe("fair claims", () => {
     assert.deepEqual(kinds.sort(), ["run.internal-review", "run.merge"]);
   });
 
+  it("never exceeds a limit while claimers race", async () => {
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+    const total = 60;
+    for (const repo of ["octo-org/gadgets", "octo-org/tools", "octo-org/widgets"]) {
+      // A scan takes a place just as an agent run does.
+      for (const [n, entry] of jobsOf(repo, total / 3, "run.internal-review").entries()) {
+        const kind = n % 2 === 0 ? entry.kind : "run.scan";
+        await store.enqueue({ ...entry, kind, dedupeKey: `${entry.threadKey}:${kind}` });
+      }
+    }
+    const limits = { heavyTotal: 5, defaultRepo: { heavy: 2, sync: 1 }, perRepo: {} };
+    let finished = 0;
+    let most = 0;
+    let mostInRepo = 0;
+    const loop = async (workerId: string): Promise<void> => {
+      while (finished < total) {
+        const claimed = await store.claim({ workerId, limits });
+        if (claimed === null) {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          continue;
+        }
+        // Long enough that the other claimers come round while this job runs.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const seen = await testDb.db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM job WHERE state = 'claimed' GROUP BY repo_key`,
+        );
+        const counts = seen.rows.map((row) => row.n);
+        most = Math.max(
+          most,
+          counts.reduce((sum, n) => sum + n, 0),
+        );
+        mostInRepo = Math.max(mostInRepo, ...counts);
+        await store.finish(claimed.lease, { kind: "done", summary: "ok" });
+        finished += 1;
+      }
+    };
+    await Promise.all(Array.from({ length: CLAIMERS }, (_, n) => loop(`host-a:${String(n)}`)));
+    assert.equal(finished, total);
+    assert.ok(most <= 5 && mostInRepo <= 2, `saw ${String(most)} and ${String(mostInRepo)}`);
+    assert.ok(most > 2, "the claimers did run at the same time");
+  });
+
+  it("reads why nothing is claimed while another claimer holds the lock", async () => {
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+    for (const entry of jobsOf(BUSY, 3, "run.internal-review")) await store.enqueue(entry);
+    const limits = { heavyTotal: 1, defaultRepo: { heavy: 1, sync: 1 }, perRepo: {} };
+    assert.ok((await store.claim({ workerId: "host-a:1", limits })) !== null);
+    let claimed = false;
+    let waiting: Promise<unknown> = Promise.resolve();
+    await testDb.db.transaction(async (tx) => {
+      await tx.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('hail.claim:' || current_schema(), 0))",
+      );
+      waiting = store.claim({ workerId: "host-a:2", limits }).then(() => (claimed = true));
+      const [row, ...rest] = await store.dueJobs(["run.internal-review"]);
+      assert.deepEqual([row?.due, row?.busy, row?.running, rest.length], [2, 0, 1, 0]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(claimed, false, "the claim itself does wait for the lock");
+    });
+    await waiting;
+  });
+
   it("follows a job to its repository's new name", async () => {
     const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
     const { jobId } = await store.enqueue({

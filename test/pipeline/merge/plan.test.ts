@@ -922,7 +922,11 @@ describe("planMerge: windows, strategy and mode", () => {
 
 describe("the head branch after a merge", () => {
   const UNUSED = { isDefault: false, openInto: 0, openFrom: 0 };
-  const cfg = { deleteBranch: true, protectedBranches: ["main", "release/*"] };
+  const cfg = {
+    deleteBranch: true,
+    protectedBranches: ["main", "release/*"],
+    baseBranches: ["develop", "next/*"],
+  };
   const rows: readonly (readonly [
     string,
     Parameters<typeof forecastBranchDeletion>,
@@ -943,6 +947,18 @@ describe("the head branch after a merge", () => {
       [{ ...PR, headBranch: "release/2.0" }, ok(UNUSED), cfg],
       false,
       "protected-branch",
+    ],
+    [
+      "a branch Hail merges into",
+      [{ ...PR, headBranch: "develop" }, ok(UNUSED), cfg],
+      false,
+      "listed-base-branch",
+    ],
+    [
+      "a name that only looks like a pattern of that list",
+      [{ ...PR, headBranch: "next/one" }, ok(UNUSED), cfg],
+      true,
+      "safe",
     ],
     [
       "another open pull request targets it",

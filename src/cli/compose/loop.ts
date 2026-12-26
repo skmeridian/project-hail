@@ -142,6 +142,7 @@ export function toMergeConfig(config: HailConfig, repo: RepoConfig, now: Date): 
     strategy: merge.strategy,
     deleteBranch: merge.delete_branch,
     protectedBranches: merge.protected_branches,
+    baseBranches: merge.base_branches,
     titleTemplate: template(merge.title_template, "{title} (#{number})", repo),
     bodyTemplate: template(merge.body_template, "", repo),
     trailers: [],

@@ -25,6 +25,7 @@ import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
+import { requestsThatStart } from "./requestStart.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -360,12 +361,19 @@ export async function readGateFacts(
   const [approval, standing, mergeability, checks, talk, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
-      attempt(() => readChangeRequests(deps, scope, threadKey)),
+      attempt(async () => {
+        const requests = await readChangeRequests(deps, scope, threadKey);
+        const starting = await requestsThatStart(deps, scope, threadKey, pull);
+        return { requests, startsFixer: starting.length > 0 };
+      }),
       attempt(() => host.prs.mergeability(ref)),
       attempt(async () => currentChecks(await host.checks.atCommit(repo, head), head)),
       attempt(async () => {
         const list = await host.threads.list(ref);
-        return { list, objections: await readObjections(deps, scope, list, people.trustedIds) };
+        return {
+          list,
+          objections: await readObjections(deps, scope, threadKey, list, people.trustedIds),
+        };
       }),
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
@@ -386,8 +394,14 @@ export async function readGateFacts(
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const threads = talk.ok ? readable(talk.value.list) : talk;
-  const clearTag = scope.settings.tags.clearReview;
-  const changeRequests = standing.ok ? readable({ ...standing.value, clearTag }) : standing;
+  const { clearReview: clearTag, fix: fixTag } = scope.settings.tags;
+  const changeRequests = standing.ok
+    ? readable({
+        ...standing.value.requests,
+        startsFixer: standing.value.startsFixer,
+        ...{ clearTag, fixTag },
+      })
+    : standing;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");

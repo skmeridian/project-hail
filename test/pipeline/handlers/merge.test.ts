@@ -340,6 +340,9 @@ describe("run.merge handler: the merge executor", () => {
     "that the configuration protects": ({ h }) => {
       h.mergeConfig = { ...h.mergeConfig, protectedBranches: ["feature/*"] };
     },
+    "that the configuration merges into": ({ h, pr }) => {
+      h.mergeConfig = { ...h.mergeConfig, baseBranches: [pr.headBranch] };
+    },
   };
   for (const [what, arrange] of Object.entries(kept)) {
     it(`merges and keeps a branch ${what}`, async () => {

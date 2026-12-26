@@ -1,15 +1,22 @@
-import { isLeaseNotHeld } from "../../core/types.js";
-import type { HandlerContext, JobKind, TimerHandle } from "../../core/types.js";
+import { askedOnce } from "../../authz/roleReader.js";
+import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
+import type { HandlerContext, JobKind, NewJob, TimerHandle } from "../../core/types.js";
 import { RateLimited } from "../../forge/types.js";
 import type { PrRef } from "../../forge/types.js";
 import { deriveCommandConsent, refreshCommandConsent, withCommanders } from "../consent/index.js";
-import type { ConsentDecision } from "../consent/index.js";
+import type { ConsentDecision, StandingOff } from "../consent/index.js";
 
-import { prOf } from "./common.js";
+import { isOutcome, prOf, scopeOf } from "./common.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
+import { commentJob } from "./newComments.js";
+import { endAfterOff, noteOptedIn, recordOff, saidIn } from "./offCommand.js";
+import type { OffAct } from "./offCommand.js";
 import { ConsentWithdrawnError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { withoutConsent } from "./shared.js";
+import { unansweredOffs } from "./stops.js";
+import type { DueStop } from "./stops.js";
 
 /** How often it is asked whether a run may go on. */
 export const RUN_LOOK_MS = 10_000;
@@ -39,9 +46,23 @@ export type RunCheckFactory = (deps: HandlerDeps, ctx: HandlerContext) => RunChe
 /** The events after which consent may be gone. */
 const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled", "pr.unlabeled"];
 
+/** An `off` was found that nobody acted on, and is on record now. `act` ends the thread by it. */
+class OffFoundError extends ConsentWithdrawnError {
+  constructor(
+    consent: ConsentDecision,
+    /** Null when the repository may not be written to now: then only the job is left. */
+    readonly act: OffAct | null,
+    /** Handles the comment, whose event may be lost. */
+    readonly job: NewJob,
+  ) {
+    super(consent);
+  }
+}
+
 /**
- * Reads consent as the code host has it now. Under consent by command that is
- * the whole list of comments, not only what an earlier event left in the store.
+ * Reads consent as the code host has it now, and in the whole list of comments
+ * every `off` that nobody acted on. It does not rely on what an earlier event
+ * left in the store.
  *
  * Invariant: the store is written only when the comments no longer opt in, or
  * opt in again after a look that wrote down that they do not, and then from
@@ -55,11 +76,17 @@ async function consentNow(
   settings: RepoSettings,
   pr: PrRef,
   threadKey: string,
-): Promise<ConsentDecision> {
+): Promise<{
+  readonly consent: ConsentDecision;
+  readonly offs: Awaited<ReturnType<typeof unansweredOffs>>;
+}> {
   const { consent: policy, consentContext, optInByRole } = settings;
+  const { comments } = deps.forges.get(pr.repo.forgeId);
+  const permissions = askedOnce(deps.permissions(pr.repo.forgeId));
+  const listed = await comments.list({ kind: "pr", ...pr });
+  const about = { repo: pr.repo, pr, settings, permissions };
+  const offs = await unansweredOffs(deps, about, threadKey, listed);
   if (policy.mode === "command") {
-    const { comments } = deps.forges.get(pr.repo.forgeId);
-    const listed = await comments.list({ kind: "pr", ...pr });
     const { record: before } = await deps.commandConsent.get(threadKey);
     const ctx = await withCommanders(consentContext, optInByRole, policy, pr, listed, before);
     const { record: found } = deriveCommandConsent(policy, threadKey, listed, ctx);
@@ -74,7 +101,52 @@ async function consentNow(
       );
     }
   }
-  return deps.readConsent(pr);
+  return { consent: await deps.readConsent(pr), offs };
+}
+
+/** Puts an `off` that a look found on record. Null when the repository is not this installation's to act on. */
+async function noteOff(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  threadKey: string,
+  off: DueStop | StandingOff,
+  again: NewJob,
+): Promise<OffAct | null> {
+  const scope = await scopeOf(deps, ctx, "run.look");
+  if (isOutcome(scope)) return null;
+  const act: OffAct = { deps, ctx, scope, threadKey, off: saidIn(off.comment), again };
+  if ("decision" in off) await recordOff(act, off);
+  // Consent by command keeps its own record, which the look has written.
+  else await noteOptedIn(deps, threadKey, act.off.commentId, act.off.saidAt);
+  return act;
+}
+
+/**
+ * Ends the job of a run that an `off` ended, as the job of the comment would.
+ * Where that fails, the job of the comment does it: the stop is on record.
+ */
+async function endByFound(
+  { act, consent, job }: OffFoundError,
+  ctx: HandlerContext,
+): Promise<OutcomeWithFollowUps> {
+  const outcome = withoutConsent(consent);
+  if (act === null) return { ...outcome, followUps: [job] };
+  // Consent by command keeps its own record, so there may be no stop.
+  const byCommand = act.scope.settings.consent.mode === "command";
+  let ended: OutcomeWithFollowUps | null;
+  try {
+    ended = await endAfterOff(act, { standing: byCommand, stoodDown: false });
+  } catch (error) {
+    if (isLeaseNotHeld(error)) throw error;
+    ctx.log.event("run.off.warn", { error: error instanceof Error ? error.name : "unknown" });
+    return { ...outcome, followUps: [job] };
+  }
+  if (ended === null) {
+    // Somebody opted in again meanwhile. The run is gone, so its step goes again.
+    const retryAt = new Date(ctx.clock.now().getTime() + CONSENT_RETRY_MS);
+    throw new RunnersPausedError("a newer opt-in stands", retryAt);
+  }
+  return { ...outcome, followUps: ended.followUps ?? [] };
 }
 
 /**
@@ -86,8 +158,10 @@ async function consentNow(
  * the last time.
  *
  * Invariants:
- * - Ends a run only on consent that was read and is gone. While it cannot be
- *   read the run goes on; every write of the step reads it again.
+ * - While consent cannot be read and nothing speaks against it, the run goes
+ *   on: every write of the step reads it again, and an outage throws no paid
+ *   work away. When an event waits that could end it, and it could not be
+ *   checked for five minutes, the run ends and its job goes back to the queue.
  * - A signal that is absent has to be absent at two looks in a row: a label
  *   that is taken off and put back at once ends nothing. An `off` is said on
  *   purpose and counts at once.
@@ -102,37 +176,67 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
   let notBefore = 0;
   /** Consent read as gone once. */
   let doubt = false;
+  /** Since when an event waits that could not be looked at. */
+  let unheard: number | null = null;
+  const overdue = (): RunStop | null => {
+    if (unheard === null || now() - unheard < CONSENT_LOOK_MS) return null;
+    const retryAt = new Date(Math.max(notBefore, now() + CONSENT_RETRY_MS));
+    const error = new RunnersPausedError("consent: unreadable", retryAt);
+    return { reason: "consent-unreadable", error };
+  };
   return async () => {
     const pr = prOf(deps, ctx.job);
     const settings = pr === null ? null : deps.settingsFor(pr.repo);
-    if (pr === null || settings === null || now() < notBefore) return null;
+    if (pr === null || settings === null) return null;
     const queued = await deps.jobs.list({ threadKey, states: ["queued"], kinds: CONSENT_EVENTS });
     // A later event of one comment joins the queued job and changes only what it carries.
     const news = queued
       .map((job) => `${job.id} ${JSON.stringify(job.payload)}`)
       .filter((mark) => !seen.has(mark));
+    unheard = news.length === 0 ? null : (unheard ?? now());
+    if (now() < notBefore) return overdue();
     if (news.length === 0 && now() < due) return null;
     // Until the read below succeeded: however it fails, it is not repeated at once.
     due = notBefore = now() + CONSENT_RETRY_MS;
     try {
-      const consent = await consentNow(deps, settings, pr, threadKey);
+      const { consent, offs } = await consentNow(deps, settings, pr, threadKey);
       if (consent.reason === "rate-limited" || consent.reason === "unreadable") {
         notBefore = Math.max(notBefore, consent.retryAt?.getTime() ?? 0);
-        return null;
+        return overdue();
+      }
+      const off = offs.find(({ unsure }) => !unsure);
+      if (off !== undefined) {
+        const stopped = { ...consent, granted: false, reason: "opted-out" } as const;
+        const job = commentJob({ repo: pr.repo }, threadKey, off.comment);
+        // Before the run ends: by then the comment may be gone.
+        const act = await noteOff(deps, ctx, threadKey, off, job);
+        return { reason: "consent-withdrawn", error: new OffFoundError(stopped, act, job) };
       }
       news.forEach((mark) => seen.add(mark));
       notBefore = 0;
+      unheard = null;
       due = now() + CONSENT_LOOK_MS;
       const first = !doubt;
-      doubt = !consent.granted;
-      if (consent.granted) return null;
+      // What is left here is by an account whose role could not be read.
+      doubt = !consent.granted || offs.length > 0;
+      if (!doubt) return null;
       if (first && consent.reason !== "opted-out") {
         due = 0;
         return null;
       }
+      if (consent.granted) {
+        // Whether it counts is for the job of the comment, so this one steps back behind it.
+        const retryAt = new Date(now() + CONSENT_RETRY_MS);
+        return {
+          reason: "off-by-unread-role",
+          error: new RunnersPausedError("a comment says off", retryAt),
+        };
+      }
       return { reason: "consent-withdrawn", error: new ConsentWithdrawnError(consent) };
     } catch (error) {
       if (error instanceof RateLimited) notBefore = Math.max(notBefore, error.resetAt.getTime());
+      const stop = overdue();
+      if (stop !== null) return stop;
       throw error;
     }
   };
@@ -218,6 +322,7 @@ export function stoppableStep(create: HandlerFactory): HandlerFactory {
       try {
         return await handler(ctx);
       } catch (error) {
+        if (error instanceof OffFoundError) return endByFound(error, ctx);
         if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
         throw error;
       }
