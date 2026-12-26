@@ -56,6 +56,19 @@ export function mergeLineSuite(make: () => MergeLineStore): void {
     assert.deepEqual(await line.behind(A), [], "it goes on, so it waits for nobody");
   });
 
+  it("lets nobody wait for one that went to the line of another base branch, or repository", async () => {
+    const line = make();
+    const other = "octo-org/gadgets#1";
+    await keys(line, A);
+    await keys(line, B);
+    await keys(line, other);
+    const behind = { number: 1, shared: true, paths: null };
+    assert.equal(await line.wait(B, { ...behind, threadKey: other }), false);
+    await keys(line, A, "next");
+    assert.equal(await line.wait(B, { ...behind, threadKey: A }), false);
+    assert.deepEqual(await line.behind(A), []);
+  });
+
   it("lets exactly one of two that join at the same time see the other", async () => {
     for (let round = 0; round < 10; round += 1) {
       const line = make();
