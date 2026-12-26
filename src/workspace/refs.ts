@@ -5,11 +5,11 @@
  * as a revision expression. Everything here is pure.
  */
 
-const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+import { isFullCommitId } from "../util/commitId.js";
 
 /** True for a full lower-case hex commit id (SHA-1 or SHA-256). Abbreviations are never accepted. */
 export function isFullSha(value: string): boolean {
-  return SHA_RE.test(value);
+  return isFullCommitId(value);
 }
 
 /**

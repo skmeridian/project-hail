@@ -21,7 +21,7 @@ import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
-import { recordFailedScan } from "./scan.js";
+import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { postOnce } from "./post.js";
 import {
@@ -108,7 +108,7 @@ function triggersFor(reason: string): WaitTrigger[] {
   return [...always, "base-moved", "timer"];
 }
 
-/** The clock of the wait for both security scans of `head`. */
+/** The clock of the wait for the security scans of `head`. */
 const scanWaitKey = (threadKey: string, head: string) => ({
   ...{ threadKey, kind: SCAN_WAIT_EFFECT, key: head, head },
 });
@@ -121,8 +121,8 @@ const scanWaitKey = (threadKey: string, head: string) => ({
  * wait's expiry out. The record is bound to the head, so a trusted retry
  * (`clearHead`) starts the wait afresh and a new head has its own. A wait
  * seen in shadow mode is flagged and does not count once live. The wait for
- * the security scans has one clock per head for both of them, whatever
- * happens to the base branch meanwhile: only results for both end it
+ * the security scans has one clock per head for all of them, whatever
+ * happens to the base branch meanwhile: only results for all end it
  * ({@link endScanWait}).
  */
 async function waitSince(
@@ -150,7 +150,7 @@ async function waitSince(
 }
 
 /**
- * Ends the wait for the scans when both have a result or need none. A result
+ * Ends the wait for the scans when all have a result or need none. A result
  * that grows too old later is then waited for anew, and not told as overdue
  * at once.
  */
@@ -162,8 +162,7 @@ async function endScanWait(
   scans: ScanFacts,
 ): Promise<void> {
   const settled = ["clean", "blocked", "not-scanned"];
-  const both = [scans.secrets.outcome, scans.vulnerabilities.outcome];
-  if (!both.every((outcome) => settled.includes(outcome))) return;
+  if (!SCANS.every((scan) => settled.includes(scans[scan]?.outcome ?? "not-scanned"))) return;
   if ((await standingRow(deps, target, scanWaitKey(threadKey, head))) === null) return;
   await deps.effects.clearHead(threadKey, SCAN_WAIT_EFFECT, head);
 }
@@ -261,8 +260,9 @@ async function evaluate(
   }
   // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
   // One event per scan: a field named after secrets would be redacted.
-  for (const scan of ["secrets", "vulnerabilities"] as const) {
-    ctx.log.event("gate.scan", { head, scan, outcome: facts.inputs[scan].outcome });
+  for (const scan of SCANS) {
+    const outcome = facts.scans[scan]?.outcome;
+    if (outcome !== undefined) ctx.log.event("gate.scan", { head, scan, outcome });
   }
   if (decision.kind !== "skip") {
     if (facts.snapshot.changeRequests.ok) {
