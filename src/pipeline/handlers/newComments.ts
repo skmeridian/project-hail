@@ -121,7 +121,7 @@ async function unhandled(
     if (row !== null && !queued.some(({ id }) => id === row.detail?.["jobId"])) continue;
     const who = accountsOf(comment);
     const facts =
-      (who === null ? undefined : roles.get(who)) ?? (await commandFacts(deps, scope, comment));
+      (who === null ? undefined : roles.get(who)) ?? (await commandFacts(scope, comment));
     if (who !== null) roles.set(who, facts);
     optIn ??= await deps.optIns.get(threadKey);
     const counts = names.filter((name) => {

@@ -1,5 +1,5 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
-import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { planMerge } from "../merge/plan.js";
@@ -7,7 +7,7 @@ import { interpretMergeResult, resumeMerge } from "../merge/result.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
-import { ignore, isOutcome, ownership, ownershipLost, scopeOf } from "./common.js";
+import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
@@ -28,7 +28,7 @@ import { leaveQueueWhenHeld } from "./queueHold.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
-import { consentStop, gateMissing, stopJob, writesOff } from "./stageKit.js";
+import { consentStop, gateMissing, writesOff } from "./stageKit.js";
 import type { StageOutcome } from "./stageKit.js";
 
 const EVENT = "merge.skipped";
@@ -121,7 +121,7 @@ async function mergeHead(
   const fresh = await factsOrFollow({ deps, ctx, scope, threadKey, head });
   if ("kind" in fresh) return fresh;
   const setup = deps.gateFor(scope.repo, fresh.rules);
-  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, scope.settings.tags.retry);
   const key = { threadKey, kind: MERGE_EFFECT, key: head, head };
   const liveKey = await liveKeyOf(deps, key);
   const open = (await deps.effects.get(threadKey, MERGE_EFFECT, liveKey))?.state === "attempted";
@@ -407,7 +407,9 @@ async function refused(
   if (reason === "already-queued") return followForeign(run, reason);
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
-    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason });
+    // Out of tries, the notice names the switch that could not be read.
+    const spent = predicate === KILL_SWITCH_REASON ? { spentReason: KILL_SWITCH_UNREAD } : {};
+    throw new UndecidedError(`merge: ${reason}`, { condition: predicate, reason }, spent);
   }
   if (byGate) return replan(run, run.head, reason, RECHECK_MS);
   const said = noticeOf(

@@ -112,6 +112,7 @@ export const FORGE_METHOD_ACCESS = {
     labelAddedAt: "read",
     labelAppliedBy: "read",
   },
+  permissionLookup: { permissionOf: "read", isTeamMember: "read" },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;
@@ -309,4 +310,5 @@ export const WRITE_SPECS: WriteSpecs = {
     dequeue: (pr) => ({ repo: pr.repo, target: prTarget(pr), detail: {} }),
   },
   editHistory: {},
+  permissionLookup: {},
 };

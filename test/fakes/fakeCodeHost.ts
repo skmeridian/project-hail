@@ -11,7 +11,8 @@ import type {
   Mergeability,
   QueueRemoval,
 } from "../../src/forge/types.js";
-import type { NormalisedEvent, PipelineRun, PrRef, PrSize } from "../../src/forge/types.js";
+import type { NormalisedEvent, PermissionLookup, PipelineRun } from "../../src/forge/types.js";
+import type { PrRef, PrSize } from "../../src/forge/types.js";
 import type { PullRequest, PullRequests, RateBudget, RepoGraph } from "../../src/forge/types.js";
 import type {
   RepoMeta,
@@ -84,6 +85,7 @@ export class FakeCodeHost implements CodeHost {
   readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
+  readonly permissionLookup?: PermissionLookup;
   private readonly world: World;
 
   constructor(options: FakeCodeHostOptions = {}) {
@@ -124,6 +126,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
     if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
+    if (options.permissionLookup !== undefined) this.permissionLookup = options.permissionLookup;
   }
 
   // ---- seeding (not recorded as calls) ----

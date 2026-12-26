@@ -110,6 +110,18 @@ describe("comments that nobody handled yet, at the gate", () => {
     }
   });
 
+  it("knows a role that comes from the account's permission on the code host alone", async () => {
+    for (const [permission, expected] of [
+      ["admin", "new-comments"],
+      ["read", "gate-pass"],
+    ] as const) {
+      const s = scene(ROLE_FROM_HOST);
+      s.h.permissions.setPermission(EVE.id, permission);
+      s.comment(EVE, "bot:off");
+      assert.equal(reason(await s.run()), expected, permission);
+    }
+  });
+
   it("does not wait for text that is no command, or not a command of its author", async () => {
     const s = scene();
     s.comment(EVE, "bot:off");

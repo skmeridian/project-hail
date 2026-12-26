@@ -323,6 +323,7 @@
         "effects": { "default": "90d", "$ref": "#/$defs/__schema3" },
         "audit": { "default": "365d", "$ref": "#/$defs/__schema3" },
         "shadow_commits": { "default": "7d", "$ref": "#/$defs/__schema3" },
+        "shadow_patches": { "default": "14d", "$ref": "#/$defs/__schema3" },
         "usage": { "default": "400d", "$ref": "#/$defs/__schema3" }
       },
       "additionalProperties": false
@@ -862,7 +863,7 @@
             "maintain": { "default": "maintainer", "$ref": "#/$defs/__schema39" },
             "write": { "default": "contributor", "$ref": "#/$defs/__schema39" },
             "triage": { "default": "none", "$ref": "#/$defs/__schema39" },
-            "read": { "default": "none", "$ref": "#/$defs/__schema39" }
+            "read": { "default": "none", "type": "string", "const": "none" }
           },
           "additionalProperties": false
         },
@@ -1227,7 +1228,7 @@
               "default": {},
               "type": "object",
               "properties": {
-                "max": { "default": 1000, "type": "integer", "minimum": 1, "maximum": 20000 },
+                "max": { "default": 600, "type": "integer", "minimum": 1, "maximum": 20000 },
                 "action": { "default": "stop", "type": "string", "enum": ["stop", "park", "warn"] }
               },
               "additionalProperties": false

@@ -293,7 +293,8 @@ export async function decideUnpushed(
       ...{ head: commit, files: unreadable(), commits: unreadable(), waivers: unreadable() },
     };
     const setup = deps.gateFor(scope.repo, rules);
-    if (setup === null) return gateMissing(ctx, "gate.skipped", threadKey, pull.headSha);
+    if (setup === null)
+      return gateMissing(ctx, "gate.skipped", threadKey, pull.headSha, scope.settings.tags.retry);
     const result = setup.gate.evaluate(facts.snapshot, facts.inputs);
     const found = result.kind === "blocked" ? result.blockers : [];
     const skip = found.find(({ stop }) => stop === "skip");

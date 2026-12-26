@@ -47,9 +47,12 @@ export type Classification =
 /** A failure that is expected to pass on its own: network trouble, a 5xx, a busy database. */
 export class TransientError extends Error implements ClassifiedError {
   readonly retryClass = "transient" as const;
-  constructor(message: string, options?: ErrorOptions) {
+  /** The reason code a job ends with when this error used up its last attempt. Absent: the general one. */
+  readonly spentReason?: string;
+  constructor(message: string, options?: ErrorOptions & { readonly spentReason?: string }) {
     super(message, options);
     this.name = "TransientError";
+    if (options?.spentReason !== undefined) this.spentReason = options.spentReason;
   }
 }
 

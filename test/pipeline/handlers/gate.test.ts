@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind } from "../../../src/core/types.js";
+import type { Job, JobKind, NewJob } from "../../../src/core/types.js";
 import type { Actor, PullRequest } from "../../../src/forge/types.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
@@ -26,6 +26,10 @@ import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const kinds = (queued: readonly Job[]): JobKind[] => queued.map((job) => job.kind).sort();
+/** A queued job as the harness takes it: enqueued again, it is the same job. */
+const again = ({ kind, dedupeKey, payload }: Job, threadKey: string): NewJob => ({
+  ...{ kind, threadKey, dedupeKey, payload },
+});
 const notices = (queued: readonly Job[]): Job[] => queued.filter((j) => j.kind === "run.notice");
 
 interface Scene {
@@ -187,18 +191,26 @@ describe("run.merge handler: the gate", () => {
     assert.equal(queued[0]?.payload["notice"], "limit-reached");
   });
 
-  it("route: a park at a limit runs out into a notice, not into another park", async () => {
+  it("route: a park at a limit tells people when it begins, once, and is not parked again", async () => {
     const s = scene(internalRequired);
     s.h.governor = () => ({
       ...{ action: "park", reason: "max-review-rounds", detail: "Limit reached." },
       until: new Date(s.h.clock.now().getTime() + 60_000),
     });
-    assert.deepEqual((await s.run()).queued, []);
+    const [notice, ...more] = (await s.run()).queued;
+    assert.ok(notice);
+    assert.deepEqual([notice.kind, more.length], ["run.notice", 0]);
+    assert.equal(notice.payload["notice"], "limit-parked");
+    assert.equal((await s.h.waits.list(s.key)).length, 1);
+    await s.h.run(again(notice, s.key));
     s.h.clock.advance(61_000);
     assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
-    const queued = await s.h.store.list({ states: ["queued"] });
-    assert.deepEqual(kinds(queued), ["run.notice"]);
+    const [end, ...others] = await s.h.store.list({ states: ["queued"] });
+    assert.deepEqual([end?.kind, others.length], ["run.notice", 0]);
+    assert.ok(end);
+    assert.equal((await s.h.run(again(end, s.key))).job.outcome?.reason, "already");
     assert.deepEqual(await s.h.waits.list(s.key), []);
+    assert.equal(s.h.host.peekComments({ kind: "pr", ...s.pr.ref }).length, 1, "one notice");
   });
 
   it("route: a conflict asks the loop governor with the tip of the base branch", async () => {
@@ -669,7 +681,7 @@ describe("run.merge handler: the gate", () => {
     s.h.composeRules = (facts) => {
       const built = toRulePredicates(rules, {
         ...facts,
-        bots: { ids: [], logins: [BOT.login] },
+        bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
       } as RuleFacts);
       const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
       return {

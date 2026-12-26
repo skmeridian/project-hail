@@ -332,6 +332,30 @@ describe("universalGate", () => {
     assert.equal(gate({ approval: readable({ state: "approved", approvers }) }), "merge");
   });
 
+  it("ignores a change request by a listed bot that the host does not flag, and by Hail itself", () => {
+    const asks = (login: string, id: string) =>
+      gate(
+        {
+          approval: readable({
+            state: "changes_requested",
+            approvers: [
+              { approver: { login, id, isBot: false }, state: "changes_requested", at: "t" },
+            ],
+          }),
+        },
+        {
+          replyAuthors: {
+            ...{ botId: BOT_ID, trustedIds: [ALICE_ID] },
+            bots: { ids: [BOT_ID, "9100"], logins: ["helper"] },
+          },
+        },
+      );
+    assert.equal(asks("hail-bot", BOT_ID), "merge");
+    assert.equal(asks("renamed", "9100"), "merge");
+    assert.equal(asks("Helper", "9200"), "merge");
+    assert.equal(asks("bob", "1002"), "refuse:changes-requested");
+  });
+
   it("refuses on red checks when configured not to route to the fixer", () => {
     assert.equal(
       gate(

@@ -671,14 +671,18 @@ test("shadow mode: the review runs and routes, nothing is posted and the held-ba
   assert.deepEqual(followUpKinds(outcome), ["run.fixer"]);
   assert.ok(w.log.names().includes("effect.would"));
   const held = await w.effects.get(THREAD, "review-post", w.head());
-  assert.deepEqual(held?.detail, { shadow: true }, "recorded, flagged, with no forge id");
+  const { text, ...rest } = held?.detail ?? {};
+  assert.deepEqual(rest, { shadow: true }, "recorded, flagged, with no forge id");
 
   // Once the repository goes live, the recorded verdict is posted for real, without a second run.
   w.harness.mode = "live";
   await run(w);
   assert.equal(w.agents.calls.length, 1);
   assert.equal(w.posted().length, 1);
-  assert.equal(await w.effects.has(THREAD, "review-post", `${w.head()}:live`), true);
+  assert.equal(w.posted()[0], text, "the whole text was kept while it was held back");
+  const sent = await w.effects.get(THREAD, "review-post", `${w.head()}:live`);
+  assert.equal(sent?.state, "confirmed");
+  assert.equal(sent.detail?.["text"], undefined, "a comment that exists is not kept twice");
 });
 
 test("writes off: no model call and nothing posted", async () => {
