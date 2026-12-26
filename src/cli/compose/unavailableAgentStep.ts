@@ -29,6 +29,7 @@ export function unavailableAgentStep(
   return {
     settingsFor: refuseNow("review settings"),
     fixSettingsFor: refuseNow("fix settings"),
+    fixUnsupported: refuseNow("fix settings"),
     instructionsFor: refuse("instructions"),
     ...stores,
     budget: { reserve: refuse("budget"), settle: refuse("budget"), release: refuse("budget") },

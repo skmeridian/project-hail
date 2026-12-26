@@ -112,6 +112,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 | Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `shadow_patch`    | nothing that decides. For people who compare; see [below](#commits-of-shadow-mode)                                               | stays                                    |
 | `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
 | `work_log`        | the limit on running time                                                                                                        | stays                                    |
 | `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
@@ -128,9 +129,18 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
 - The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
-- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
+- **All commits of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
 - A commit that a waiting or running job names is kept, whatever its age, until that job has ended or the pull request is closed.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
+
+**What such a commit changes is kept longer, for people**, in the table `shadow_patch`: which files, and the whole patch from the head of the pull request to the commit. In a trial people merge by hand and compare afterwards, so this row does not go with the commit.
+
+- A pull request keeps the newest three patches. They go when the pull request has been closed for `retention.shadow_patches` (14 days unless you set it). As long as it is open they stay.
+- A patch over 5 MiB is not stored and never cut. The row then names the files only, the first 500 of them.
+- No step of the loop reads this table.
+- **What it can cost:** at most 15 MiB for one pull request, and only when three fixes reach the limit. An ordinary fix is a few KB.
+
+The text of a comment that shadow mode held back is kept whole as well. It stands in the row of `effect` that is written for the comment anyway, so it adds no row, and it goes when that row goes. From the second round on, a fix has one row more, with what the fixer said: a comment about a commit that nobody can see is not even held back. `bot:retry` clears the notice of a stop, and its text goes with it.
 
 ## Running it
 

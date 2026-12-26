@@ -724,6 +724,7 @@ describe("run.external-review handler", () => {
     const row = await s.h.effects.get(s.key, SUMMON_EFFECT, key);
     assert.equal(row?.state, "confirmed");
     assert.equal(row.detail?.["shadow"], true);
+    const asked = row.detail["text"];
     assert.equal((await s.h.waits.list(s.key)).length, 1);
 
     // Time spent in shadow counts neither as silence nor against the overall limit.
@@ -735,6 +736,9 @@ describe("run.external-review handler", () => {
     const real = await s.h.effects.get(s.key, SUMMON_EFFECT, `${key}:live`);
     assert.equal(real?.state, "confirmed");
     assert.equal(real.detail?.["shadow"], undefined);
+    assert.equal(real.detail?.["text"], undefined, "a comment that exists is not kept twice");
+    assert.ok(typeof asked === "string" && asked !== "");
+    assert.equal(s.summons()[0], asked, "the whole text was kept while it was held back");
     await s.run();
     assert.equal(s.summons().length, 1, "and only once");
   });

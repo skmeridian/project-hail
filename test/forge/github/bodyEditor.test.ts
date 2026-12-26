@@ -45,7 +45,11 @@ interface Read {
   readonly graphqlCalls: number;
 }
 
-async function read(reply: StubReply | HostError, body = BODY): Promise<Read> {
+async function read(
+  reply: StubReply | HostError,
+  body = BODY,
+  options?: { readonly anyText: boolean },
+): Promise<Read> {
   const transport = new StubTransport();
   const user = { login: "alice", id: 101, type: "User" };
   transport.on("GET", `${R}/pulls/7`, { json: pullJson({ body, user }) });
@@ -53,7 +57,7 @@ async function read(reply: StubReply | HostError, body = BODY): Promise<Read> {
   const api = new GitHubApi({ transport, apiUrl: API });
   const pull = await createPullRequestReads(api).get(pr);
   assert.equal(transport.requests.length, 1, "reading the pull request itself never asks");
-  const editor = await createEditHistory(api).bodyEditor(pull);
+  const editor = await createEditHistory(api).bodyEditor(pull, options);
   const { specLines } = assessBody(
     {
       ...{ body: pull.body, author: pull.author, stored: null },
@@ -105,6 +109,17 @@ describe("GitHub pull requests: who last edited the body", () => {
     const result = await read(node(editedBy(account("helper", 102, "Bot"))));
     assert.deepEqual(result.editor, { login: "helper[bot]", id: "102", isBot: true });
     assert.deepEqual(result.specLines, []);
+  });
+
+  it("asks about a body without instructions only when told to", async () => {
+    const body = "Adds a widget.";
+    const reply = node(editedBy(bob, { body }));
+    assert.deepEqual([(await read(reply, body)).graphqlCalls], [0]);
+    const told = await read(reply, body, { anyText: true });
+    assert.deepEqual(
+      [told.graphqlCalls, told.editor],
+      [1, { login: "bob", id: "102", isBot: false }],
+    );
   });
 
   it("throws when asking again later can help", async () => {
