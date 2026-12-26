@@ -31,7 +31,8 @@ export type DataKind =
   | "check-output"
   | "failed-host-check"
   | "conflicts"
-  | "preserved-patch";
+  | "preserved-patch"
+  | "base-diff";
 
 const HEADINGS: Readonly<Record<DataKind, string>> = {
   "pr-title": "Pull request title",
@@ -47,6 +48,7 @@ const HEADINGS: Readonly<Record<DataKind, string>> = {
   "failed-host-check": "Failed check of your commits",
   conflicts: "Conflicted files",
   "preserved-patch": "Preserved patch",
+  "base-diff": "Changes on the base branch",
 };
 
 /** One piece of untrusted text for the "Data" section. */
@@ -77,6 +79,11 @@ export interface PromptRequest {
   readonly overlay?: PromptOverlay;
   /** Instruction lines from a trusted pull request body. */
   readonly specLines?: readonly SpecLine[];
+  /**
+   * A further question of this run: a section of host text, never of anything
+   * read from the repository. It follows the stable part and is in the version.
+   */
+  readonly question?: string;
   /** Untrusted material, most important first: when the total cap is reached, later blocks are cut first. */
   readonly data: readonly DataBlock[];
   /** Total cap for all data text, in characters. */
@@ -301,6 +308,9 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
     );
   }
 
+  const question = normalise(request.question ?? "");
+  if (question !== "") parts.push(question);
+
   let remaining = request.maxDataChars;
   let truncated = false;
   const omitted = new Set<string>();
@@ -372,7 +382,7 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
   return {
     text: `${parts.join("\n\n")}\n`,
     stablePrefixChars: stable.length,
-    version: promptVersion(template, overlay),
+    version: promptVersion(question === "" ? template : `${template}\n\n${question}`, overlay),
     coverage: {
       // A file cut or left out anywhere is not shown whole, even if another block shows it.
       suppliedInFull: [...shownWhole].filter((file) => !omitted.has(file)),
