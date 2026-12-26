@@ -125,8 +125,10 @@ const CHANGES: Readonly<Record<string, (s: Scene) => unknown>> = {
   "a thread was opened": (s) => s.h.host.addThread(s.pr.ref, { author: BOB, body: "please look" }),
   "a person's approval was withdrawn": (s) =>
     s.h.host.addReview(s.pr.ref, { author: MONA, state: "dismissed" }),
-  "a person asked for changes": (s) =>
-    s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
+  "a person asked for changes": (s) => {
+    s.h.permissions.setPermission("u-bob", "write");
+    s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" });
+  },
   "a hold was written into the description": (s) =>
     s.h.host.editPr(s.pr.ref, { body: "Adds a widget.\n\nbot:hold-merge until Friday" }),
   "a hold was written in a comment that no job has handled": (s) =>

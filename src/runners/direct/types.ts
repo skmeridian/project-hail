@@ -136,7 +136,7 @@ export interface ProviderOptions {
   readonly baseUrl: string;
   /** Stream the response (server-sent events). Default true: streaming feeds the idle watchdog. */
   readonly stream?: boolean;
-  /** Extra request headers. Never a credential: a value that looks like one is refused. */
+  /** Protocol headers to set (`PROTOCOL_HEADERS`); any other name, and a value that looks like a credential, is refused. */
   readonly headers?: Readonly<Record<string, string>>;
   /** Extra top-level body fields for provider-specific knobs. Core fields cannot be overridden. */
   readonly extraBody?: JsonObject;
