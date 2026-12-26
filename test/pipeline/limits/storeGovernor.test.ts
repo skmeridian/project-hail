@@ -157,6 +157,8 @@ describe("storeGovernor", () => {
         await mark(s, key);
       }
       assert.equal(await s.may("fix", "h1"), "continue");
+      const [event] = s.log.events.filter(({ name }) => name === "limit.rounds-forgiven");
+      assert.deepEqual(event?.fields, { threadKey: THREAD, head: "h1", count: 2 });
       for (const key of ["h1:3", "h1:4"]) {
         await s.fix("h1");
         await mark(s, key);

@@ -277,6 +277,9 @@ export function storeGovernor(
             ...{ threadKey, head: spentAt, rounds: rounds.fix.atHead, shadow },
           })
         : 0;
+    if (forgiven > 0) {
+      deps.log.event("limit.rounds-forgiven", { threadKey, head: spentAt, count: forgiven });
+    }
     const answers = await answersByHead(deps.effects, threadKey, fixes, shadow);
     const unknown = Object.values(answers).reduce((sum, answer) => sum + answer.unknown, 0);
     if (unknown > 0) {
