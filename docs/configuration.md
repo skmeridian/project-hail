@@ -1019,6 +1019,8 @@ repos:
 
 **What the rules can do.** They guide how an agent judges and writes code. The prompt quotes them and says that they change no verdict rule, limit or permission. Nothing that Hail decides by itself reads them: consent, blocking severities, paths, budgets and the merge gate come from this configuration only. An agent can still be misled by a bad text, so whoever can merge into the branch that is read has some influence on what an agent finds. Protect the file as you protect your code.
 
+**Symbolic links.** The code host may follow a symbolic link inside the repository and return the text of its target. That is still text of the maintainers, because Hail reads it from a branch it merges into or from the default branch.
+
 **When they are not used.** A file that is missing, empty, larger than `max_size` or no text does not stop the review: it goes on without the rules, and its summary says so. When the code host fails to answer, the job tries again. The log event `instructions.file` names the state, the size, the branch and the commit of every run.
 
 **A pull request that changes the file** is reviewed under the version on the branch that was read, and the summary says so. The new rules count for runs after the merge. They do not repeat a review that exists for a commit.
