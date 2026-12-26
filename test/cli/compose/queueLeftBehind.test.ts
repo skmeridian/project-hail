@@ -42,8 +42,11 @@ describe("entries left behind in a merge queue", () => {
       entry("gone", 6),
     ];
     assert.deepEqual(leftBehind(config, followed, []), [
-      { repo: "octo-org/gone", prs: [6], threadKeys: ["octo-org/gone#6"] },
-      { repo: "octo-org/off", prs: [5, 11], threadKeys: ["octo-org/off#11", "octo-org/off#5"] },
+      { repo: "octo-org/gone", forgeId: "main", prs: [6], threadKeys: ["octo-org/gone#6"] },
+      {
+        ...{ repo: "octo-org/off", forgeId: "main", prs: [5, 11] },
+        threadKeys: ["octo-org/off#11", "octo-org/off#5"],
+      },
     ]);
   });
 

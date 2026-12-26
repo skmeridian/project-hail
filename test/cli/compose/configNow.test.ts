@@ -10,14 +10,15 @@ import type { Queryable } from "../../../src/core/db.js";
 import { minimal } from "../../config/fixtures.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
-/** Nobody waits; what happens to the file meanwhile is the test's. */
-const clock = { sleep: () => Promise.resolve() };
 const FILE = { kind: "file", path: "hail.yaml", chosenBy: "option" } as const;
 const listing = (...slugs: string[]) =>
   minimal({ repos: Object.fromEntries(slugs.map((slug) => [slug, {}])) });
 
+/** The pause before a second read, over at once. */
+const clock = { sleep: () => Promise.resolve() };
+
 /** A followed file whose text a test changes; null cannot be read. */
-function followed(first: object) {
+function followed(first: object, sleep: () => Promise<void> = clock.sleep) {
   const file: { text: string | null; reads: number } = { text: JSON.stringify(first), reads: 0 };
   const log = new MemoryLogger();
   const files = {
@@ -28,7 +29,7 @@ function followed(first: object) {
         : Promise.resolve(file.text);
     },
   };
-  const current = followConfig(parseConfig(first), { origin: FILE, files, clock }, log);
+  const current = followConfig(parseConfig(first), { origin: FILE, files, clock: { sleep } }, log);
   return { file, current, said: () => log.events.map(({ name, fields }) => [name, fields]) };
 }
 
@@ -87,6 +88,42 @@ describe("a configuration file that changes while hail serve runs", () => {
     });
     await assert.rejects(current.reread(), /default-forge-changed/u);
     assert.deepEqual(Object.keys(current.known().repos), ["octo-org/widgets"]);
+  });
+
+  it("a half-written file that is valid takes nothing away", async () => {
+    const whole = listing("octo-org/widgets", "octo-org/gadgets");
+    const shadow = minimal({
+      repos: { "octo-org/widgets": { mode: "shadow" }, "octo-org/gadgets": {} },
+    });
+    const routing = { instance_id: "one", owned_repos: ["octo-org/widgets"] };
+    const elsewhere = { ...whole, routing };
+    for (const half of [listing("octo-org/widgets"), shadow, elsewhere]) {
+      let writeRest: () => void = () => undefined;
+      const { file, current, said } = followed(whole, () => {
+        writeRest();
+        return Promise.resolve();
+      });
+      const before = current.known();
+      file.text = JSON.stringify(half);
+      writeRest = () => {
+        file.text = JSON.stringify(whole);
+      };
+      const { repos } = await current.reread();
+      assert.deepEqual(repos, before.repos);
+      assert.deepEqual(said(), []);
+      // The same text at the second read is what the person wrote.
+      writeRest = () => undefined;
+      file.text = JSON.stringify(half);
+      assert.deepEqual((await current.reread()).repos, parseConfig(half).repos);
+    }
+  });
+
+  it("a text that takes nothing away counts at once", async () => {
+    const { file, current } = followed(listing("octo-org/widgets"), () =>
+      assert.fail("nothing to wait for"),
+    );
+    file.text = JSON.stringify(listing("octo-org/widgets", "octo-org/gadgets"));
+    assert.equal(Object.keys((await current.reread()).repos).length, 2);
   });
 
   it("asks no file when the configuration came from the environment", async () => {

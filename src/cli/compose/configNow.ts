@@ -4,6 +4,8 @@ import { stopsIn, withStops } from "../../config/stops.js";
 import type { Stops } from "../../config/stops.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Clock, LogFields, Logger } from "../../core/types.js";
+import { writeModeFor } from "./forges.js";
+import { stricterMode } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 
 /** The configuration of a process that outlives a change to its file. */
@@ -21,7 +23,7 @@ export interface ConfigNow {
   readonly reread: () => Promise<HailConfig>;
 }
 
-/** How long a text that cannot be used must stay the same before it is judged. */
+/** How long a text that takes something away, or cannot be used, must stay the same before it counts. */
 const SETTLE_MS = 500;
 
 /** Where the configuration comes from, and how to read it again. */
@@ -32,15 +34,30 @@ export interface ConfigSource {
 }
 
 /**
+ * True when `next` serves a repository less than `now` does: it is gone,
+ * routed elsewhere, or in a stricter mode. Pure.
+ */
+export function takesAway(now: HailConfig, next: HailConfig): boolean {
+  const [from, to] = [writeModeFor(now), writeModeFor(next)];
+  return Object.values(now.repos).some(({ slug, forge }) => {
+    const repo = { forgeId: forge, slug };
+    return stricterMode(from(repo), to(repo)) !== from(repo);
+  });
+}
+
+/**
  * Follows the file a process was configured from.
  *
  * Invariants:
  * - A file that cannot be used never replaces the configuration in use, and
- *   is reported once for each text, by the names of its settings only. It is
- *   read a second time first, because an editor may be writing it just now.
+ *   is reported once for each text, by the names of its settings only.
  * - `default_forge` is part of every thread's key, so a file with another
  *   one is not taken over by a running process; it needs a restart.
  * - A configuration from the environment cannot change while the process runs.
+ * - A file that is only half written can be valid and list fewer
+ *   repositories, or be broken only for now. So a text that takes something
+ *   away ({@link takesAway}) or cannot be used counts only when a second read,
+ *   half a second later, finds the same text.
  * - The text decides whether the file changed, not its size and time: those
  *   can stay the same when a mounted file is replaced, and the repository
  *   that was added would be ignored for good.
@@ -74,17 +91,18 @@ export function followConfig(
       return "invalid";
     }
   };
-  const read = async (path: string): Promise<HailConfig> => {
+  /** `before`: the text a read half a second ago found, when that one has to settle. */
+  const read = async (path: string, before?: string | null): Promise<HailConfig> => {
     const text = await files.readText(path).catch(() => null);
     if (seen !== undefined && text === seen.text) {
       return seen.reason === undefined ? config : refuse(text, seen.reason);
     }
     const next = judge(text);
-    if (typeof next === "string") {
+    if (text !== before && (typeof next === "string" || takesAway(config, next))) {
       await clock.sleep(SETTLE_MS);
-      const again = await files.readText(path).catch(() => null);
-      return again === text ? refuse(text, next) : read(path);
+      return read(path, text);
     }
+    if (typeof next === "string") return refuse(text, next);
     const names = (of: HailConfig): string => Object.keys(of.repos).sort().join("\n");
     if (names(next) !== names(config)) {
       log.event("config.reread", { repos: Object.keys(next.repos).length });
