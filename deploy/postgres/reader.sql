@@ -8,9 +8,9 @@
 -- It makes the role `hail_reader` and the schema `hail_read` with one view
 -- for each table that `hail status` reads. The views have the names of the
 -- tables and hold only what an answer may contain: names of repositories,
--- commits, times, counts, and codes from a closed list. The role may read the
--- views and nothing else, so no payload, error, patch, prompt, comment,
--- finding or name of a person can be read with it.
+-- commits, times, counts, and codes and names of tools from closed lists. The
+-- role may read the views and nothing else, so no payload, error, patch,
+-- prompt, comment, finding or name of a person can be read with it.
 --
 -- Then give each reader an account of their own, with a password that is used
 -- nowhere else:
@@ -696,8 +696,21 @@ CREATE OR REPLACE VIEW hail_read.job AS
            'blockers', hail_read.blockers(outcome->'blockers')) END AS outcome
     FROM job;
 
+-- The tools of the agents that Hail knows. Written by `pnpm reader:write` from
+-- src/runners/process/toolNames.ts. Any other name becomes `other`.
+CREATE OR REPLACE FUNCTION hail_read.tool(value text) RETURNS text LANGUAGE sql IMMUTABLE AS
+$$ SELECT CASE WHEN value IS NULL OR value = ANY ('{
+Agent,Bash,BashOutput,Edit,Glob,Grep,KillShell,MultiEdit,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write,apply_edit,command_execution,exec,file_change,grep,list_dir,mcp_tool_call,read_file,run_command,run_terminal_cmd,run_terminal_command,search,search_replace,web_search,write
+  }'::text[]) THEN value ELSE 'other' END $$;
+
 CREATE OR REPLACE VIEW hail_read.agent_run AS
-  SELECT job_id, thread_key, started_at, last_activity_at, finished_at FROM agent_run;
+  SELECT job_id, thread_key, started_at, last_activity_at, finished_at,
+         hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
+
+-- The worker processes, without the names of their machines and their ids.
+CREATE OR REPLACE VIEW hail_read.worker_presence AS
+  SELECT ARRAY(SELECT need FROM unnest(capabilities) need WHERE need IN ('agent', 'workspace')) AS capabilities,
+         last_seen_at, ended_at FROM worker_presence;
 
 CREATE OR REPLACE VIEW hail_read.thread_wait AS
   SELECT thread_key, hail_read.code(reason) AS reason, created_at, expires_at FROM thread_wait;

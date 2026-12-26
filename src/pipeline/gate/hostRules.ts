@@ -366,13 +366,15 @@ function approvalBlocker(
  *   itself. A rule it cannot prove refuses, and is named.
  * - Where the host says that the account is bound, its own verdict is proof.
  *   It is still asked for, because in shadow mode no merge is tried that the
- *   host could refuse.
+ *   host could refuse. The host would count an approval by Hail in it, so
+ *   Hail never approves; a test holds `src/` to that.
  * - Where Hail may bypass a rule, its own approval never counts for it.
  * - Resolved conversations are not looked at here: `threads-resolved` asks
  *   for more than any host rule does.
  * - Without facts it never passes: a read that failed waits, and rules the
  *   host did not show refuse. Only a host that cannot tell its rules at all
- *   passes, because there is nothing to ask for.
+ *   passes, because there is nothing to ask for. In shadow mode the answer
+ *   keeps that open (`RULES_UNCHECKED`).
  * - A commit that was never pushed has no approval. Those of the pushed head
  *   are not looked at, and whatever refuses still refuses.
  */

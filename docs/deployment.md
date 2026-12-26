@@ -196,6 +196,12 @@ Hail knows a machine by its host name. A container gets a new one each time it i
 
 **Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
 
+### Several repositories
+
+Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and heavy work (agent runs, security scans, measuring) and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
+
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn, and every other turn of its own repository still goes to the job that waited longest. There is no command to set it yet.
+
 ### When a worker does not start
 
 It says why on standard error, exits 1 and has claimed nothing. No message contains a credential, a host name or a user name; it names the setting.
@@ -221,7 +227,7 @@ Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
-What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
 
 ## Receiving webhooks
 
