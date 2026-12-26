@@ -268,6 +268,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
         const policy = harness.settings?.consent ?? { mode: "label", label: "" };
         return createConsentReader({
           ...consentContext,
+          ...(harness.settings?.optInByRole === undefined
+            ? {}
+            : { optInByRole: harness.settings.optInByRole }),
           policy,
           getPr: (ref) => host.prs.get(ref),
           threadKeyOf: threadKey,
