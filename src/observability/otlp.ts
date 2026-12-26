@@ -58,7 +58,7 @@ export interface OtlpDeps {
   /** A `Clock`'s `sleep`, used between tries. */
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => Date;
-  readonly log?: Logger;
+  readonly log?: Logger | undefined;
 }
 
 /** What became of one export request. */
@@ -72,11 +72,18 @@ export type OtlpSendResult =
       readonly ok: false;
       /** The last HTTP status, or null when no response arrived. */
       readonly status: number | null;
+      /** Requests made. */
+      readonly attempts: number;
     };
 
-/** Builds a signal URL from a collector base URL, tolerating a trailing slash. */
+/**
+ * Builds a signal URL from a collector base URL. Tolerates a trailing slash,
+ * and a URL that already ends with the signal's path, because backends name
+ * their endpoint in either form.
+ */
 export function otlpUrl(baseUrl: string, signal: OtlpSignal): string {
-  return `${baseUrl.replace(/\/+$/u, "")}${OTLP_PATHS[signal]}`;
+  const base = baseUrl.replace(/\/+$/u, "");
+  return base.endsWith(OTLP_PATHS[signal]) ? base : `${base}${OTLP_PATHS[signal]}`;
 }
 
 /** Nanoseconds since the Unix epoch as a decimal string (a 64-bit integer in OTLP JSON). */
@@ -209,7 +216,7 @@ export async function sendOtlp(
     if (attempt < attempts) await deps.sleep(delay);
   }
   deps.log?.event("otlp.export.failed", { signal, status, attempts: made });
-  return { ok: false, status };
+  return { ok: false, status, attempts: made };
 }
 
 /**
