@@ -5,11 +5,12 @@ import type {
   EffectLedger,
   EffectRecord,
   EffectStore,
+  Lease,
   Logger,
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import { assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
+import { assertMayLeave, assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
 import { storable } from "../util/storable.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
@@ -160,8 +161,9 @@ export type SendResult<T> =
  * the same decider that guards the host's own writes.
  *
  * - `live`: `send` runs and its value is returned.
- *   The job's lease is checked first (`assertMaySend`): a job that was taken
- *   back sends nothing.
+ *   The job's checks are asked first, and once more with the mode directly
+ *   before `send` (`assertMayLeave`): a job that was taken back sends nothing,
+ *   and from then on the write counts as one that left.
  * - `shadow`: `send` does not run; `effect.would` is logged (and passed to the
  *   sink) exactly as for a guarded forge write.
  * - `off`, an undecidable mode, or a host that was never wrapped by
@@ -173,8 +175,16 @@ export async function sendWhenLive<T>(
   write: OutboundWrite,
   send: () => Promise<T>,
 ): Promise<SendResult<T>> {
-  const mode = await modeToSendIn(() => assertWritable(host, repo, write.op));
-  if (mode === "live") return { sent: true, value: await send() };
+  const decide = (): "live" | "shadow" => assertWritable(host, repo, write.op);
+  if ((await modeToSendIn(decide)) === "live") {
+    const result = await whileAllowed(decide, (mode) => mode === "live").send(async () => {
+      await assertMayLeave();
+      return send();
+    });
+    if (result.sent) return result;
+    // Not live any more. Off, or not to be decided, is thrown here.
+    decide();
+  }
   const state = guards.get(host);
   if (state !== undefined) {
     await holdBack(write.op, { repo, target: write.target, detail: write.detail }, state);
@@ -289,6 +299,23 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
 }
 
 /**
+ * Takes back an attempt that ended before anything left the host,
+ * while `lease` still holds. Never throws: when it cannot be done the row
+ * stays `attempted`, which is settled by reading.
+ */
+export async function releaseUnsent(
+  ledger: Pick<EffectLedger, "release">,
+  {
+    threadKey,
+    kind,
+    key,
+  }: { readonly threadKey: string; readonly kind: string; readonly key: string },
+  lease: Lease,
+): Promise<void> {
+  await ledger.release(threadKey, kind, key, true, lease).catch(() => false);
+}
+
+/**
  * `EffectStore.once` for a write through a guarded host, and the ONE rule
  * for what shadow mode does to the effect ledger: shadow makes the same
  * state transition as live and withholds only the outward write.
@@ -313,6 +340,11 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  * and, without a probe, is answered as `attempted` and left alone. That
  * includes one under `<key>:live`, whose plain key holds a shadow row. So a
  * flip in the middle of a write neither loses it nor sends it twice.
+ *
+ * When anything stopped the write before its first request left (a check, a
+ * read, a missing credential), the attempt is taken back under
+ * `options.lease`: nothing was sent, so nothing has to be settled. Is the lease gone, the row stays
+ * `attempted` for the next holder to settle.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -347,15 +379,24 @@ export async function onceWhenLive<T>(
   }
 
   let heldBack = false;
+  let left = false;
   const send = async (): Promise<T> => {
     const before = modeNow();
     const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
     let value: T;
     try {
-      value = await fn();
+      value = await withFurtherSendCheck(
+        () => Promise.resolve(),
+        fn,
+        () => {
+          left = true;
+        },
+      );
     } catch (error) {
       // Nothing can have been sent, so the failed attempt does not have to be settled.
       if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      else if (!left && options?.lease !== undefined && ledger !== null)
+        await releaseUnsent(ledger, { threadKey, kind, key: usedKey }, options.lease);
       throw error;
     }
     if (isShadowed(value) || inShadow()) {

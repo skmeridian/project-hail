@@ -9,5 +9,5 @@
     "test/pipeline/stores/mergeLine.dbtest.ts",
     "test/core/storeFence.dbtest.ts"
   ],
-  "limits": "Nothing calls it yet: no pull request joins the line, waits in it or is held back by it, and there is no setting for it. The rule (which files a pull request occupies, whether two overlap, what a gate decision means for a place) is pure and tested on invented changes. The store passes one suite in memory and on Postgres, where the changes to one repository's line run one at a time."
+  "limits": "Nothing calls it yet: no pull request joins the line, waits in it or is held back by it, and there is no setting for it. The rule is pure: which files a pull request occupies, whether two overlap, how long a place counts, and what a gate decision means for it. A table holds every reason with which the gate waits, read from the syntax tree, so a new reason has to be sorted. The store passes one suite in memory and on Postgres, where the changes to one repository's line run one at a time, and it follows a renamed repository."
 }

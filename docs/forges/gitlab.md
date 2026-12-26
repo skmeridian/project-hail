@@ -181,7 +181,7 @@ Every write is made by the host. Agents never receive a GitLab credential.
 - `405` (cannot be merged) and `422` (the merge failed) are reported as `not_mergeable`; `401` as `forbidden`.
 - `squash` and `merge` are supported. Whether a merge commit is created, or the merge is a fast-forward, is the **project's** merge method setting and cannot be chosen per call.
 - `rebase` is refused. On GitLab a rebase rewrites the source branch, and Hail never rewrites history.
-- After the call Hail re-reads the merge request to confirm that it merged at the expected commit. `merge_commit_sha` is empty for a fast-forward merge.
+- After the call Hail re-reads the merge request to confirm that it merged at the expected commit. An answer that accepts the merge and cannot be understood leaves the outcome unknown until that read. `merge_commit_sha` is empty for a fast-forward merge.
 - If the project uses merge trains, a direct merge call bypasses the train. Configure Hail to use the merge queue for such projects.
 
 ## Merge trains
