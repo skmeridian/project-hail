@@ -211,7 +211,7 @@ describe("a result that ran with another version of the workflow file", () => {
       [other(), twin()],
       [twin(), other()],
       [other(), twin(running)],
-      [other(running), twin()],
+      [other({}, running), twin()],
     ]) {
       assert.deepEqual(judge(...runs), ["missing", "checks-other-workflow"]);
     }
