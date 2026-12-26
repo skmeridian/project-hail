@@ -80,13 +80,18 @@ export const retention = z
 /** Queue and worker settings. */
 export const jobs = z
   .strictObject({
-    /** Agent jobs one worker runs at a time. */
+    /** Heavy jobs one worker runs at a time: agent runs, security scans, measuring a change. */
     concurrency: positiveInt.default(2),
+    /**
+     * Heavy jobs all workers together run at a time, over all repositories.
+     * Counted in the database, so adding a worker does not raise it.
+     */
+    max_heavy_jobs: positiveInt.default(8),
     /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
     short_concurrency: positiveInt.default(4),
     /**
-     * Memory that must be free before a worker that already runs an agent
-     * starts another one. Short jobs are never held back by it.
+     * Memory that must be free before a worker that already runs a heavy
+     * job starts another one. Short jobs are never held back by it.
      */
     min_free_memory: size.default("2GB"),
     /** A claimed job with no heartbeat for this long is reaped. */

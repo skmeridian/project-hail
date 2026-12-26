@@ -100,7 +100,6 @@ describe("uncomposedConditions", () => {
     assert.deepEqual(uncomposedConditions(config, repoOf(config)), [
       "policy.plugins",
       "rules.commit-signoff",
-      "security.risky_changes",
     ]);
   });
 });

@@ -2,8 +2,8 @@ import type { Queryable, SqlParam } from "./db.js";
 import { JOB_COLUMNS } from "./jobRow.js";
 import type { JobRow } from "./jobRow.js";
 import { CLAIM_COUNTER, SCOPE_HEAD } from "./queueSql.js";
-import { claimLane } from "./types.js";
-import type { JobKind } from "./types.js";
+import { JOB_KINDS, claimLane } from "./types.js";
+import type { ClaimLimits, JobKind } from "./types.js";
 
 /**
  * Taken first in every claim transaction, so claims run one after another.
@@ -21,9 +21,14 @@ const TAKE_CLAIM_LOCK = `
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SELECT pg_advisory_xact_lock(hashtextextended('hail.claim:' || current_schema(), 0))`;
 
+/** The lanes a limit applies to, as rows of (kind, lane). Our own constants, so they are written into the statement. */
+const LIMITED_KINDS = JOB_KINDS.filter((kind) => claimLane(kind) !== "short")
+  .map((kind) => `('${kind}', '${claimLane(kind)}')`)
+  .join(", ");
+
 /**
  * One claim attempt. Parameters: worker, claimable kinds, the lane of each
- * of those kinds, priority threads, lease token.
+ * of those kinds, priority threads, lease token, and the limits or null.
  *
  * Order: the (repository, lane) served longest ago goes first; within it a
  * priority thread, then first in, first out. Priority wins at most every other
@@ -36,6 +41,12 @@ const TAKE_CLAIM_LOCK = `
  *   grows with the number of repositories, not with the length of a backlog.
  * - The first job of a kind that is due and whose thread is free is read
  *   from the same index.
+ * - `running` counts the claimed jobs of every worker. A lane at its limit
+ *   gets no turn, which leaves its jobs where they are in the queue. The
+ *   claim lock is what makes the count and the claim one step.
+ * - An excluded repository gets no turn either: a claim that must be handed
+ *   back would take its turn, and hide the job from the instance that serves
+ *   it until the job is due again.
  * - Due is judged by the time this statement started. `now()` is when the
  *   transaction started, before it waited for the claim lock, and would miss
  *   a job queued during that wait.
@@ -59,6 +70,12 @@ export const CLAIM_SQL = `
       ORDER BY j.repo_key, j.kind LIMIT 1
     ) following
   ),
+  running AS MATERIALIZED (
+    SELECT c.repo_key, l.lane, count(*) AS n
+    FROM job c JOIN (VALUES ${LIMITED_KINDS}) AS l(kind, lane) ON l.kind = c.kind
+    WHERE c.state = 'claimed'
+    GROUP BY c.repo_key, l.lane
+  ),
   turn AS (
     SELECT pair.repo_key, allowed.lane, array_agg(pair.kind) AS kinds,
            COALESCE(min(t.served), 0) AS served,
@@ -66,6 +83,14 @@ export const CLAIM_SQL = `
     FROM pair
     JOIN unnest($2::text[], $3::text[]) AS allowed(kind, lane) ON allowed.kind = pair.kind
     LEFT JOIN claim_turn t ON t.repo_key = pair.repo_key AND t.lane = allowed.lane
+    LEFT JOIN running r ON r.repo_key = pair.repo_key AND r.lane = allowed.lane
+    WHERE pair.repo_key <> ALL($7::text[]) AND ($6::jsonb IS NULL OR allowed.lane = 'short' OR (
+      COALESCE(r.n, 0) < COALESCE(
+        $6::jsonb -> 'perRepo' -> pair.repo_key ->> allowed.lane,
+        $6::jsonb -> 'defaultRepo' ->> allowed.lane)::int
+      AND (allowed.lane <> 'heavy' OR
+        (SELECT COALESCE(sum(a.n), 0) FROM running a WHERE a.lane = 'heavy')
+          < ($6::jsonb ->> 'heavyTotal')::int)))
     GROUP BY pair.repo_key, allowed.lane
   ),
   candidate AS (
@@ -132,6 +157,8 @@ export interface ClaimAttempt {
   readonly kinds: readonly JobKind[];
   readonly priorityThreads: readonly string[];
   readonly token: string;
+  readonly limits?: ClaimLimits | undefined;
+  readonly excludeRepos: readonly string[];
 }
 
 /** The parameters of {@link CLAIM_SQL}. */
@@ -142,6 +169,8 @@ export function claimParams(attempt: ClaimAttempt): readonly SqlParam[] {
     attempt.kinds.map(claimLane),
     [...attempt.priorityThreads],
     attempt.token,
+    attempt.limits === undefined ? null : JSON.stringify(attempt.limits),
+    [...attempt.excludeRepos],
   ];
 }
 

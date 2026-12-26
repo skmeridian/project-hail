@@ -134,8 +134,14 @@ export const noHumanChangesRequested: Predicate = {
   inputs: ["changeRequests"],
   check: (snapshot) => {
     const requests = need(snapshot.changeRequests);
-    return requests.standing.length === 0
-      ? "pass"
+    if (requests.standing.length === 0) return "pass";
+    return requests.startsFixer
+      ? route(
+          "human-review",
+          "changes-requested",
+          "A trusted account requests changes, and the fixer has not been given them yet.",
+          "run.fixer",
+        )
       : block("human-review", "changes-requested", describeChangeRequests(requests), "refuse");
   },
   onUnreadable: "wait",
@@ -558,13 +564,9 @@ export function lacksScan({ reason }: Blocker): boolean {
   return scanReasons([SCAN_PENDING, SCAN_UNREADABLE]).includes(reason);
 }
 
-/**
- * The reasons of every stop that says a security scan did not finish: one
- * notice tells all of them. Empty when `blocker` is not such a stop.
- */
-export function unfinishedScan({ reason }: Blocker): readonly string[] {
-  const all = scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
-  return all.includes(reason) ? all : [];
+/** The reasons of every stop that says a security scan did not finish: one notice tells all of them. */
+export function unfinishedScans(): readonly string[] {
+  return scanReasons([SCAN_FAILED, `${SCAN_PENDING}-expired`, `${SCAN_UNREADABLE}-expired`]);
 }
 
 /** Why a scan has no result, for the notice that ends the wait. */
