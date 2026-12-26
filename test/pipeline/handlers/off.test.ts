@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Comment, ConsentPolicy, PullRequest } from "../../../src/forge/types.js";
 import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
+import { unansweredOffs } from "../../../src/pipeline/handlers/stops.js";
 import { BOB, BOT, MONA, createHarness } from "./harness.js";
 import type { Harness, RunReport } from "./harness.js";
 
@@ -261,5 +262,82 @@ describe("off by comment", () => {
     assert.deepEqual(s.posts(), []);
     const [again] = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
     assert.equal(again?.kind, "comment");
+  });
+});
+
+describe("an off whose event was lost, from about the time of the opt-in", () => {
+  /** An account that may stop Hail. Under consent by command it may not opt in. */
+  const stopper = (h: Harness): void => {
+    assert.ok(h.settings);
+    const { authz } = h.settings;
+    const users = { ...authz.sources.users, maintainer: ["u-mona", "u-bob"] };
+    h.settings = {
+      ...h.settings,
+      authz: { ...authz, sources: { ...authz.sources, users } },
+    };
+  };
+  /** Whether the look at the comments finds the `off` of a scene, written `ms` after the opt-in was recorded. */
+  const found = async (s: Scene, ms: number): Promise<boolean> => {
+    stopper(s.h);
+    const { h, pr, key, target } = s;
+    const settings = h.deps.settingsFor(pr.ref.repo);
+    const optIn = await h.optIns.get(key);
+    assert.ok(settings !== null && optIn !== null);
+    const at = new Date(Date.parse(optIn.at) + ms).toISOString();
+    const off = { ...h.host.addComment(target, BOB, "bot:off"), createdAt: at, updatedAt: at };
+    const permissions = h.deps.permissions(pr.ref.repo.forgeId);
+    const scope = { repo: pr.ref.repo, pr: pr.ref, settings, permissions };
+    const offs = await unansweredOffs(h.deps, scope, key, [off]);
+    return offs.some(({ comment }) => comment.id === off.id);
+  };
+  const TEN_MINUTES = 10 * MINUTE;
+
+  for (const consent of [REVIEWER, BRANCH]) {
+    it(`${consent.mode}: counts on both sides of Hail's own clock, which wrote the opt-in down`, async () => {
+      for (const ms of [-55_000, -TEN_MINUTES, TEN_MINUTES]) {
+        assert.equal(await found(await scene(consent), ms), true, `${String(ms)} ms`);
+      }
+    });
+  }
+
+  it("label: goes by the time of the label where the code host states it, and counts where it does not", async () => {
+    assert.equal(await found(await scene(LABEL), -MINUTE), false, "the label is newer");
+    assert.equal(await found(await scene(LABEL), MINUTE), true);
+    const h = createHarness({ settings: { consent: LABEL } });
+    const pr = h.addOptedInPr();
+    // What the router reads; the consent reader asks the fake itself, which names the time.
+    const history = h.deps.forges.get(pr.ref.repo.forgeId).editHistory;
+    const appliedBy = history?.labelAppliedBy?.bind(history);
+    assert.ok(history && appliedBy);
+    Object.assign(history, {
+      labelAppliedBy: async (...args: Parameters<typeof appliedBy>) => {
+        const grant = await appliedBy(...args);
+        return grant === null ? null : { ...grant, at: "" };
+      },
+    });
+    await h.run(h.jobFor("pr.labeled", pr.ref));
+    const [key, target] = [h.threadKey(pr.ref), { kind: "pr" as const, ...pr.ref }];
+    const s = { ...(await scene(LABEL)), h, pr, key, target };
+    assert.equal(await found(s, -MINUTE), true, "only the account is known");
+  });
+
+  it("command: goes by the time of the on, also when the event of that was lost", async () => {
+    for (const [ms, counts] of [
+      [-30_000, false],
+      [30_000, true],
+    ] as const) {
+      const s = await scene(COMMAND);
+      await s.h.optIns.close(s.key);
+      const [on] = s.h.host.peekComments(s.target);
+      await s.route("pr.edited");
+      assert.ok(on);
+      const optIn = await s.h.optIns.get(s.key);
+      assert.ok(optIn);
+      const after = Date.parse(on.createdAt) - Date.parse(optIn.at) + ms;
+      // No `on` is remembered: its own job never ran.
+      const get = s.h.effects.get.bind(s.h.effects);
+      s.h.effects.get = (...args) => (args[1] === "on-at" ? Promise.resolve(null) : get(...args));
+      assert.equal(await found(s, after), counts, `${String(ms)} ms after the on`);
+    }
   });
 });

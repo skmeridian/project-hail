@@ -11,7 +11,10 @@ const HEAD = "2b".repeat(20);
 const FACTS: StatusFacts = {
   ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
   ...{ closedAt: null, shadow: false, optedInAt: NOW, job: null, agent: null, wait: null },
-  stop: { reason: "size-limit", at: NOW },
+  stop: {
+    ...{ reason: "size-limit", at: NOW },
+    ...{ retryLimit: null, retryAtCeiling: false, extendedAt: null },
+  },
   gate: { head: HEAD, at: NOW, reasons: ["conflict"] },
   ...{ decision: null, lastJob: null, holds: null, done: [], polled: null },
   reviews: [{ source: "internal", verdict: "pass", head: HEAD, at: NOW }],

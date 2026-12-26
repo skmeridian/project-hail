@@ -74,7 +74,7 @@ export async function isFixVerified(
   fix: { readonly thread: string; readonly sha: string },
   laterHeads: boolean,
 ): Promise<VerifiedFixInput["at"] | null> {
-  const { threadKey, id: jobId } = ctx.job;
+  const { threadKey } = ctx.job;
   const row = await standingRow(deps, scope, keyOf(threadKey, fix.thread, fix.sha));
   const read = recorded.safeParse(row?.detail);
   if (row?.state !== "confirmed" || !read.success) return null;
@@ -84,18 +84,34 @@ export async function isFixVerified(
   if (headSha === head) return "measured";
   if (!laterHeads) return null;
   if (headSha.toLowerCase() === commit) return "contained";
+  return (await headContains(deps, ctx, pull, commit)) ? "contained" : null;
+}
+
+/**
+ * Whether the head of `pull` has `commit` in its history, looked up in a
+ * checkout of the host's own that is released again. False where it cannot be
+ * looked up. A read that may work next time throws.
+ */
+export async function headContains(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
+  pull: PullRequest,
+  commit: string,
+): Promise<boolean> {
+  const { threadKey, id: jobId } = ctx.job;
+  const { headSha } = pull;
   try {
     const checkout = await deps.agentStep.checkouts.acquire({
       ...{ pull, headSha, threadKey, jobId, profile: "read-only", signal: ctx.signal },
     });
     try {
-      return (await checkout.contains(commit)) ? "contained" : null;
+      return await checkout.contains(commit);
     } finally {
       await checkout.release();
     }
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (classifyError(error).retryClass !== "fatal") throw error;
-    return null;
+    return false;
   }
 }

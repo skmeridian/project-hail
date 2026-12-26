@@ -102,6 +102,7 @@ describe("composeAgentStep", () => {
       readonly mode?: "live" | "shadow";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
+      readonly instructions?: { readonly file: string };
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
@@ -142,6 +143,7 @@ describe("composeAgentStep", () => {
         },
         fix: { enabled: options.fix === true },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
+        ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
       },
       budgets: {
         limits:
@@ -216,6 +218,21 @@ describe("composeAgentStep", () => {
     assert.equal(usage?.["state"], "settled");
     assert.match(w.posted()[0] ?? "", /The widget is not closed/u);
     await assertNothingLeft();
+  });
+
+  it("gives an agent the repository's own rules from the base branch when they are set", async () => {
+    const w = await realWorld();
+    const pull = await w.host.prs.get(w.pr);
+    const base = (await w.host.repo.branchHead(pull.ref.repo, pull.baseBranch)) ?? "";
+    w.host.setFile(pull.ref.repo, base, "AGENTS.md", "Name every widget in lower case.");
+    const given = async (instructions?: { readonly file: string }) => {
+      const set = instructions === undefined ? {} : { instructions };
+      return (await compose(w, ["review"], set)).instructionsFor(pull);
+    };
+    const { overlay } = await given({ file: "AGENTS.md" });
+    assert.equal(overlay?.text, "Name every widget in lower case.");
+    assert.deepEqual(overlay.source, { kind: "base-branch", sha: base });
+    assert.equal((await given()).overlay, undefined);
   });
 
   it("keeps the log of the run where its row says, and in the ledger", async () => {
@@ -465,6 +482,7 @@ describe("composeAgentStep", () => {
 
   it("gives the fixer the failing required checks of the pull request's own code host", async () => {
     const w = await realWorld();
+    w.harness.mode = "shadow";
     const ports = await compose(w, ["fix"], { fix: true, mode: "shadow" });
     const settings = ports.fixSettingsFor(w.pr.repo);
     assert.ok(settings !== null);
@@ -481,8 +499,10 @@ describe("composeAgentStep", () => {
     const live = await compose(w, ["review"], { fix: true });
     assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
     assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
-    const shadow = await compose(w, ["fix"], { fix: true, mode: "shadow" });
-    assert.equal(shadow.fixUnsupported(w.pr.repo), false);
+    // The answer is the write guard's as it is now, not what the configuration said at start.
+    w.harness.mode = "shadow";
+    assert.equal(live.fixUnsupported(w.pr.repo), false);
+    w.harness.mode = "live";
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },

@@ -7,6 +7,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { TransientError } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { beforePush } from "../merge/queue.js";
 import { fixRejectedNotice } from "../notices.js";
@@ -24,6 +25,7 @@ import { isHostFault, noAnswerStop } from "./fixCheckStop.js";
 import type { FixCheckout, FixPushOutcome, FixSettings } from "./fixPorts.js";
 import type { FailedCheck } from "./fixPrompt.js";
 import { keepAnswer } from "./fixRecovery.js";
+import type { ShownText } from "./threadVoices.js";
 import { judgeFixSize, markUnjudged } from "./fixSize.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
@@ -34,6 +36,7 @@ import {
   ownershipLost,
   stopNotice,
   stopWith,
+  withAdvice,
   withoutConsent,
 } from "./shared.js";
 import { leftBehind, stillUnpushed } from "./reviewSubject.js";
@@ -72,14 +75,16 @@ function helperText(
   const file = shownPath(first.path);
   const by = shownPath(first.importedBy ?? "");
   const why = {
-    "only-tests": `The test ${by} imports ${file} and no other code does, so it looks like a helper of the tests.`,
+    "only-tests": `${by} imports ${file} and no product code uses it, so it looks like a helper of the tests.`,
     unclear: `An import in ${by} could not be resolved and may mean ${file}, so it may be a helper of the tests.`,
     limit: `Whether ${file} is a helper of the tests could not be determined: the repository is too large to read every import.`,
   }[first.basis];
   const more = helpers.length > 1 ? ` The rule holds back ${String(helpers.length - 1)} more.` : "";
+  const setting = helpers.some(({ data }) => data) ? "harness-changes" : "test-helpers";
+  const held = first.data ? " It may hold what a test expects." : "";
   return (
-    ` ${why}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
-    " (`test-helper-changed`) with `fix.allow: [harness-changes]`."
+    ` ${why}${held}${more} If it is product code, make the change by hand, or let a maintainer lift the rule` +
+    ` (\`test-helper-changed\`) with \`fix.allow: [${setting}]\`.`
   );
 }
 
@@ -123,6 +128,8 @@ export interface FixScene {
   readonly internalIds: readonly string[];
   /** The unresolved review threads the fixer could read: a disposition may answer one of these too. */
   readonly threadIds: readonly string[];
+  /** What the fixer was shown of each of these threads, by thread id. */
+  readonly shown: Readonly<Record<string, readonly ShownText[]>>;
   /**
    * The lines this round may change, added plus removed, as the governor
    * computed them and the fixer was told. Null when no limit gave a number.
@@ -225,6 +232,7 @@ export async function finishInCheckout(
   parsed: ParsedResult<CheckedFixResult>,
   keep: { work: boolean },
   authors: readonly string[],
+  failure: FailureVerdict,
 ): Promise<OutcomeWithFollowUps | Pushed | ChecksFailed> {
   const { ctx, scope, threadKey, settings, fix, pull } = scene;
   const { host, pr } = scope;
@@ -252,7 +260,10 @@ export async function finishInCheckout(
     const notice = stopNotice("fix-failed", at, {
       reason,
       what: "The fixer produced no usable result.",
-      why: "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+      why: withAdvice(
+        "The fixer's answers for this commit held no valid result block, so nothing was pushed.",
+        failure,
+      ),
     });
     return stopWith(notice, "the fixer produced no usable result within its retries");
   }
@@ -344,8 +355,8 @@ export async function finishInCheckout(
     if (commit !== headSha) {
       await recordAuthors(deps, scope, threadKey, commit, authors);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
-      const { internalIds, threadIds } = scene;
-      const kept = { result, internalIds, threadIds, unanswered };
+      const { internalIds, threadIds, shown } = scene;
+      const kept = { result, internalIds, threadIds, shown, unanswered };
       await keepAnswer(deps, scope, threadKey, commit, kept);
       await size?.record(null);
     }
