@@ -1202,7 +1202,7 @@
         "allow": {
           "default": [],
           "type": "array",
-          "items": { "type": "string", "enum": ["harness-changes", "test-changes"] }
+          "items": { "type": "string", "enum": ["harness-changes", "test-changes", "test-helpers"] }
         },
         "max_changed_lines": { "type": "integer", "minimum": 1, "maximum": 5000 }
       },
