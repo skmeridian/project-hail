@@ -134,7 +134,11 @@ The person who wrote the pull request can clear a request on it too, when they m
 
 When the pull request is already in the merge queue, a request takes Hail's entry out, like a hold.
 
-New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. **An approval that was dismissed lifts nothing any more,** whether the code host dismissed it because of a push or a person did: the reviewer approves again, or somebody clears the request. When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
+New commits do not lift it. Neither does the code host when it dismisses the review by itself because of a push, nor a dismissal by anybody else. **An approval that was dismissed lifts nothing any more,** whether the code host dismissed it because of a push or a person did: the reviewer approves again, or somebody clears the request.
+
+**Does your code host dismiss approvals after a push?** Then a request that its reviewer had lifted by approving stands again after every push, also after a push by Hail, until that reviewer approves once more. A request cleared with `bot:clear-review` stays cleared.
+
+When Hail cannot tell who dismissed a review or what the review had said, it still stands. Hail never dismisses a review.
 
 The notice names each such reviewer by account id (the first five) and says whether the account is trusted. It shows the command ready to copy. It never repeats what the review says.
 
