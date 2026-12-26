@@ -299,6 +299,17 @@ describe("agent executor (CLI runners)", () => {
     assert.ok(log.names().includes("agent.work-preserved"));
   });
 
+  it("keeps no work of a process that could not be ended", async () => {
+    const { preserved, run } = setup();
+    const result = await run((child) =>
+      child.end({ exitCode: null, timedOut: true, killFailed: true }),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.processLeft, true);
+    assert.equal(result.preservedWork, undefined);
+    assert.deepEqual(preserved, []);
+  });
+
   it("keeps the run's result when the preserve hook fails", async () => {
     const { log, run } = setup({ preserveWork: () => Promise.reject(new Error("no git")) });
     const result = await run((child) => child.end({ exitCode: null, idleKilled: true }));
