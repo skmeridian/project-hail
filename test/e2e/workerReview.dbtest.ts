@@ -412,6 +412,49 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
+    const helper = path.join(root.dir, "helper.json");
+    const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
+    const without = path.join(root.dir, "without.yaml");
+    await writeFile(without, good.replace(`"${SLUG}"`, '"octo-org/gadgets"'));
+    const edits = JSON.stringify(["review", record, configFile, without]).slice(1);
+    assert.equal((await hail("poll", "--once")).code, 0);
+    try {
+      await writeFile(
+        helper,
+        runner.replace(/"review",.*?\]/u, () => edits),
+      );
+      const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await agentRuns()).length, 1, text);
+      // The review finds the repository gone before it posts, and gives the job back. While the
+      // repository is gone it waits (test/cli/compose/ownedJobs.test.ts).
+      assert.deepEqual(
+        await jobs(),
+        [
+          { kind: "pr.opened", state: "done", attempts: 1, reason: "job" },
+          { kind: "run.internal-review", state: "queued", attempts: 0, reason: null },
+        ],
+        text,
+      );
+      // What it had noted before the agent started, and nothing of the review.
+      const effects = await scratch.db.query("SELECT kind FROM effect ORDER BY kind");
+      assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
+      assert.doesNotMatch(text, /"event":"effect\.would"/u);
+      assertNothingWritten(text);
+
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      const ended = (await jobs()) as { reason: string }[];
+      assert.equal(ended[1]?.reason, "review-changes", back.text);
+      assertNothingWritten(back.text);
+    } finally {
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+    }
+  });
+
   it("near the end of its time limit it leaves a review in the queue, and a later worker runs it", async () => {
     const drain = async (startedMinutesAgo: number) => {
       const { context, out, err } = contextOf();

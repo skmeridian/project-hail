@@ -69,8 +69,6 @@ export interface ArtifactStore {
   read(id: string): Promise<Uint8Array | null>;
   /** Marks an entry as taken by a run. Returns `false` if it was already taken or is missing. */
   take(id: string, runId: string, at: Date): Promise<boolean>;
-  /** Deletes entries created before `before` (retention). Returns how many, at most `limit`. */
-  prune(before: Date, limit: number): Promise<number>;
 }
 
 /** Whether a preserved patch may be offered to a run, and why not. */
@@ -184,7 +182,7 @@ export async function readPreservedWork(
 /**
  * Builds the preserved-work store over a database connection. Requires
  * `migrations/112_artifacts.sql`. `save` and `take` run behind the ownership
- * fence; `prune` is retention by age, which any instance may do.
+ * fence. Old entries go by age with the other tables (`retention.ts`).
  */
 export function createArtifactStore(
   db: TransactionalDb,
@@ -248,16 +246,6 @@ export function createArtifactStore(
         );
         return result.rowCount === 1;
       });
-    },
-
-    async prune(before: Date, limit: number): Promise<number> {
-      const result = await db.query(
-        `DELETE FROM preserved_work
-          WHERE id IN (SELECT id FROM preserved_work WHERE created_at < $1
-                        ORDER BY created_at LIMIT $2)`,
-        [before, Math.max(0, Math.floor(limit))],
-      );
-      return result.rowCount ?? 0;
     },
   };
 }

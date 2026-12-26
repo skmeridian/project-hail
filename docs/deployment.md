@@ -198,6 +198,12 @@ Hail knows a machine by its host name. A container gets a new one each time it i
 
 **Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
 
+### Several repositories
+
+Repositories take turns. A free worker slot goes to the repository that was served longest ago, however many jobs another one has queued, and heavy work (agent runs, security scans, measuring) and short jobs take separate turns. This holds across all workers, because the last turn is stored in Postgres. Within one repository jobs run first in, first out, at most one per pull request.
+
+An operator can put pull requests at the front of their own repository's queue with the runtime setting `queue.priority_threads`, a list of thread keys such as `octo-org/widgets#7`. It never takes another repository's turn, and every other turn of its own repository still goes to the job that waited longest. There is no command to set it yet.
+
 ### When a worker does not start
 
 It says why on standard error, exits 1 and has claimed nothing. No message contains a credential, a host name or a user name; it names the setting.
@@ -223,7 +229,7 @@ Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
-What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. The gate and the setting exist; no released command runs them yet.
+What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
 
 ## Receiving webhooks
 
@@ -242,8 +248,17 @@ What to know when running it:
 
 - **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
 - **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
-- **A repository you remove from the file** may be taken in until `hail serve` restarts, because a known repository is not looked up again. That does no harm: a worker that does not serve it ends the job without doing anything.
-- **`hail worker` reads the file at start only.** Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
+- **To stop Hail for a repository, take it out of the file or set it to `mode: off`.** No restart is needed. A running worker looks at the file before every job and before every write, and does nothing for that repository from then on.
+  - **Its jobs wait.** The worker looks at each of them again every five minutes. When the repository is back in the file, they go on by themselves. They end after two weeks, or when a worker starts without the repository.
+  - **Entries in a merge queue: set `mode: shadow` first,** wait until they are gone, and then switch the repository off. In shadow mode a worker takes Hail's own entries out; for a repository that is off it writes nothing, so the queue still merges them. When you switch a repository off and Hail's records still show an entry, the worker logs `merge.queue_left_behind.warn` with the pull request numbers.
+  - An agent that is running at that moment runs to its end, and nothing is done with its answer.
+  - `hail serve` and polling may still take events of the repository in. Those jobs wait too.
+  - **Replace the file by renaming a finished one** (`mv hail.yaml.new hail.yaml`). A file that is read while it is being written can look valid and lack a repository. The jobs of that repository then wait for up to five minutes, and the answer of an agent that ended just then is lost; the agent runs again.
+  - **The file has to stay valid.** While it cannot be read or used, a worker goes on with what it read before, so that a typing mistake does not stop every repository. A repository taken out, or set to `off` or `shadow`, in the same edit is then **still served as before**. The worker says so once on standard error and as `config.reread-failed.warn`; `hail config check` finds the mistake before that.
+  - The worker keeps the repository's lease until it restarts. Restart it when another instance is to take the repository over.
+  - To stop one pull request, take the opt-in label off. A configuration in `HAIL_CONFIG` cannot change while a process runs: stop the worker instead.
+- **`mode: shadow` also counts at once.** A worker that started with `live` sends nothing more after its next look at the file, before the next job or write. A job that is running then goes back to the queue and starts over in shadow mode; one that began in shadow mode stays in it to its end. A commit that exists only in shadow mode is never taken for a pushed one: once the repository is live again, the pull request is reviewed at its real head. When you set the repository back to `live`, the same worker sends again, without a restart. This build refuses to start a worker with a `live` repository, so for now this only prepares live mode.
+- **Everything else in the file is read by `hail worker` at start only,** also a new repository, and `live` for a repository that was in shadow mode when the worker started. Restart the workers first and then add the webhook: a worker that does not know a repository ends its jobs without doing anything.
 - **What was missed before a repository was in the file** comes back only through polling. With `polling.enabled` for its forge a worker looks at the open pull requests by itself. Without polling, the next event of each pull request brings it in.
 - **To change the secret,** set the new one as `webhook.secret` and the old one as `webhook.previous_secret`, and restart. Then change it on GitHub, and remove `previous_secret` at the next restart. Both are read at start only.
 - **Limits.** A body may have 5 MiB, a request may take 30 seconds, and 128 connections may be open at once.
