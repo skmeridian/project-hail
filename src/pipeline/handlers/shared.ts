@@ -7,6 +7,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
@@ -74,6 +75,11 @@ export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps 
     blockers: [{ id: notice.reason, detail: notice.why }],
     followUps: [stopJob(notice)],
   };
+}
+
+/** The reason of a stop, and what the adapter says about the failed run. Never what its program printed. */
+export function withAdvice(why: string, failure: FailureVerdict): string {
+  return failure.advice === undefined ? why : `${why} ${failure.advice}`;
 }
 
 /** Builds a stop notice. What always helps for the kind follows the stop's own actions. */

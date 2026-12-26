@@ -1,4 +1,5 @@
 import { HostError } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 
 /** A JSON object as it arrives from the forge: nothing about it is trusted yet. */
 export type Wire = Readonly<Record<string, unknown>>;
@@ -83,7 +84,7 @@ export function list(wire: Wire, key: string, what: string): readonly unknown[] 
 
 /** A full commit id in lower case, or a `validation` error: a verdict must never bind to something that is not one. */
 export function sha(value: unknown, what: string): string {
-  if (typeof value !== "string" || !/^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$/u.test(value)) {
+  if (typeof value !== "string" || !isFullCommitId(value.toLowerCase())) {
     throw unexpected(`${what} is not a commit id`);
   }
   return value.toLowerCase();
@@ -91,7 +92,7 @@ export function sha(value: unknown, what: string): string {
 
 /** A commit id when the value is one, otherwise undefined. */
 export function optSha(value: unknown): string | undefined {
-  return typeof value === "string" && /^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$/u.test(value)
+  return typeof value === "string" && isFullCommitId(value.toLowerCase())
     ? value.toLowerCase()
     : undefined;
 }

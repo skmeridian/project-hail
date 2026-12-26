@@ -45,6 +45,7 @@ import {
   refusalStop,
   stopWith,
   stopNotice,
+  withAdvice,
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 import {
@@ -455,7 +456,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           followUps: [again],
         };
       }
-      return unusableStop(decision.reason, decision.detail);
+      return unusableStop(decision.reason, withAdvice(decision.detail, ran.result.failure));
     }
 
     const said = ran.parsed.ok ? ran.parsed.value.summary : "";

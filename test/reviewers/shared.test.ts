@@ -52,6 +52,8 @@ describe("commitMatchesHead", () => {
     [HEAD, HEAD, true],
     [HEAD.slice(0, 7), HEAD, true],
     [HEAD.slice(0, 12).toUpperCase(), HEAD, true],
+    ["ab".repeat(32), "ab".repeat(32), true],
+    ["ab".repeat(20), "ab".repeat(32), true],
     [HEAD.slice(0, 6), HEAD, false],
     [OLD.slice(0, 7), HEAD, false],
     [`${HEAD}0`, HEAD, false],

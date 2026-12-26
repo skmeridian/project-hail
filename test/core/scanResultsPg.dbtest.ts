@@ -46,6 +46,13 @@ const rows = async (): Promise<number> =>
   (await testDb.db.query("SELECT 1 FROM scan_result")).rows.length;
 
 describe("PgScanResultStore", () => {
+  it("keeps the scan of the scripts that CI calls", async () => {
+    const scripts = { ...SUBJECT, kind: "scripts" } as const;
+    const result = { outcome: "blocked", findings: [{ path: "release.sh" }] } as const;
+    await store.save(KEY, scripts, result, 0);
+    assert.deepEqual(await store.find(scripts), result);
+  });
+
   it("returns a result only for exactly the subject it was made for", async () => {
     await store.save(KEY, SUBJECT, BLOCKED, 0);
     assert.deepEqual(await store.find(SUBJECT), BLOCKED);

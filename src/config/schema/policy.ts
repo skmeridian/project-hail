@@ -277,7 +277,7 @@ const commitPattern = pattern
   )
   .refine(
     (source) => !compiles(source) || !new RegExp(source, "iu").test(BARE_COMMIT),
-    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,40})",
+    "matches a commit id without any words around it, so any link or number could pass for the reviewed commit; add the reviewer's own wording, such as ^Reviewed commit:\\s*([0-9a-f]{7,64})",
   )
   .refine(
     (source) => !compiles(source) || isLineAnchored(source),

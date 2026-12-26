@@ -1,3 +1,4 @@
+import { COMMIT_ID } from "../../util/commitId.js";
 import { isListedBot } from "../../forge/types.js";
 import type { Actor, EditState, ReviewThread, ThreadReply } from "../../forge/types.js";
 import { decideThreadResolution } from "../protocol/claims.js";
@@ -5,7 +6,7 @@ import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import type { GateInputs } from "./inputs.js";
 
-const FIXED_IN = /^\s*fixed in\s+`?([0-9a-f]{7,64})\b/iu;
+const FIXED_IN = new RegExp(`^\\s*fixed in\\s+\`?(${COMMIT_ID})\\b`, "iu");
 const NAMES_TEST = /\btests?\s*:\s*\S/iu;
 
 /** The commit a `Fixed in <sha>` reply names, in lower case, or null for any other reply. Pure. */
@@ -124,6 +125,14 @@ function isHailsAnswer(
   );
 }
 
+/**
+ * What names a reply of a thread in `objections`: its id, or its place in the
+ * thread where the code host gave no id. Pure.
+ */
+export function replyName(thread: ReviewThread, reply: ThreadReply): string {
+  return reply.id ?? `${thread.id}#${String(thread.replies.indexOf(reply))}`;
+}
+
 /** What was said in a thread after Hail's last answer that counts. */
 interface AfterAnswer {
   /** False when no answer of Hail's counts; `later` is then every reply. */
@@ -152,8 +161,8 @@ export function commentAfterAnswer(
   reviewed: boolean,
 ): ThreadReply | null {
   const { answered, later } = afterAnswer(thread, by, reviewed);
-  const objects = ({ id, author }: ThreadReply): boolean =>
-    isTrusted(author, by) || (id !== undefined && (by.objections ?? []).includes(id));
+  const objects = (reply: ThreadReply): boolean =>
+    isTrusted(reply.author, by) || (by.objections ?? []).includes(replyName(thread, reply));
   return answered ? (later.findLast(objects) ?? null) : null;
 }
 

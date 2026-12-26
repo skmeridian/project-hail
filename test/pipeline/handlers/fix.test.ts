@@ -14,7 +14,7 @@ import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdenti
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
-import { MONA } from "./harness.js";
+import { BOT, MONA } from "./harness.js";
 import {
   THREAD,
   answer,
@@ -375,7 +375,7 @@ test("a refused helper is named with the reason, and a person is told what to do
     return text;
   };
   const only = await notice({ path, basis: "only-tests", data: false, ...by });
-  assert.match(only, /The test `test\/routes\.test\.ts` imports .* no other code does/u);
+  assert.match(only, /`test\/routes\.test\.ts` imports .* no product code uses it/u);
   assert.match(only, /`fix\.allow: \[test-helpers\]`/u);
   const data = await notice({ path, basis: "only-tests", data: true, ...by });
   assert.match(data, /may hold what a test expects.*`fix\.allow: \[harness-changes\]`/u);
@@ -851,6 +851,32 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   const answers = () => w.host.peekThreads(w.pr)[0]?.replies ?? [];
   const recorded = (id = "") => w.effects.has(THREAD, "thread-settled", `${thread.id}:${id}`);
   assert.equal(await recorded(answers()[0]?.id), true, "the gate's record, for this very reply");
+
+  // Hail opened the thread again for a comment: the next round answers it anew, also at this head.
+  const head = w.head();
+  const comment = { id: "c1", author: MONA, body: "Are you sure?", published: true, edited: false };
+  w.host.changeThread(w.pr, thread.id, { resolved: false, replies: [...answers(), comment] });
+  await w.effects.record(THREAD, "thread-reopen", `${thread.id}:c1`, {});
+  await recordVerdict(w);
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  const declined = (finding: string) => ({
+    ...{ finding, kind: "declined", reason: "As told.", specRef: SPEC },
+  });
+  w.agents.script(
+    fixed({
+      dispositions: [declined("F1"), declined(thread.id)],
+      threadReplies: [{ threadId: thread.id, body: "Yes.", resolves: true }],
+    }),
+  );
+  await run(w);
+  assert.equal(w.head(), head);
+  assert.match(JSON.stringify(w.agents.calls.at(-1)?.request), /Are you sure\?/u);
+  assert.deepEqual(
+    answers().map(({ author }) => author?.login),
+    [BOT.login, MONA.login, BOT.login],
+  );
+  assert.equal(await recorded(answers()[2]?.id), true);
+  assert.equal(w.host.peekThreads(w.pr)[0]?.resolved, true);
 });
 
 test("a reply in a thread cannot ask a reviewer or an agent for work, whatever the fixer writes", async () => {
@@ -1425,3 +1451,24 @@ test("a repository where the fixer may not run yet stops with one notice of its 
   w.host.editPr(w.pr, { state: "closed" });
   assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });
+
+for (const advice of ["Set the example setting.", undefined]) {
+  const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
+  test(`a run that failed is told with ${shown}`, async () => {
+    const w = await ready();
+    const failure = {
+      class: "failed",
+      detail: "printed by the tool",
+      ...(advice && { advice }),
+    } as const;
+    const failed: ScriptedStep = () => ({ ok: false, failure, finalMessage: "" });
+    w.agents.script(failed, failed);
+    assert.equal((await run(w)).reason, "fix-unusable-retry");
+    const [notice, ...more] = notices(await run(w));
+    assert.equal(notice?.["notice"], "fix-failed");
+    assert.equal(more.length, 0);
+    const text = JSON.stringify(notice);
+    assert.equal(text.includes("Set the example setting."), advice !== undefined);
+    assert.ok(!text.includes("printed by the tool"));
+  });
+}
