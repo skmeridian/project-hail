@@ -145,6 +145,10 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.stableId", repo);
         return Promise.resolve(world.repo(repo).id);
       },
+      isPublic: (repo) => {
+        world.enter("repo.isPublic", repo);
+        return Promise.resolve(world.repo(repo).isPublic);
+      },
       defaultBranch: (repo) => {
         world.enter("repo.defaultBranch", repo);
         return Promise.resolve(world.repo(repo).defaultBranch);

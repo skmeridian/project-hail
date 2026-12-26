@@ -73,6 +73,14 @@ export const repoEntry = z.strictObject({
    * `enabled` is false.
    */
   mode: z.enum(REPO_MODES).optional(),
+  /**
+   * The roles whose agents may read files of the worker's user outside the
+   * checkout while the repository is `live`. Everything that user can read may
+   * then end up in a text or a commit that Hail publishes there. It belongs to
+   * one repository, so `defaults` does not have it, and it does not count for
+   * a public repository.
+   */
+  accept_agents_read_worker_files: z.array(z.enum(["review", "fix", "resolve"])).default([]),
   ...repoSettingsShape,
 });
 

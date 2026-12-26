@@ -230,6 +230,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     processHost: host,
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
+  await assertAgentReading(
+    { config, registry: runners.registry, platform: input.platform, forges },
+    ({ path, message }) => {
+      log.event("agents.reading.accepted", { path, message });
+    },
+  );
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);

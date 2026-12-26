@@ -10,6 +10,7 @@ import { createNodeProcessHost, nodeCommandFs } from "../../runners/process/node
 import { isInsideDir } from "../../runners/process/strays.js";
 import { absolutePathEntries } from "../../util/programPath.js";
 import type { RootProbe } from "../../workspace/preflight.js";
+import { agentReadingFindings } from "./agentReading.js";
 import { nodeProgramFs } from "./auditProgram.js";
 import { formatFindings } from "./onlineCheck.js";
 import { ComposeError } from "./runtime.js";
@@ -30,7 +31,8 @@ export interface MachineRuntime {
   readonly platform: NodeJS.Platform;
   /** Relative adapter paths resolve against this directory. */
   readonly configDir: string;
-  /** Tests only need these two; the defaults are the real file system. */
+  /** Tests only need these; the defaults are the real file system. */
+  readonly signIns?: () => Promise<readonly string[]>;
   readonly commandFs?: CommandFs;
   readonly rootProbe?: RootProbe;
   /** The path with every link followed, or null when it does not exist. */
@@ -119,6 +121,12 @@ export async function machineFindings(
     if (!(error instanceof RunnerConfigError || error instanceof TypeError)) throw error;
     return { problems: [...problems, { path: "", message: error.message }], warnings };
   }
+  const reading = await agentReadingFindings({
+    ...{ config, registry: runners.registry, platform },
+    ...(runtime.signIns === undefined ? {} : { signIns: runtime.signIns }),
+  });
+  problems.push(...reading.problems);
+  warnings.push(...reading.warnings);
   const present = Object.fromEntries(
     Object.entries(env).flatMap(([name, value]) => (value === undefined ? [] : [[name, value]])),
   );

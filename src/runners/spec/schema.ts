@@ -34,6 +34,12 @@ function compiles(source: string): boolean {
 const profileSchema = z.strictObject({
   /** How strongly this CLI enforces the profile with these arguments. Declare what is true, not what is hoped. */
   enforcement,
+  /**
+   * Whether the CLI, started with these arguments and the spec's default
+   * options, can read files outside the checkout. `no` only when it was seen
+   * to refuse; what nobody has tried stays `unknown`.
+   */
+  reads_outside: z.enum(["no", "yes", "unknown"]).default("unknown"),
   /** Arguments spliced in where the argument list says `{profile}`. */
   args: z.array(z.string()).default([]),
   /** Fixed child environment values for this profile. Never credentials. `{scratch}` and `{scratch:<path>}` expand. */

@@ -165,11 +165,15 @@ export const claudeCode: AdapterSpecInput = {
   profiles: {
     "read-only": {
       enforcement: "tool-policy",
+      // Tried: `--restricted` refused each of the three tools, also through a link in the checkout.
+      reads_outside: "no",
       args: ["--tools", "Read,Grep,Glob", "--disallowedTools", ...CLAUDE_CODE_GIT_DIR_DENY],
     },
     "workspace-write": {
       // Not `tool-policy`: the CLI also runs commands that match no rule below. See the note above.
       enforcement: "prompt-only",
+      // The file tools refuse, but a commit message can be taken from a file.
+      reads_outside: "yes",
       args: [
         "--permission-mode",
         "acceptEdits",

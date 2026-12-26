@@ -101,6 +101,8 @@ export type RepoConfig = DeepReadonly<Omit<Settings, "trust" | "authz">> & {
   readonly slug: string;
   /** The id of the forge instance it lives on; always a key of `forges`. */
   readonly forge: string;
+  /** The roles whose agents may read the files of the worker's user. Never from `defaults`. */
+  readonly accept_agents_read_worker_files: readonly ("review" | "fix" | "resolve")[];
   /** False exactly when `mode` is `off`. */
   readonly enabled: boolean;
   /** `live`: act. `shadow`: decide and log every effect, write nothing. `off`: ignore. */
