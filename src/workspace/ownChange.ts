@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isFullCommitId } from "../util/commitId.js";
 
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
@@ -42,7 +43,7 @@ export async function comparisonTree(
     { ...at, okExitCodes: [0, 1] },
   );
   const [tree = ""] = splitOutput(result.stdout, "nul");
-  if (!/^[0-9a-f]{40,64}$/u.test(tree)) throw new Error("the merged tree could not be read");
+  if (!isFullCommitId(tree)) throw new Error("the merged tree could not be read");
   return tree;
 }
 
