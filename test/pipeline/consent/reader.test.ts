@@ -10,7 +10,7 @@ import {
   standingOff,
 } from "../../../src/pipeline/consent/index.js";
 import { withConsent } from "../../../src/pipeline/consent/index.js";
-import type { OptInByRole } from "../../../src/pipeline/consent/index.js";
+import type { OffStop, OptInByRole } from "../../../src/pipeline/consent/index.js";
 import { MemoryCommandConsentStore } from "../../fakes/commandConsentStore.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { BOT, THREAD, actor, comment, ctx, grantBy, pull, ref } from "./support.js";
@@ -30,6 +30,8 @@ function forge(initial: PullRequest | Error) {
   return { state, getPr };
 }
 
+const noStops = (): Promise<readonly OffStop[]> => Promise.resolve([]);
+
 type GrantAnswer = ConsentGrant | null | Error;
 
 /** By default the forge says alice applied the label. */
@@ -41,12 +43,17 @@ function reader(
   const { state, getPr } = forge(initial);
   const store = new MemoryCommandConsentStore();
   const grants = { current: grant, reads: 0 };
+  const stops: { current: readonly OffStop[] | Error } = { current: [] };
   const read = createConsentReader({
     ...ctx,
     policy,
     getPr,
     threadKeyOf: () => THREAD,
     commandStore: store,
+    stopsOf: () =>
+      stops.current instanceof Error
+        ? Promise.reject(stops.current)
+        : Promise.resolve(stops.current),
     labelAppliedBy: () => {
       grants.reads += 1;
       return grants.current instanceof Error
@@ -54,7 +61,7 @@ function reader(
         : Promise.resolve(grants.current);
     },
   });
-  return { state, store, read, grants };
+  return { state, store, read, grants, stops };
 }
 
 const onRecord = {
@@ -147,8 +154,48 @@ describe("createConsentReader", () => {
       policy: command,
       getPr,
       threadKeyOf: () => THREAD,
+      stopsOf: noStops,
     });
     assert.equal((await noStore(ref)).granted, false);
+  });
+});
+
+describe("createConsentReader, a stop by off", () => {
+  const labelled = pull({ labels: ["bot"] });
+  // `grantBy` dates the label; a second either way decides.
+  const at = Date.parse(grantBy("alice").at);
+  const stop = (ms: number | null): OffStop => ({ saidAt: ms === null ? null : new Date(ms) });
+
+  it("ends consent until the label was set again after it", async () => {
+    const { read, stops } = reader(label, labelled);
+    for (const [saidAt, granted] of [
+      [at + 1_000, false],
+      [at, false],
+      [null, false],
+      [at - 1_000, true],
+    ] as const) {
+      stops.current = [stop(saidAt)];
+      assert.equal((await read(ref)).granted, granted, String(saidAt));
+    }
+    stops.current = [stop(at - 1_000), stop(at + 1_000)];
+    assert.equal((await read(ref)).reason, "opted-out", "one that stands is enough");
+  });
+
+  it("ends consent for good where the opt-in has no time", async () => {
+    const { read, stops } = reader(
+      { mode: "branch", pattern: "**" },
+      pull({ headBranch: "bot/widget" }),
+    );
+    assert.equal((await read(ref)).granted, true);
+    stops.current = [stop(0)];
+    assert.equal((await read(ref)).reason, "opted-out");
+  });
+
+  it("grants nothing when the stops cannot be read", async () => {
+    const { read, stops } = reader(label, labelled);
+    stops.current = new Error("no store");
+    const decision = await read(ref);
+    assert.deepEqual([decision.granted, decision.reason], [false, "unreadable"]);
   });
 });
 
@@ -207,7 +254,13 @@ describe("createConsentReader, label mode", () => {
 
   it("grants nothing on a forge that cannot say who applied a label", async () => {
     const { getPr } = forge(labelled);
-    const read = createConsentReader({ ...ctx, policy: label, getPr, threadKeyOf: () => THREAD });
+    const read = createConsentReader({
+      ...ctx,
+      policy: label,
+      getPr,
+      threadKeyOf: () => THREAD,
+      stopsOf: noStops,
+    });
     const decision = await read(ref);
     assert.equal(decision.granted, false);
     assert.equal(decision.reason, "unreadable");
@@ -242,6 +295,7 @@ describe("opting in by a role on the code host", () => {
   }
   const labelled = (author: string, role: ReturnType<typeof asked>, by = grant) =>
     createConsentReader({
+      stopsOf: noStops,
       ...{ ...ctx, policy: label, threadKeyOf: () => THREAD, optInByRole: role.optInByRole },
       getPr: () => Promise.resolve(pull({ labels: ["bot"], author: actor(author) })),
       labelAppliedBy: () => Promise.resolve(by),
@@ -283,6 +337,7 @@ describe("opting in by a role on the code host", () => {
     const { optInByRole } = role;
     await refreshCommandConsent({ ...shared, store, listComments, optInByRole }, ref);
     const read = createConsentReader({
+      stopsOf: noStops,
       ...{ ...shared, commandStore: store, optInByRole: asked(now).optInByRole },
       getPr: () => Promise.resolve(pull()),
     });
@@ -409,6 +464,7 @@ describe("refreshCommandConsent", () => {
       getPr,
       threadKeyOf: () => THREAD,
       commandStore: store,
+      stopsOf: noStops,
     });
     assert.equal((await read(ref)).granted, false);
   });

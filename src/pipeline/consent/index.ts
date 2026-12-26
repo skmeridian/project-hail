@@ -10,3 +10,4 @@ export * from "./evaluate.js";
 export * from "./policy.js";
 export * from "./capabilityTable.js";
 export * from "./reader.js";
+export * from "./stops.js";
