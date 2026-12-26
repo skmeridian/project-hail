@@ -371,7 +371,7 @@ export async function composeWorker(
     mergeStep: {
       ...composeGateStep({
         ...{ config, forges, db, effects, clock, log, scans, runtimeConfig, reviewerTemplate },
-        registry: secrets,
+        ...{ registry: secrets, mergeLine: state.mergeLine },
       }),
       // Reads through the finished bundle, so only a job may call it.
       agentReviews: agentReviewReader(() => gateDepsOf(deps)),

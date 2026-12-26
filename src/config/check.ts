@@ -16,6 +16,7 @@ import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
 import { noRequiredCheckFindings } from "./checks/noRequiredCheck.js";
 import { secretDeclarations } from "./checks/secrets.js";
+import { shortTurnWarnings } from "./checks/shortTurn.js";
 import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
 import { workerStartProblems } from "./checks/workerStart.js";
@@ -336,6 +337,7 @@ export function checkConfig(
     ...uncheckedFixWarnings(config),
     ...noEffectWarnings(config),
     ...mergeMessageWarnings(config),
+    ...shortTurnWarnings(config),
   ];
   for (const repo of Object.values(repos)) {
     const kind = config.forges[repo.forge]?.kind;

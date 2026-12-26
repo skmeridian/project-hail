@@ -7,7 +7,9 @@ import type { ChecksConfig } from "../../pipeline/checks/types.js";
 import { defaultConsentPolicy } from "../../pipeline/consent/policy.js";
 import type { ExhaustionConfig, ExhaustionStep, PolicyKey } from "../../pipeline/exhaustion.js";
 import type { SyncSettings } from "../../pipeline/handlers/syncPorts.js";
+import { matchesAnyPath } from "../../pipeline/limits/pathGlob.js";
 import type { MergeConfig, MergeWindow } from "../../pipeline/merge/types.js";
+import type { MergeOrder } from "../../pipeline/ordering/turn.js";
 import { parseDuration } from "../../util/duration.js";
 import { fillHead } from "../../util/headPlaceholder.js";
 
@@ -258,5 +260,13 @@ export function toExhaustionConfig(config: HailConfig): ExhaustionConfig {
       maxSeconds: Math.ceil(parseDuration(exhaustion.reprobe.max_interval) / 1000),
     },
     webhook: exhaustion.notify.webhook !== undefined,
+  };
+}
+
+/** How overlapping pull requests of a repository take turns. Pure. */
+export function toMergeOrder({ queue }: RepoConfig): MergeOrder {
+  return {
+    ...{ order: queue.conflict_order, maxWaitMs: parseDuration(queue.conflict_wait) },
+    ignores: (path) => matchesAnyPath(queue.conflict_ignore, path),
   };
 }

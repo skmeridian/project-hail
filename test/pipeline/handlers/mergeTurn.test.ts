@@ -373,6 +373,119 @@ describe("the merge order", () => {
     assert.equal(await s.says(b), "goes");
   });
 
+  it("gives up the place of one whose check waits for a person", async () => {
+    const s = scene();
+    const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+    await s.look(a);
+    assert.equal(await s.says(b), "merge-turn");
+    const { facts } = s.h.stage;
+    const checks = facts.checks.bind(facts);
+    s.h.world.checks = "pending";
+    s.h.stage.facts.checks = async (...asked) => ({
+      ...(await checks(...asked)),
+      awaitsPerson: true,
+    });
+    assert.deepEqual(await s.look(a), {
+      says: "checks-pending",
+      wakes: [b.ref.number],
+      notices: 0,
+    });
+  });
+
+  describe("an update that ended in a notice", () => {
+    const LIMIT = { kind: "limit-parked", reason: "limit-max-rounds", detail: "invented" } as const;
+    /** `a` was first; then its conflict, or a limit, ended in a notice at its commit. */
+    const ended = async (how: "conflict" | "limit") => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      const inLine = () => s.h.mergeLine.rows.has(s.h.threadKey(a.ref));
+      await s.run("pr.synchronize", a);
+      // A notice about something else came first at this commit.
+      const other = {
+        kind: "gate-blocked",
+        reason: "approvals-missing",
+        detail: "invented",
+      } as const;
+      await s.raw(noticeJob(s.h.threadKey(a.ref), { ...other, head: a.headSha }));
+      s.h.host.setMergeability(a.ref, { conflicts: "conflicting" });
+      assert.equal(await s.says(a), "conflict");
+      assert.equal(inLine(), true, "the notice about something else does not count");
+      assert.equal(await s.says(b), "merge-turn");
+      if (how === "limit") {
+        await s.raw(noticeJob(s.h.threadKey(a.ref), { ...LIMIT, head: a.headSha }));
+      } else {
+        const step = "run.resolve-conflict";
+        await s.h.store.supersedeQueued(s.h.threadKey(a.ref), "test", [step]);
+        await s.run(step, a);
+        const notice = s.last().queued.find(({ kind }) => kind === "run.notice");
+        assert.ok(notice !== undefined);
+        assert.equal(notice.payload["reason"], "update-conflict");
+        const { payload } = notice;
+        await s.h.store.supersedeQueued(s.h.threadKey(a.ref), "test", ["run.notice"]);
+        await s.raw({ kind: "run.notice", threadKey: notice.threadKey, dedupeKey: "n", payload });
+      }
+      assert.equal(inLine(), false);
+      // The gate still names the step.
+      assert.equal(await s.says(a), "conflict");
+      assert.equal(inLine(), false, "it does not join again at this commit");
+      assert.equal(await s.says(b), "goes");
+      return { s, a, inLine };
+    };
+
+    for (const how of ["conflict", "limit"] as const) {
+      it(`joins again with a new commit (${how})`, async () => {
+        const { s, a, inLine } = await ended(how);
+        s.h.host.pushHead(a.ref);
+        await s.run("pr.synchronize", a);
+        await s.look(a);
+        assert.equal(inLine(), true);
+      });
+
+      it(`joins again when a person settled it and asks for a retry (${how})`, async () => {
+        const { s, a, inLine } = await ended(how);
+        s.h.clock.advance(60_000);
+        const { id } = s.h.host.addComment({ kind: "pr", ...a.ref }, MONA, "bot:retry");
+        await s.raw(s.h.jobFor("comment", a.ref, { commentId: id }, id));
+        await s.look(a);
+        assert.equal(inLine(), true);
+      });
+    }
+  });
+
+  it("never calls a read unreadable that fails for the moment, so such a one keeps its place", async () => {
+    const reads = async () => {
+      const s = scene();
+      const a = s.open("a.ts");
+      await s.look(a);
+      const before = s.h.host.calls.length;
+      await s.look(a);
+      return new Set(s.h.host.calls.slice(before).map(({ op }) => op));
+    };
+    const ops = [...(await reads())];
+    assert.ok(ops.length > 5, ops.join());
+    let left = 0;
+    for (const op of ops) {
+      for (const how of ["transient", "rate_limited", "forbidden"] as const) {
+        const s = scene();
+        const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+        await s.look(a);
+        assert.equal(await s.says(b), "merge-turn");
+        s.h.host.fail(op, how);
+        await s.look(a);
+        const { job } = s.last();
+        const why = JSON.stringify([op, how, job.state, job.outcome]);
+        const inLine = s.h.mergeLine.rows.has(s.h.threadKey(a.ref));
+        if (how === "forbidden") {
+          left += inLine ? 0 : 1;
+          continue;
+        }
+        assert.doesNotMatch(why, /unreadable/u);
+        assert.equal(inLine, true, why);
+      }
+    }
+    assert.ok(left > 0, "a missing permission gives the place up");
+  });
+
   it("wakes those behind when the one in front gets a new commit, or has to be fixed", async () => {
     const s = scene();
     const [a, b] = [s.open("a.ts"), s.open("a.ts")];
@@ -426,6 +539,75 @@ describe("the merge order", () => {
     const shadow = scene();
     shadow.h.mode = "shadow";
     assert.equal(await second(shadow, "a.ts"), "goes");
+  });
+
+  describe("when the one in front cannot be looked at", () => {
+    /** `a` is in front of `b`, and each look at it fails in this way, until `works` is called. */
+    const failing = async (op: "prs.get" | "prs.files", kind: "transient" | "forbidden") => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("a.ts")];
+      const front = s.h.threadKey(a.ref);
+      await s.look(a);
+      // Its files have to be read again as well.
+      await s.h.mergeLine.forgetPaths(front);
+      const active = s.h.holds.active.bind(s.h.holds);
+      let broken = true;
+      // The look asks for its holds right before it reads it from the code host.
+      s.h.holds.active = (threadKey) => {
+        if (broken && threadKey === front) s.h.host.fail(op, kind, { times: 1 });
+        return active(threadKey);
+      };
+      const looksAgainIn = async (): Promise<number> => {
+        const [wait] = await s.h.waits.list(s.h.threadKey(b.ref));
+        return (wait?.expiresAt?.getTime() ?? NaN) - s.h.clock.now().getTime();
+      };
+      const works = (): void => {
+        broken = false;
+      };
+      return { s, a, b, looksAgainIn, works };
+    };
+
+    for (const op of ["prs.get", "prs.files"] as const) {
+      it(`waits and looks again soon after a fault that passes (${op})`, async () => {
+        const { s, a, b, looksAgainIn, works } = await failing(op, "transient");
+        assert.equal(await s.says(b), "merge-turn");
+        assert.equal(await looksAgainIn(), 5 * 60_000);
+        assert.ok(s.h.events().includes("merge-line.unreadable.warn"));
+        works();
+        await s.close(a);
+        assert.equal(await s.says(b), "goes");
+      });
+
+      it(`waits no longer than the time one may take when the fault stays (${op})`, async () => {
+        const { s, b, looksAgainIn } = await failing(op, "transient");
+        assert.equal(await s.says(b), "merge-turn");
+        s.h.clock.advance(HOUR - 60_000);
+        await s.h.waits.clear(s.h.threadKey(b.ref));
+        assert.equal(await s.says(b), "merge-turn");
+        assert.equal(await looksAgainIn(), 60_000, "never past the end of the turn");
+        s.h.clock.advance(60_000);
+        assert.equal(await s.says(b), "goes");
+      });
+    }
+
+    it("counts it as in front for its whole time when it cannot be read for good", async () => {
+      const { s, b, looksAgainIn } = await failing("prs.get", "forbidden");
+      assert.equal(await s.says(b), "merge-turn");
+      assert.equal(await looksAgainIn(), HOUR);
+      s.h.clock.advance(HOUR);
+      assert.equal(await s.says(b), "goes");
+    });
+
+    it("waits also when its own files cannot be read just now", async () => {
+      const s = scene();
+      const [a, b] = [s.open("a.ts"), s.open("b.ts")];
+      await s.look(a);
+      // No rule asks for the files, so the order reads them itself.
+      s.h.stage.facts.rulesRead = () => false;
+      s.h.host.fail("prs.files", "transient", { times: 1 });
+      assert.equal(await s.says(b), "merge-turn");
+      assert.equal(await s.says(b), "goes", "they share no file");
+    });
   });
 
   it("goes ahead when the line cannot be read", async () => {

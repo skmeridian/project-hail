@@ -279,9 +279,11 @@ describe("run.external-agent handler", () => {
       assert.equal(await s.h.effects.get(s.key, AGENT_REVIEW_EFFECT, `second:${s.head()}:1`), null);
     };
     await waits(await s.ask());
+    await s.h.mergeLine.join(s.key, { base: "main", head: s.head(), paths: null });
 
     s.h.clock.advance(200 * MINUTE);
     const looked = await s.external();
+    assert.equal(s.h.mergeLine.rows.has(s.key), false, "it holds nobody back in the merge line");
     assert.equal(looked.job.outcome?.reason, "external-waiting");
     assert.equal(s.only(looked, "run.external-agent").payload["attempt"], 1);
 

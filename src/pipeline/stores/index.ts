@@ -17,6 +17,7 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 import { PgCommandConsentStore } from "./commandConsent.js";
 import { PgConflictTries } from "./conflictTries.js";
 import { PgLimitGrantStore } from "./limitGrants.js";
+import { PgMergeLineStore } from "./mergeLine.js";
 import { PgOptInStore } from "./optIns.js";
 import { PgStepLedger } from "./stepLedger.js";
 
@@ -63,6 +64,8 @@ export interface StateStores {
   readonly shadowCommits: PgShadowCommitStore;
   /** What shadow mode would have decided. */
   readonly shadowDecisions: PgShadowDecisionStore;
+  /** `mergeStep.mergeLine`. */
+  readonly mergeLine: PgMergeLineStore;
 }
 
 /** Builds every state store over one database. `forges` must be the guarded hosts the handlers get. */
@@ -78,5 +81,6 @@ export function createStateStores(db: Db, forges: ForgeRegistry, fence: WriteFen
     runs: new PgAgentRunStore(db, options),
     shadowCommits: new PgShadowCommitStore(db, options),
     shadowDecisions: new PgShadowDecisionStore(db, options),
+    mergeLine: new PgMergeLineStore(db, { fence }),
   };
 }
