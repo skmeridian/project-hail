@@ -4,6 +4,7 @@ import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, BASE_STACKED, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
+import { APPROVAL_WAITS } from "../merge/eligibility.js";
 import {
   buildNotice,
   gateBlockedNotice,
@@ -100,7 +101,8 @@ function triggersFor(reason: string): WaitTrigger[] {
   const always: WaitTrigger[] = ["command", "push"];
   if (reason.startsWith("checks-")) return [...always, "checks"];
   if (reason.startsWith("external-")) return [...always, "review", "comment", "checks"];
-  if (reason.startsWith("approvals-")) return [...always, "review"];
+  if (reason.startsWith("approvals-") || APPROVAL_WAITS.includes(reason))
+    return [...always, "review"];
   // A changed base arrives as a change of the pull request itself.
   if (reason === "draft" || reason === BASE_STACKED) return [...always, "label", "manual"];
   return [...always, "base-moved", "timer"];
