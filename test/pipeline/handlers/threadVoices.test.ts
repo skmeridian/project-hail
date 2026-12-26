@@ -5,6 +5,7 @@ import type { Actor, ReviewThread, ThreadReply } from "../../../src/forge/types.
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB, BOT, MONA } from "./harness.js";
 import { THREAD, answer, listReviewer, world } from "./support.js";
 import type { World } from "./support.js";
@@ -40,7 +41,7 @@ function scene(kind: "declined" | "fixed" = "declined", replies: ThreadReply[] =
     const finding = { id: "F1", severity: "MAJOR", title: "Off by one", body: "Early." } as const;
     await w.verdicts.record({
       ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 0 },
-      detail: verdictDetail("Reviewed.", [finding], false),
+      detail: { ...verdictDetail("Reviewed.", [finding], false), ...ON_MAIN },
     });
     w.agents.script(
       answer((request) => ({

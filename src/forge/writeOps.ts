@@ -77,6 +77,7 @@ export const FORGE_METHOD_ACCESS = {
   checks: {
     atCommit: "read",
     requiredFor: "read",
+    annotations: "read",
     ownSource: "read",
     publishOwn: "write",
   },

@@ -81,6 +81,8 @@ export interface StageHarness extends Harness {
   reviewsByAgents: readonly AgentReviewRecord[];
   /** What a scan job finds. `world` holds what is stored, which is all the gate reads. */
   scanFinds: { secrets: ScanInput["outcome"]; vulnerabilities: ScanInput["outcome"] };
+  /** The scan of the scripts that CI calls: what is stored, and what a scan job finds. Null: no rule asks. */
+  scripts: { stored: ScanInput["outcome"]; finds: ScanInput["outcome"]; found?: string[] } | null;
   /** What the scans depend on: another base or an aged result is another one. */
   scanRequest: string | undefined;
   /** The job each scan ran for, in order. */
@@ -141,6 +143,7 @@ export function createStageHarness(
     template: (notice) => notice,
     reviewsByAgents: [],
     scanFinds: { secrets: "clean", vulnerabilities: "clean" },
+    scripts: null,
     scanRequest: "base-1",
     scanJobs: [],
     scannedHead: null,
@@ -152,9 +155,13 @@ export function createStageHarness(
     head: string,
     secrets: ScanInput["outcome"],
     vulnerabilities: ScanInput["outcome"],
+    scripts: ScanInput["outcome"] | undefined,
   ) => ({
     secrets: { head, outcome: secrets },
     vulnerabilities: { head, outcome: vulnerabilities },
+    ...(scripts === undefined
+      ? {}
+      : { scripts: { head, outcome: scripts, found: harness.scripts?.found ?? [] } }),
     ...(harness.scanRequest === undefined ? {} : { request: harness.scanRequest }),
   });
   const facts: GateFactSources = {
@@ -167,7 +174,9 @@ export function createStageHarness(
       }),
     scans: (pr) => {
       const { secrets, vulnerabilities } = harness.world;
-      return Promise.resolve(scansOf(pr.headSha, secrets, vulnerabilities));
+      return Promise.resolve(
+        scansOf(pr.headSha, secrets, vulnerabilities, harness.scripts?.stored),
+      );
     },
     runScans: (pr, job) => {
       harness.scanJobs.push(job);
@@ -178,8 +187,13 @@ export function createStageHarness(
           world[scan] = found;
         }
       }
+      const { scripts } = harness;
+      if (scripts !== null && ["clean", "blocked"].includes(scripts.finds)) {
+        scripts.stored = scripts.finds;
+      }
       const head = harness.scannedHead ?? pr.headSha;
-      return Promise.resolve(scansOf(head, scanFinds.secrets, scanFinds.vulnerabilities));
+      const { secrets, vulnerabilities } = scanFinds;
+      return Promise.resolve(scansOf(head, secrets, vulnerabilities, scripts?.finds));
     },
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>

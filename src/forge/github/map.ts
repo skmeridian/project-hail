@@ -1,6 +1,7 @@
 import { HostError } from "../types.js";
 import type { Actor, ChangedFile, CheckConclusion, CheckStatus, Comment } from "../types.js";
-import type { MergeMethod, PrRef, RepoRef, Review, ReviewDismissal } from "../types.js";
+import type { CheckAnnotation, MergeMethod, PrRef, RepoRef } from "../types.js";
+import type { Review, ReviewDismissal } from "../types.js";
 import { at, isRecord, optBool, optInt, optSha, optString } from "./json.js";
 import { reqArray, reqInt, reqSha, reqString, withoutUndefined } from "./json.js";
 import type { GitHubCheckRun, GitHubPullRequest } from "./types.js";
@@ -305,6 +306,7 @@ export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubChe
       status === "completed" ? conclusion(optString(json, "conclusion", WHAT)) : undefined,
     source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
+    annotationsId: String(reqInt(json, "id", WHAT)),
     url: optString(json, "html_url", WHAT) ?? optString(json, "details_url", WHAT),
     completedAt: optString(json, "completed_at", WHAT),
     headSha: reqSha(json, "head_sha", WHAT),
@@ -316,6 +318,20 @@ export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubChe
     startedAt: optString(json, "started_at", WHAT),
     runAttempt: workflow?.runAttempt,
     required: undefined,
+  });
+}
+
+const ANNOTATION_LEVELS = ["failure", "warning", "notice"] as const;
+
+/** One entry of "List check run annotations". A level GitHub adds later is `unknown`. */
+export function mapAnnotation(json: unknown): CheckAnnotation {
+  const level = optString(json, "annotation_level", WHAT);
+  return withoutUndefined<CheckAnnotation>({
+    path: reqString(json, "path", WHAT),
+    line: optInt(json, "start_line", WHAT),
+    level: ANNOTATION_LEVELS.find((known) => known === level) ?? "unknown",
+    title: optString(json, "title", WHAT),
+    message: optString(json, "message", WHAT),
   });
 }
 
@@ -338,6 +354,7 @@ export function mapCommitStatus(json: unknown, headSha: string): GitHubCheckRun 
           : "unknown",
     source: optString(json, "creator.login", WHAT),
     pipelineId: undefined,
+    annotationsId: undefined,
     url: optString(json, "target_url", WHAT),
     completedAt: pending ? undefined : updatedAt,
     headSha,
@@ -376,6 +393,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
             : "unknown",
       source: creator?.login,
       pipelineId: undefined,
+      annotationsId: undefined,
       url: optString(node, "targetUrl", WHAT),
       completedAt: undefined,
       headSha,
@@ -393,6 +411,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
   const appId = optInt(node, "checkSuite.app.databaseId", WHAT);
   const slug = optString(node, "checkSuite.app.slug", WHAT);
   const suite = optInt(node, "checkSuite.databaseId", WHAT);
+  const annotationsId = optInt(node, "databaseId", WHAT);
   const run = at(node, "checkSuite.workflowRun");
   const workflow: WorkflowOrigin | undefined = isRecord(run)
     ? withoutUndefined<WorkflowOrigin>({
@@ -409,6 +428,7 @@ export function mapRollupContext(node: unknown, headSha: string): GitHubCheckRun
         : undefined,
     source: slug,
     pipelineId: suite === undefined ? undefined : String(suite),
+    annotationsId: annotationsId === undefined ? undefined : String(annotationsId),
     url: optString(node, "permalink", WHAT),
     completedAt: optString(node, "completedAt", WHAT),
     headSha,

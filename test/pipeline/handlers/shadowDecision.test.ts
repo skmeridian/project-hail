@@ -12,9 +12,11 @@ import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
 import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
+import type { FakeCodeHostOptions } from "../../fakes/fakeCodeHost.js";
 import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
 import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 interface Scene {
   readonly h: StageHarness;
@@ -25,8 +27,11 @@ interface Scene {
   logged(): Record<string, unknown>[];
 }
 
-function scene(change: (h: StageHarness) => void = () => undefined): Scene {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+function scene(
+  change: (h: StageHarness) => void = () => undefined,
+  host: FakeCodeHostOptions = {},
+): Scene {
+  const h = createStageHarness({ stages: { internal: "off", external: "off" }, host });
   h.mode = "shadow";
   change(h);
   const pr = h.addOptedInPr();
@@ -56,7 +61,7 @@ describe("the record of a shadow decision", () => {
     });
     const { headSha } = s.pr;
     const review = { threadKey: s.h.threadKey(s.pr.ref), headSha, source: "internal" };
-    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: {} });
+    await s.h.verdicts.record({ ...review, verdict: "pass", cycle: 1, detail: ON_MAIN });
     assert.equal(await s.run(), "merge-shadowed");
     const row = await s.row();
     assert.equal(row?.outcome, "would-merge");
@@ -84,6 +89,25 @@ describe("the record of a shadow decision", () => {
     assert.equal(final?.outcome, "would-merge");
     assert.deepEqual([final.firstAt, final.decisions], [waiting.firstAt, 2]);
     assert.ok(final.decidedAt > waiting.decidedAt);
+  });
+
+  it("is no clean yes on a code host that cannot tell its rules about a merge", async () => {
+    const unchecked = { condition: "host-rules", reason: "unchecked-on-this-forge" };
+    const other = { capabilities: { requiredChecks: false } };
+    const s = scene((h) => (h.world.hostRules = { state: "not-asked" }), other);
+    assert.equal(await s.run(), "merge-shadowed", "the gate itself has nothing to ask for");
+    const row = await s.row();
+    assert.deepEqual([row?.outcome, row?.onlyIf], ["would-merge-if", [unchecked]]);
+
+    const waits = scene((h) => (h.world.checks = "pending"), other);
+    await waits.run();
+    const pending = { condition: "checks-green", reason: "checks-pending" };
+    assert.deepEqual((await waits.row())?.onlyIf, [pending, unchecked]);
+
+    const refused = scene((h) => (h.world.secrets = "blocked"), other);
+    await refused.run();
+    const no = await refused.row();
+    assert.deepEqual([no?.outcome, no?.onlyIf], ["would-not-merge", []], "a no stays a no");
   });
 
   it("a wait that a notice announces stays an open condition, however late the notice job runs", async () => {

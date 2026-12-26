@@ -146,7 +146,7 @@ export async function openSubject(
     };
   }
   if (typeof commit === "object") return commit;
-  const known = newestUnpushedAt(history, commit);
+  const known = newestUnpushedAt(history, commit, pull.baseBranch);
   if (known !== null) return afterShadowReview(scene, pull, known);
   const opened = await openUnpushed(scene, pull, commit, "read-only", (request) =>
     deps.unpushedCheckouts.acquire(request),

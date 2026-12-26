@@ -1,1 +1,1 @@
-Added: Every internal and external review records the base branch and its newest commit in the verdict log. Nothing reads it yet; it is what a later version needs to decide whether an approval still holds after the base branch was merged in
+Added: Every internal and external review records the base branch and its newest commit in the verdict log. A later version needs the newest commit to decide whether an approval still holds after the base branch was merged in

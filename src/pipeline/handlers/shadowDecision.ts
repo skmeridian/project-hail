@@ -121,6 +121,21 @@ function withReviewers(at: DecisionTarget, open: readonly ShadowReason[]): Shado
   });
 }
 
+/**
+ * The open condition on a code host that cannot tell its rules. The gate
+ * passes there, because a live merge is refused by the host itself; in shadow
+ * mode no merge is tried, so nobody was asked. The configuration check says
+ * the same per repository (`unreadHostRuleNotes`).
+ */
+export const RULES_UNCHECKED: ShadowReason = {
+  condition: "host-rules",
+  reason: "unchecked-on-this-forge",
+};
+
+/** Whether a judgement says that the merge would go ahead, now or once something is there. */
+const wouldMerge = (outcome: ShadowDecision["outcome"]): boolean =>
+  outcome === "would-merge" || outcome === "would-merge-if";
+
 function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
   return { posted: false, kind, reason, what, why, actions: [...actions] };
 }
@@ -133,6 +148,8 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
  * - Nothing is stored or logged unless the repository is in shadow mode now.
  * - One row per pull request and head; one log line per change of it, so a
  *   gate that waits and looks again says the same thing once.
+ * - `would-merge` only where the code host's rules about a merge were asked
+ *   for. Everywhere else {@link RULES_UNCHECKED} stays open.
  * - Only codes of the host, commits, reviewer names, the cleaned name of a
  *   base branch and the host's own notice text are kept. No other text of the
  *   pull request.
@@ -140,11 +157,13 @@ function unposted({ kind, reason, what, why, actions }: Notice): ShadowNotice {
 export async function recordDecision(at: DecisionTarget, judged: Judgement): Promise<void> {
   const { deps, ctx, scope, threadKey, head } = at;
   if (writeModeOf(scope.host, scope.repo) !== "shadow") return;
+  const unchecked = wouldMerge(judged.outcome) && scope.host.checks.requiredFor === undefined;
+  const open = withReviewers(at, judged.onlyIf ?? []);
   const decision: ShadowDecision = {
     ...{ threadKey, headSha: head, commitSha: at.commit ?? head },
-    outcome: judged.outcome,
+    outcome: unchecked ? "would-merge-if" : judged.outcome,
     because: judged.because ?? [],
-    onlyIf: withReviewers(at, judged.onlyIf ?? []),
+    onlyIf: unchecked ? [...open, RULES_UNCHECKED] : open,
     ...{ review: judged.review ?? null, external: judged.external ?? null },
     ...(judged.vulnerabilities === undefined ? {} : { vulnerabilities: judged.vulnerabilities }),
     resolvedByFix: judged.resolvedByFix ?? 0,

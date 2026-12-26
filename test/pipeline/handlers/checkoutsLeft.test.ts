@@ -11,6 +11,7 @@ import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { answer, THREAD, world } from "./support.js";
 import type { World } from "./support.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 
 const review = (w: World) => createReviewHandler(w.deps)(w.context("run.internal-review"));
 const fix = (w: World) => createFixHandler(w.deps)(w.context("run.fixer"));
@@ -37,19 +38,22 @@ test("no agent runs while three checkouts are left; one notice says why and what
   }
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
-    detail: verdictDetail(
-      "Problems found.",
-      [
-        {
-          id: "F1",
-          severity: "MAJOR",
-          title: "Off by one",
-          body: "Fix it.",
-          file: "src/widget.ts",
-        },
-      ],
-      false,
-    ),
+    detail: {
+      ...verdictDetail(
+        "Problems found.",
+        [
+          {
+            id: "F1",
+            severity: "MAJOR",
+            title: "Off by one",
+            body: "Fix it.",
+            file: "src/widget.ts",
+          },
+        ],
+        false,
+      ),
+      ...ON_MAIN,
+    },
   });
   await assert.rejects(fix(w), CheckoutsLeftError);
   assert.deepEqual(w.runs.started, []);

@@ -31,6 +31,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0010](0010-leaving-the-merge-queue-after-a-stop.md)    | Leaving the merge queue after a stop                              | Accepted |
 | [0011](0011-taking-back-the-check-on-a-queue-commit.md) | Taking back the check on a queue's commit                         | Accepted |
 | [0013](0013-off-by-comment-is-a-full-stop.md)           | An `off` by comment stops a pull request in every kind of consent | Accepted |
+| [0014](0014-a-review-binds-to-its-base-branch.md)       | A review binds to its base branch as well                         | Accepted |
 
 ## Template
 
