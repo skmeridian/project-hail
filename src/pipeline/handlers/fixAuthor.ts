@@ -11,6 +11,13 @@ import { markDone } from "./effect.js";
 export const FIX_AUTHOR_EFFECT = "fix-author";
 
 /**
+ * The record of a branch update, keyed by the merge commit it makes:
+ * `{ from, base }`. Written before the push, when the commit id is known, so
+ * a job that died right after its push finds out what it had done.
+ */
+export const UPDATE_PUSH_EFFECT = "update-push";
+
+/**
  * Records who wrote `head`, which must be a commit the host is about to push,
  * and the commit `startHead` that the fix began at.
  *
@@ -51,7 +58,7 @@ export async function authorsOf(
   return ids;
 }
 
-/** The commit at which the fix that pushed `head` began; null when Hail's fixer did not push it. */
+/** The commit from which Hail made `head`, by a fix or an update from the base; null when Hail did not push it. */
 export async function startOfOwnPush(
   effects: Pick<EffectLedger, "get">,
   threadKey: string,
@@ -60,5 +67,9 @@ export async function startOfOwnPush(
   const row = await effects.get(threadKey, FIX_AUTHOR_EFFECT, head);
   // Unconfirmed: the job died before it pushed.
   const from = row?.state === "confirmed" ? row.detail?.["startHead"] : undefined;
-  return typeof from === "string" ? from : null;
+  if (typeof from === "string") return from;
+  // An update of a head that a person wrote has no agent to record as its author.
+  const update = await effects.get(threadKey, UPDATE_PUSH_EFFECT, head);
+  const start = update?.state === "confirmed" ? update.detail?.["from"] : undefined;
+  return typeof start === "string" ? start : null;
 }

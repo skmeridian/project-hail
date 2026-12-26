@@ -45,6 +45,7 @@ import type {
   PushRequest,
   Workspace,
 } from "./types.js";
+import { remoteRefusal } from "./remoteRefusal.js";
 import { PushOutcomeUnknownError } from "./types.js";
 
 /** Fetched commits land under this prefix in a ref that lives for one call. */
@@ -718,7 +719,11 @@ export class GitHost implements HostGit {
       } catch {
         throw new PushOutcomeUnknownError(facts.newHead, { cause: error });
       }
-      if (after === expected) throw error;
+      if (after === expected) {
+        const because = error instanceof GitError ? remoteRefusal(error.stderr) : null;
+        if (because === null) throw error;
+        return { kind: "remote-refused", because };
+      }
       if (after !== facts.newHead) return { kind: "head-moved", remoteHead: after };
     }
     const confirmed = await this.remoteHead(workspace, request.auth);
