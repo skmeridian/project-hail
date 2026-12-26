@@ -9,7 +9,7 @@ import type {
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
 import { redact } from "../util/redact.js";
-import { assertMaySend } from "../util/sendCheck.js";
+import { assertMaySend, withFurtherSendCheck } from "../util/sendCheck.js";
 import { storable } from "../util/storable.js";
 import { prRefFromThreadKey } from "./types.js";
 import type { CodeHost, PrRef, RepoRef } from "./types.js";
@@ -246,7 +246,11 @@ export async function leaveQueueAfterStop(
   const mode = assertWritable(host, pr.repo, op);
   const fields = { op, repo: pr.repo.slug, pr: pr.number, stop, mode };
   guards.get(host)?.deps.log.event("effect.after_stop", fields);
-  await leave(pr);
+  // A request may wait behind others: the same is asked once more right before it leaves.
+  const allowed = whileAllowed(() => assertWritable(host, pr.repo, op));
+  if ((await allowed.send(() => leave(pr))).sent) return;
+  assertWritable(host, pr.repo, op);
+  throw new TransientError(`the write mode changed during ${op}`);
 }
 
 /** {@link OnceResult}, or the statement that the effect was held back by shadow mode. */
@@ -446,6 +450,44 @@ async function modeToSendIn(decide: () => "live" | "shadow"): Promise<"live" | "
   return decide();
 }
 
+/**
+ * Asks `decide` again right before each request of a write leaves, after the
+ * job's own checks (`assertMayLeave`). The write may have waited behind others
+ * for a while since the mode was decided.
+ *
+ * `sent: false` says for certain that nothing was sent, because the mode was
+ * no longer allowed by then. When an earlier request of the same write had
+ * left already, nobody knows how far it came: that is a {@link TransientError},
+ * and the attempt is settled by reading.
+ */
+function whileAllowed(decide: () => unknown, isAllowed: (mode: unknown) => boolean = () => true) {
+  const refused = new Error("the write mode changed before the request was sent");
+  let left = false;
+  const check = (): Promise<void> => {
+    try {
+      if (isAllowed(decide())) return Promise.resolve();
+    } catch {
+      // Off, or not to be decided: said again by the caller, who asks once more.
+    }
+    return Promise.reject(refused);
+  };
+  const noteLeaving = (): void => {
+    left = true;
+  };
+  return {
+    async send<T>(write: () => T | Promise<T>): Promise<SendResult<T>> {
+      try {
+        const value = await withFurtherSendCheck(check, async () => write(), noteLeaving);
+        return { sent: true, value };
+      } catch (error) {
+        if (error !== refused) throw error;
+        if (left) throw new TransientError(refused.message, { cause: error });
+        return { sent: false, shadowed: true };
+      }
+    },
+  };
+}
+
 /** Logs a write that shadow mode did not send, and tells the sink. */
 async function holdBack(
   op: string,
@@ -464,13 +506,21 @@ async function holdBack(
 function guardedWrite(op: string, send: Method, spec: Spec, state: GuardState): Method {
   return async (...args) => {
     const would = spec(...args);
-    if ((await modeToSendIn(() => decideOrRefuse(op, would.repo, state))) === "live") {
-      const sent: unknown = await send(...args);
-      if (op === PUSH_CREDENTIALS_OP && typeof sent === "object" && sent !== null) {
-        // Frozen, so the issued object cannot be given another secret afterwards.
-        issuedPushCredentials.set(Object.freeze(sent), repoKey(would.repo));
+    const decide = () => decideOrRefuse(op, would.repo, state);
+    if ((await modeToSendIn(decide)) === "live") {
+      const result = await whileAllowed(decide, (mode) => mode === "live").send(() =>
+        send(...args),
+      );
+      if (result.sent) {
+        const { value } = result;
+        if (op === PUSH_CREDENTIALS_OP && typeof value === "object" && value !== null) {
+          // Frozen, so the issued object cannot be given another secret afterwards.
+          issuedPushCredentials.set(Object.freeze(value), repoKey(would.repo));
+        }
+        return value;
       }
-      return sent;
+      // The mode left live while the write waited, and nothing was sent: held back, or refused here.
+      if (decide() === "live") throw new TransientError(`the write mode changed during ${op}`);
     }
     await holdBack(op, would, state);
     const result = would.shadow?.(state.context);

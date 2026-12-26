@@ -428,7 +428,7 @@ How long finished rows are kept in the database. All are durations.
 | `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
 | `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                              |
 
-**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read.
+**A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read. A write that waits behind others is asked about again when its turn comes.
 
 **A worker that keeps renewing its claim while its work hangs** is not replaced by this. What a job waits for ends by itself: an agent by its `idle_timeout` and `timeout`, a configured command by its `timeout`, git after 5 minutes (20 for a fetch or push), a request to the code host when it gets no answer for 5 minutes. For a hang anywhere else, restart the worker; the job is then taken back after `lease`. Hail does not take back a job only because it is quiet: a long command that prints nothing would run twice.
 

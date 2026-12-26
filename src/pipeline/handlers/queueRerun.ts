@@ -11,7 +11,7 @@ import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { readNewComments } from "./newComments.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
-import { readConsentOrRetry } from "./post.js";
+import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
 import { DETAIL_CHARS_WITH_RERUN, evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 import { ownershipLost } from "./shared.js";
@@ -104,11 +104,13 @@ async function send(run: MergeRun, round: Round): Promise<boolean> {
         ...([deps, ctx, scope, key] as const),
         () => reruns.rerun(repo, id, { failedOnly: true }),
         going,
+        () => requireConsent(deps, scope.pr),
       );
       if (status === "not-owned") throw ownershipLost();
       ctx.log.event("merge.queue-rerun", { head, round: round.n, status });
       if (status === "shadowed") started = false;
     } catch (error) {
+      if (error instanceof ConsentWithdrawnError) return false;
       // The code host said no, for example because the permission is missing. Asking again is useless.
       if (!isHostError(error) || error.retryClass !== "fatal") throw error;
       ctx.log.event("merge.queue-rerun", { head, round: round.n, status: error.kind });

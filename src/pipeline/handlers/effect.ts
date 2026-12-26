@@ -15,6 +15,7 @@ import {
 } from "../../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
 
+import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import { ownership } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 
@@ -66,6 +67,9 @@ export type EffectResult<T> =
  * - Ownership is asked again immediately before the write and fails closed:
  *   the write is sent only while this installation still holds the lease
  *   under the same fencing epoch the job started with.
+ * - The write may wait behind others. When its turn comes, ownership is asked
+ *   once more and then `wanted`, which throws when the write is not wanted any
+ *   more. Nothing is sent or recorded then, and what `wanted` threw is thrown here.
  * - The write runs at most once per key across workers, retries and
  *   duplicate jobs, fenced by the job's lease (`onceWhenLive`).
  * - Shadow mode makes the SAME state transitions as live; only the outward
@@ -90,6 +94,7 @@ export async function effect<T>(
   key: EffectKey,
   fn: () => Promise<T>,
   probe?: () => Promise<EffectProbe<T>>,
+  wanted?: () => Promise<void>,
 ): Promise<EffectResult<T>> {
   // Fenced: the write is sent only under the ownership epoch the job started with.
   const fenced = async (): Promise<boolean> => {
@@ -98,6 +103,20 @@ export async function effect<T>(
   };
   if (!(await fenced())) return { status: "not-owned" };
   let lost = false;
+  let left = false;
+  const unwanted: unknown[] = [];
+  const refused = new Error("the write was not wanted any more when its turn came");
+  const lastCheck = async (leaving: boolean): Promise<void> => {
+    if (!leaving) return;
+    lost = !(await fenced());
+    if (lost) throw refused;
+    try {
+      await wanted?.();
+    } catch (error) {
+      unwanted.push(error);
+      throw refused;
+    }
+  };
   const result = await onceWhenLive(
     { host: target.host, repo: target.repo, effects: deps.effects },
     key,
@@ -107,7 +126,16 @@ export async function effect<T>(
         lost = true;
         throw new EffectNotSentError("the repository's ownership changed before the write");
       }
-      return fn();
+      try {
+        return await withFurtherSendCheck(lastCheck, fn, () => {
+          left = true;
+        });
+      } catch (error) {
+        if (error !== refused) throw error;
+        // An earlier request of the same write is out: only a read can tell how far it came.
+        if (left) throw new TransientError(`${key.kind} stopped part way; settling later`);
+        throw new EffectNotSentError(refused.message);
+      }
     },
     {
       lease: ctx.lease,
@@ -115,7 +143,10 @@ export async function effect<T>(
       ...(probe === undefined ? {} : { probe }),
     },
   ).catch((error: unknown) => {
-    if (lost && error instanceof EffectNotSentError) return null;
+    if (error instanceof EffectNotSentError) {
+      if (lost) return null;
+      if (unwanted.length > 0) throw unwanted[0];
+    }
     throw error;
   });
   if (result === null) return { status: "not-owned" };

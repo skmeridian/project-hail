@@ -9,11 +9,13 @@ import type { MergeAfter, MergeCallOutcome } from "../merge/result.js";
 import type { HeadBranchUse, MergeFacts, MergePlan, MergePrFacts } from "../merge/types.js";
 import { readable } from "../types.js";
 import type { Readable } from "../types.js";
+import { withFurtherSendCheck } from "../../util/sendCheck.js";
 
 import type { Scope } from "./common.js";
 import { attempt } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
 import { headSince } from "./stageKit.js";
+import type { StageOutcome } from "./stageKit.js";
 
 /**
  * Effect kind of the merge of one head: key = the head, bound to it. Detail
@@ -158,14 +160,37 @@ export function readMergeFacts(
 /**
  * What a merge call did: the forge's answer (a rate limit with its reset
  * time), or, when it is certain that nothing was sent, `held-back` (shadow
- * mode, as planned) or `mode-changed` (the write mode is no longer the
- * planned one).
+ * mode, as planned), `mode-changed` (the write mode is no longer the
+ * planned one), `waited` (its turn came too late after the last look),
+ * `stopped` (the last look, repeated when its turn came, ends the job) or
+ * `unread` (that look failed).
  */
 export type Sent =
   | Exclude<MergeCallOutcome, { kind: "rate-limited" }>
   | { readonly kind: "rate-limited"; readonly retryAt?: Date }
   | { readonly kind: "held-back" }
-  | { readonly kind: "mode-changed" };
+  | { readonly kind: "mode-changed" }
+  | NotWanted;
+
+type NotWanted =
+  | { readonly kind: "waited" }
+  | { readonly kind: "stopped"; readonly outcome: StageOutcome }
+  | { readonly kind: "unread"; readonly error: unknown };
+
+/** Stops a merge whose turn has come, before its request leaves. */
+class NotWantedError extends Error {
+  constructor(readonly why: NotWanted) {
+    super("the merge was not sent when its turn came");
+    this.name = "NotWantedError";
+  }
+}
+
+/**
+ * How long a merge may wait for its turn after the last look. Writes of one
+ * account go out one by one, usually a second apart, so a merge seldom waits
+ * as long. After it the checks, the reviews and the threads count as old too.
+ */
+export const MERGE_WAIT_MS = 10_000;
 
 type RejectedCode = Extract<MergeCallOutcome, { kind: "rejected" }>["code"];
 
@@ -200,42 +225,69 @@ function refusedBy(error: unknown): Sent {
  * whatever the mode, because a mode that changes can turn any call into a
  * real one. Nothing is called when the mode is no longer `planned`. The call
  * carries the plan's expected head and the plan's commit message, which holds
- * trusted fields only. `held-back` and `mode-changed` are answered only when
- * it is certain that nothing was sent; a mode that changed during the call
+ * trusted fields only. An answer that says so is given only when it is
+ * certain that nothing was sent; a mode that changed after the request left
  * makes the answer `unknown`, which is settled by reading.
+ *
+ * The call may wait behind other writes. When its turn comes `lookAgain` is
+ * asked, right before the request leaves: anything but null stops it, and so
+ * does a wait longer than {@link MERGE_WAIT_MS}.
  */
 export async function sendMerge(
+  deps: Pick<GateDeps, "clock">,
   scope: Scope,
   plan: MergePlan,
   planned: Exclude<WriteMode, "off">,
+  lookAgain: () => Promise<StageOutcome | null>,
 ): Promise<Sent> {
   const { host, pr } = scope;
   const mode = (): WriteMode => writeModeOf(host, scope.repo);
   if (mode() !== planned) return { kind: "mode-changed" };
+  const from = deps.clock.now().getTime();
+  let left = false;
+  const lastCheck = async (leaving: boolean): Promise<void> => {
+    if (!leaving) return;
+    if (deps.clock.now().getTime() - from > MERGE_WAIT_MS)
+      throw new NotWantedError({ kind: "waited" });
+    const outcome = await lookAgain().catch((error: unknown) => {
+      throw new NotWantedError({ kind: "unread", error });
+    });
+    if (outcome !== null) throw new NotWantedError({ kind: "stopped", outcome });
+  };
+  const call = <T>(write: () => Promise<T>): Promise<T> =>
+    withFurtherSendCheck(lastCheck, write, () => {
+      left = true;
+    });
   const answered = (mergeCommit?: string): Sent => {
     const after = mode();
     if (planned === "shadow" && after === "shadow") return { kind: "held-back" };
+    // Held back by the guard: the mode changed while the call waited, before a request left.
+    if (planned === "live" && after !== "live" && !left) return { kind: "mode-changed" };
     if (planned !== "live" || after !== "live") return { kind: "unknown" };
     return mergeCommit === undefined ? { kind: "ok" } : { kind: "ok", mergeCommit };
   };
   try {
     if (plan.mode === "queue" && host.mergeQueue !== undefined) {
-      await host.mergeQueue.enqueue(pr, plan.expectedHead);
+      const queue = host.mergeQueue;
+      await call(() => queue.enqueue(pr, plan.expectedHead));
       return answered();
     }
     // Fast-forward and arming auto-merge have no call in the forge contract yet.
     if (plan.mode !== "direct" || plan.strategy === null || plan.strategy === "fast-forward") {
       return { kind: "rejected", code: "other" };
     }
-    const merged = await host.prs.merge(pr, {
+    const options = {
       method: plan.strategy,
       expectedHead: plan.expectedHead,
       ...(plan.commitTitle === null ? {} : { commitTitle: plan.commitTitle }),
       ...(plan.commitBody === null ? {} : { commitBody: plan.commitBody }),
-    });
+    };
+    const merged = await call(() => host.prs.merge(pr, options));
     if (isShadowed(merged)) return { kind: planned === "shadow" ? "held-back" : "mode-changed" };
     return answered(merged.mergeCommit);
   } catch (error) {
+    // Asked again only after a request that was refused for its credential, which did nothing.
+    if (error instanceof NotWantedError) return error.why;
     // Another worker may have the job: the attempt is settled by reading, and nothing is judged here.
     if (isLeaseNotHeld(error)) throw error;
     return refusedBy(error);

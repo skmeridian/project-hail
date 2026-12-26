@@ -205,7 +205,7 @@ async function mergeHead(
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
     throw new LeaseLostError();
   }
-  const sent = await sendMerge(scope, last, writes);
+  const sent = await sendMerge(deps, scope, last, writes, () => finalReads(run, last.baseBranch));
   if (sent.kind !== "held-back") return settle(run, last.mode, sent);
   return shadowMerged(run, last, fresh);
 }
@@ -278,14 +278,15 @@ async function leftOpen(
  * still owns the repository under the epoch the job started with; then, last
  * of all, consent and the holds in force, by command and in a description
  * read once more. This covers every mode: a merge, a place in the queue and
- * the comment that hands the pull request to a person.
+ * the comment that hands the pull request to a person. From the ownership on
+ * it is asked once more when the merge's turn to leave comes (`finalReads`).
  *
  * Invariant: fails closed. What cannot be read is refused or waited for as
  * the gate would, or throws and the job is retried; nothing is sent. The
  * write may go out only for a returned plan.
  */
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
-  const { deps, ctx, scope, threadKey, head } = run;
+  const { deps, ctx, scope, head } = run;
   const facts = await readGateFacts(deps, ctx, scope, earlier);
   const baseOf = ({ snapshot: { pr } }: GateFacts) => (pr.ok ? pr.value.baseBranch : null);
   const now = baseOf(facts);
@@ -295,25 +296,37 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
+  return (await finalReads(run, now)) ?? plan;
+}
+
+/**
+ * The end of the last look, and what is asked again right before the request
+ * leaves: ownership, the kill switch, consent with the full stop, the base
+ * branch, the holds and new comments. Answers null when the merge may go. It must send nothing: a
+ * write in here would wait for the one it is asked for.
+ */
+async function finalReads(run: MergeRun, base: string | null): Promise<StageOutcome | null> {
+  const { deps, ctx, scope, threadKey, head } = run;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
     throw ownershipLost();
   }
+  // The gate owns what is said about the switch.
+  if (await deps.facts.killSwitch()) return replan(run, head, KILL_SWITCH_REASON);
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
   // The description is read again for this: a hold may have been written since the facts were read.
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
   // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
-  if (pull.baseBranch !== now) return replan(run, head, "base-changed");
+  if (pull.baseBranch !== base) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
   if (holds.byCommand.length + holds.inBody.length > 0) return replan(run, head, "hold");
   const news = await readNewComments(deps, scope, threadKey, head, comments);
-  if (news.waits) return replan(run, head, NEW_COMMENTS);
-  return plan;
+  return news.waits ? replan(run, head, NEW_COMMENTS) : null;
 }
 
 /**
@@ -377,6 +390,12 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     // Nothing was sent: plan again in the mode that holds now.
     await release();
     throw new TransientError("the write mode changed before the merge was sent");
+  }
+  if (call.kind === "waited" || call.kind === "stopped" || call.kind === "unread") {
+    await release();
+    ctx.log.event("merge.not-sent", { head, mode, reason: call.kind });
+    if (call.kind === "unread") throw call.error;
+    return call.kind === "stopped" ? call.outcome : replan(run, head, "merge-waited");
   }
   const reads = countIn(await deps.effects.get(threadKey, MERGE_READ_EFFECT, rowKey), "reads");
   const after = await readAfter(run.scope);
