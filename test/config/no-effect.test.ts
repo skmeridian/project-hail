@@ -155,7 +155,7 @@ describe("hail config check, for a setting without effect", () => {
   const warned = (patch: Raw): string[] =>
     checkConfig(minimal(patch))
       .warnings.filter(({ message }) =>
-        /effect yet|not built yet|treats as|not checked by|no effect on/u.test(message),
+        /effect yet|not built yet|treats as|does not check|no effect on/u.test(message),
       )
       .map(({ path: at, message }) => `${at} ${message}`);
   const repo = (settingsOf: Raw): string[] => warned({ repos: { "octo-org/widgets": settingsOf } });
@@ -190,27 +190,32 @@ describe("hail config check, for a setting without effect", () => {
 
   it("says that an advisory rule and a finding for a risky change report nothing", () => {
     const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
-    const found = repo({
+    const [rules = "", risky = "", ...others] = repo({
       rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
       security: { risky_changes: [finding] },
     });
-    assert.equal(found.length, 3);
-    assert.match(found[0] ?? "", /rules\.conventional-title is advisory and has no effect yet/u);
-    assert.match(found[1] ?? "", /rules\.linked-issue is advisory/u);
-    assert.match(found[2] ?? "", /risky_changes\.ci-files has the action finding.*raises no/u);
+    assert.deepEqual(others, []);
+    assert.match(rules, /rules\.conventional-title is set, but .*reports nothing.*linked-issue$/u);
+    assert.match(risky, /risky_changes\.ci-files is set, but .*raises no finding for it$/u);
     assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
     assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
   });
 
-  it("says that a required rule and an approval for a risky change refuse every merge", () => {
+  it("says once that required rules and approvals for risky changes refuse every merge", () => {
     const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
-    const found = repo({
+    const settings = {
       rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
       security: { risky_changes: [approval] },
-    });
-    assert.equal(found.length, 3);
-    for (const line of found)
-      assert.match(line, /not checked by this version, so .* refuses every merge/u);
+    };
+    const [line = "", ...others] = repo(settings);
+    assert.deepEqual(others, []);
+    assert.match(
+      line,
+      /conventional-title is set, but .*refuses every merge.*linked-issue, ci-files$/u,
+    );
+    const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
+    assert.equal(two.length, 1);
+    assert.match(two[0] ?? "", /Set in 2 repositories$/u);
   });
 
   it("says that teams give nobody a role on GitHub", () => {
@@ -218,7 +223,7 @@ describe("hail config check, for a setting without effect", () => {
       authz: { roles: { maintainer: { teams: ["widget-owners"] } } },
     });
     assert.deepEqual(others, []);
-    assert.match(line, /authz\.roles\.maintainer\.teams has no effect on GitHub/u);
+    assert.match(line, /authz\.roles\.maintainer\.teams is set, but it has no effect on GitHub/u);
   });
 
   it("warns about a secret store and about trusting an author", () => {
