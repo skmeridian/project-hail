@@ -1,7 +1,9 @@
 import { DEFAULT_IDLE_TIMEOUT_MS } from "../util/idleTimeout.js";
+import { describeRun } from "./runActivity.js";
 import type { ShadowOutcome } from "./shadowDecisions.js";
 import { explainReason, safeCode } from "./statusReasons.js";
 import type { WhoActs } from "./statusReasons.js";
+import type { OpenToolCall } from "./types.js";
 
 /** What the database holds about one pull request, read in one snapshot. Codes, commits and times only. */
 export interface StatusFacts {
@@ -25,7 +27,14 @@ export interface StatusFacts {
     readonly waitReason: string | null;
   } | null;
   /** The agent that the claimed job runs. `lastOutputAt` is null before its first output. */
-  readonly agent: { readonly startedAt: Date; readonly lastOutputAt: Date | null } | null;
+  readonly agent: {
+    readonly startedAt: Date;
+    readonly lastOutputAt: Date | null;
+    /** The tool call that is open longest. */
+    readonly tool: OpenToolCall | null;
+    /** How long it may be silent; null when the row does not say. */
+    readonly idleLimitMs: number | null;
+  } | null;
   readonly wait: {
     readonly reason: string;
     readonly since: Date;
@@ -75,6 +84,8 @@ export interface StatusFacts {
   }[];
   /** How the pull request stood when the repository was last polled; null without polling. */
   readonly polled: { readonly at: Date; readonly state: string | null } | null;
+  /** Whether any worker process is running. Null when none has ever signed in. */
+  readonly workerRunning: boolean | null;
 }
 
 /** In the order in which a person should look at them. */
@@ -105,6 +116,8 @@ export interface Status {
   /** `assumption`: it looks like this, and the stored facts do not prove it. */
   readonly certainty: "fact" | "assumption";
   readonly since: Date | null;
+  /** What the agent does now, as `hail runs` says it. Null when none is at work, or its worker gives no sign. */
+  readonly doing: string | null;
   /** What Hail does next by itself, and when it is due. */
   readonly next: { readonly step: string; readonly at: Date | null } | null;
   /** What a person can write or run to move it. Never run by Hail. */
@@ -205,11 +218,9 @@ function commandForStop(stop: NonNullable<StatusFacts["stop"]>): string {
       : "finish it by hand, or open a new pull request: no command lifts the limit that a retry would reach";
 }
 
-type Answer = Omit<
-  Status,
-  "defaultWord" | "gate" | "unknown" | "certainty" | "code" | "next" | "command"
-> &
-  Partial<Pick<Status, "certainty" | "code" | "next" | "command">>;
+type Optional = "certainty" | "code" | "doing" | "next" | "command";
+type Answer = Omit<Status, "defaultWord" | "gate" | "unknown" | Optional> &
+  Partial<Pick<Status, Optional>>;
 
 /** A stored code as the cause. A person who has to act is named, also where the code alone names nobody. */
 function because(state: StatusState, code: string, since: Date, person: boolean): Answer {
@@ -223,6 +234,16 @@ const nobody = (state: StatusState, cause: string, since: Date | null): Answer =
   ...{ state, who: "nobody", cause, since },
 });
 
+/** The words for a run at work. A tool's name is one word, or it is not a name. */
+function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): string {
+  const { startedAt, lastOutputAt, tool, idleLimitMs } = agent;
+  const named = tool === null || /^\w{1,40}$/u.test(tool.name) ? tool : { ...tool, name: "other" };
+  return describeRun({
+    ...{ startedAt, lastActivityAt: lastOutputAt, tool: named, idleLimitMs, readAt: new Date(now) },
+    ...{ state: "running", supervised: true, finishedAt: null, failure: null, ended: null },
+  });
+}
+
 /** A job that a worker holds: at work, or silent for so long that it looks lost. */
 function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const step = stepName(job.kind);
@@ -234,18 +255,26 @@ function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: 
     };
   }
   const { agent } = facts;
-  const output = agent?.lastOutputAt ?? agent?.startedAt;
-  // The setting of one agent is not in the database, so the default is the measure.
-  if (output !== undefined && now - output.getTime() > DEFAULT_IDLE_TIMEOUT_MS) {
+  if (agent === null) return nobody("working", `Hail is at work: ${step}.`, job.since);
+  const doing = doingOf(agent, now);
+  const output = agent.lastOutputAt ?? agent.startedAt;
+  if (now - output.getTime() > (agent.idleLimitMs ?? DEFAULT_IDLE_TIMEOUT_MS)) {
     return {
+      doing,
       ...{ state: "stuck", who: "operator", since: output, certainty: "assumption" },
-      cause: `The AI agent that does ${step} has been silent for long. It may hang, or think.`,
+      cause: `The AI agent that does ${step} has given no sign for long. It may hang, or think.`,
     };
   }
-  return nobody("working", `Hail is at work: ${step}.`, job.since);
+  return { ...nobody("working", `Hail is at work: ${step}.`, job.since), doing };
 }
 
-function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
+const NOT_TAKEN_UP = {
+  running: "A worker is running, so it is busy, or it lacks what this step needs.",
+  none: "No worker is running now.",
+  unknown: "All are busy, or none is running.",
+};
+
+function queued(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const next = { step: stepName(job.kind), at: job.dueAt };
   if (job.waitReason?.startsWith("runners-paused") === true) {
     const paused = because("paused", "runners-paused", job.since, false);
@@ -253,9 +282,11 @@ function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   }
   const due = job.dueAt.getTime();
   if (now - due > OVERDUE_MS) {
+    const { workerRunning: runs } = facts;
+    const why = NOT_TAKEN_UP[runs === null ? "unknown" : runs ? "running" : "none"];
     return {
       ...{ state: "queued", who: "operator", since: job.dueAt, certainty: "assumption", next },
-      cause: `No worker has taken up ${next.step}. All are busy, or none is running.`,
+      cause: `No worker has taken up ${next.step}. ${why}`,
     };
   }
   if (due > now && job.waitReason !== null) {
@@ -269,7 +300,9 @@ function decided(facts: StatusFacts): Answer | null {
   if (decision !== null) {
     const { at, onlyIf } = decision;
     const [first] = [...decision.because, ...onlyIf];
-    const byHand = onlyIf.length > 0 && onlyIf.every((code) => code === "manual");
+    // The person who merges meets the rules Hail cannot read: the code host holds them against the merge.
+    const open = onlyIf.filter((code) => code !== "unchecked-on-this-forge");
+    const byHand = open.length > 0 && open.every((code) => code === "manual");
     if (decision.outcome === "would-merge") {
       return nobody("ready", "Every condition holds. Hail would have merged it.", at);
     }
@@ -308,7 +341,7 @@ function answer(facts: StatusFacts, now: number): Answer {
     };
   }
   const planned = (it: NonNullable<StatusFacts["job"]>): Answer =>
-    it.claimed ? claimed(facts, it, now) : queued(it, now);
+    it.claimed ? claimed(facts, it, now) : queued(facts, it, now);
   const step = job !== null && jobRank(job.kind) === 0 ? job : null;
   if (step?.claimed === true) return planned(step);
   if (holds !== null) return because("held", "hold", holds.since, true);
@@ -381,7 +414,7 @@ export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | nu
       ? { head, at: decision.at, codes: [...decision.because, ...decision.onlyIf] }
       : gate !== null && { head: gate.head, at: gate.at, codes: gate.reasons };
   return {
-    ...{ code: null, certainty: "fact", next: null, command: null },
+    ...{ code: null, certainty: "fact", doing: null, next: null, command: null },
     ...found,
     command:
       command.replace(WORD, (_, name: keyof CommandWords) => (words ?? DEFAULT_WORDS)[name]) ||
