@@ -134,6 +134,16 @@ describe("the reader account", () => {
       HIDDEN,
     );
     await run(
+      `INSERT INTO hold (thread_key, id, reason, placed_by_id, placed_by_login, said_at)
+       VALUES ('octo-org/widgets#13', 'stop:' || $1, $1, $1, $1, now())`,
+      HIDDEN,
+    );
+    await run(
+      `INSERT INTO command_consent (thread_key, shadow, stale, generation, state, by_id, by_login, comment_id, commented_at)
+       VALUES ('octo-org/widgets#13', false, false, 1, 'off', $1, $1, $1, now())`,
+      HIDDEN,
+    );
+    await run(
       `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail, runner)
        VALUES (gen_random_uuid(), $1, false, 1, $2, 'internal', 'pass', 1, $3::jsonb, $4)`,
       ...[KEY, HEAD, bad, HIDDEN],

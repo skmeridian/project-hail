@@ -240,14 +240,16 @@ describe("composeGateStep", () => {
     const pull = new FakeCodeHost({ forgeId: "main" }).addPr({ slug: SLUG });
     const [first, second] = ["1".repeat(40), "2".repeat(40)];
     const commits = [
-      { sha: first, message: "Add a widget", parents: ["0".repeat(40)] },
-      { sha: second, message: "Fix the widget", parents: [first] },
+      { sha: first, message: "Add a widget", parents: ["0".repeat(40)], emails: ["a"] },
+      { sha: second, message: "Fix the widget", parents: [first], emails: [] },
     ];
     const effects = new MemoryEffectLedger();
     const { facts } = step(configured(), { commits: () => Promise.resolve(commits) }, effects);
     const own = async () =>
       (await facts.ruleCommits?.(pull, "thread"))?.map((one) => (one as RuleCommit).own);
     assert.deepEqual(await own(), [false, false]);
+    const [one] = (await facts.ruleCommits?.(pull, "thread")) as readonly RuleCommit[];
+    assert.deepEqual(one?.emails, ["a"], "the rule compares them");
     await effects.record("thread", FIX_AUTHOR_EFFECT, second, { startHead: first });
     assert.deepEqual(await own(), [false, true]);
     const without = step(configured()).facts.ruleCommits?.(pull, "thread");
