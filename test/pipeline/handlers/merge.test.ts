@@ -403,25 +403,43 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal(s.sent("repo.deleteBranch"), 1);
   });
 
-  it("keeps a branch that another pull request is pointed at between the first read and the deletion", async () => {
-    const s: Scene = scene({}, (h) => ({
-      // Consent is read after the first read of the pull request.
-      readConsent: async (pr) => {
-        const consent = await h.deps.readConsent(pr);
-        if (h.host.peekPr(pr).state === "merged") {
-          h.host.editPr(other.ref, { baseBranch: s.pr.headBranch });
-        }
-        return consent;
-      },
-    }));
-    const other = s.h.host.addPr({ baseBranch: "main" });
-    assert.equal((await s.merge()).job.outcome?.reason, "merged");
-    assert.equal(s.h.host.peekPr(other.ref).baseBranch, s.pr.headBranch);
-    assert.equal(s.sent("repo.deleteBranch"), 0);
-    const ops = s.h.host.calls.map(({ op }) => op);
-    const use = ops.lastIndexOf("repo.defaultBranch");
-    assert.ok(ops.lastIndexOf("prs.get") < use, "who uses the branch is read last");
-    assert.deepEqual(ops.slice(use + 1), ["prs.list", "prs.list"]);
+  describe("a branch that changes while its deletion is prepared", () => {
+    /** Merges, and runs `change` when consent is read before the deletion. */
+    async function mergeAndChange(change: (s: Scene) => void): Promise<Scene> {
+      const s: Scene = scene({}, (h) => ({
+        readConsent: async (pr) => {
+          const consent = await h.deps.readConsent(pr);
+          if (h.host.peekPr(pr).state === "merged") change(s);
+          return consent;
+        },
+      }));
+      s.h.host.addPr({ baseBranch: "main" });
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      return s;
+    }
+
+    it("is kept when another pull request is pointed at it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.editPr({ ...pr.ref, number: pr.ref.number + 1 }, { baseBranch: pr.headBranch });
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is kept when somebody pushes to it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is read last, its tip and who uses it together", async () => {
+      const s = await mergeAndChange(() => undefined);
+      assert.equal(s.sent("repo.deleteBranch"), 1);
+      const ops = s.h.host.calls.map(({ op }) => op);
+      const deletion = ops.indexOf("repo.deleteBranch");
+      const last = ["prs.get", "repo.branchHead", "repo.defaultBranch", "prs.list", "prs.list"];
+      assert.deepEqual(ops.slice(deletion - last.length, deletion), last);
+    });
   });
 
   it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
