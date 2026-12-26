@@ -7,6 +7,7 @@ import type { NewJob } from "../../core/types.js";
 import type { ApprovalSummary } from "../../forge/types.js";
 import { RateLimitedError } from "../../core/types.js";
 import { KILL_SWITCH_REASON } from "../../core/killSwitch.js";
+import { DEFAULT_WAIT_EXPIRY_MS } from "../gate/inputs.js";
 import type { GateInputs, HostRules } from "../gate/inputs.js";
 import { UNIVERSAL_PREDICATES } from "../gate/predicates.js";
 import { gateBlockedNotice } from "../notices.js";
@@ -15,6 +16,7 @@ import { readable, unreadable } from "../types.js";
 import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
+import { COMMENT_LOOK_MS, NEW_COMMENTS } from "./newComments.js";
 import { DECLINE_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -85,11 +87,12 @@ interface UnpushedFacts {
  */
 function requireFacts({ snapshot, inputs }: GateFacts): void {
   const { pr, consent, bodyTrust, approval, mergeability, threads, budgets } = snapshot;
-  const { pendingInstruction } = inputs;
+  const { newComments, pendingInstruction } = inputs;
+  const instruction = pendingInstruction.ok ? newComments : pendingInstruction;
   const { hostRules } = inputs.checks;
   const reads: Readonly<Record<string, Readable<unknown>>> = {
     ...{ pr, consent, hold: bodyTrust, "human-review": approval, mergeable: mergeability },
-    ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": pendingInstruction },
+    ...{ "threads-resolved": threads, budget: budgets, "pending-instruction": instruction },
     "host-rules": hostRules.state === "unread" ? hostRules.cause : readable(null),
   };
   const failed = Object.entries(reads).find(([, read]) => !read.ok);
@@ -275,6 +278,17 @@ export async function decideUnpushed(
     const fresh = read.snapshot.pr;
     if (fresh.ok && !stillUnpushed(scene, fresh.value, pull.headSha)) {
       return leftBehind(scene, fresh.value);
+    }
+    const news = read.newComments;
+    if (news?.waits === true && news.waitedMs < DEFAULT_WAIT_EXPIRY_MS) {
+      const { dedupeKey, kind, payload } = ctx.job;
+      const availableAt = new Date(deps.clock.now().getTime() + COMMENT_LOOK_MS);
+      const again = { ...{ dedupeKey, kind, payload, threadKey }, availableAt };
+      const summary = "Hail is reading new comments";
+      return {
+        ...{ kind: "done", reason: NEW_COMMENTS, summary },
+        followUps: [...news.jobs, again],
+      };
     }
     const facts = await factsAt(at, commit, read);
     const { internalVerdict } = facts.snapshot;
