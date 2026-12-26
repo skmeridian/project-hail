@@ -18,7 +18,7 @@ const says = (author: Actor, body: string, id = "c1"): ThreadReply => ({
 });
 
 /** One round that claims F1 fixed and answers a maintainer's thread, by a decline unless stated. */
-async function scene(kind: "declined" | "fixed" = "declined", replies: ThreadReply[] = []) {
+function scene(kind: "declined" | "fixed" = "declined", replies: ThreadReply[] = []) {
   const w = world();
   w.agent.instructions = { specLines: [SPEC] };
   const { id } = w.host.addThread(w.pr, { author: MONA, body: "Rename this.", replies });
@@ -84,7 +84,7 @@ describe("a comment written while a fix round runs", () => {
   for (const kind of ["declined", "fixed"] as const) {
     for (const [name, author, access, holds] of cases) {
       it(`by ${name}, thread ${kind}: ${holds ? "is not overruled" : "changes nothing"}`, async () => {
-        const s = await scene(kind);
+        const s = scene(kind);
         listReviewer(s.w, READER.id ?? "");
         if (access === "write") s.w.harness.permissions.setPermission(BOB.id ?? "", "write");
         whileFixing(s.w, () => {
@@ -102,7 +102,7 @@ describe("a comment written while a fix round runs", () => {
 
   it("counts also when it is a change of a comment the fixer was shown", async () => {
     for (const change of ["reply", "opening", "none"] as const) {
-      const s = await scene("declined", [says(MONA, "Is it needed?")]);
+      const s = scene("declined", [says(MONA, "Is it needed?")]);
       whileFixing(s.w, () => {
         if (change === "reply") {
           s.w.host.changeThread(s.w.pr, s.id, { replies: [says(MONA, "It is needed.")] });
@@ -116,7 +116,7 @@ describe("a comment written while a fix round runs", () => {
   });
 
   it("leaves the thread open when it arrives between the reply and the resolve", async () => {
-    const s = await scene();
+    const s = scene();
     const { effects } = s.w;
     const confirm = effects.confirm.bind(effects);
     // The reply was read back when its record is made; what follows is the resolve.
@@ -132,7 +132,7 @@ describe("a comment written while a fix round runs", () => {
 
   it("is not overruled by the answer that a crash held back", async () => {
     for (const objects of [false, true]) {
-      const s = await scene();
+      const s = scene();
       whileFixing(s.w, () => {
         throw new Error("the worker was killed");
       });
@@ -146,7 +146,7 @@ describe("a comment written while a fix round runs", () => {
   });
 
   it("an answer kept without what the fixer was shown resolves nothing", async () => {
-    const s = await scene();
+    const s = scene();
     whileFixing(s.w, () => {
       throw new Error("the worker was killed");
     });
@@ -164,7 +164,7 @@ describe("a comment written while a fix round runs", () => {
 });
 
 it("a comment withheld from the fixer is not overruled when its author can write here", async () => {
-  const s = await scene("declined", [says(BOB, "This breaks the callers.")]);
+  const s = scene("declined", [says(BOB, "This breaks the callers.")]);
   s.w.harness.permissions.setPermission(BOB.id ?? "", "write");
   await s.run();
   assert.equal(await s.recorded(), false);
@@ -172,7 +172,7 @@ it("a comment withheld from the fixer is not overruled when its author can write
 });
 
 it("a thread that a person opened again is answered and resolved again, also at the same commit", async () => {
-  const s = await scene();
+  const s = scene();
   await s.run();
   assert.equal(s.now().resolved, true);
   const head = s.w.head();
