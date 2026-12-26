@@ -5,12 +5,12 @@ import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
 import { PgEffectLedger } from "../../core/effects.js";
+import { createHandlerRegistry } from "../../core/handlers.js";
 import { PgHoldStore } from "../../core/holds.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import { PgThreadStore } from "../../core/threads.js";
 import { PgWaitStore } from "../../core/waits.js";
 import { DecisionFence } from "../../core/decisionFence.js";
-import { createHandlerRegistry } from "../../core/handlers.js";
 import { createMemoryGate } from "../../core/memoryGate.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
@@ -26,10 +26,6 @@ import type { WorkerSummary } from "../../core/worker.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
-import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
-import { noopExporter } from "../../observability/noop.js";
-import { MetricRegistry } from "../../observability/registry.js";
-import type { MetricsExporter } from "../../observability/types.js";
 import type { RootProbe } from "../../workspace/preflight.js";
 import type { HandlerDeps } from "../../pipeline/handlers/deps.js";
 import { registerHandlers } from "../../pipeline/handlers/registry.js";
@@ -44,6 +40,7 @@ import { watchLostNotices } from "./lostNotice.js";
 import { expiredWaitsSweep } from "./expiredWaits.js";
 import { unstartedStepsSweep } from "./unstartedSteps.js";
 import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
+import { composeMetrics } from "./metrics.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { followStops } from "./configNow.js";
@@ -80,8 +77,8 @@ export interface ComposeWorkerOptions {
   readonly shutdownGraceMs?: number;
   /** Replaces the file-system probe of the root isolation check. Tests only need this seam; the default is the real one. */
   readonly rootProbe?: RootProbe;
-  /** Replaces the metrics exporter. Default: none (metrics are recorded in memory and not sent). */
-  readonly exporter?: MetricsExporter;
+  /** Replaces `observability.metrics.port`, for a second process on the same host. */
+  readonly metricsPort?: number;
 }
 
 /** The composed worker: everything built, nothing started. */
@@ -94,8 +91,8 @@ export interface ComposedWorker {
   readonly log: Logger;
   /**
    * Takes the ownership leases, runs the worker in the composed mode until
-   * it ends or a stop is requested, then releases the leases, flushes the
-   * sinks and closes the database. Never leaves a timer or a connection open.
+   * it ends or a stop is requested, then releases the leases, sends the last
+   * metrics and closes the database. Never leaves a timer or a connection open.
    */
   run(): Promise<WorkerSummary & { readonly failed: number }>;
   /** Closes the database without running. For a caller that composed and then decided not to run. */
@@ -117,22 +114,12 @@ function loose(db: Queryable): {
   return { query: (text, values) => db.query(text, values as readonly SqlParam[]) };
 }
 
-/** A registry whose handlers run inside `around`, and after which `after` runs, however they end. */
-function jobRegistry(
-  around: (handler: Handler) => Handler,
-  after: () => Promise<void>,
-): HandlerRegistry {
+/** A registry whose handlers run inside `around`. */
+function jobRegistry(around: (handler: Handler) => Handler): HandlerRegistry {
   const inner = createHandlerRegistry();
   return {
     register: (kind, handler) => {
-      const run = around(handler);
-      inner.register(kind, async (ctx) => {
-        try {
-          return await run(ctx);
-        } finally {
-          await after();
-        }
-      });
+      inner.register(kind, around(handler));
     },
     get: (kind) => inner.get(kind),
     kinds: () => inner.kinds(),
@@ -184,20 +171,12 @@ export async function composeWorker(
       : (logger) => followStops(config, { origin, files: runtime.files }, { log: logger, warn }),
   );
   const { log, forges, modes, db, protect, secrets } = base;
-  const metrics = new MetricRegistry({
-    definitions: METRIC_CATALOGUE,
-    now,
-    rejectedMetric: REJECTED_METRIC,
+  const reporting = composeMetrics({
+    ...{ config, clock, log, fetch: runtime.fetch, secrets: { read: base.readSecret } },
+    ...{ command: "worker", staysUp: options.mode === "loop" },
+    ...(options.metricsPort === undefined ? {} : { port: options.metricsPort }),
   });
-  const exporter = options.exporter ?? noopExporter;
-  if (options.exporter === undefined && config.observability.metrics.exporter !== "none") {
-    log.event("observability.exporter-not-composed", {
-      exporter: config.observability.metrics.exporter,
-    });
-  }
-  const flush = async (): Promise<void> => {
-    await exporter.flush().catch(() => undefined);
-  };
+  const { metrics } = reporting;
 
   const lostNotices = watchLostNotices({ log, metrics });
   const decisions = new DecisionFence();
@@ -296,7 +275,7 @@ export async function composeWorker(
   const registry = registerHandlers(
     deps,
     {},
-    jobRegistry((handler) => modes.pinned(handler, isLastLook), flush),
+    jobRegistry((handler) => modes.pinned(handler, isLastLook)),
   );
 
   const ttlMs = parseDuration(config.routing.lease_ttl);
@@ -333,6 +312,7 @@ export async function composeWorker(
       let renewing: Promise<unknown> = Promise.resolve();
       try {
         await checkReadTokens(config, base.forgeDeps, options);
+        reporting.start(db);
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
         await identities.start();
         noteHeld();
@@ -442,7 +422,7 @@ export async function composeWorker(
         for (const key of identities.leaseKeys()) {
           await ownership.release(key, instanceId).catch(() => false);
         }
-        await flush();
+        await reporting.close();
         await db.close().catch(() => undefined);
       }
     },
