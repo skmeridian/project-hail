@@ -92,7 +92,7 @@ describe("GitHost: what is looked at before a push", () => {
       const counted = () =>
         rig.log.events
           .filter(({ name }) => name === "workspace.pushed.settled-by-hand")
-          .map(({ fields }) => fields["files"]);
+          .map(({ fields }) => [fields["files"], fields["gone"], fields["gone_paths"]]);
       const outcome = await push();
       assert.ok(outcome.kind === "refused");
       assert.deepEqual(
@@ -104,7 +104,7 @@ describe("GitHost: what is looked at before a push", () => {
 
       await commitFiles(root.git, ws.path, { "src/kept.txt": "two\n" }, "put it back");
       assert.equal((await push()).kind, "pushed");
-      assert.deepEqual(counted(), [1]);
+      assert.deepEqual(counted(), [[1, 0, []]]);
     } finally {
       await lease.release();
     }
