@@ -153,7 +153,7 @@ export function createAzureDevOpsHost(
       stableId: (repo) => repoReads.stableId(repo),
       defaultBranch: (repo) => repoReads.defaultBranch(repo),
       branchHead: (repo, branch) => repoReads.branchHead(repo, branch),
-      deleteBranch: (repo, branch) => repoWrites.deleteBranch(repo, branch),
+      deleteBranch: (repo, branch, expected) => repoWrites.deleteBranch(repo, branch, expected),
       cloneUrl: (repo) => repoReads.cloneUrl(repo),
       prHeadRefspec: (pr) => repoReads.prHeadRefspec(pr),
       webUrl: (target) => repoReads.webUrl(target),
