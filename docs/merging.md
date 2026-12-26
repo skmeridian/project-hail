@@ -266,9 +266,9 @@ Two rules keep this safe:
 Two pull requests that change the same files cost more when they become ready together: the first one merges, the second one is behind or in conflict, is updated and has to be reviewed again. So they take turns. A pull request that is about to merge, or to be brought up to date for it, waits (`merge-turn`) while another one for the same base branch that changes the same file was ready first and is on its way.
 
 - **Ready first goes first.** Everybody waits only for one that was ready earlier, so two never wait for each other. Only the one in front is brought up to date with the base; those behind it are not.
-- **An hour at most** (`queue.conflict_wait`), counted from when the turn of the one in front came. Then it is skipped and the next one goes ahead, one and not all. Nobody waits longer than that time for each one before it.
+- **An hour at most** (`queue.conflict_wait`), counted from when the turn of the one in front came. Then it is skipped and the next one goes ahead, one and not all. Nobody waits longer than that time for each one before it. Set it longer than your slowest checks plus one review; `hail config check` warns below 15 minutes.
 - **Only one that a machine still works on keeps its place:** a running check, a review of the new commit. Whoever needs a fix or a person holds nobody back. The one in front leaves the line then, and when it is merged, closed, on hold, pointed at another base branch or no longer opted in. Those behind it look again at once, and also when it gets a new commit. It comes back at the end.
-- **One that waits gets no comment.** `hail status` says it: "It waits for #12, which changes the same files." Only the one that was skipped is told so, once.
+- **One that waits gets no comment.** `hail status` says it: "It waits for #12, which changes the same files (`queue.conflict_order`)." Only the one that was skipped is told so, once.
 - **It is an order, not a safety rule.** It never lets anything merge that the gate would not. Files that cannot be read count as shared; when the order itself cannot be read, the merge goes ahead.
 
 It works in live mode and for `merge.mode: direct` only: a merge queue has an order of its own, and in the other modes Hail merges nothing.

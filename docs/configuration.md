@@ -1128,7 +1128,7 @@ How much of one repository's work may run at the same time, counted over all wor
 | `max_working`     | `4`       | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count.                               |
 | `max_sync`        | `1`       | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                                                |
 | `conflict_order`  | `overlap` | Which pull requests for the same base branch take turns to merge. `overlap`: those that change the same file. `serial`: all. `off`: none. See [The merge order](merging.md#the-merge-order). |
-| `conflict_wait`   | `1h`      | The longest time one pull request holds others back, counted from when its turn came. At least `1m`.                                                                                         |
+| `conflict_wait`   | `1h`      | The longest time one pull request holds others back, counted from when its turn came. Set it longer than your slowest checks plus one review. At least `1m`.                                 |
 | `conflict_ignore` | `[]`      | Files that do not count as shared, as globs. Meant for files that everybody only adds lines to, such as `CHANGELOG.md`. A pattern without a `/` matches the file name in any directory.      |
 
 ### `instructions`

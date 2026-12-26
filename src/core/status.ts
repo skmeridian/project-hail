@@ -385,7 +385,11 @@ function answer(facts: StatusFacts, now: number): Answer {
     const { front } = wait;
     if (front == null) return { ...waiting, next };
     const which = front.shared ? "which changes the same files" : "which was ready first";
-    return { ...waiting, cause: `It waits for #${String(front.number)}, ${which}.`, next };
+    return {
+      ...waiting,
+      cause: `It waits for #${String(front.number)}, ${which} (\`queue.conflict_order\`).`,
+      next,
+    };
   }
   // The notice that ends the wait is on its way.
   if (wait !== null && job !== null) return planned(job);

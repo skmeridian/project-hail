@@ -228,7 +228,10 @@ describe("the reader account", () => {
     assert.doesNotMatch(JSON.stringify(seen.rows), /launch|gizmos/u);
     const { context, out, err } = testContext({ env: { HAIL_READ_DATABASE_URL: url }, connectDb });
     assert.equal(await runCli(["status", key, "--schema", views], context), EXIT_OK, err());
-    assert.match(out(), /It waits for #12, which changes the same files\./u);
+    assert.match(
+      out(),
+      /It waits for #12, which changes the same files \(`queue\.conflict_order`\)\./u,
+    );
   });
 
   it("lets no word pass that only looks like a code", async () => {

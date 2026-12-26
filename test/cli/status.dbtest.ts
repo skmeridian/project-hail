@@ -157,7 +157,10 @@ describe("hail status against Postgres", () => {
     await effect(key, EFFECTS.line, HEAD, { ...at, front: 12, shared: true });
     await wait("merge-turn");
     const { text } = await hail();
-    assert.match(text, /It waits for #12, which changes the same files\./u);
+    assert.match(
+      text,
+      /It waits for #12, which changes the same files \(`queue\.conflict_order`\)\./u,
+    );
     assert.ok(!text.includes(FORBIDDEN.path) && !text.includes(FORBIDDEN.branch));
   });
 

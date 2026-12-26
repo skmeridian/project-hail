@@ -121,6 +121,22 @@ describe("checkConfig", () => {
     ]);
   });
 
+  it("warns about a turn that is shorter than checks and a review take, where the merge order applies", () => {
+    const warned = (queue: object, mode = "live", merge = "direct"): boolean => {
+      const check = checkConfig(
+        minimal({ repos: { "octo-org/widgets": { mode, merge: { mode: merge }, queue } } }),
+      );
+      assert.deepEqual(check.problems, []);
+      return check.warnings.some(({ path: at }) => at.endsWith("queue.conflict_wait"));
+    };
+    assert.equal(warned({ conflict_wait: "14m" }), true);
+    assert.equal(warned({ conflict_wait: "15m" }), false);
+    assert.equal(warned({}), false);
+    assert.equal(warned({ conflict_wait: "5m", conflict_order: "off" }), false);
+    assert.equal(warned({ conflict_wait: "5m" }, "shadow"), false);
+    assert.equal(warned({ conflict_wait: "5m" }, "live", "manual"), false);
+  });
+
   it("warns when the only agent that may review is one that fixes", () => {
     const one = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
     const warned = (defaults: Record<string, unknown>): boolean => {
