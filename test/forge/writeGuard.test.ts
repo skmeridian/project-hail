@@ -332,6 +332,40 @@ describe("onceWhenLive", () => {
     assert.equal(fake.writes().length, 2);
   });
 
+  for (const arrived of [true, false]) {
+    it(`a live attempt behind a shadow row is settled in shadow too when it ${arrived ? "arrived" : "never left"}`, async () => {
+      let mode: WriteMode = "shadow";
+      const { fake, host, world } = setup(() => mode);
+      const effects = new MemoryEffectLedger({ now: () => new Date("2026-03-01T00:00:00Z") });
+      const target = { host, repo: world.repo, effects };
+      const post = (): Promise<unknown> =>
+        host.comments.post({ kind: "pr", ...world.pr }, "Stopped");
+      const options = {
+        probe: () => Promise.resolve({ happened: fake.writes().length > 0 }),
+      } as OnceOptions<unknown>;
+      const live = () => effects.get(effect.threadKey, effect.kind, `${effect.key}:live`);
+      await onceWhenLive(target, effect, post, options);
+      mode = "live";
+      const lost = async (): Promise<unknown> => {
+        if (arrived) await post();
+        throw new Error("no answer");
+      };
+      await assert.rejects(onceWhenLive(target, effect, lost, options), /no answer/u);
+      assert.equal((await live())?.state, "attempted");
+
+      mode = "shadow";
+      const known = { ran: false, state: "confirmed" };
+      assert.deepEqual(await onceWhenLive(target, effect, post, options), known);
+      const settled = await live();
+      assert.equal(settled?.state, arrived ? "confirmed" : undefined);
+      assert.notEqual(settled?.detail?.["shadow"], true);
+
+      mode = "live";
+      assert.equal((await onceWhenLive(target, effect, post, options)).ran, !arrived);
+      assert.equal(fake.writes().length, 1, "sent once in all");
+    });
+  }
+
   it("a mode that flips to shadow while the write runs neither loses it nor sends it twice", async () => {
     let mode: WriteMode = "live";
     const { fake, host, world } = setup(() => mode);

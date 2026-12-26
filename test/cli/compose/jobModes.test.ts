@@ -12,7 +12,7 @@ import { decideForJob, lastLookOf } from "../../../src/cli/compose/lastLooks.js"
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import { splitOutcome } from "../../../src/core/followUps.js";
-import { RunnersPausedError } from "../../../src/core/types.js";
+import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { Handler, Job, JobKind, JsonObject, NewJob } from "../../../src/core/types.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
@@ -160,9 +160,80 @@ describe("live at the start, shadow in the file while a job runs", () => {
       assert.equal(row?.state === "confirmed", s.w.posted().length === 1, String(after));
       assert.notEqual(row?.detail?.["shadow"], true);
       if (ended) sentFirst += 1;
+
+      // The job of shadow mode that follows leaves no attempt open, and says which it was.
+      await s.run();
+      const settled = await s.posts();
+      assert.equal(s.w.host.writes().length, sent, String(after));
+      assert.deepEqual(
+        [settled?.state, settled?.detail?.["shadow"] === true],
+        ["confirmed", s.w.posted().length === 0],
+        String(after),
+      );
     }
     assert.ok(moments >= 4, `only ${String(moments)} moments were tried`);
     assert.ok(sentFirst < moments, "no moment stopped the job");
+  });
+
+  it("between a write and its record: the job of shadow mode reads that it arrived", async () => {
+    const s = reviewing("live");
+    s.w.agents.script(PASS, PASS);
+    const confirm = s.w.effects.confirm.bind(s.w.effects);
+    s.w.effects.confirm = async (...args) => {
+      if (args[1] !== REVIEW_POST_EFFECT) return confirm(...args);
+      s.w.effects.confirm = confirm;
+      s.set("shadow");
+      throw new TransientError("the database is away");
+    };
+    await assert.rejects(s.run(), TransientError);
+    assert.deepEqual([s.w.posted().length, (await s.posts())?.state], [1, "attempted"]);
+    const { length } = s.w.host.writes();
+
+    await s.run();
+    const row = await s.posts();
+    assert.deepEqual([row?.state, row?.detail?.["shadow"]], ["confirmed", undefined]);
+    s.set("live");
+    await s.run();
+    assert.equal(s.w.host.writes().length, length, "sent once in all");
+  });
+
+  it("between a merge and its record: the job of shadow mode records the merge as a real one", async () => {
+    const m = modesFrom("live");
+    const off = { internal: "off", external: "off" } as const;
+    const h = createStageHarness(
+      { stages: off },
+      () => ({ mayAct: m.mayAct }),
+      (stage) => ({
+        "run.merge": () => m.modes.pinned(gateHandler(stage(), mergeHandler(stage())), never),
+      }),
+    );
+    follow(h, m.modes);
+    const pr = h.addOptedInPr();
+    await h.run(h.jobFor("pr.labeled", pr.ref));
+    const key = h.threadKey(pr.ref);
+    const look = async () => {
+      await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
+      return h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha, execute: true }, "again"));
+    };
+    const row = () => h.effects.get(key, MERGE_EFFECT, pr.headSha);
+    const confirm = h.effects.confirm.bind(h.effects);
+    h.effects.confirm = async (...args) => {
+      if (args[1] !== MERGE_EFFECT) return confirm(...args);
+      h.effects.confirm = confirm;
+      m.set("shadow");
+      throw new TransientError("the database is away");
+    };
+    await look();
+    assert.deepEqual([h.host.peekPr(pr.ref).state, (await row())?.state], ["merged", "attempted"]);
+    const { length } = h.host.writes();
+    h.clock.advance(60_000);
+    await look();
+    const settled = await row();
+    assert.deepEqual(
+      [settled?.state, settled?.detail?.["state"], settled?.detail?.["shadow"]],
+      ["confirmed", "merged", undefined],
+    );
+    assert.equal(h.host.writes().length, length);
   });
 
   it("the check before a request stands alone, for a write nobody asked ownership for", async () => {
