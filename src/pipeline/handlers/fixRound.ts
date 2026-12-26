@@ -5,6 +5,7 @@
  * mode differ there and nowhere else.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
+import { barsFor } from "../../runners/independence.js";
 import { failureLogText } from "../checks/failureText.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
@@ -27,19 +28,32 @@ import type { AgentStepDeps } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { watchRuns } from "./runWatch.js";
 import { governRound, refusalStop } from "./shared.js";
+import { fixTurns, recordFixTurn } from "./turns.js";
 
-/** The turn of a fix round: whose it is and which round of the pull request it is. */
-export function fixTurn(
+const totalOf = (byHead: Readonly<Record<string, number>>): number =>
+  Object.values(byHead).reduce((sum, runs) => sum + runs, 0);
+
+/**
+ * The turn of a fix round: whose turns the earlier rounds of the pull request
+ * used, and who is kept from this one. `raisedBy` names the agents whose
+ * findings it answers; it is asked only when `fix.distinct_from_reviewer` is on.
+ */
+export async function fixTurn(
+  deps: AgentStepDeps,
   scene: Pick<FixScene, "ctx" | "scope" | "threadKey">,
   fix: FixSettings,
   spentByHead: Readonly<Record<string, number>>,
   authorTrusted: boolean,
-): TurnInput {
+  raisedBy: () => readonly string[],
+): Promise<TurnInput> {
   const { ctx, scope, threadKey } = scene;
+  const apart = fix.distinctFromReviewer;
+  const { assignment } = fix.fix;
   return {
     ...{ jobId: ctx.job.id, threadKey, repo: scope.pr.repo.slug },
     ...{ role: fix.fix.assignment.role, profile: "workspace-write", settings: fix.fix },
-    round: Object.values(spentByHead).reduce((sum, runs) => sum + runs, 1),
+    turns: await fixTurns(deps, scope, threadKey, assignment, totalOf(spentByHead) + 1),
+    bars: apart === "off" ? [] : barsFor("fix.distinct_from_reviewer", apart, raisedBy()),
     repoConfigTrusted: authorTrusted,
     ...{ now: ctx.clock.now(), queuedAt: ctx.job.createdAt, log: ctx.log },
   };
@@ -155,6 +169,8 @@ export async function runFixRound(
   const watch = watchRuns(deps.kit, ctx);
   const keep: Keep = { work: true };
   const authors: string[] = [];
+  /** Whose turns the rounds so far used, those in this checkout included. */
+  const turns = [...turn.turns];
   /** The number the step ledger gave the latest round at this commit: the one whose answer is judged below. */
   let number = 1;
   /** One round: the agent's turn, a repair of an unreadable answer, and the host's half. */
@@ -203,6 +219,9 @@ export async function runFixRound(
     if (first.result.ok) {
       // Before anything is judged: an answer that is refused later has cost its tokens all the same.
       number = await deps.steps.spend({ threadKey, headSha, step: ROUND_STEPS.fix });
+      const spent = totalOf(await deps.steps.byHead(threadKey, ROUND_STEPS.fix));
+      await recordFixTurn(deps, scope, threadKey, scene.fix.fix.assignment, spent, first.ticket);
+      turns.push(first.ticket.turnOf);
       await openFixSize(deps, scope, { threadKey, startSha: headSha, round: number });
     }
     const { lineAllowance } = prompted;
@@ -239,7 +258,7 @@ export async function runFixRound(
           ...{ ...start, lineAllowance: next.lineAllowance },
           failedCheck: shownCheck(failedCheck, scene.fix),
         },
-        { ...turn, round: turn.round + more, now: ctx.clock.now() },
+        { ...turn, turns: [...turns], now: ctx.clock.now() },
       );
     }
     ended = done;

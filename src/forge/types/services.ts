@@ -49,6 +49,10 @@ export interface MergeOptions {
   readonly method: MergeMethod;
   /** Mandatory. The merge happens only if the head is still this commit. */
   readonly expectedHead: Sha;
+  /**
+   * Asks the forge to delete the head branch with the merge, where its merge
+   * call can do that. GitHub's cannot; see {@link RepoMeta.deleteBranch}.
+   */
   readonly deleteBranch?: boolean;
   /**
    * Title and body of the commit a squash or merge writes, built by the host
@@ -83,11 +87,24 @@ export interface PullRequests {
    * read them. Messages are untrusted text.
    */
   commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
+  /**
+   * Whether the base branch has, now, commits that exactly this head lacks.
+   * For a forge whose {@link mergeability} does not always say. Optional:
+   * absent where it does, or where the adapter cannot tell.
+   */
+  behindBase?(pull: PullRequest): Promise<boolean>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
   /** The unified diff of the pull request. */
   diff(pr: PrRef): Promise<string>;
+  /**
+   * The number of the merged pull request that brought a commit into
+   * `baseBranch`, as the forge records it, or null when it names none or more
+   * than one. Never read from the commit message, which anybody can write.
+   * Absent where the forge has no such record.
+   */
+  mergedWith?(repo: RepoRef, commit: Sha, baseBranch: string): Promise<number | null>;
   create(
     repo: RepoRef,
     input: { head: string; base: string; title: string; body: string; draft?: boolean },
@@ -272,6 +289,11 @@ export interface RequiredChecks {
   /** Rules about a merge that Hail does not check itself and leaves to the host. Absent or empty: none. */
   readonly leftToHost?: readonly RulesLeftToHost[];
   /**
+   * Whether the rules ask that every conversation on the changes is resolved.
+   * Absent: not known, which a caller must treat like true.
+   */
+  readonly conversations?: boolean;
+  /**
    * True when the host says that the account may not push to the branch and
    * nothing shows that its credential may write contents at all. That "no"
    * then says nothing about the rules of the branch, so nobody knows whether
@@ -374,6 +396,12 @@ export interface RepoMeta {
    * be owned, and an instance that serves them refuses to start.
    */
   stableId?(repo: RepoRef): Promise<string>;
+  /**
+   * Whether anybody can read the repository, read now. False only when the
+   * forge says that it is not public. Absent on an adapter that cannot tell;
+   * a caller then takes the repository for public.
+   */
+  isPublic?(repo: RepoRef): Promise<boolean>;
   defaultBranch(repo: RepoRef): Promise<string>;
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
@@ -426,7 +454,12 @@ export interface PushCredentials extends GitCredentials {
 
 /** Who the bot is on this forge, and credentials derived from that identity. */
 export interface Identity {
-  whoami(as?: ForgeIdentity): Promise<Actor>;
+  /**
+   * The account Hail works as. `repo` selects the credential, as everywhere:
+   * give it when one is at hand, because some credentials (a GitHub App's) are
+   * always for one repository and cannot answer without it.
+   */
+  whoami(as?: ForgeIdentity, repo?: RepoRef): Promise<Actor>;
   /**
    * The account with this stable id, or null when the forge shows none.
    * `repo` selects the credential. Optional: absent on an adapter that cannot

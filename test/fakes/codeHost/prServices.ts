@@ -1,9 +1,15 @@
 import { HostError } from "../../../src/forge/types.js";
 import type { ApprovalRecord, ApprovalSummary, BranchSync } from "../../../src/forge/types.js";
-import type { MergeQueue, PrRef, PullRequest, PullRequests } from "../../../src/forge/types.js";
+import type {
+  MergeQueue,
+  PrRef,
+  PullCommit,
+  PullRequest,
+  PullRequests,
+} from "../../../src/forge/types.js";
 import type { ReviewThread, ReviewThreads, Reviews, Sha } from "../../../src/forge/types.js";
 import { copy, newPrRecord, settled } from "./world.js";
-import type { PrRecord, World } from "./world.js";
+import type { PrRecord, RepoRecord, World } from "./world.js";
 
 const DRAFT_PREFIX = "Draft: ";
 
@@ -26,6 +32,20 @@ function countLines(record: PrRecord, sign: "+" | "-"): number | null {
     }
   }
   return total;
+}
+
+/** The commits from the base branch to the head, oldest first. A commit nobody seeded has no parents. */
+function commitsOf(record: PrRecord, repo: RepoRecord): PullCommit[] {
+  const base = repo.branches.get(record.pr.baseBranch);
+  const found: PullCommit[] = [];
+  const next = [record.pr.headSha];
+  for (let sha = next.shift(); sha !== undefined; sha = next.shift()) {
+    if (sha === base || found.some((commit) => commit.sha === sha)) continue;
+    const { parents = [], accountIds = [] } = repo.commits.get(sha) ?? {};
+    found.push({ sha, message: `Change ${sha.slice(0, 7)}`, parents, accountIds, emails: [] });
+    next.push(...parents);
+  }
+  return found.reverse();
 }
 
 /** Pull request reads and writes over the fake world. Merge enforces the expected head, as the contract demands. */
@@ -61,6 +81,17 @@ export function fakePullRequests(world: World): PullRequests {
         }),
       );
     },
+    mergedWith: (repo, commit, baseBranch) => {
+      world.enter("prs.mergedWith", repo, commit);
+      const found = [...world.repo(repo).prs.values()].filter(
+        ({ pr }) => pr.mergeCommit === commit && pr.baseBranch === baseBranch,
+      );
+      return Promise.resolve(found.length === 1 ? (found[0]?.pr.ref.number ?? null) : null);
+    },
+    behindBase: (pull) => {
+      world.enter("prs.behindBase", pull);
+      return Promise.resolve(world.pr(pull.ref).behindBase);
+    },
     size: (ref) => {
       world.enter("prs.size", ref);
       const record = world.pr(ref);
@@ -75,6 +106,10 @@ export function fakePullRequests(world: World): PullRequests {
     files: (ref) => {
       world.enter("prs.files", ref);
       return Promise.resolve(copy(world.pr(ref).files));
+    },
+    commits: ({ ref }) => {
+      world.enter("prs.commits", ref);
+      return Promise.resolve(commitsOf(world.pr(ref), world.repo(ref.repo)));
     },
     diff: (ref) => {
       world.enter("prs.diff", ref);
@@ -168,7 +203,7 @@ export function fakePullRequests(world: World): PullRequests {
       if (record.pr.draft) throw new HostError("not_mergeable", "pull request is a draft", 405);
       if (record.mergeBlock !== null) throw new HostError("not_mergeable", record.mergeBlock, 405);
       if (record.mergeability.conflicts === "conflicting") {
-        throw new HostError("not_mergeable", "pull request has conflicts", 405);
+        throw new HostError("conflict", "pull request has conflicts", 405);
       }
       const repo = world.repo(ref.repo);
       const mergeCommit = world.nextSha();
@@ -344,7 +379,9 @@ export function fakeBranchSync(world: World): BranchSync {
       });
       repo.branches.set(record.pr.headBranch, head);
       record.pr = { ...record.pr, headSha: head, updatedAt: at };
-      record.mergeability = { ...record.mergeability, behindBase: false };
+      record.behindBase = false;
+      const { behindBase, ...rest } = record.mergeability;
+      if (behindBase !== undefined) record.mergeability = rest;
       return Promise.resolve();
     },
   });

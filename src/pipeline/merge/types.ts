@@ -53,7 +53,7 @@ export interface MergeConfig {
   readonly strategy: MergeStrategy;
   /** Delete the head branch after the merge, where that is safe. */
   readonly deleteBranch: boolean;
-  /** Names or globs of branches that are never deleted. */
+  /** Names or globs of branches that are never deleted, and that Hail never pushes to. */
   readonly protectedBranches: readonly string[];
   /** Branches Hail merges into besides the default branch, by exact name; never deleted either. */
   readonly baseBranches: readonly string[];

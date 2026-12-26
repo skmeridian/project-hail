@@ -29,6 +29,7 @@ import {
   toConsentPolicy,
   toExhaustionConfig,
   toMergeConfig,
+  toSyncSettings,
   utcOffsetMinutes,
 } from "../../../src/cli/compose/loop.js";
 import { formatThreadKey } from "../../../src/util/threadKey.js";
@@ -184,6 +185,27 @@ describe("toTrustPolicy", () => {
     );
     assert.equal(isTrustedAuthor({ id: "1002", login: "someone-else" }, policy), true);
     assert.equal(isTrustedAuthor({ id: "7", login: "alice" }, policy), false);
+  });
+});
+
+describe("toSyncSettings", () => {
+  it("asks for an up-to-date branch when sync or a fast-forward merge needs one", () => {
+    const { sync, merge } = widgets;
+    const needs = (required: boolean, strategy: typeof merge.strategy): boolean =>
+      toSyncSettings({
+        sync: { ...sync, require_up_to_date: required },
+        merge: { ...merge, strategy },
+      }).requireUpToDate;
+    assert.equal(needs(false, "squash"), false);
+    assert.equal(needs(true, "squash"), true);
+    assert.equal(needs(false, "fast-forward"), true);
+    const settings = toSyncSettings({
+      merge,
+      sync: { ...sync, policy: "require-human", max_attempts: 2, backoff: "5m" },
+    });
+    assert.equal(settings.policy, "require-human");
+    assert.equal(settings.maxAttempts, 2);
+    assert.equal(settings.backoffMs, 300_000);
   });
 });
 

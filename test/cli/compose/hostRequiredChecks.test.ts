@@ -28,6 +28,7 @@ import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
 import { context, passingSnapshot } from "../../pipeline/gate/fixtures.js";
 
@@ -77,8 +78,10 @@ function gate(
     log,
     scans: { scans: unasked, runScans: unasked },
     registry: { spans: () => [] },
+    reviewerTemplate: "PROMPT",
     effects: { get: unasked },
     runtimeConfig: { get: unasked },
+    mergeLine: new MemoryMergeLine(new FakeClock()),
   });
   const read = (...runs: CheckRun[]): Promise<ChecksInput> =>
     step.facts.checks(pull(), { ok: true, value: runs });
@@ -330,8 +333,12 @@ describe("the code host's rules about the merge itself", () => {
 
   it("say that nobody is known where the forge cannot tell, and nothing without rules", async () => {
     assert.equal(pusher(await gate(ruled({})).read()), null);
-    const none = await gate(requires({ name: "build" })).read();
-    assert.deepEqual(none.hostRules, NO_HOST_RULES);
+    const none = requires({ name: "build" });
+    const answer = await gate({ ...none, conversations: false }).read();
+    assert.deepEqual(answer.hostRules, NO_HOST_RULES);
+    // Not known whether conversations must be resolved: that stays unknown, and is no "no".
+    const { hostRules: unknown } = await gate(none).read();
+    assert.equal("conversations" in unknown, false);
     assert.deepEqual((await gate(null).read()).hostRules, { state: "not-asked" });
   });
 

@@ -1,4 +1,10 @@
-import type { Actor, BotAccounts, RulesLeftToHost, UnreadRules } from "../../forge/types.js";
+import type {
+  Actor,
+  BotAccounts,
+  ReviewThread,
+  RulesLeftToHost,
+  UnreadRules,
+} from "../../forge/types.js";
 import type { Readable, Unread } from "../types.js";
 
 /**
@@ -35,6 +41,8 @@ export type HostRules =
       readonly lastPusher: Readable<Actor | null> | null;
       /** The commits the code host does not call verified. Null: no rule asks, or the code host never tells. */
       readonly unsigned: Readable<readonly string[]> | null;
+      /** As in `RequiredChecks.conversations`. Absent: not known, which counts like true. */
+      readonly conversations?: boolean;
       /** The commit was never pushed (shadow mode), so nobody approved it and nobody signed it. */
       readonly unpushed?: true;
       /**
@@ -52,6 +60,7 @@ export type HostRules =
 /** Rules about the merge that were read whole and ask for nothing. */
 export const NO_HOST_RULES: HostRules = {
   ...{ state: "read", sources: [], hidden: null, lastPusher: null, unsigned: null },
+  conversations: false,
 };
 
 /** The checks module's verdict for one head. */
@@ -75,6 +84,8 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /** On a `pending` verdict: a required check does not start before somebody allows it. */
+  readonly awaitsPerson?: true;
   /**
    * With `required-unbound`: each required check that names no producer, and
    * the ids that reported a result under its name at this commit. Names and
@@ -185,6 +196,8 @@ export interface GateInputs {
    * it counts, because a role could not be read.
    */
   readonly newComments: Readable<boolean | "role-unread">;
+  /** The external reviewers are past their time or said that they cannot answer now (`isLate`). */
+  readonly externalLate?: boolean;
   /**
    * The wait already on record for this thread and head, from the wait
    * store: which blocker reason it is waiting on and since when. Null or
@@ -215,6 +228,12 @@ export interface GateInputs {
      */
     readonly settledReplies?: readonly SettledReplyInput[];
     /**
+     * The threads the merge passes over: a person opened each who cannot write
+     * to the repository and has no role in Hail, and nobody who counts replied
+     * (`strangersThreads`). Absent: no thread may be passed over here.
+     */
+    readonly passedThreads?: readonly ReviewThread[];
+    /**
      * The ids of the replies in review threads by a configured external
      * reviewer that no passing verdict of the same reviewer on this head
      * followed. Such a reply ends an earlier answer of the bot's. Absent: none.
@@ -239,6 +258,8 @@ export interface GateInputs {
    * again never moves the expiry. Null or absent: measured from the snapshot.
    */
   readonly headSince?: Date | null;
+  /** The end of a pause that ends by itself and holds, or held, the external review up. Null or absent: none does. */
+  readonly externalPausedUntil?: Date | null;
 }
 
 /**

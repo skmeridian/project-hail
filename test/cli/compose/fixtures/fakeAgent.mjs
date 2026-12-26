@@ -9,7 +9,7 @@
 // Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed; `fix` closes the widget in a
 // commit and says so, with another value each round; `fix-tested` also adds a test that it names;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
-// allowance; `hang` prints nothing until it is killed.
+// allowance; `settle` keeps both sides of a conflict in `src/gadget.ts`; `leave` leaves it to a person; `hang` prints nothing until it is killed.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -38,6 +38,13 @@ if (mode === "hang") {
 } else if (mode === "exhausted") {
   console.error("usage limit reached");
   process.exitCode = 1;
+} else if (mode === "settle") {
+  const gadget = "src/gadget.ts";
+  const lines = readFileSync(gadget, "utf8").split("\n");
+  writeFileSync(gadget, lines.filter((line) => !/^(?:[<|>]{7} |={7}$)/u.test(line)).join("\n"));
+  answer({ resolved: true, summary: "Kept both gadgets.", files: [gadget] });
+} else if (mode === "leave") {
+  answer({ resolved: false, summary: "Both add it.", reason: "Which one is it?", files: [] });
 } else if (mode?.startsWith("fix")) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
   const startHead = /startHead\W+([0-9a-f]{40})/u.exec(prompt)?.[1] ?? git("rev-parse", "HEAD");

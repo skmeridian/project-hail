@@ -19,6 +19,7 @@ import type {
   OptInByRole,
 } from "../consent/index.js";
 import type { RequestsFrom } from "../gate/changeRequests.js";
+import type { NamedBranches } from "../merge/ownBranch.js";
 
 /**
  * Whether a review stage runs for a repository. `required`: it runs and its
@@ -291,6 +292,8 @@ export interface RepoSettings {
   /** Name of the check Hail publishes for its reviews (`checks.publish`). Absent: it publishes none. */
   readonly reviewCheck?: string;
   readonly reconcile: ReconcileSettings;
+  /** The branches Hail never pushes to as the branch of a pull request, besides the default branch. */
+  readonly namedBranches: NamedBranches;
 }
 
 /** How `reconcile.repo` tells lost work from work that is only late. */

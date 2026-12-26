@@ -1,3 +1,4 @@
+import type { Independence } from "../../runners/types.js";
 import type { HandlerContext, NewJob, Outcome, VerdictLog } from "../../core/types.js";
 import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -9,6 +10,7 @@ import { ignore, isOutcome, readPr, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
+import type { RoleSettings } from "./ports.js";
 import { finishLostRoundAtStage } from "./fixRecovery.js";
 import { readConsentOrRetry } from "./post.js";
 
@@ -23,13 +25,31 @@ export interface ExternalReviewSetup {
    */
   readonly waitMs: number;
   /**
+   * Above 0 the chain's reviewers take turns: one of them reviews a commit,
+   * and the next takes over after this many reviewed commits. Omitted or 0:
+   * all of them are asked. See `externalSeat.ts`.
+   */
+  readonly rotateEveryRounds?: number;
+  /**
    * Reviewers whose answer no event reports here, such as a check in a
    * repository without webhooks. While one of them is awaited the step looks
    * again by itself. Absent: every answer arrives as an event.
    */
   readonly unreported?: readonly string[];
+  /** How the chain's `agent` reviewers are run, by reviewer id. Absent: there are none. */
+  readonly agents?: ReadonlyMap<string, ExternalAgentSettings>;
   /** The branches Hail merges into besides the default branch (`merge.base_branches`). Absent: none. */
   readonly baseBranches?: readonly string[];
+}
+
+/** How Hail runs a local agent on behalf of one external reviewer. */
+export interface ExternalAgentSettings {
+  /** The agents, their rotation and failover, the prompt and the limits: like any role. */
+  readonly role: RoleSettings;
+  /** Differ from the agents whose fix is the reviewed commit. */
+  readonly notFixer: Independence;
+  /** Differ from the agent that did the internal review of the same commit. */
+  readonly notReviewer: Independence;
 }
 
 /**

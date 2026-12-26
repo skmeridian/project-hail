@@ -13,6 +13,7 @@ interface Machine {
   readonly env?: Readonly<Record<string, string>>;
   readonly programs?: readonly string[];
   readonly missingDirs?: boolean;
+  readonly mode?: "live" | "shadow";
 }
 
 const ACCOUNT = "invented-value-of-a-variable";
@@ -21,9 +22,14 @@ const claude = (more: Raw = {}): Raw => ({
   ...{ type: "cli", adapter: "claude-code", auth: { mode: "subscription" }, ...more },
 });
 
-function look(agents: Raw, machine: Machine = {}): Promise<MachineFindings> {
+function look(agents: Raw, machine: Machine = {}, more: Raw = {}): Promise<MachineFindings> {
+  const { mode = "shadow" } = machine;
   const config = parseConfig(
-    minimal({ agents, workspace: { root: "/w", host_root: "/h", accept_detection_only: true } }),
+    minimal({
+      ...{ agents, repos: { "octo-org/widgets": { mode } } },
+      workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
+      ...more,
+    }),
   );
   const { env = READY, programs = ["/tools/claude"], missingDirs = false } = machine;
   const found = missingDirs ? null : { uid: 1, gid: 1, mode: 0o700 };
@@ -50,6 +56,12 @@ describe("what hail config check --here says about this machine", () => {
     assert.deepEqual(found.problems, []);
     assert.doesNotMatch(texts(found.warnings), /signed in/u);
     assert.match(formatMachine(found), /this machine: nothing found that keeps Hail from working/u);
+  });
+
+  it("says for a live repository which agent can read outside its checkout", async () => {
+    const { problems } = await look({ helper: claude() }, { mode: "live" });
+    assert.match(texts(problems), /roles\.fix: the agent helper can read files outside/u);
+    assert.doesNotMatch(texts(problems), /roles\.review/u);
   });
 
   it("says when a directory is missing, as a worker does at its start", async () => {
@@ -83,9 +95,35 @@ describe("what hail config check --here says about this machine", () => {
     assert.deepEqual((await look(agents, { programs: ["/opt/agent"] })).problems, []);
   });
 
+  it("warns by its name about a program for lockfiles that is not there", async () => {
+    const rule = (path: string, program: string): Raw => ({ path, regenerate: [program, "lock"] });
+    const lockfiles = [rule("a.lock", "claude"), rule("b.lock", "widget-tool")];
+    const repos = { "octo-org/widgets": { mode: "shadow", sync: { lockfiles } } };
+    const { problems, warnings } = await look({ helper: claude() }, {}, { repos });
+    assert.deepEqual(problems, []);
+    const said = warnings.filter(({ path: at }) => at.endsWith("sync.lockfiles"));
+    assert.equal(said.length, 1);
+    assert.match(texts(said), /the program "widget-tool" was not found here, .*to a person/u);
+  });
+
   it("asks nothing about an agent that no role names", async () => {
     const spare = claude({ command: "nowhere" });
     assert.deepEqual((await look({ helper: claude(), spare })).problems, []);
+  });
+
+  it("asks about an agent that only an external reviewer in use names", async () => {
+    const base = minimal();
+    const agents = { helper: claude(), spare: claude({ command: "nowhere" }) };
+    const missing = async (external: string): Promise<string> => {
+      const defaults = {
+        ...(base["defaults"] as Raw),
+        ...{ external_review: { reviewers: ["second"] }, review: { external } },
+      };
+      const reviewers = { second: { type: "agent", agents: ["spare"] } };
+      return texts((await look(agents, {}, { reviewers, defaults })).problems);
+    };
+    assert.match(await missing("required"), /agents\.spare: its program "nowhere"/u);
+    assert.equal(await missing("off"), "");
   });
 
   it("warns when no variable says where the sign-in is, and prints no value", async () => {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { formatPath } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
+import { agentReviewersOf } from "../../config/reviewStages.js";
 import type { HailConfig } from "../../config/types.js";
 import { resolveCommand } from "../../runners/process/command.js";
 import type { CommandFs } from "../../runners/process/command.js";
@@ -10,7 +11,9 @@ import { createNodeProcessHost, nodeCommandFs } from "../../runners/process/node
 import { isInsideDir } from "../../runners/process/strays.js";
 import { absolutePathEntries } from "../../util/programPath.js";
 import type { RootProbe } from "../../workspace/preflight.js";
+import { agentReadingFindings } from "./agentReading.js";
 import { nodeProgramFs } from "./auditProgram.js";
+import { lockfilePrograms } from "./lockfileRebuild.js";
 import { formatFindings } from "./onlineCheck.js";
 import { ComposeError } from "./runtime.js";
 import { RunnerConfigError, composeRunners } from "./runners.js";
@@ -30,7 +33,8 @@ export interface MachineRuntime {
   readonly platform: NodeJS.Platform;
   /** Relative adapter paths resolve against this directory. */
   readonly configDir: string;
-  /** Tests only need these two; the defaults are the real file system. */
+  /** Tests only need these; the defaults are the real file system. */
+  readonly signIns?: () => Promise<readonly string[]>;
   readonly commandFs?: CommandFs;
   readonly rootProbe?: RootProbe;
   /** The path with every link followed, or null when it does not exist. */
@@ -59,11 +63,49 @@ function rootsOnPath(config: HailConfig, runtime: MachineRuntime): string[] {
   });
 }
 
-/** The agents that a role of a served repository names. */
+/** A warning for each program of `sync.lockfiles` in a served repository that is not here. */
+function missingLockfilePrograms(config: HailConfig, runtime: MachineRuntime): ConfigIssue[] {
+  const { env, platform, commandFs = nodeProgramFs } = runtime;
+  const { root, host_root: hostRoot } = config.workspace;
+  const untrusted = [root, hostRoot].flatMap((dir) => (dir === undefined ? [] : [dir]));
+  const fs = {
+    isFile: (file: string) => commandFs.isFile(file),
+    realPath: runtime.realPath ?? ((file: string) => nodeProgramFs.realPath(file)),
+  };
+  return servedRepos(config).flatMap((slug) => {
+    const repo = config.repos[slug];
+    if (repo === undefined) return [];
+    const programs = lockfilePrograms(
+      { repos: { [slug]: repo } },
+      { env, platform, untrusted },
+      fs,
+    );
+    return [...programs].flatMap(([name, file]) =>
+      file !== null
+        ? []
+        : [
+            {
+              path: formatPath(["repos", slug, "sync", "lockfiles"]),
+              message:
+                `the program ${JSON.stringify(name)} was not found here, so a conflict in its lockfile goes to a person. ` +
+                "Install it, add its directory to PATH, or write its full path",
+            },
+          ],
+    );
+  });
+}
+
+/** The agents that a role or an external reviewer of a served repository names. */
 function agentsInUse(config: HailConfig): Set<string> {
   const used = new Set<string>();
   for (const slug of servedRepos(config)) {
-    for (const role of Object.values(config.repos[slug]?.roles ?? {})) {
+    const repo = config.repos[slug];
+    if (repo === undefined) continue;
+    const reviewers = agentReviewersOf(config, repo).flatMap((id) => {
+      const reviewer = config.reviewers[id];
+      return reviewer?.type === "agent" ? [reviewer] : [];
+    });
+    for (const role of [...Object.values(repo.roles), ...reviewers]) {
       for (const id of [...(role?.agents ?? []), ...(role?.failover ?? [])]) used.add(id);
     }
   }
@@ -72,8 +114,8 @@ function agentsInUse(config: HailConfig): Set<string> {
 
 /**
  * Whether a worker with `--capabilities agent` could work on this machine:
- * its two directories, and for every agent in use its program and the
- * variables it signs in with.
+ * its two directories, for every agent in use its program and the variables it
+ * signs in with, and the programs that rebuild lockfiles.
  *
  * Invariants:
  * - Nothing is started, written or sent, and no secret is resolved.
@@ -111,6 +153,8 @@ export async function machineFindings(
     });
   }
 
+  warnings.push(...missingLockfilePrograms(config, runtime));
+
   let runners: Awaited<ReturnType<typeof composeRunners>>;
   try {
     const processHost = createNodeProcessHost({ hostEnv: env });
@@ -118,6 +162,18 @@ export async function machineFindings(
   } catch (error) {
     if (!(error instanceof RunnerConfigError || error instanceof TypeError)) throw error;
     return { problems: [...problems, { path: "", message: error.message }], warnings };
+  }
+  const reading = await agentReadingFindings({
+    ...{ config, registry: runners.registry, platform },
+    ...(runtime.signIns === undefined ? {} : { signIns: runtime.signIns }),
+  });
+  problems.push(...reading.problems);
+  warnings.push(...reading.warnings);
+  if (servedRepos(config).some((slug) => config.repos[slug]?.mode === "live")) {
+    const message =
+      "for a live repository, the start of a worker also asks the code host whether it is public, " +
+      "and an agent for its version. That was not asked here";
+    warnings.push({ path: "", message });
   }
   const present = Object.fromEntries(
     Object.entries(env).flatMap(([name, value]) => (value === undefined ? [] : [[name, value]])),

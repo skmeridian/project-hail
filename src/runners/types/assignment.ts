@@ -24,17 +24,38 @@ export interface RoleAssignment {
 /** A breaker as assignment sees it: an open pause on a runner or a wider scope. */
 export type Breaker = BreakerRecord;
 
+/**
+ * How strictly a role keeps away from an agent that did the earlier work.
+ * `require`: never the same agent. `prefer`: another agent when one can run
+ * now, else the same one. `off`: no rule.
+ */
+export type Independence = "require" | "prefer" | "off";
+
+/** Agents one setting keeps from a turn. Built only by `barsFor`. */
+export interface Bar {
+  readonly agents: readonly string[];
+  readonly strength: Exclude<Independence, "off">;
+  /** The setting that keeps them away, named in notices and logs. */
+  readonly setting: string;
+  /** What they did, such as "wrote the change under review". */
+  readonly did: string;
+}
+
 /** Inputs to one assignment decision. */
 export interface AssignmentInput {
   readonly assignment: RoleAssignment;
-  /** The thread's round counter; drives rotation. */
-  readonly round: number;
+  /**
+   * Whose turns this role's earlier rounds on the thread used, oldest first
+   * (`turnOf` of the earlier decisions). Drives rotation. Ids that are not in
+   * the role's list are ignored.
+   */
+  readonly turns: readonly string[];
   /** Open breakers, read fresh from the store. */
   readonly breakers: readonly Breaker[];
   /** Enforcement each configured runner offers for the role's profile; a missing entry means "not offered". */
   readonly enforcement: Readonly<Record<string, Enforcement | undefined>>;
-  /** Runners that must not be chosen, failover included: those that wrote the change under review. */
-  readonly exclude?: readonly string[];
+  /** Runners kept from the turn, failover included; the most important bar first. */
+  readonly bars?: readonly Bar[];
   /** Runners whose sign-in has no free place now. They are passed over like paused ones. */
   readonly busy?: readonly string[];
   /**
@@ -66,6 +87,14 @@ export type AssignmentDecision =
       readonly model?: string;
       readonly effort?: string;
       readonly failoverFrom?: string;
+      /**
+       * Whose turn this run uses, to be stored for the next round's `turns`.
+       * The runner itself, except when it stands in for a paused one: that
+       * one's turn is used up. A barred runner keeps its turn.
+       */
+      readonly turnOf: string;
+      /** Set when no other runner could run now: the `prefer` setting this run goes against. */
+      readonly waived?: string;
     }
   | {
       readonly kind: "paused";
@@ -74,4 +103,9 @@ export type AssignmentDecision =
       /** The breakers that pause the role; absent when they could not be read. */
       readonly held?: readonly Breaker[];
     }
-  | { readonly kind: "halt"; readonly reason: string };
+  | {
+      readonly kind: "halt";
+      readonly reason: string;
+      /** Set when independence is the cause: agents could take the role, and a bar keeps each of them away. */
+      readonly barred?: true;
+    };

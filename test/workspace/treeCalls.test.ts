@@ -36,7 +36,7 @@ import {
   TEST_IDENTITY,
 } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig, MemoryArtifacts } from "./support/rig.js";
+import { makeHostRig, MemoryArtifacts, rebuildWith } from "./support/rig.js";
 import type { Traps } from "./support/traps.js";
 import { makeTraps, TRAP_ATTRIBUTES } from "./support/traps.js";
 
@@ -260,10 +260,7 @@ describe("host git in a tree with other repositories in it", () => {
       assert.equal(tip, moved);
       await quiet("merge", async () => {
         const merged = await host.mergeBase(ws, "main", auth, {
-          regenerate: async ({ lockfile }) => {
-            await writeFile(path.join(ws.path, lockfile), "rebuilt\n", "utf8");
-            return true;
-          },
+          regenerate: rebuildWith(root.git, () => "rebuilt\n"),
         });
         assert.equal(merged.kind, "merged");
       });
@@ -355,6 +352,18 @@ describe("host git in a tree with other repositories in it", () => {
         const merged = await rig.host.mergeBase(ws, "main", auth);
         assert.equal(merged.kind, "conflict");
         assert.deepEqual("conflictedPaths" in merged && merged.conflictedPaths, ["sub"]);
+      });
+      await quiet("an open conflict", async () => {
+        const theirs = await root.git.text(["rev-parse", "main"], { cwd: origin.seed });
+        const open = await rig.host.openConflict(ws, theirs);
+        assert.deepEqual(
+          open.files.map(({ path: file, text }) => [file, text]),
+          [["sub", null]],
+        );
+        const outcome = await rig.host.concludeMerge(ws);
+        assert.ok(outcome.kind === "unresolved");
+        assert.deepEqual([...outcome.reasons].sort(), ["not-text", "outside-conflict"]);
+        assert.equal(await rig.host.startOver(ws), true);
       });
       const placed = await quiet("placing a commit", () => placeCommit(git, ws, baseSha));
       await quiet("change against the base", async () => {

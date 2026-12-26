@@ -39,6 +39,8 @@ export interface StatusFacts {
     readonly reason: string;
     readonly since: Date;
     readonly until: Date | null;
+    /** Of a wait for a turn: who goes first, and whether both change the same files for certain. */
+    readonly front?: { readonly number: number; readonly shared: boolean } | null;
   } | null;
   /** The stop that was announced at this head, in this mode. */
   readonly stop: {
@@ -161,6 +163,7 @@ export const OVERDUE_MS = 300_000;
 const STEPS: Readonly<Record<string, string>> = {
   "run.internal-review": "the review",
   "run.external-review": "the external review",
+  "run.external-agent": "the external review by an agent",
   "run.fixer": "a fix",
   "run.merge": "the check of the merge conditions",
   "run.resolve-conflict": "resolving a conflict",
@@ -217,7 +220,7 @@ function commandFor(code: string): string {
     return "let the person who asked for changes approve, or comment on the pull request: {clearReview} <review id> (the id is in Hail's notice, or in: hail decisions show)";
   }
   if (code === "kill-switch") return "the operator runs: hail kill-switch off";
-  if (/^agent-paused$|^runners-paused|^budget|^provider-/u.test(code)) {
+  if (/^agent-paused$|^external-agent-waits$|^runners-paused|^budget|^provider-/u.test(code)) {
     return "the operator runs: hail breaker list";
   }
   return RETRY;
@@ -383,7 +386,15 @@ function answer(facts: StatusFacts, now: number): Answer {
   const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;
   if (wait !== null && !over) {
     const next = { step: "looking again", at: wait.until };
-    return { ...because("waiting", wait.reason, wait.since, false), next };
+    const waiting = because("waiting", wait.reason, wait.since, false);
+    const { front } = wait;
+    if (front == null) return { ...waiting, next };
+    const which = front.shared ? "which changes the same files" : "which was ready first";
+    return {
+      ...waiting,
+      cause: `It waits for #${String(front.number)}, ${which} (\`queue.conflict_order\`).`,
+      next,
+    };
   }
   // The notice that ends the wait is on its way.
   if (wait !== null && job !== null) return planned(job);

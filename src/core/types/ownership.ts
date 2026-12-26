@@ -33,6 +33,15 @@ export interface RepoOwnership {
   readonly share: OwnershipShare | null;
 }
 
+/** What a process holds its share for. */
+export interface ShareOptions {
+  /**
+   * It no longer serves the repository and only ends what is left there. The other workers of
+   * the instance then do not wait for it. Said anew with every claim.
+   */
+  readonly ending?: boolean;
+}
+
 /** What a piece of work was decided under. A write is refused once any of it changed. */
 export type OwnershipFence = Pick<RepoOwnership, "repoId" | "instanceId" | "epoch" | "share">;
 
@@ -77,7 +86,12 @@ export interface RepoOwnershipStore {
    * Takes the lease when the repository has no unexpired holder, and extends
    * it when the caller already holds it.
    */
-  claim(repoId: string, instanceId: string, ttlMs: number): Promise<OwnershipClaim>;
+  claim(
+    repoId: string,
+    instanceId: string,
+    ttlMs: number,
+    share?: ShareOptions,
+  ): Promise<OwnershipClaim>;
   /**
    * Extends the caller's lease and share to `ttlMs` from now. @returns false when the
    * caller is not the holder; it must then stop acting on the repository.

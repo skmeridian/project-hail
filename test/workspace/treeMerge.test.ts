@@ -8,7 +8,7 @@ import type { Workspace } from "../../src/workspace/types.js";
 import type { Origin, TempRoot } from "./support/harness.js";
 import { makeOrigin, makeTempRoot } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
-import { makeHostRig } from "./support/rig.js";
+import { makeHostRig, rebuildWith } from "./support/rig.js";
 
 describe("a merge without the working tree", () => {
   let root: TempRoot;
@@ -136,7 +136,7 @@ describe("a merge without the working tree", () => {
     });
   });
 
-  it("puts the working tree back when a lockfile cannot be rebuilt", async () => {
+  it("does not touch the working tree when a lockfile cannot be rebuilt", async () => {
     await origin.commit("main", { "deps.lock": "0\n" }, "a lockfile");
     const { head } = await diverge(
       "locked",
@@ -146,13 +146,17 @@ describe("a merge without the working tree", () => {
     await inWorkspace("locked", head, async (ws) => {
       const seen: string[] = [];
       const outcome = await rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async ({ lockfile }) => {
-          seen.push(await read(ws, lockfile), await read(ws, "new.txt"));
-          await writeFile(path.join(ws.path, lockfile), "half written\n", "utf8");
-          return false;
+        regenerate: async (job) => {
+          const at = { cwd: ws.hostDir, gitDir: ws.gitDir };
+          for (const file of [job.lockfile, "new.txt"]) {
+            seen.push(await root.git.text(["cat-file", "blob", `${job.tree}:${file}`], at));
+          }
+          seen.push(await read(ws, job.lockfile), await status(ws));
+          return null;
         },
       });
-      assert.deepEqual(seen, ["base\n", "new\n"]);
+      // The rebuild is given the merge, while the working tree is still the branch's.
+      assert.deepEqual(seen, ["base", "new", "topic\n", ""]);
       assert.equal(outcome.kind === "conflict" && outcome.lockfilesOnly, true);
       assert.equal(await rig.host.head(ws), head);
       assert.equal(await read(ws, "deps.lock"), "topic\n");
@@ -160,7 +164,7 @@ describe("a merge without the working tree", () => {
     });
   });
 
-  it("puts the working tree back when the rebuild throws or is aborted", async () => {
+  it("does not touch the working tree when the rebuild throws or is aborted", async () => {
     await origin.commit("main", { "deps.lock": "00\n" }, "a lockfile");
     const { head } = await diverge(
       "thrown",
@@ -172,10 +176,10 @@ describe("a merge without the working tree", () => {
         const controller = new AbortController();
         const merge = rig.host.mergeBase(ws, "main", auth, {
           signal: controller.signal,
-          regenerate: async ({ lockfile }) => {
-            await writeFile(path.join(ws.path, lockfile), "half written\n", "utf8");
-            if (aborted) controller.abort(new Error("out of time"));
-            throw new Error("out of time");
+          regenerate: () => {
+            if (!aborted) return Promise.reject(new Error("out of time"));
+            controller.abort(new Error("out of time"));
+            return Promise.resolve(null);
           },
         });
         await assert.rejects(merge, /out of time/u);
@@ -196,13 +200,13 @@ describe("a merge without the working tree", () => {
     );
     await inWorkspace("stuck", head, async (ws) => {
       const merge = rig.host.mergeBase(ws, "main", auth, {
-        regenerate: async () => {
+        regenerate: async (job) => {
           // Another program holds the index.
           await writeFile(path.join(ws.gitDir, "index.lock"), "", "utf8");
-          throw new Error("out of time");
+          return rebuildWith(root.git, () => "rebuilt\n")(job);
         },
       });
-      await assert.rejects(merge, /out of time/u);
+      await assert.rejects(merge, /update-index exited/u);
       await rm(path.join(ws.gitDir, "index.lock"));
       await assert.rejects(
         rig.host.commitLeftovers(ws, "leftovers"),

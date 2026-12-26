@@ -83,6 +83,8 @@ interface GitHubTokenSet {
   readonly push: TokenProvider;
   /** For Hail's own check. Present only for an App: nobody else can create a check run. */
   readonly checks?: { readonly tokens: TokenProvider; readonly appId: () => Promise<number> };
+  /** For starting a failed CI run again. Present only where the operator allowed it. */
+  readonly rerun?: TokenProvider;
   /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
   readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
 }
@@ -141,6 +143,7 @@ async function githubTokens(
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
       checks: { tokens: tokens.forUse("checks"), appId: () => tokens.appId() },
+      ...(forge.allow_ci_reruns ? { rerun: tokens.forUse("ci-rerun") } : {}),
       mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
   }
@@ -152,8 +155,9 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
+    const rerun = forge.allow_ci_reruns ? { rerun: tokens } : {};
     if (auth.read_token === undefined) {
-      return { read: tokens, write: tokens, push: tokens };
+      return { read: tokens, write: tokens, push: tokens, ...rerun };
     }
     // A separate read-only token: reads and clones never carry the credential that can write.
     const readOnly = await read("auth.read_token", auth.read_token);
@@ -163,7 +167,7 @@ async function githubTokens(
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
-    return { read: reader, write: tokens, fetch: reader, push: tokens };
+    return { read: reader, write: tokens, fetch: reader, push: tokens, ...rerun };
   }
   throw new ComposeError(`forges.${forgeId}.auth.type must be app or token for a GitHub forge`);
 }
@@ -246,6 +250,7 @@ async function githubHost(
             appId: tokens.checks.appId,
           },
         }),
+    ...(tokens.rerun === undefined ? {} : { ciRerunTransport: transport(tokens.rerun) }),
     ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
     webhookSecrets: [

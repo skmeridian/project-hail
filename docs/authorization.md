@@ -2,7 +2,7 @@
 
 Project Hail spends money and changes repositories, so it has to be strict about who can make it work. This page describes the authorization model: who holds which role, what each role may do, and what Hail does with everyone else.
 
-**Status: pre-alpha.** The rules on this page are implemented and tested as a library in [`src/authz`](../src/authz/README.md). The pipeline, the CLI and the configuration file do not call it yet, so the setting names below are the planned shape, not something you can configure today.
+**Status: pre-alpha.** The rules on this page are in [`src/authz`](../src/authz/README.md), and `hail worker` applies them as configured. It runs in shadow mode only, and no test has taken a command through it yet. [configuration.md](configuration.md) marks each setting that has no effect yet.
 
 ## The rule
 
@@ -131,7 +131,7 @@ On a public repository anybody can write a review comment, and some of them will
 - An account with write access can change somebody else's comment or the text of their review. A text that another account changed last is passed on only when that account counts as well. When the code host does not say who changed it, or whether it was changed, the text is left out. This holds for the findings of an external reviewer too: Hail then posts a notice instead of starting the fixer for them. Only the GitHub adapter names the account. On the other code hosts a changed comment is always left out, and so is the text of every review, because they do not say whether it was changed. What each host can tell: [GitLab](forges/gitlab.md#text-that-the-fixer-may-read), [Gitea and Forgejo](forges/gitea.md#text-that-the-fixer-may-read), [Bitbucket](forges/bitbucket.md#text-that-the-fixer-may-read), [Azure DevOps](forges/azure-devops.md#text-that-the-fixer-may-read).
 - A comment or a review that somebody hid on GitHub is left out as well.
 - Of a withheld thread the fixer learns only that it exists: its id, file and line. Hail posts no answer there.
-- A thread that a person outside this list opened stays open and blocks the merge until somebody resolves it.
+- Hail never resolves a thread that a person outside this list opened. Whether it blocks the merge depends on [who opened it and who replied](merging.md#whose-comment-thread-blocks).
 - A withheld reply does not hold a thread open when its author is a bot, is blocked, no longer exists, or is known to have no role. So a stranger's reply cannot stop a merge. When the author has a role that may not use `bot:fix`, or the role could not be read, Hail answers the thread but leaves it open.
 - When open threads block the merge, the one notice names the file and line of each (the first five) and says who can resolve them: on GitHub, the pull request's author and anyone with write access.
 

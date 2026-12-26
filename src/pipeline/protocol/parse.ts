@@ -143,14 +143,14 @@ export function validateResult(
     case "resolve": {
       const parsed = resolveSchema.safeParse(value);
       if (!parsed.success) return invalid(parsed.error);
-      const { resolved, summary, commit, files, reason } = parsed.data;
+      const { resolved, summary, files, choices, reason } = parsed.data;
       return {
         ok: true,
         value: {
           resolved,
           summary,
           files,
-          ...(commit === undefined ? {} : { commit }),
+          choices,
           ...(reason === undefined ? {} : { reason }),
         },
       };

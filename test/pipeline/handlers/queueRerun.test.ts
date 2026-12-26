@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { TransientError } from "../../../src/core/types.js";
 import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
-import { rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
+import { QUEUE_RERUN_EFFECT, rerunText } from "../../../src/pipeline/handlers/queueRerun.js";
 import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 
 const MINUTE = 60_000;
 const BATCH = "b".repeat(40);
+const RUN = { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" } as const;
 /** The end of the log of a job whose installation step lost its connection. */
 const NOISE = [
   "=== job unit (1) ===",
@@ -65,8 +67,7 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
     checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
     queueRerun: () => ({ maxRounds, waitMs: 60 * MINUTE }),
   });
-  const run = { id: "77", key: "ci", ref: "queue", headSha: BATCH, status: "completed" } as const;
-  h.host.addPipeline(pr.ref.repo, run, log);
+  h.host.addPipeline(pr.ref.repo, { ...RUN, attempt: 1 }, log);
   await s.look();
   h.clock.advance(MINUTE);
   const at = h.clock.now().toISOString();
@@ -77,6 +78,24 @@ async function dropped(log = NOISE, maxRounds = 2): Promise<Scene> {
 }
 
 describe("an eviction whose checks failed outside the code", () => {
+  it("runs a check again whose runner went away, and not one that only prints so", async () => {
+    const said = "##[error]The hosted runner lost communication with the server.";
+    const log = `=== job unit (1) ===\n##[group]Run make verify\n${said}\n##[error]exit code 1.`;
+    const real = await dropped(log);
+    assert.equal((await real.look()).notices.length, 1);
+    assert.equal(real.sent(), 0);
+
+    const lost = await dropped(log);
+    lost.h.host.setBrokenOff(lost.pr.ref.repo, "77", [{ name: "unit", step: "unfinished" }]);
+    assert.deepEqual((await lost.look()).notices, []);
+    assert.equal(lost.sent(), 1);
+
+    const unread = await dropped(log);
+    unread.h.host.fail("ci.brokenOff", "forbidden");
+    assert.equal((await unread.look()).notices.length, 1, "unknown is taken for real");
+    assert.equal(unread.sent(), 0);
+  });
+
   it("runs them again once, waits without a word, and tells once that they passed", async () => {
     const s = await dropped();
     const asked = await s.look();
@@ -103,6 +122,23 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(enqueued.length, 1, "never put back by itself");
   });
 
+  it("does not start a run again that ended before its outcome was on record", async () => {
+    const s = await dropped();
+    const { h, pr } = s;
+    // The request arrives and the run ends, but the worker dies before the record.
+    const confirm = h.effects.confirm.bind(h.effects);
+    h.effects.confirm = async (...args) => {
+      if (args[1] !== QUEUE_RERUN_EFFECT) return confirm(...args);
+      h.effects.confirm = confirm;
+      h.host.addAttempt(pr.ref.repo, "77");
+      throw new TransientError("the database is away");
+    };
+    await s.look();
+    assert.equal(s.sent(), 1);
+    await s.look();
+    assert.equal(s.sent(), 1);
+  });
+
   it("takes a failure that the check attaches to a file for one of the code", async () => {
     const s = await dropped();
     const failed = [{ name: "unit", pipelineId: "77", annotationsId: "5" }];
@@ -118,6 +154,40 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 0);
     assert.match(notices[0] ?? "", /at `src\/widgets\/a\.ts:9`/u);
     assert.doesNotMatch(notices[0] ?? "", /problem of the network/u);
+  });
+
+  it("does not send a request twice whose answer got lost, also when its run is over", async () => {
+    const s = await dropped();
+    s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
+    await s.look();
+    assert.equal(s.sent(), 1);
+    // The code host had taken it: the second attempt ran and is over.
+    s.h.host.addAttempt(s.pr.ref.repo, "77");
+    s.h.clock.advance(5 * MINUTE);
+    s.checks = { failed: false, running: false };
+    assert.match((await s.look()).notices[0] ?? "", /ran them again and they passed/u);
+    assert.equal(s.sent(), 1);
+  });
+
+  it("sends a request again that the code host never took", async () => {
+    const s = await dropped();
+    s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
+    await s.look();
+    assert.equal(s.sent(), 1);
+    // One read that does not show it may be behind.
+    assert.deepEqual([(await s.look()).notices, s.sent()], [[], 1]);
+    s.h.clock.advance(MINUTE);
+    assert.deepEqual((await s.look()).notices, []);
+    assert.equal(s.sent(), 2);
+  });
+
+  it("sends nothing while the attempts of the runs cannot be read", async () => {
+    const s = await dropped();
+    s.h.host.fail("ci.list", "forbidden", { times: 1 });
+    const look = await s.look();
+    assert.deepEqual([look.notices, look.again, s.sent()], [[], true, 0]);
+    await s.look();
+    assert.equal(s.sent(), 1);
   });
 
   it("stops at the limit of rounds", async () => {
@@ -210,13 +280,34 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 1);
   });
 
-  it("starts no second round after an `off` that no job handled yet", async () => {
+  it("starts no second round after an `off` that no job handled yet, and queues its job", async () => {
     const s = await dropped();
     await s.look();
     s.h.clock.advance(5 * MINUTE);
+    const off = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
+    await s.look();
+    assert.equal(s.sent(), 1);
+    const threadKey = s.h.threadKey(s.pr.ref);
+    const jobs = await s.h.store.list({ threadKey, states: ["queued"], kinds: ["comment"] });
+    assert.deepEqual(
+      jobs.map(({ payload }) => payload["commentId"]),
+      [off.id],
+    );
+  });
+
+  it("queues the job of a lost `off` also while a hold stands", async () => {
+    const s = await dropped();
+    await s.look();
+    s.h.clock.advance(5 * MINUTE);
+    Object.assign(s.h.stage.holds, {
+      active: () => Promise.resolve([{ id: "h1", reason: "wait" }]),
+    });
     s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:off");
     await s.look();
     assert.equal(s.sent(), 1);
+    const threadKey = s.h.threadKey(s.pr.ref);
+    const jobs = await s.h.store.list({ threadKey, states: ["queued"], kinds: ["comment"] });
+    assert.equal(jobs.length, 1);
   });
 
   it("sends nothing in shadow mode", async () => {

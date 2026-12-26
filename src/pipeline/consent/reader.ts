@@ -45,6 +45,7 @@ interface Failure {
   readonly read: Readable<never>;
   readonly retryAt?: Date;
   readonly lasting?: true;
+  readonly passing?: true;
 }
 
 function failureOf(err: unknown, what: string): Failure {
@@ -53,16 +54,18 @@ function failureOf(err: unknown, what: string): Failure {
   }
   const kind = isHostError(err) ? err.kind : "error";
   const read = unreadable("unreadable", `${what}: ${kind}`);
+  if (isHostError(err, "transient")) return { read, passing: true };
   return isHostError(err) && err.retryClass === "fatal" ? { read, lasting: true } : { read };
 }
 
 /** The decision with what is known about the failed read behind it. */
 function after(decision: ConsentDecision, failure: Omit<Failure, "read">): ConsentDecision {
-  const { retryAt, lasting } = failure;
+  const { retryAt, lasting, passing } = failure;
   return {
     ...decision,
     ...(retryAt === undefined ? {} : { retryAt }),
     ...(lasting === undefined ? {} : { lasting }),
+    ...(passing === undefined ? {} : { passing }),
   };
 }
 

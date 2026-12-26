@@ -64,20 +64,20 @@ failures:
 
 ### Top-level keys
 
-| Key            | Meaning                                                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `command`      | The executable: a name on `PATH` or a path. An installation can override it per runner.                             |
-| `version_args` | Arguments for a version probe that starts no session. Used by health checks.                                        |
-| `local`        | `true` for a CLI that only talks to a local endpoint. No usage breaker applies to a local runner.                   |
-| `effort_map`   | Maps Hail's effort ladder (`low`, `medium`, `high`, `max`) to the CLI's own values. Unlisted values pass through.   |
-| `prompt`       | `via: stdin`, `file` or `arg`. Prefer `stdin` or `file`; `arg` is bounded by the operating system's argument limit. |
-| `files`        | Files written under the per-run scratch directory before the start, referenced as `{file:<name>}`.                  |
-| `args`         | The argument list, as groups (below).                                                                               |
-| `options`      | Named switches a runner can turn on or off (below).                                                                 |
-| `profiles`     | `read-only` and `workspace-write`: arguments, fixed environment and the **enforcement** the CLI really provides.    |
-| `auth`         | The two auth modes (below).                                                                                         |
-| `output`       | How to read the output (below).                                                                                     |
-| `failures`     | Ordered failure rules (below).                                                                                      |
+| Key            | Meaning                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`      | The executable: a name on `PATH` or a path. An installation can override it per runner.                                                                                                                                               |
+| `version_args` | Arguments for a version probe that starts no session. Used by health checks.                                                                                                                                                          |
+| `local`        | `true` for a CLI that only talks to a local endpoint. No usage breaker applies to a local runner.                                                                                                                                     |
+| `effort_map`   | Maps Hail's effort ladder (`low`, `medium`, `high`, `max`) to the CLI's own values. Unlisted values pass through.                                                                                                                     |
+| `prompt`       | `via: stdin`, `file` or `arg`. Prefer `stdin` or `file`; `arg` is bounded by the operating system's argument limit.                                                                                                                   |
+| `files`        | Files written under the per-run scratch directory before the start, referenced as `{file:<name>}`.                                                                                                                                    |
+| `args`         | The argument list, as groups (below).                                                                                                                                                                                                 |
+| `options`      | Named switches a runner can turn on or off (below).                                                                                                                                                                                   |
+| `profiles`     | `read-only` and `workspace-write`: arguments, fixed environment, the **enforcement** the CLI really provides, and `reads_outside`: `no`, `yes` or `unknown` (the default), see [below](#what-an-agent-can-read-outside-its-checkout). |
+| `auth`         | The two auth modes (below).                                                                                                                                                                                                           |
+| `output`       | How to read the output (below).                                                                                                                                                                                                       |
+| `failures`     | Ordered failure rules (below).                                                                                                                                                                                                        |
 
 ### Arguments and placeholders
 
@@ -148,7 +148,7 @@ Both of the first two are exercised by the real-git test as known gaps. They sha
 What else to know:
 
 - **It covers git started by the agent's process tree only.** Git that the host itself runs in a workspace is configured by the workspace code.
-- **Nothing in the tree passes these three values yet.** There is no worker composition that builds the executor, and the configuration file has no keys for them.
+- **`hail worker` passes these three values itself.** The configuration file has no keys for them.
 
 #### `agent_git_hooks`
 
@@ -325,6 +325,28 @@ Tried on 2026-12-25 on Linux, in the write profile, with an invented file outsid
 
 The home directory that Hail gives an agent is an empty one of its own, so a tool that looks for a sign-in in `$HOME` finds nothing, and no code-host token is in its environment. The files of the worker's user are still at their usual path. Two of the three tools can open them there, a `gh` sign-in or the private key of a GitHub App included, and Claude Code can copy one into a commit message. Before a push Hail looks for secrets in the whole commit, its message and its names included, and refuses the push when it finds one (see [security-gate.md](security-gate.md)). It knows secrets by their shape, so any other text of such a file, or a secret that is written in another form, is not recognised. So run the worker as a user of its own, keep other sign-ins out of that user's reach, and give the App's key to Hail in a way that the agent's user cannot read, where your system offers one.
 
+Every adapter states this per profile as `reads_outside`, and `no` only where it was seen. A `no` names the platforms and the version from which on it was tried (`refusal_tried_on`). On another platform, with an older version, or when the version cannot be read, it counts as `unknown`, and `unknown` counts as `yes`:
+
+| Adapter                       | `read-only`                                                  | `workspace-write`                                       |
+| ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
+| `claude-code`                 | `no` on Linux from 2.1.358 on, with the options as they come | `yes`                                                   |
+| `codex`                       | `yes`                                                        | `yes`                                                   |
+| `gemini`, `opencode`, `aider` | `unknown`                                                    | `unknown`                                               |
+| Direct runner                 | `no`: Hail's own file tools check every path                 | `no` without `tools.commands`, `unknown` with a command |
+| `examples/adapters/grok.yaml` | `unknown`                                                    | `yes`                                                   |
+
+The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux, once, with an invented file: its three tools `Read`, `Grep` and `Glob` refused the file and its directory, by path and through a link in the checkout. It comes from `--restricted`, so an agent with that option off is `unknown`. No other version was tried, nor macOS, nor Windows. A worker asks the CLI for its version at the start and before a job starts it.
+
+**What Hail does with it.** In shadow mode nothing. For a `live` repository a worker refuses to start when the agent of a role is `yes` or `unknown`, and names the agent. `hail config check --here` says the same beforehand, but asks neither the code host nor the CLI, and says so.
+
+- **Public repository:** no setting changes that. A repository whose visibility cannot be read counts as public. Only the GitHub adapter reads it.
+- **Private repository:** [`accept_agents_read_worker_files`](configuration.md) accepts it, for each repository and each role. Even then the start is refused while the worker's user can read a sign-in of another program in its home directory (a code host's command line, SSH, a cloud, a package registry). Hail asks only whether it may open the files and names the program; it opens nothing. The list of programs is not complete, and an agent's own sign-in stays readable to it. On Windows Node cannot tell who may read a file, so there it is a warning.
+- **Before a job starts an agent** Hail looks again: the visibility, the version of the CLI and the sign-ins. When the agent may not run any more, the step stops with one notice on the pull request (`agent-reads-outside`). When the code host gives no answer, the step is tried again later.
+
+**The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.
+
+**The way out is isolation:** agents that run as another user of the system, or in a container, without the App's key, the address of the database and the other checkouts. Hail does not do that yet ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
+
 ### Auth modes per adapter
 
 | Adapter       | `subscription`                                                                                                                                                               | `api-key`                                                                                                                                                     |
@@ -401,13 +423,13 @@ Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription
 
 ## Assignment
 
-`assign` in `src/runners/assignment.ts` picks the runner for a role's next run. It is a pure function of the role's configuration, the pull request's round counter and the open breakers, so every worker decides the same way.
+`assign` in `src/runners/assignment.ts` picks the runner for a role's next run. It is a pure function of the role's configuration, whose turns the earlier rounds used and the open breakers, so every worker decides the same way.
 
-1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: rounds 1 to N use the first runner, the next N the second, and so on, wrapping.
+1. **First choice.** The pinned runner if there is one. Otherwise the role's ordered list, rotated every N rounds: the runner whose last turn is longest ago goes next and stays for N rounds. While nobody is excluded, that is plain round-robin. A runner that waited longer than round-robin would have made it wait goes first, even in the middle of another one's N rounds.
 2. **Enforcement.** A runner that does not offer the role's profile, or enforces it below the role's minimum, is never used, as first choice or as failover. The next runner in the list that satisfies the minimum takes its place.
-3. **Exclusion.** The caller can exclude runners, as first choice and as failover. The review step excludes every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`). When only excluded runners could serve the role, the outcome is `halt`.
+3. **Independence.** The caller passes bars (`barsFor` in `src/runners/independence.ts`), which hold for first choices and failover alike. The review step bars every runner that worked on the change when Hail's own fixer pushed the head (`review.distinct_from_fixer`); the fix step bars the runners whose findings it answers (`fix.distinct_from_reviewer`). When the first choice is barred, the other runners of the list are tried in rotation order and then the failover list; the barred runner keeps its turn. A `require` bar always holds, and when only barred runners could serve the role the outcome is `halt`. A `prefer` bar is given up when nobody else can run now, and the decision names the setting.
 4. **Repository trust.** A runner that reads configuration from the repository checkout in its configured auth mode (`requiresTrustedRepoConfig`; `trustedRepoConfigTable` builds the table) is never used unless the caller states that the pull request's content is trusted: not a fork, and an author on the allowlist. Leaving that out counts as untrusted. If no other runner can serve the role, the outcome is `halt`.
-5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
+5. **Pauses.** If the chosen runner has an open breaker, the role's failover list is tried in order, and the paused runner's turn counts as used. A breaker on a wider scope (the pull request, the repository, or everything) pauses every runner.
 6. **Busy sign-ins.** An agent whose sign-in has no free place does not run (see [Runs that share a sign-in](#runs-that-share-a-sign-in)). By default the job waits; with `when_busy: failover` the failover list is tried. An agent that wrote the change never reviews it for this reason.
 7. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
 
@@ -415,4 +437,4 @@ When another runner stands in, the role's model override is dropped, since a mod
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 
-Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`, `assignment.checkouts-left`. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.
+Log events: `assignment.failover`, `assignment.paused`, `assignment.halt`, `assignment.account-busy`, `assignment.checkouts-left`, and `assignment.same-agent` when a `prefer` was given up. See [budgets.md](budgets.md) for the exhaustion policy that opens and closes breakers.

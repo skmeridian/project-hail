@@ -17,8 +17,10 @@ import type { WriteFence } from "../../../src/core/ownershipFence.js";
 import { PgResourceStore } from "../../../src/core/resourcesPg.js";
 import type { AgentStepPorts } from "../../../src/pipeline/handlers/ports.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { createResolveConflictHandler } from "../../../src/pipeline/handlers/resolveConflict.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
 import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
+import { createUpdateBranchHandler } from "../../../src/pipeline/handlers/updateBranch.js";
 import { createStateStores } from "../../../src/pipeline/stores/index.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
@@ -36,7 +38,8 @@ import { ON_MAIN } from "../../fakes/reviewedBase.js";
 const AGENT = fileURLToPath(new URL("./fixtures/fakeAgent.mjs", import.meta.url));
 const KIND = "run.internal-review";
 const PLANTED = "planted-value-nobody-may-see";
-const TABLES = "agent_run, breaker, resource, step_budget, shadow_commit, usage_ledger, verdict";
+const TABLES =
+  "agent_run, breaker, conflict_try, resource, step_budget, shadow_commit, usage_ledger, verdict";
 
 /** Runs one named test with Node's own runner. */
 const CLAIM_TEST = {
@@ -104,21 +107,36 @@ describe("composeAgentStep", () => {
       readonly timeout?: string;
       readonly fix?: boolean;
       readonly mode?: "live" | "shadow";
+      /** What the adapter says about reading outside the checkout in a review. */
+      readonly reads?: "yes";
       /** The `checks` section of the repository. */
       readonly checks?: Record<string, unknown>;
       readonly instructions?: { readonly file: string };
+      /** The `sync` section of the repository. */
+      readonly sync?: Record<string, unknown>;
+      /** External reviewers that are agents; the first mode alone reviews then. */
+      readonly reviewers?: Record<string, { agents: string[]; failover?: string[] }>;
     } = {},
   ): Promise<AgentStepPorts> => {
     const agents: Record<string, unknown> = {};
     for (const mode of modes) {
       const adapter = path.join(root.dir, `${mode}-${String(runNo)}.json`);
+      // Node stands in for the CLI, so its version is the one that was tried.
+      const inside = {
+        ...{ enforcement: "sandboxed", reads_outside: "no" },
+        refusal_tried_on: { platforms: [process.platform], from_version: "22.0" },
+      };
       const spec = {
         command: process.execPath,
+        version_args: ["--version"],
         prompt: { via: "stdin" },
         args: [[AGENT, mode, record]],
         profiles: {
-          "read-only": { enforcement: "sandboxed" },
-          "workspace-write": { enforcement: "sandboxed" },
+          "read-only":
+            options.reads === undefined
+              ? inside
+              : { enforcement: "sandboxed", reads_outside: "yes" },
+          "workspace-write": inside,
         },
         auth: { api_key_env: ["EXAMPLE_AGENT_KEY"], "api-key": {} },
         output: { format: "text", final: { from: ["stdout"] } },
@@ -138,16 +156,24 @@ describe("composeAgentStep", () => {
     const config = parseConfig({
       ...base,
       agents,
+      reviewers: Object.fromEntries(
+        Object.entries(options.reviewers ?? {}).map(([id, one]) => [id, { type: "agent", ...one }]),
+      ),
       repos: { "octo-org/widgets": { mode: options.mode ?? "live" } },
       defaults: {
         trust: { maintainers: [{ id: "1001", login: "alice" }] },
         roles: {
-          review: { agents: modes.slice(0, 1), failover: modes.slice(1) },
+          review: {
+            agents: modes.slice(0, 1),
+            failover: options.reviewers === undefined ? modes.slice(1) : [],
+          },
           ...(options.fix === true ? { fix: { agents: modes.slice(0, 1) } } : {}),
         },
         fix: { enabled: options.fix === true },
+        external_review: { reviewers: Object.keys(options.reviewers ?? {}) },
         ...(options.checks === undefined ? {} : { checks: options.checks }),
         ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+        ...(options.sync === undefined ? {} : { sync: options.sync }),
       },
       budgets: {
         limits:
@@ -388,6 +414,48 @@ describe("composeAgentStep", () => {
     await assertNothingLeft();
   });
 
+  it("gives an exhausted external agent only the stand-ins of its own reviewer", async () => {
+    const w = await realWorld();
+    const actionWith = async (failover: string[]): Promise<unknown> => {
+      const log = new MemoryLogger();
+      const reviewers = {
+        one: { agents: ["exhausted"], failover },
+        two: { agents: ["hang"], failover: ["pass"] },
+      };
+      const ports = await compose(w, ["review", "exhausted", "hang", "pass"], { reviewers, log });
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "exhausted" };
+      const event = { kind: "provider", runner: "exhausted", reason: "usage-exhausted" } as const;
+      await ports.onExhaustion(event, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return log.events.find(({ name }) => name === "breaker.opened")?.fields["action"];
+    };
+    assert.equal(await actionWith(["review"]), "failover");
+    assert.equal(await actionWith([]), "pause", "the other reviewer's agents do not count");
+  });
+
+  it("knows the size of an external agent's run when a budget is nearly used up", async () => {
+    const w = await realWorld();
+    const pausesAll = async (agents: string[]): Promise<boolean> => {
+      const ports = await compose(w, ["review", "pass"], { reviewers: { one: { agents } } });
+      const limit = {
+        scope: "runner",
+        scopeId: "pass",
+        unit: "tokens",
+        limit: 1e9,
+        softRatio: 0.8,
+        window: { kind: "per_day" },
+      } as const;
+      const resetsAt = new Date(Date.now() + 60_000);
+      const status = { limit, used: 1, level: "exhausted", resetsAt } as const;
+      const subject = { threadKey: "octo-org/widgets#7", role: "external", runner: "pass" };
+      const paused = await ports.onExhaustion({ kind: "budget", status }, subject);
+      await testDb.db.query("TRUNCATE breaker");
+      return paused;
+    };
+    assert.equal(await pausesAll(["pass"]), false, "a smaller run still fits");
+    assert.equal(await pausesAll(["review"]), true, "nobody else uses this agent");
+  });
+
   /** Runs the fixer on a head with one finding against it, in shadow mode. */
   const fix = async (w: World, mode: string, checks: Record<string, unknown> = {}) => {
     w.harness.mode = "shadow";
@@ -401,6 +469,7 @@ describe("composeAgentStep", () => {
       ...{
         verdict: "changes",
         cycle: 1,
+        runner: "review",
         detail: { ...verdictDetail("A problem.", [finding], false), ...ON_MAIN },
       },
     });
@@ -536,6 +605,123 @@ describe("composeAgentStep", () => {
     assert.deepEqual(await settings.failingChecks(w.pull()), [{ name: "unit" }]);
   });
 
+  it("does not start for a live repository with an agent that reads outside its checkout", async () => {
+    const w = await realWorld();
+    await assert.rejects(compose(w, ["review"], { reads: "yes" }), /can read files outside/u);
+    await compose(w, ["review"], { reads: "yes", mode: "shadow" });
+  });
+
+  describe("a real conflict with the base branch, without a `resolve` role", () => {
+    let file = "src/gadget.ts";
+    /** Both sides added the file; the agent of `fix` runs in `mode`. */
+    const updated = async (mode: string, checks: Record<string, unknown> = {}) => {
+      const w = await realWorld();
+      const head = await origin.commit(
+        w.pull().headBranch,
+        { [file]: "const ours = 1;\n" },
+        "our gadget",
+      );
+      w.host.pushHead(w.pr, head);
+      const theirs = `const theirs = ${String(runNo)};\n`;
+      await origin.commit("main", { [file]: theirs }, "their gadget");
+      w.host.setMergeability(w.pr, { conflicts: "conflicting", behindBase: true });
+      w.governor.next = { action: "continue", conflictTry: { ordinal: 1, extension: null } };
+      w.harness.mode = "shadow";
+      const ports = await compose(w, [mode], {
+        ...{ fix: true, mode: "shadow", checks },
+        sync: { require_up_to_date: true },
+      });
+      const deps = { ...w.deps, agentStep: ports };
+      const update = await createUpdateBranchHandler(deps)(w.context("run.update-branch"));
+      const [job, ...others] = update.followUps ?? [];
+      assert.deepEqual([job?.kind, others], ["run.resolve-conflict", []], JSON.stringify(update));
+      assert.deepEqual(await seen(), [], "the update itself asks no agent");
+      return { w, deps, ports, job, head };
+    };
+    const conflicting = async (mode: string, checks: Record<string, unknown> = {}) => {
+      const { w, deps, ports, job, head } = await updated(mode, checks);
+      const outcome = await createResolveConflictHandler(
+        deps,
+        ports.conflicts,
+      )(w.context("run.resolve-conflict", job?.payload));
+      assert.deepEqual(
+        (await seen()).map((agent) => agent.mode),
+        [mode],
+        "the agent of `fix` stands in",
+      );
+      assert.equal((await rows("SELECT role FROM agent_run"))[0]?.["role"], "resolve");
+      assert.equal((await rows("SELECT thread_key FROM conflict_try")).length, 1);
+      assert.equal(await remoteHead(w), head, "the remote branch did not move");
+      assert.equal(w.host.callsTo("identity.pushCredentials").length, 0);
+      await assertNothingLeft();
+      return { w, outcome };
+    };
+
+    it("is settled, checked, and not pushed in shadow mode", async () => {
+      // Passes only on a merge that has both sides and no marker.
+      const code = `const t = require("fs").readFileSync("${file}", "utf8"); process.exit(/ours/.test(t) && /theirs/.test(t) && !/<<</.test(t) ? 0 : 1)`;
+      const { w, outcome } = await conflicting("settle", {
+        commands: [{ name: "both", run: [process.execPath, "-e", code] }],
+      });
+      assert.equal(outcome.reason, "update-shadowed", JSON.stringify(outcome));
+      const ran = w.log.events.find(({ name }) => name === "resolve.checks");
+      assert.equal(ran?.fields["outcome"], "passed");
+    });
+
+    it("goes to a person, and to no agent, when a known lockfile is in it", async () => {
+      file = "pnpm-lock.yaml";
+      try {
+        const { w, deps, ports, job } = await updated("settle");
+        const handle = createResolveConflictHandler(deps, ports.conflicts);
+        const outcome = await handle(w.context("run.resolve-conflict", job?.payload));
+        assert.deepEqual(
+          (outcome.followUps ?? []).map(({ kind, payload }) => [kind, payload["reason"]]),
+          [["run.notice", "lockfile"]],
+        );
+        assert.deepEqual(await seen(), []);
+        await assertNothingLeft();
+      } finally {
+        file = "src/gadget.ts";
+      }
+    });
+
+    it("needs no agent when only a lockfile is in it that the operator's command rebuilds", async () => {
+      const w = await realWorld();
+      const lock = "pnpm-lock.yaml";
+      const head = await origin.commit(w.pull().headBranch, { [lock]: "ours: 1\n" }, "our lock");
+      w.host.pushHead(w.pr, head);
+      await origin.commit("main", { [lock]: `theirs: ${String(runNo)}\n` }, "their lock");
+      w.host.setMergeability(w.pr, { conflicts: "conflicting", behindBase: true });
+      w.harness.mode = "shadow";
+      // Starts from the base's version, and must not see a credential of the worker.
+      const code = `const fs = require("fs"); const env = JSON.stringify(process.env);
+        if (env.includes(${JSON.stringify(PLANTED)}) || !fs.readFileSync("${lock}", "utf8").startsWith("theirs")) process.exit(1);
+        fs.writeFileSync("${lock}", "rebuilt: 1\\n"); fs.writeFileSync("left.txt", "x");`;
+      const regenerate = [process.execPath, "-e", code];
+      const log = new MemoryLogger();
+      const ports = await compose(w, ["settle"], {
+        ...{ fix: true, mode: "shadow", log },
+        sync: { require_up_to_date: true, lockfiles: [{ path: lock, regenerate }] },
+      });
+      const deps = { ...w.deps, agentStep: ports };
+      const update = await createUpdateBranchHandler(deps)(w.context("run.update-branch"));
+      assert.equal(update.reason, "update-shadowed", JSON.stringify(update));
+      assert.deepEqual(await seen(), []);
+      const rebuilt = log.events.find(({ name }) => name === "lockfile.rebuild")?.fields;
+      assert.deepEqual([rebuilt?.["result"], rebuilt?.["other_files"]], ["rebuilt", 1]);
+      assert.equal(await remoteHead(w), head, "the remote branch did not move");
+      await assertNothingLeft();
+    });
+
+    it("is one notice over both steps when it stays open", async () => {
+      const { outcome } = await conflicting("leave");
+      assert.deepEqual(
+        (outcome.followUps ?? []).map(({ kind, payload }) => [kind, payload["reason"]]),
+        [["run.notice", "undecided"]],
+      );
+    });
+  });
+
   it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
@@ -551,6 +737,7 @@ describe("composeAgentStep", () => {
     };
     await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
     await assert.rejects(live.sync.acquire(request), /not in shadow mode/u);
+    await assert.rejects(live.conflicts.acquire(request), /not in shadow mode/u);
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
     assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");

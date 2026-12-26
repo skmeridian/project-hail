@@ -2,15 +2,12 @@
  * Tells a failure of the network or of the CI system from a failure of the
  * code, by rule and without a model.
  */
+import type { BrokenOffJob } from "../../forge/types.js";
 import { findFailingLine } from "./failingLine.js";
 import { failedSteps } from "./logSteps.js";
 
-/** What the runner itself reports when it could not go on. It marks its own errors with `##[error]`. */
-const RUNNER_LOST: readonly RegExp[] = [
-  /^##\[error\]The runner has received a shutdown signal\b/mu,
-  /^##\[error\].{0,120}\blost communication with the server\b/mu,
-  /^##\[error\]No space left on device\b/mu,
-];
+/** What the runner writes into the log when it is shut down. Never enough alone: a test can print it. */
+const RUNNER_STOPPED = /^##\[error\]The runner has received a shutdown signal\b/mu;
 
 /** What a download prints when the network or the server at the other end failed. */
 const NETWORK: readonly RegExp[] = [
@@ -37,12 +34,17 @@ export function failedToLoad(text: string): boolean {
 
 /**
  * Whether a failed check failed for a reason outside the code. `log` is the
- * cleaned log of its job, not trimmed, or null when it could not be read.
+ * cleaned log of its job, not trimmed, or null when it could not be read;
+ * `brokenOff` is how the CI system says its job was broken off, or null.
  *
  * Invariants:
- * - Positive evidence only: the runner says that it was lost, or every step
- *   that failed only prepared the job and shows a network error. Everything
- *   else is taken for real, also when in doubt.
+ * - Positive evidence only. Everything else is taken for real, also when in
+ *   doubt. There are three kinds: the runner went away and left a step
+ *   unfinished; a step was cancelled and the runner wrote that it was shut
+ *   down; every step that failed only prepared the job and shows a network
+ *   error.
+ * - That a runner was lost is never read from the log alone, because the code
+ *   under test can print the same words.
  * - A network error in any other step proves nothing: the code under test can
  *   print one, and its test runner may be one that no rule here can read.
  * - Running out of time is no evidence at all: a test that hangs does that.
@@ -51,11 +53,16 @@ export function failedToLoad(text: string): boolean {
  * The answer may only lead to running the same commit again. It never makes a
  * failure count as passed.
  */
-export function failedOutsideCode(log: string | null): boolean {
-  if (log === null) return false;
+export function failedOutsideCode(
+  log: string | null,
+  brokenOff: BrokenOffJob["step"] | null,
+): boolean {
+  // A runner that went away often leaves no log at all.
+  if (log === null) return brokenOff === "unfinished";
   const said = findFailingLine(log);
   if (said?.test !== undefined || said?.loadFailed === true || failedToLoad(log)) return false;
-  if (RUNNER_LOST.some((pattern) => pattern.test(log))) return true;
+  if (brokenOff === "unfinished") return true;
+  if (brokenOff === "cancelled") return RUNNER_STOPPED.test(log);
   const steps = failedSteps(log);
   return (
     steps.length > 0 &&

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { failedOutsideCode, failedToLoad } from "../../../src/pipeline/checks/noise.js";
+import { failedOutsideCode as decide, failedToLoad } from "../../../src/pipeline/checks/noise.js";
+
+/** For a job the CI system does not call broken off. */
+const failedOutsideCode = (log: string | null): boolean => decide(log, null);
 
 const FAILED = "##[error]Process completed with exit code 1.";
 const CANCELED = "##[error]The operation was canceled.";
@@ -60,15 +63,27 @@ describe("failedOutsideCode", () => {
     assert.equal(failedOutsideCode(null), false);
   });
 
-  it("knows a lost runner in any step, but only when the runner says so", () => {
+  const STOPPED = "##[error]The runner has received a shutdown signal. This can happen.";
+
+  it("knows a lost runner by a step that never ended, with or without a log", () => {
+    assert.equal(decide(null, "unfinished"), true);
+    assert.equal(decide(job(step("make verify", "waiting")), "unfinished"), true);
+    assert.equal(decide(null, "cancelled"), false);
+  });
+
+  it("knows a runner that was shut down by its cancelled step and its own line together", () => {
+    const log = job(step("make verify", "waiting", STOPPED, CANCELED));
+    assert.equal(decide(log, "cancelled"), true);
+    assert.equal(decide(job(step("make verify", "waiting", CANCELED)), "cancelled"), false);
+  });
+
+  it("never takes the word of a log for a lost runner, because a test can print it", () => {
     for (const said of [
-      "The runner has received a shutdown signal. This can happen when it is stopped.",
-      "The hosted runner lost communication with the server.",
-      "No space left on device : '/work/_diag/1.log'",
+      STOPPED,
+      "##[error]The hosted runner lost communication with the server.",
+      "##[error]No space left on device",
     ]) {
-      const lost = job(step("make verify", "waiting", `##[error]${said}`, CANCELED));
-      assert.equal(failedOutsideCode(lost), true, said);
-      assert.equal(failedOutsideCode(job(step("make verify", said, FAILED))), false, said);
+      assert.equal(decide(job(step("make verify", said, FAILED)), null), false, said);
     }
   });
 
@@ -79,14 +94,14 @@ describe("failedOutsideCode", () => {
   });
 
   it("lets a failed test or a suite that did not load outweigh the evidence", () => {
-    const lost = "##[error]The runner has received a shutdown signal.";
     for (const text of [
       "✖ reconnects (9ms)\nError: read ECONNRESET",
       "Test suite failed to run\nECONNRESET",
       "Cannot find module './cart.js'\nconnection reset by peer",
     ]) {
       assert.equal(failedOutsideCode(job(step("npm ci", text, FAILED))), false, text);
-      assert.equal(failedOutsideCode(job(step("make verify", text, lost))), false, text);
+      assert.equal(decide(job(step("make verify", text)), "unfinished"), false, text);
+      assert.equal(decide(job(step("make verify", text, STOPPED)), "cancelled"), false, text);
     }
   });
 });

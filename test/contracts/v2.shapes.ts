@@ -80,7 +80,13 @@ export const waitRow: Pick<WaitRecord, "expiresAt" | "onExpiry"> = {
 export const effectRow: Pick<EffectRecord, "state" | "head"> = { state: "attempted", head: "h" };
 export type LedgerMethods = keyof Pick<
   EffectLedger,
-  "reserve" | "markAttempted" | "confirm" | "release" | "clearHead"
+  | "reserve"
+  | "markAttempted"
+  | "markLeaving"
+  | "takeBackNeverLeft"
+  | "confirm"
+  | "release"
+  | "clearHead"
 >;
 
 /** The verdict log is append-only with a sequence and provenance. */

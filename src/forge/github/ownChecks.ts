@@ -1,7 +1,6 @@
 import { isFullCommitId } from "../../util/commitId.js";
 import type { Checks, OwnCheck, RepoRef } from "../types.js";
 import { HostError } from "../types.js";
-import { isFullCommitId } from "../../util/commitId.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import type { WritePacer } from "./pacing.js";

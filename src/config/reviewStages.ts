@@ -1,3 +1,4 @@
+import type { HailConfig, RepoConfig } from "./types.js";
 import type { ReviewStageMode, ReviewStages } from "../util/reviewStages.js";
 
 export { anyReviewRequired, unreviewedMergeRefused } from "../util/reviewStages.js";
@@ -30,4 +31,26 @@ export function reviewStagesOf(settings: ReviewStageSettings): ReviewStages {
     external:
       review.external ?? (settings.external_review.reviewers.length > 0 ? "required" : "off"),
   };
+}
+
+/** The reviewers of type `agent` that a repository's external review uses. Empty when the stage is off. */
+export function agentReviewersOf(
+  config: Pick<HailConfig, "reviewers">,
+  repo: RepoConfig,
+): readonly string[] {
+  if (reviewStagesOf(repo).external === "off") return [];
+  return repo.external_review.reviewers.filter((id) => config.reviewers[id]?.type === "agent");
+}
+
+/**
+ * Whether an agent that wrote the change may do its external review: the
+ * reviewer's `distinct_from_fixer`, except that a review the merge gate
+ * counts always comes from another agent. An author's own pass is no second
+ * opinion, so `prefer` and `off` hold only while the stage is advisory.
+ */
+export function externalFixerRule<Rule extends string>(
+  external: ReviewStageMode,
+  configured: Rule,
+): Rule | "require" {
+  return external === "required" ? "require" : configured;
 }

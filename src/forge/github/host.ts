@@ -36,6 +36,7 @@ import type { MayWriteContents } from "./requiredChecks.js";
 import { DEFAULT_WEB_URL, createDeleteBranch, createRepoReads } from "./repo.js";
 import { createReviewReads, createReviewWrites } from "./reviews.js";
 import type { GitHubReviewReads, GitHubReviewWrites } from "./reviews.js";
+import { createBehindBase } from "./behindBase.js";
 import { createReviewThreads } from "./threads.js";
 import { createGitHubWebhookSource } from "./webhook.js";
 import { createPullCommits, createUnsignedCommits } from "./unsignedCommits.js";
@@ -110,7 +111,7 @@ export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
   readonly prs: GitHubPullRequestReads &
     GitHubPullRequestWrites &
-    Required<Pick<PullRequests, "commits" | "lastPusher" | "unsignedCommits">>;
+    Required<Pick<PullRequests, "behindBase" | "commits" | "lastPusher" | "unsignedCommits">>;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -193,12 +194,14 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     forgeId: options.forgeId,
     instance: webUrl,
     capabilities: githubCapabilities(botAccount),
+    writeSpacing: () => pacer.spacing(undefined),
     prs: {
       ...pullReads,
       lastPusher: createLastPusher(api),
       unsignedCommits: createUnsignedCommits(api),
       commits: createPullCommits(api),
-      ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
+      behindBase: createBehindBase(api),
+      ...createPullRequestWrites({ api, reads: pullReads, pacer }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
     reviews: {

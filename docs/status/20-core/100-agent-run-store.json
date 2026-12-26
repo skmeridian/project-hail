@@ -8,5 +8,5 @@
     "test/cli/compose/agentStep.dbtest.ts",
     "test/runners/process/runProgress.test.ts"
   ],
-  "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. Nothing marks the runs of a vanished host as lost yet, although the worker records its runs here. The open tool call is known only for agents that report the start of a call."
+  "limits": "Includes concurrent ends, a lost answer, mode changes, and the janitor and retention reading the table. A worker and `hail gc` mark a run as lost when nobody has supervised it for a while. The open tool call is known only for agents that report the start of a call."
 }

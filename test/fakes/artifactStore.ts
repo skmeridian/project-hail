@@ -3,7 +3,7 @@ import type {
   NewPreservedWork,
   PreservedWorkEntry,
 } from "../../src/core/artifacts.js";
-import { sha256Hex } from "../../src/core/artifacts.js";
+import { isSettledConflict, sha256Hex } from "../../src/core/artifacts.js";
 
 /**
  * In-memory preserved-work store with the same observable behaviour as the
@@ -40,6 +40,7 @@ export class FakeArtifactStore implements ArtifactStore {
   latestOpen(threadKey: string): Promise<PreservedWorkEntry | null> {
     const open = [...this.entries.values()]
       .filter((entry) => entry.threadKey === threadKey && entry.takenAt === null)
+      .filter((entry) => !isSettledConflict(entry))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
     return Promise.resolve(open[0] ?? null);
   }

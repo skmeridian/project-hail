@@ -31,6 +31,8 @@ const agentAuth = z.strictObject({
 });
 
 const common = {
+  /** The vendor or model family behind the agent, in the operator's own words. Only compared, by `hail config check`. */
+  family: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
   /** The last bound on one run, whatever it is doing: it ends a run that prints for ever. */
   timeout: duration.default("2h"),
@@ -117,11 +119,11 @@ const directAgent = z.strictObject({
 /** One configured agent (runner). */
 export const agent = z.discriminatedUnion("type", [cliAgent, directAgent]);
 
-/** How one role is staffed. */
-const role = z.strictObject({
+/** Which agents hold a seat, and how they take turns. Shared by the roles and by a reviewer that is an agent. */
+export const staffing = {
   /** Agent ids in order of preference; rotation walks this list. */
   agents: z.array(text).min(1),
-  /** Move to the next agent every N rounds. 0: no rotation. */
+  /** Move to the next agent every N rounds. 0: no rotation. Independence between roles wins over it. */
   rotate_every_rounds: count.default(0),
   /** Always use this agent (rotation off). */
   pinned: text.optional(),
@@ -132,6 +134,11 @@ const role = z.strictObject({
   /** Per-role overrides of the agent's own settings. */
   model: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
+};
+
+/** How one role is staffed. */
+const role = z.strictObject({
+  ...staffing,
   /**
    * Whether an exhaustion policy may downgrade this role's model or effort.
    * Omitted: no for `review` (a weaker review is not the review that was
@@ -139,6 +146,9 @@ const role = z.strictObject({
    */
   allow_downgrade: z.boolean().optional(),
 });
+
+/** The roles an agent runs under. `external`: every agent reviewer of the repository. */
+export const AGENT_ROLES = ["review", "fix", "resolve", "external"] as const;
 
 /**
  * Who does what. The capability profile of each role is fixed, not

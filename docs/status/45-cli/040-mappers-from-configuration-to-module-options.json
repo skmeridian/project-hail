@@ -4,5 +4,5 @@
   "wired": "yes",
   "date": "2026-12-25",
   "evidence": ["test/cli/compose/mappers.test.ts", "test/cli/compose/root.test.ts"],
-  "limits": "Tested against `examples/full.yaml`. The worker uses all of them except the ones for the janitor, retention and policy plugins, which have no caller. No mapper exists for observability or the supervisor."
+  "limits": "Tested against `examples/full.yaml`. The commands use all of them except the one for policy plugins, which has no caller. No mapper exists for the supervisor."
 }

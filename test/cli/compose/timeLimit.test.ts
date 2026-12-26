@@ -19,19 +19,19 @@ const agent = (timeout: string): Raw => ({
   ...{ type: "cli", adapter: "example.json", auth: { mode: "subscription" }, timeout },
 });
 const command = (name: string, timeout: string): Raw => ({ name, run: ["example-tool"], timeout });
-const configured = (repo: Raw = {}, mode = "shadow") =>
-  parseConfig({
-    ...minimal(),
-    agents: { quick: agent("10m"), slow: agent("40m"), spare: agent("50m") },
-    defaults: {
-      trust: { maintainers: [{ id: "1001", login: "alice" }] },
-      roles: {
-        review: { agents: ["quick"] },
-        fix: { agents: ["quick", "slow"], failover: ["spare"] },
-      },
+const configuredRaw = (repo: Raw = {}, mode = "shadow"): Raw => ({
+  ...minimal(),
+  agents: { quick: agent("10m"), slow: agent("40m"), spare: agent("50m") },
+  defaults: {
+    trust: { maintainers: [{ id: "1001", login: "alice" }] },
+    roles: {
+      review: { agents: ["quick"] },
+      fix: { agents: ["quick", "slow"], failover: ["spare"] },
     },
-    repos: { "octo-org/widgets": { mode, ...repo } },
-  });
+  },
+  repos: { "octo-org/widgets": { mode, ...repo } },
+});
+const configured = (repo?: Raw, mode?: string) => parseConfig(configuredRaw(repo, mode));
 const bound = (kind: JobKind, repo?: Raw, mode?: string): number =>
   ((jobBounds(configured(repo, mode)).get(kind) ?? 0) - JOB_MARGIN_MS) / MIN;
 
@@ -68,6 +68,48 @@ describe("the longest a job may take", () => {
     assert.equal(fixer({}, { commands: [] }), prepared - 7, "nothing to run again");
   });
 
+  it("counts the agent that settles a conflict and the checks of the merge", () => {
+    const checks = {
+      setup: [command("install", "5m")],
+      commands: [command("test", "4m")],
+      recheck_timeout: "8m",
+    };
+    const minutes = (more: Raw): number => bound("run.resolve-conflict", { checks, ...more });
+    const fix = { enabled: true };
+    assert.equal(minutes({ fix }), 100 + 9 + 2 * 8, "without a role of its own: the agents of fix");
+    assert.equal(minutes({ fix: { ...fix, verify_checks: false } }), 100);
+    assert.equal(minutes({ fix: { enabled: false } }), 0, "nobody settles it");
+    assert.equal(minutes({ fix, sync: { resolve_conflicts: false } }), 0);
+    const roles = { review: { agents: ["quick"] }, resolve: { agents: ["quick"] } };
+    assert.equal(minutes({ fix: { enabled: false }, roles }), 20 + 9 + 2 * 8);
+  });
+
+  it("counts the commands that rebuild lockfiles, for an update and for a conflict", () => {
+    const lockfiles = ["a.lock", "b.lock"].map((path) => ({
+      ...{ path, regenerate: ["example-tool"], timeout: "7m" },
+    }));
+    const fix = { enabled: true };
+    assert.equal(bound("run.update-branch", { sync: { lockfiles } }), 14);
+    assert.equal(bound("run.update-branch", { sync: { lockfiles, policy: "never" } }), 0);
+    assert.equal(bound("run.resolve-conflict", { fix, sync: { lockfiles } }), 100 + 14);
+  });
+
+  it("is two runs of the slowest agent of the slowest external reviewer that is one", () => {
+    const local = (...agents: string[]): Raw => ({ type: "agent", agents });
+    const config = (external: string) =>
+      parseConfig({
+        ...configuredRaw({
+          external_review: { reviewers: ["one", "two"] },
+          review: { external },
+        }),
+        reviewers: { one: local("quick"), two: { ...local("quick"), failover: ["slow"] } },
+      });
+    const minutes = (external: string): number =>
+      ((jobBounds(config(external)).get("run.external-agent") ?? 0) - JOB_MARGIN_MS) / MIN;
+    assert.equal(minutes("required"), 80);
+    assert.equal(minutes("off"), 0);
+  });
+
   it("counts every audit twice for a scan: at the head and where the branch started", () => {
     const source = (name: string, timeout: string): Raw => ({
       ...{ type: "command", name, run: ["widget-audit"], format: "npm-audit", timeout },
@@ -98,7 +140,9 @@ describe("claims under a time limit", () => {
       () => open(fixer + START_MARGIN_MS - 1),
       (error) =>
         error instanceof ComposeError &&
-        /too short for run\.fixer: .*at least 116m\..*agents\.\*\.timeout/u.test(error.message),
+        /too short for run\.fixer, run\.resolve-conflict: .*at least 116m\..*agents\.\*\.timeout/u.test(
+          error.message,
+        ),
     );
     assert.deepEqual(open(fixer + START_MARGIN_MS).excluded(after(START_MARGIN_MS)), []);
   });
@@ -107,7 +151,9 @@ describe("claims under a time limit", () => {
     const limit = 3 * 60 * MIN;
     const window = open(limit);
     assert.deepEqual(window.excluded(after(limit - fixer)), []);
-    assert.deepEqual(window.excluded(after(limit - fixer + 1)), ["run.fixer"]);
+    // The agents of `fix` settle conflicts too.
+    const longest = ["run.fixer", "run.resolve-conflict"];
+    assert.deepEqual(window.excluded(after(limit - fixer + 1)), longest);
     const late = window.excluded(after(limit - review + 1));
     assert.ok(late.includes("run.internal-review") && !late.includes("run.scan"), late.join());
     assert.ok(!window.excluded(after(limit - SHORT_JOB_MS)).includes("run.notice"));

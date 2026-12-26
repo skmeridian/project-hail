@@ -1,6 +1,7 @@
 import type { JobKind } from "../../../src/core/types.js";
 import type { HandlerFactory } from "../../../src/pipeline/handlers/registry.js";
 import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
+import { externalAgentHandler } from "../../../src/pipeline/handlers/externalAgent.js";
 import { externalReviewHandler } from "../../../src/pipeline/handlers/externalReview.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import { mergeHandler } from "../../../src/pipeline/handlers/merge.js";
@@ -16,10 +17,11 @@ import type { Notice, PrSnapshot } from "../../../src/pipeline/types.js";
 import { DEFAULT_GATE_CONFIG, NO_HOST_RULES } from "../../../src/pipeline/gate/index.js";
 import type { ChecksInput, GateConfig, HostRules } from "../../../src/pipeline/gate/index.js";
 import type { ScanInput } from "../../../src/pipeline/gate/index.js";
-import { gateForMerge } from "../../../src/pipeline/merge/index.js";
+import { gateForMerge, needsUpToDate } from "../../../src/pipeline/merge/index.js";
 import type { MergeCapabilities, MergeConfig } from "../../../src/pipeline/merge/index.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
+import type { MergeOrder } from "../../../src/pipeline/ordering/turn.js";
 import { CAPS, CONFIG } from "../merge/fixtures.js";
 import type { AgentReviewRecord } from "../../../src/reviewers/types.js";
 import { MemoryVerdictLog } from "../../fakes/memoryVerdictLog.js";
@@ -65,6 +67,8 @@ export interface StageHarness extends Harness {
   gateConfig: GateConfig;
   mergeConfig: MergeConfig;
   capabilities: MergeCapabilities;
+  /** How overlapping pull requests take turns. Undefined: not at all. */
+  order: MergeOrder | undefined;
   predicates: readonly AnyPredicate[];
   /**
    * Composes the gate from the rule facts of one decision, as composition code
@@ -97,6 +101,7 @@ export interface StageHarness extends Harness {
 function lazy(stage: () => GateDeps): Partial<Record<JobKind, HandlerFactory>> {
   return {
     "run.external-review": () => externalReviewHandler(stage()),
+    "run.external-agent": () => externalAgentHandler(stage()),
     "run.scan": () => scanHandler(stage()),
     "run.merge": () => gateHandler(stage(), mergeHandler(stage())),
     "run.review-check": () => reviewCheckHandler(stage()),
@@ -136,6 +141,7 @@ export function createStageHarness(
     gateConfig: { ...DEFAULT_GATE_CONFIG, internalReview: "off", allowUnreviewed: true },
     mergeConfig: CONFIG,
     capabilities: CAPS,
+    order: undefined,
     predicates: UNIVERSAL_PREDICATES,
     composeRules: null,
     ruleFacts: [],
@@ -198,6 +204,7 @@ export function createStageHarness(
     budget: () => Promise.resolve({ stopped: harness.world.budgetStopped, statuses: [] }),
     body: () =>
       Promise.resolve({ trusted: true, lastEditor: "alice", specLines: [], requiredEvidence: [] }),
+    needsUpToDate: () => needsUpToDate(harness.mergeConfig),
     baseBranches: () => harness.world.baseBranches,
     trustedIds: () => ["u-alice", "u-mona"],
     bots: () => ({ ids: ["u-bot"], logins: [] }),
@@ -206,6 +213,7 @@ export function createStageHarness(
   const stage: GateDeps = {
     ...base.deps,
     verdicts,
+    mergeLine: base.mergeLine,
     externalReview: () => harness.setup,
     gateFor: (_repo, rules) => {
       harness.ruleFacts.push(rules);
@@ -215,6 +223,7 @@ export function createStageHarness(
         gate: gateForMerge(harness.mergeConfig, harness.gateConfig, predicates),
         merge: harness.mergeConfig,
         capabilities: harness.capabilities,
+        ...(harness.order === undefined ? {} : { order: harness.order }),
         advisories: (snapshot) => composed?.advisories(snapshot) ?? harness.advisories(rules),
         notice: (notice) => composed?.notice(notice) ?? harness.template(notice),
       };

@@ -1,14 +1,15 @@
 {
   "item": "Record of what shadow mode would have done (`shadow_decision`)",
   "level": "integration",
-  "wired": "no",
+  "wired": "yes",
   "date": "2026-12-25",
   "evidence": [
     "test/core/shadowDecisions.dbtest.ts",
+    "test/e2e/workerReview.dbtest.ts",
     "test/pipeline/handlers/shadowDecision.test.ts",
     "test/pipeline/handlers/stageLoop.test.ts",
     "test/pipeline/handlers/shadowGate.test.ts",
     "test/pipeline/handlers/shadowVulns.test.ts"
   ],
-  "limits": "The table is tested on Postgres; what the gate, the merge and the notice of every kind of stop write to it is tested over in-memory fakes, for the head on the code host. `hail worker` composes it, which no test covers. For a stored fix the checks and the external review are named as missing; its vulnerability check has a result of its own. `hail decisions` lists them."
+  "limits": "The table is tested on Postgres; what the gate, the merge and the notice of every kind of stop write to it is tested over in-memory fakes, for the head on the code host. `hail worker` composes it, and an end-to-end test reads what it wrote. For a stored fix the checks and the external review are named as missing; its vulnerability check has a result of its own. `hail decisions` lists them."
 }

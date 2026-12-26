@@ -8,6 +8,7 @@ import type { Notice } from "../types.js";
 import type { TurnInput } from "./agentTurn.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import type { PauseTally } from "./externalAgentWait.js";
 import { postNotice } from "./postNotice.js";
 
 /** Why an agent was paused, in words. The breaker's own reason is a code. */
@@ -95,17 +96,53 @@ export function checkoutsLeftNotice(threadKey: string, head: string, count: numb
   });
 }
 
+/**
+ * Says that the external review of a commit has been paused again and again,
+ * or for days. Pure; one per head, like {@link pausedNotice}. Nothing is
+ * stopped: every pause ends by itself, but others can use a budget up first
+ * every time it opens again.
+ */
+export function longWaitNotice(
+  threadKey: string,
+  head: string,
+  wait: PauseTally & { readonly until: Date; readonly budget: boolean },
+): Notice {
+  const { pauses, since, until, budget } = wait;
+  const what = budget ? "a budget that is used up" : "the usage limit of an agent to end";
+  return buildNotice({
+    kind: "runner-paused",
+    threadKey,
+    head,
+    reason: "external-agent-waits",
+    what: `The external review of this commit is still waiting for ${what}.`,
+    why:
+      `It waits since ${since.toISOString()} and was paused ${pauses === 1 ? "once" : `${String(pauses)} times`} ` +
+      `at this commit. The present pause ends at ${until.toISOString()}. Other pull requests may use ` +
+      "up what becomes free before this one gets its turn.",
+    actions: [
+      "You can leave it: Hail goes on waiting and tries again after each pause.",
+      budget
+        ? "If this happens every time, raise the budget in Hail's configuration."
+        : "If this happens every time, name another agent for this reviewer in Hail's configuration.",
+    ],
+  });
+}
+
 /** What a turn calls before its job goes back to waiting: each posts its notice once per head. */
 export function waitNotices(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "lease" | "log">,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
-): Required<Pick<TurnInput, "onHeld" | "onCheckoutsLeft">> {
+): Required<Pick<TurnInput, "onHeld" | "onCheckoutsLeft">> & {
+  /** For a wait that ends by itself but has lasted long ({@link longWaitNotice}). */
+  readonly onLongWait: (wait: Parameters<typeof longWaitNotice>[2]) => Promise<void>;
+} {
   return {
     onHeld: (held) => announcePause(deps, ctx, scope, at, held),
     onCheckoutsLeft: (count) =>
       announce(deps, ctx, scope, checkoutsLeftNotice(at.threadKey, at.head, count)),
+    onLongWait: (wait) => announce(deps, ctx, scope, longWaitNotice(at.threadKey, at.head, wait)),
   };
 }
 

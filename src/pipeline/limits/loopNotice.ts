@@ -186,7 +186,7 @@ function describe(halt: Halt): Pick<LoopNotice, "what" | "why"> & { readonly fir
   if (halt.step === "update") {
     return {
       what: "The branch was updated from its base branch again and again, so nothing more was started.",
-      why: `${figures}. Conflict resolutions count, and updates that led to a new review.`,
+      why: `${figures}. Conflict resolutions count, and updates that led to a new review. Either the base branch moves faster than the reviews here, or the same files keep conflicting. New commits do not reset this count.`,
       first: [
         "Check whether another open pull request keeps changing the same files, and merge one of them first.",
         "Update the branch by hand when the base branch is quiet, and push.",

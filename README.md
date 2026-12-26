@@ -59,7 +59,7 @@ The human gates:
 - **Hold markers.** A hold marker posted by a trusted person blocks the merge until it is lifted.
 - **Trusted rulings.** When the reviewer and the fixer disagree, or the loop stops, a trusted person decides. Rulings count only when they come from people on the trusted list.
 
-The merge gate does not ask a model whether to merge. It checks conditions: a passing review bound to the current head commit, no open hold, no unresolved review threads, required checks green, consent still present.
+The merge gate does not ask a model whether to merge. It checks conditions: a passing review bound to the current head commit, no open hold, no unresolved review threads that count, required checks green, consent still present.
 
 ## Design principles
 
@@ -126,9 +126,9 @@ What Hail is meant to support. "In progress" means part of it is on `main` as a 
 
 | Area                  | Target                                                                                                  | Status                                                           |
 | --------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Code hosts            | GitHub                                                                                                  | In progress (webhooks, authentication and reads; no writes yet)  |
+| Code hosts            | GitHub                                                                                                  | In progress (shadow mode only: no write was ever sent)           |
 | Code hosts            | GitLab, Azure DevOps, Bitbucket, Gitea/Forgejo                                                          | In progress, experimental until verified against a live instance |
-| Code hosts            | Many repositories across several code hosts in one installation                                         | Planned                                                          |
+| Code hosts            | Many repositories across several code hosts in one installation                                         | In progress (many repositories; GitHub only)                     |
 | Runners               | Vendor agent command-line tools                                                                         | In progress                                                      |
 | Runners               | Any other agent command-line tool, through a declarative adapter                                        | In progress                                                      |
 | Runners               | Direct runner for OpenAI-compatible endpoints, including self-hosted and open-weight models             | In progress                                                      |
@@ -136,7 +136,7 @@ What Hail is meant to support. "In progress" means part of it is on `main` as a 
 | Runner authentication | A signed-in subscription or an API key, chosen per runner                                               | In progress                                                      |
 | Budgets               | Limits on tokens, cost, runs and rounds, with an exhaustion policy: fail over, downgrade, pause or stop | In progress                                                      |
 | External reviewers    | Pluggable adapters for second-opinion reviewers                                                         | In progress                                                      |
-| Database              | Postgres 17 or newer                                                                                    | Planned                                                          |
+| Database              | Postgres 17 or newer                                                                                    | In use; CI runs 17                                               |
 | Runtime               | Node.js 22.14 or newer on Linux, macOS and Windows                                                      | CI runs 22, 24, 26                                               |
 
 Code hosts sit behind a provider interface, and any runner can be configured per role (reviewer, fixer), so the reviewer and the fixer do not have to come from the same vendor. No model name is built into the code.

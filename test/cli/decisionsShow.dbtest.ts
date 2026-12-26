@@ -292,11 +292,11 @@ describe("hail decisions show against Postgres and real files", () => {
     await assert.rejects(fs.readFile(target), "nothing was written");
   });
 
-  const keep = (id: string, base: string) =>
+  const keep = (id: string, base: string, run = id) =>
     scratch.db.query(
       `INSERT INTO preserved_work (id, thread_key, head_sha, base_sha, run_id, bytes, sha256, patch, created_at)
-       VALUES ($1, $2, $3, $3, $1, 3, 'digest', $4, $5)`,
-      [id, KEY, base, Buffer.from("abc"), AT],
+       VALUES ($1, $2, $3, $3, $6, 3, 'digest', $4, $5)`,
+      [id, KEY, base, Buffer.from("abc"), AT, run],
     );
 
   it("names the work of a run that ended without a fix, and how to get it", async () => {
@@ -321,11 +321,22 @@ describe("hail decisions show against Postgres and real files", () => {
       heads.map(({ keptWork }) => keptWork),
       [
         [
-          { id: "work-1", commit: HEAD, bytes: 3, at },
-          { id: "work-2", commit: FIX, bytes: 3, at },
+          { id: "work-1", commit: HEAD, bytes: 3, at, settledConflict: false },
+          { id: "work-2", commit: FIX, bytes: 3, at, settledConflict: false },
         ],
       ],
     );
+  });
+
+  it("names how an agent settled a conflict apart from work that became no fix", async () => {
+    await thread();
+    await keep("settled-1", HEAD, "conflict:job-1:settled-1");
+    const { out } = await hail("10");
+    assert.match(
+      out,
+      /A CONFLICT WITH THE BASE BRANCH[^\n]*\n {2}made on[^\n]*export settled-1\n/u,
+    );
+    assert.doesNotMatch(out, /WORK HAIL KEPT/u);
   });
 
   it("shows kept work of the current commit also when nothing else is known about it", async () => {

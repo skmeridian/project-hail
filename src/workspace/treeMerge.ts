@@ -16,6 +16,8 @@ export interface TreeMerge {
   readonly tree: string;
   /** Empty for a clean merge. */
   readonly conflictedPaths: readonly string[];
+  /** What git says about each conflict, such as a file one side deleted. Untrusted: it names paths. */
+  readonly account: readonly string[];
 }
 
 /** What a merge is made of. */
@@ -52,15 +54,32 @@ export async function mergeTrees(
     const at = { ...local, cwd: dir, workTree: dir, hostWorkTree: true as const };
     if (attributesFrom !== null) await writeAttributes(git, local, dir, attributesFrom);
     const result = await git.run(
-      ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
+      ["merge-tree", "--write-tree", "--name-only", "--messages", "-z", ours, theirs],
       { ...at, okExitCodes: [0, 1] },
     );
-    const [tree = "", ...conflicted] = splitOutput(result.stdout, "nul");
+    // The tree and the conflicted files, an empty field, then the messages.
+    const fields = result.stdout.split("\0");
+    const end = fields.indexOf("", 1);
+    const [tree = "", ...conflicted] = end === -1 ? fields : fields.slice(0, end);
     if (tree === "" || (result.exitCode === 0) !== (conflicted.length === 0)) {
       throw new Error("git gave no answer to a merge");
     }
-    return { tree, conflictedPaths: [...new Set(conflicted)] };
+    const account = conflicted.length === 0 ? [] : conflictMessages(fields.slice(end + 1));
+    return { tree, conflictedPaths: [...new Set(conflicted)], account };
   });
+}
+
+/** Each message is a number of paths, those paths, a kind and a text. Only conflicts are kept. */
+function conflictMessages(fields: readonly string[]): string[] {
+  const found: string[] = [];
+  for (let at = 0; at < fields.length;) {
+    const kind = at + 1 + Number(fields[at] === "" ? Number.NaN : fields[at]);
+    const text = fields[kind + 1];
+    if (text === undefined) break;
+    if (fields[kind]?.startsWith("CONFLICT") === true) found.push(text.trim());
+    at = kind + 2;
+  }
+  return found;
 }
 
 /** Writes every `.gitattributes` file of a commit into `dir`, at its own place. */
@@ -114,6 +133,25 @@ export async function takeFiles(
   await git.run(["update-index", "-z", "--index-info"], {
     ...at,
     stdin: entries.map((entry) => `${entry}\0`).join(""),
+  });
+  return git.text(["write-tree"], at);
+}
+
+/** The tree `tree` with the content of one of its files replaced by `blob`. The file keeps its mode. */
+export async function putBlob(
+  git: GitRunner,
+  local: Local,
+  tree: string,
+  put: { readonly file: string; readonly blob: string; readonly index: string },
+): Promise<string> {
+  const at = { ...local, env: { GIT_INDEX_FILE: put.index, GIT_LITERAL_PATHSPECS: "1" } };
+  const listed = await git.run(["ls-tree", "-z", "--full-tree", tree, "--", put.file], at);
+  const mode = /^(100\d+) blob /u.exec(listed.stdout)?.[1];
+  if (mode === undefined) throw new Error("the tree has no such plain file");
+  await git.run(["read-tree", tree], at);
+  await git.run(["update-index", "-z", "--index-info"], {
+    ...at,
+    stdin: `${mode} blob ${put.blob}\t${put.file}\0`,
   });
   return git.text(["write-tree"], at);
 }

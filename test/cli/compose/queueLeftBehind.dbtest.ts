@@ -11,6 +11,17 @@ import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
+const forges = {
+  ids: () => ["main"],
+  get: () => ({
+    instance: "https://forge.example",
+    repo: {
+      stableId: ({ slug }: { slug: string }) =>
+        slug === "octo-org/ended" ? Promise.resolve("91") : Promise.reject(new Error("none")),
+    },
+  }),
+} as unknown as ForgeRegistry;
+
 describe("entries left behind in a merge queue, against Postgres", () => {
   let scratch: TestDb;
   before(async () => {
@@ -108,16 +119,6 @@ describe("entries left behind in a merge queue, against Postgres", () => {
        VALUES ($1, 'one', now() - interval '2 hours', now() - interval '1 hour')`,
       [key],
     );
-    const forges = {
-      ids: () => ["main"],
-      get: () => ({
-        instance: "https://forge.example",
-        repo: {
-          stableId: ({ slug }: { slug: string }) =>
-            slug === "octo-org/ended" ? Promise.resolve("91") : Promise.reject(new Error("none")),
-        },
-      }),
-    } as unknown as ForgeRegistry;
     const ending = await readEnding(db, config);
     const leases = endingLeases(ending, {
       ...{ config, db, forges, ownership: createRepoOwnershipStore(db, "process-1") },
@@ -138,5 +139,42 @@ describe("entries left behind in a merge queue, against Postgres", () => {
     await leases.renew();
     assert.deepEqual([slugs(), await live()], [[], false]);
     assert.equal(leases.leaseKeyOf({ forgeId: "main", slug: "octo-org/ended" }), null);
+  });
+
+  it("takes over after the start what the last worker to serve the repository left, but not in a restart", async () => {
+    const { db } = scratch;
+    const config = parseConfig(minimal());
+    const [key, ttlMs] = ["https://forge.example#id:91", 60_000];
+    await db.query("TRUNCATE repo_ownership");
+    const other = createRepoOwnershipStore(db, "process-2");
+    await other.claim(key, "one", ttlMs);
+    const leases = endingLeases(await readEnding(db, config), {
+      ...{ config, db, forges, ownership: createRepoOwnershipStore(db, "process-1") },
+      lease: { instanceId: "one", ttlMs },
+      ...{ agree: () => Promise.resolve(true), now: () => new Date(), log: new MemoryLogger() },
+    });
+    // Queued by the other worker while this one was running.
+    await db.query(
+      `INSERT INTO effect (thread_key, kind, key, state, detail)
+       VALUES ('octo-org/ended#2', 'merge', 'c1', 'confirmed',
+               '{"mode": "queue", "state": "requested"}'::jsonb)`,
+    );
+    await db.query(
+      `INSERT INTO job (kind, dedupe_key, thread_key, payload)
+       VALUES ('run.merge', 'ended-2', 'octo-org/ended#2', '{}'::jsonb)`,
+    );
+    const slugs = () => leases.taken().map(({ slug }) => slug);
+    await leases.take();
+    await leases.renew();
+    assert.deepEqual(slugs(), [], "the other worker serves it");
+    await other.release(key, "one");
+    await leases.renew();
+    assert.deepEqual(slugs(), [], "it may only be restarting");
+    await db.query(
+      `UPDATE repo_ownership SET claimed_at = claimed_at - interval '2 minutes',
+                                 expires_at = expires_at - interval '2 minutes'`,
+    );
+    await leases.renew();
+    assert.deepEqual(slugs(), ["octo-org/ended"]);
   });
 });

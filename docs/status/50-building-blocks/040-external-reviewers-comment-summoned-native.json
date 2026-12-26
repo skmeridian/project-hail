@@ -9,5 +9,5 @@
     "test/reviewers/commentSummoned.test.ts",
     "test/cli/compose/externalReviewers.test.ts"
   ],
-  "limits": "Judged on invented activity. The worker builds every kind but agent reviewers from the configuration. No real reviewer bot has been summoned and no real reply parsed."
+  "limits": "Judged on invented activity. The worker builds every kind from the configuration. No real reviewer bot has been summoned and no real reply parsed."
 }

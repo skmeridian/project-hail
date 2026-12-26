@@ -13,6 +13,7 @@ import type { ExternalReviewer, PrActivity } from "../../../src/reviewers/types.
 import { createStageHarness } from "../../pipeline/handlers/stageHarness.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
+import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import {
   HEAD,
   OLD,
@@ -49,7 +50,7 @@ function setup(reviewers: Readonly<Record<string, Raw>>, repo: Raw = {}) {
   );
   const found = configFor(config, SLUG);
   assert.ok(found);
-  return { config, repo: found, of: () => composeExternalReviewers(config)(found) };
+  return { config, repo: found, of: () => composeExternalReviewers(config, "PROMPT")(found) };
 }
 
 function reviewerOf(entry: Raw): ExternalReviewer {
@@ -76,6 +77,8 @@ describe("composeExternalReviewers", () => {
         runtimeConfig: { get: unused },
         registry: { spans: () => [] },
         effects: { get: unused },
+        mergeLine: new MemoryMergeLine(clock),
+        reviewerTemplate: "PROMPT",
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);
@@ -185,12 +188,17 @@ describe("composeExternalReviewers", () => {
     });
   });
 
-  it("refuses an agent reviewer when the file is read, naming the setting", () => {
-    // The worker and `hail config check` read the file the same way, so neither waits for one in silence.
-    assert.throws(() => setup({ second: { type: "agent", agent: "claude" } }), {
-      name: "ConfigError",
-      message: /reviewers\.second\.type/u,
-    });
+  it("builds an agent reviewer together with how its agent is run", () => {
+    const local = { type: "agent", agents: ["helper"] };
+    const built = setup({ second: SERVICE, local }).of();
+    assert.deepEqual(built?.reviewers.ids(), ["second", "local"]);
+    assert.deepEqual(
+      [...(built.agents ?? [])].map(([id]) => id),
+      ["local"],
+    );
+    const { template, assignment } = built.agents?.get("local")?.role ?? {};
+    assert.deepEqual([template, assignment?.runners], ["PROMPT", ["helper"]]);
+    assert.equal(setup({ second: SERVICE }).of()?.agents, undefined);
   });
 
   it("carries the chain and waits exactly as long as the merge gate does", () => {
@@ -207,6 +215,12 @@ describe("composeExternalReviewers", () => {
     assert.deepEqual(built.reviewers.ids(), ["one", "two"]);
     assert.equal(built.waitMs, 40 * MINUTE);
     assert.equal(toMergeConfig(s.config, s.repo, new Date(at(0))).externalWaitMs, built.waitMs);
+  });
+
+  it("carries whether the reviewers take turns", () => {
+    const turns = { reviewers: ["one", "two"], rotate_every_rounds: 2 };
+    const s = setup({ one: SERVICE, two: SERVICE }, { external_review: turns });
+    assert.equal(s.of()?.rotateEveryRounds, 2);
   });
 
   it("asks with the head in place of {head}, once", async () => {

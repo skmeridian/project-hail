@@ -2,15 +2,18 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { Handler, JsonObject, Logger, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
-import type { FindingRef } from "../../reviewers/types.js";
+import type { AgentReviewRecord, FindingRef } from "../../reviewers/types.js";
 import { buildNotice, retryAction } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
+import { seated } from "./externalSeat.js";
+import { leaveLine } from "./mergeTurn.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
@@ -19,6 +22,7 @@ import { baseChange, noteBase } from "./baseSeen.js";
 import { firstStage, stepJob } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome, stopJob } from "./common.js";
+import { ConsentWithdrawnError } from "./post.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
 import { consentStop, headSince, openStage } from "./stageKit.js";
@@ -85,6 +89,7 @@ async function recordVerdicts(
   head: string,
   members: readonly MemberState[],
   log: Logger,
+  agentReviews: readonly AgentReviewRecord[] = [],
 ): Promise<void> {
   // Read only when there is something new to record, and once for all of it.
   let reading: Promise<ReviewedBase> | undefined;
@@ -96,10 +101,13 @@ async function recordVerdicts(
     if ((verdict.kind !== "approved" && verdict.kind !== "changes") || verdict.at !== head)
       continue;
     const outcome = verdict.kind === "approved" ? "pass" : "changes";
+    const newest = agentReviews.findLast((one) => one.reviewerId === id && one.head === head);
+    const turn: JsonObject = newest?.turnOf === undefined ? {} : { turnOf: newest.turnOf };
     const detail: JsonObject =
       verdict.kind === "approved"
-        ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
+        ? { evidenceId: verdict.evidenceId, binding: verdict.binding, ...turn }
         : {
+            ...turn,
             // Only an agent reviewer's verdict names its independence record.
             findings: verdict.findings.map((finding) =>
               findingDetail(finding, verdict.independence !== undefined),
@@ -134,6 +142,10 @@ async function recordVerdicts(
       verdict: outcome,
       cycle,
       detail: { ...detail, ...baseDetail(await base()) },
+      // Known only for a local agent: Hail cannot see what a hosted reviewer runs.
+      ...(verdict.independence === undefined
+        ? {}
+        : { runner: verdict.independence.reviewerRunner }),
     });
   }
 }
@@ -151,7 +163,8 @@ async function recordVerdicts(
  *   stored with the job's ending in one write.
  * - A chain that is still waiting leaves a wait WITH an expiry whose
  *   follow-up is this stage again; past the configured limit the stage stops
- *   with one notice instead of waiting on.
+ *   with one notice instead of waiting on. While a local agent waits for the
+ *   end of a pause, the limit of a required stage does not run.
  * - While a reviewer is awaited whose answer no event reports, the stage looks
  *   again every hour (`PARK_LOOK_MS`). It is this same job: it asks nobody who
  *   is not due anyway, and moves no limit.
@@ -163,6 +176,8 @@ async function recordVerdicts(
  * - Nobody is asked before the loop governor agreed to one more `external`
  *   round, and a request that ended without a verdict spends the commit's
  *   allowance the governor reads.
+ * - A review asked of a local agent is run by a job of its own
+ *   (`run.external-agent`), queued with this job's ending.
  * - On another base branch than the one last seen at this head nothing is
  *   asked or recorded: the thread starts over, with the internal review first.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
@@ -187,8 +202,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
       return { ...skipped, followUps: toGate };
     }
-    const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
+    const configured = deps.externalReview(ref.repo);
+    if (configured === null || configured.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -228,6 +243,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const govern = (step: "fix" | "external"): Promise<StageOutcome | null> =>
       externalLimit(deps, target, threadKey, step);
 
+    const setup = await seated(deps, target, configured, { threadKey, head, claim: true });
     const at = { deps, target, setup, threadKey };
     const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
@@ -241,12 +257,34 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
+        await recordVerdicts(
+          deps,
+          target,
+          threadKey,
+          head,
+          reading.members,
+          ctx.log,
+          activity.agentReviews,
+        );
         return limited;
       }
-      reading = await readChain({ ...chain, ctx });
+      try {
+        reading = await readChain({ ...chain, ctx });
+      } catch (error) {
+        if (!(error instanceof ConsentWithdrawnError)) throw error;
+        // Withdrawn while the request to the reviewer waited for its turn: it was not sent.
+        return ignore(ctx, EVENT, "no-consent", error.message);
+      }
     }
-    await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
+    await recordVerdicts(
+      deps,
+      target,
+      threadKey,
+      head,
+      reading.members,
+      ctx.log,
+      activity.agentReviews,
+    );
     const { verdict } = reading;
     // An answer ends the wait for one: left behind, it would only ask for this look again.
     if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
@@ -305,7 +343,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         );
       case "waiting": {
         const now = deps.clock.now().getTime();
-        const deadline = since.getTime() + Math.max(0, setup.waitMs);
+        // An advisory stage never holds a pull request up for longer than its limit.
+        const paused = mode === "advisory" ? 0 : (reading.pausedUntil?.getTime() ?? 0);
+        const deadline = Math.max(since.getTime(), paused) + Math.max(0, setup.waitMs);
         const park = (until: number): Promise<void> =>
           deps.waits.wait(
             threadKey,
@@ -359,7 +399,11 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const unreported = verdict.on.some((id) => setup.unreported?.includes(id) === true);
         await park(unreported ? Math.min(now + PARK_LOOK_MS, limit) : limit);
         const on = `waiting on ${verdict.on.join(", ")}`;
-        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, []);
+        // Derived from what is asked and unanswered, not from having asked now: a job lost to a crash is queued again.
+        const runs = reading.toRun.map((run) => externalAgentJob(threadKey, head, run));
+        // Past its time it holds nobody back in the merge line. The gate lets it join again at its answer.
+        const next = reading.late ? await leaveLine(deps, threadKey) : [];
+        return done(unasked.length > 0 ? `${on}. ${wouldAsk}` : on, [...runs, ...next]);
       }
     }
   };

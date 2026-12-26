@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
+import { SETTLED_CONFLICT_RUN } from "../../core/artifacts.js";
 import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
@@ -19,16 +20,18 @@ import type {
   UnpushedCheckoutPort,
   UnpushedCheckoutRequest,
 } from "../../pipeline/handlers/ports.js";
-import type { SyncCheckout, SyncStepPorts } from "../../pipeline/handlers/syncPorts.js";
+import type { ConflictCheckout, ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
 import { readBaseChanges } from "../../workspace/baseChanges.js";
+import { readTakenNames } from "../../workspace/takenNames.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
 import { commitChange } from "../../workspace/commitChange.js";
+import { comparisonTree } from "../../workspace/ownChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -43,6 +46,7 @@ import type {
   CachePolicy,
   CommitIdentity,
   HostGit,
+  MergeOptions,
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
@@ -59,6 +63,8 @@ import { createFixChecks } from "./fixChecks.js";
 import type { FixCheckOptions, RunFixChecks } from "./fixChecks.js";
 import { createFixSetup } from "./fixSetup.js";
 import type { RunFixSetup } from "./fixSetup.js";
+import { createLockfileRebuild } from "./lockfileRebuild.js";
+import type { RebuildLockfile } from "./lockfileRebuild.js";
 import { createLoneRuns } from "./loneRuns.js";
 import type { LoneRunOptions } from "./loneRuns.js";
 import { isRepoPath } from "./repoPath.js";
@@ -115,14 +121,16 @@ export interface CheckoutPortOptions {
   readonly runFixChecks?: RunFixChecks;
   /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
   readonly runFixSetup?: RunFixSetup;
+  /** Runs the operator's command for a lockfile of a merge. Absent: no lockfile is rebuilt. */
+  readonly rebuildLockfile?: RebuildLockfile;
 }
 
 /** The checkout members of the handlers' agent-step ports. */
 export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
-  /** Checkouts for a branch update: only host git works in them. */
-  readonly syncCheckouts: Pick<SyncStepPorts, "acquire">;
+  /** Checkouts for a merge of the base branch. An agent works in one only on a conflict the host laid out. */
+  readonly syncCheckouts: Pick<ResolvePorts, "acquire">;
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Null when no way to run tests is composed. */
   readonly loneRuns: LoneRunPort | null;
@@ -141,6 +149,7 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
             violations: outcome.violations.map(
               ({ rule, action, path, basis, data, importedBy }) => ({
                 ...{ rule, action },
+                ...(rule === "base-change-lost" && path !== undefined ? { basePath: path } : {}),
                 // Paths are untrusted text: they go on only where the notice needs them.
                 ...(path === undefined || basis === undefined || data === undefined
                   ? {}
@@ -178,7 +187,8 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
  * - A commit of shadow mode is checked out only when the stored one was built
  *   on the requested head and passes every check of `unbundleCommit`.
  * - A base merge is pushed as the merge of the tip this checkout fetched, so
- *   the push policy never judges what the base branch brought in.
+ *   the push policy never judges what the base branch brought in. After an
+ *   agent worked on a conflict, only the commit the host made of its files is.
  */
 export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts {
   const { forges, workspaces, git, artifacts, clock } = options;
@@ -219,6 +229,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     scratchDir: lease.workspace.tempDir,
     baseChanges: async (limits) =>
       readBaseChanges(git, workspace, await baseTipOf(request, workspace), limits, request.signal),
+    takenNames: async () =>
+      readTakenNames(git, workspace, await baseTipOf(request, workspace), request.signal),
     contains: (sha: string) =>
       options
         .hostGitFor(request.pull.ref.repo)
@@ -254,31 +266,93 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   const syncCheckout = (
     request: Omit<CheckoutRequest, "profile">,
     lease: WorkspaceLease,
-  ): SyncCheckout => {
+  ): ConflictCheckout => {
     const { workspace } = lease;
     const { signal, pull } = request;
     const { repo } = pull.ref;
     const hostGit = options.hostGitFor(repo);
+    /** The tip of the base branch that `mergeBase` fetched. */
+    let theirs: string | null = null;
+    const fetched = (): string => {
+      if (theirs === null) throw new Error("the base branch was not merged yet");
+      return theirs;
+    };
     /** The merge this checkout made: the only commit it pushes. */
     let made: { readonly mergedBase: string; readonly commit: string } | null = null;
+    /** Whether a dry run accepted `made`. */
+    let accepted = false;
+    const { jobId, onActivity } = request;
+    const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
+    const { rebuildLockfile } = options;
+    const merging = (signal: AbortSignal): MergeOptions => ({
+      signal,
+      ...(rebuildLockfile === undefined
+        ? {}
+        : { regenerate: (job) => rebuildLockfile({ ...job, ...forJob, signal }) }),
+    });
     return {
-      release: () => lease.release(),
-      mergeBase: async () => {
+      cwd: workspace.path,
+      scratchDir: workspace.tempDir,
+      workspaceId: workspace.resourceId,
+      release: (given) => lease.release(given),
+      mergeBase: async (signal) => {
         const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
         const auth = {
           url: workspace.remoteUrl,
           ...(credentials === null ? {} : { credentials }),
         };
         made = null;
-        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, { signal });
+        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, merging(signal));
         const { kind, theirs: baseSha } = merged;
+        theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
         made = { mergedBase: baseSha, commit: merged.head };
         return { kind, baseSha, head: merged.head };
       },
+      openConflict: () => hostGit.openConflict(workspace, fetched(), signal),
+      conclude: async (signal) => {
+        const mergedBase = fetched();
+        made = null;
+        const done = await hostGit.concludeMerge(workspace, merging(signal));
+        if (done.kind === "unresolved") return done;
+        made = { mergedBase, commit: done.head };
+        return { kind: "merged", head: done.head, untouched: done.untouched };
+      },
+      runChecks: async (commit, signal) => {
+        const { runFixChecks } = options;
+        if (runFixChecks === undefined) throw new Error("no runner of the checks is composed");
+        const compareWith = fetched();
+        return runFixChecks({ workspace, commit, proofs: [], compareWith, signal, ...forJob });
+      },
+      keepSettled: async () => {
+        if (made === null || !accepted) throw new Error("no dry run accepted a merge to keep");
+        const { mergedBase, commit } = made;
+        const local = { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal };
+        try {
+          const own = await comparisonTree(git, local, workspace.headSha, commit, () =>
+            Promise.resolve(mergedBase),
+          );
+          const limits = { maxBytes: options.maxPatchBytes, signal };
+          const { patch } = await commitChange(git, workspace, { from: own, to: commit }, limits);
+          if (patch === null) return "too-large";
+          const id = randomUUID();
+          await artifacts.save({
+            ...{ id, threadKey: request.threadKey, runId: `${SETTLED_CONFLICT_RUN}${jobId}:${id}` },
+            ...{ headSha: workspace.headSha, baseSha: workspace.headSha },
+            ...{ patch, createdAt: clock.now() },
+          });
+          return "kept";
+        } catch (error) {
+          if (signal.aborted) throw error;
+          const reason = error instanceof Error ? error.name : "unknown";
+          options.log.event("resolve.patch-missing", { head: commit, reason });
+          return "failed";
+        }
+      },
       push: async (mode) => {
         if (made === null) throw new Error("there is no base merge to push");
         const outcome = await pushFrom(workspace, hostGit, mode, { ...made, signal });
+        accepted = outcome?.kind === "shadowed";
         return outcome === null ? { kind: "unknown" } : toFixOutcome(outcome);
       },
     };
@@ -533,7 +607,8 @@ export interface ComposeCheckoutsInput {
   /** What the size limits of a repository leave out, from configuration only. */
   sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   readonly maxPatchBytes: number;
-  readonly lockfiles?: readonly LockfileRegeneration[];
+  /** The lockfiles of a repository, which no agent merges as text; see `toLockfileRules`. */
+  lockfilesFor(repo: RepoRef): readonly LockfileRegeneration[];
   /**
    * A lock other workers honour, with what needs one: the shared object
    * cache and kept checkouts. Absent: every checkout is ephemeral and fetched
@@ -552,7 +627,11 @@ export interface ComposeCheckoutsInput {
     ClaimTestOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
   >;
-  /** Runs the operator's checks before a push; see `createFixChecks`. Absent: asking for them fails. */
+  /**
+   * Runs the operator's checks before a push, and the commands that rebuild
+   * lockfiles; see `createFixChecks` and `createLockfileRebuild`. Absent:
+   * asking for the checks fails, and no lockfile is rebuilt.
+   */
   readonly fixChecks?: Pick<
     FixCheckOptions,
     "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
@@ -609,7 +688,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     hostGitFor: (repo) =>
       new GitHost({
         ...{ git, log, identity: input.identity },
-        lockfiles: input.lockfiles ?? [],
+        lockfiles: input.lockfilesFor(repo),
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
@@ -620,6 +699,10 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     ...(testRuns === undefined ? {} : { testRuns }),
     ...(forChecks === undefined
       ? {}
-      : { runFixChecks: createFixChecks(forChecks), runFixSetup: createFixSetup(forChecks) }),
+      : {
+          runFixChecks: createFixChecks(forChecks),
+          runFixSetup: createFixSetup(forChecks),
+          rebuildLockfile: createLockfileRebuild(forChecks),
+        }),
   });
 }

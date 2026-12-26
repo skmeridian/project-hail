@@ -18,6 +18,7 @@ import { formatMachine, machineFindings } from "../compose/machineCheck.js";
 import type { MachineFindings } from "../compose/machineCheck.js";
 import { formatOnline, onlineFindings } from "../compose/onlineCheck.js";
 import type { OnlineFindings } from "../compose/onlineCheck.js";
+import { staffingOf } from "../compose/staffing.js";
 import { reportFailure } from "./worker.js";
 
 /**
@@ -111,7 +112,7 @@ export const configCheckCommand: Command = {
       return EXIT_FAILURE;
     }
     const { origin, text } = source;
-    const check = checkConfig(text);
+    const check = checkConfig(text, staffingOf);
     context.stdout(`checked ${describeOrigin(origin)}\n${formatConfigCheck(check)}`);
     if (!check.ok) return EXIT_FAILURE;
     let machine: MachineFindings = { problems: [], warnings: [] };

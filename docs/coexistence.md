@@ -133,7 +133,9 @@ An all-clear in a comment counts only if the comment names the commit. If this r
 
 ## Two Hail instances
 
-Two instances may run against the same database on purpose (two hosts for capacity) or by accident (a copied configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
+**For more capacity you do not need a second instance.** Run more workers with the same `routing.instance_id`, on as many hosts as you like: they share the repositories (see [Several workers with a file each](deployment.md#several-workers-with-a-file-each)). Two instances that list the same repositories do not share them. One holds the lease, and the other does nothing for them.
+
+Two instances may run against the same database on purpose (each with repositories of its own, or while a repository moves from one to the other) or by accident (an old configuration file, a host that was meant to be retired). For job claiming that is fine: a job is claimed by one worker. The lease covers what job claiming does not: scheduled work, reconciliation and anything else an instance starts on its own for "its" repositories.
 
 How the lease behaves:
 
@@ -240,7 +242,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
 
 - `--json` prints the same as one JSON document, for a script that compares Hail with something else. It always holds every commit on the code host that Hail worked on, the current one first.
   - `version` is 1. It goes up when a field goes or changes its meaning, not when one is added. `closedAt` and `due` are as in `hail decisions --json`.
-  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, `writes`, and `keptWork` with `id`, `commit`, `bytes` and `at`.
+  - Each of `heads` has `head`, `current`, `decision` (as in `hail decisions --json`), `reviews` with `findings`, `fixes` with `commit`, `files` and `fileCount`, `comments` with `kind`, `at` and `text`, `writes`, and `keptWork` with `id`, `commit`, `bytes`, `at` and `settledConflict`.
   - **`writes` is what Hail would have done on the code host besides posting a comment,** in the order of time, each with `kind`, `at` and `target`. `push` has the commit as its `target`, and `ask-reviewer` the configured name of the reviewer. For `answer-thread`, `resolve-thread`, `merge`, `enqueue` and `dequeue` (the merge queue) and `delete-branch` the `target` is null. The text of an `answer-thread`, and of a request that is a comment, is in `comments` too.
   - Hail sets no label and no check itself, so there is no kind for them. Taking its own entry out of the merge queue after a stop is not in the list, because Hail [really does that](decisions/0010-leaving-the-merge-queue-after-a-stop.md) in shadow mode too.
   - Each write stands once, in the entry of its commit, with the time when it was first due. A `merge` stays in the list when a later decision about the same commit is another one. `bot:retry` clears some of them for the current commit, so that they can be due again.
@@ -250,6 +252,7 @@ octo-org/widgets#8   e19a6b30f7d2  -                        outdated            
   - A comment that a version before the stored texts held back is missing, so do not count comments across that change.
 - `--fix <file>` writes the stored fix to a new file, as a patch against the pushed commit. It holds every fix since then. It never touches an existing file, follows no link and applies nothing. The patch is written as it is; when the secret scan finds something in it, that is said first.
 - **Work that became no fix is named too,** with its id, for example when a check failed and Hail stopped. [`hail patch export <id>`](cleanup.md#patches-of-interrupted-runs) writes it to a file. Hail did not accept it as a fix, so `--fix` does not write it.
+- **How an agent settled a conflict with the base branch is named in the same way.** That patch shows only what the agent made of both sides: it starts from git's own merge, with both sides between the conflict markers. It is to read and compare, and applies to no commit.
 - `--all` also shows the earlier commits of the pull request.
 - Text of an agent and of comments stands behind ` |`, and characters nobody can see are shown as codes such as `\u202e`. No line of Hail itself begins with that mark.
 - When there is nothing to show, it says why and what to do.
@@ -279,14 +282,14 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 
 - The verdict is recorded under a source of its own, `internal-unpushed`. No rule that lets a pull request go on reads that source: not the merge gate, not after the repository goes live, and not when the same commit is later pushed by somebody.
 - Nothing is posted about it, and no `effect.would` comment is logged, because nobody can see the commit. What the fixer said is kept in the database ([how long](cleanup.md#commits-of-shadow-mode)).
-- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post.
+- Every round counts against the same limits as in a live repository: rounds, no progress, size, time and budget. A limit that is reached ends the loop in one notice, which shadow mode records and does not post. An extension (`extend`) may allow fewer rounds here than it would live, so do not use it while you compare.
 - If the pull request gets a new head, or the repository leaves shadow mode, the stored commit is left behind and the pull request itself is reviewed.
 - When the review asks for nothing more, the merge gate decides at the stored commit, and the decision is the row of the pull request in the table above: `commit_sha` names the stored commit, `head_sha` the pushed head it was built on. Nothing follows it.
   - **What cannot be known is named, never passed.** `onlyIf` lists the required checks and the external review as `not-available-for-an-unpushed-commit`, with the reviewers a live run would ask. So such a decision is `would-merge` only where the repository requires neither checks nor an external review, and everything else has been looked at. Shadow mode asks no external reviewer about a stored commit, and a verdict about the pushed head is not carried over.
   - **At the stored commit:** the internal review, and the secret scan of its whole change. The scan reads the change as one, not each commit of it. A credential found in the pushed commits counts as well.
   - **The vulnerability check** runs on Hail's own host, so it has a result for a stored commit too ([how](security-gate.md#a-fix-that-shadow-mode-stored)). `vulnerabilities` in the decision names the commit that was really checked and the result. When the check did not complete, `onlyIf` has it as `vulnerability-check-failed`.
   - **Read from the pull request at that time:** consent, holds, people's reviews, threads, budgets, an instruction that waits, the kill switch. Conflicts and a base that moved are those of the pushed head.
-  - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread does.
+  - **Threads:** one that a live run would have answered and resolved itself is counted in `resolvedByFix` and does not stand in the way. Any other open thread that [counts](merging.md#whose-comment-thread-blocks) does.
   - A merge window or a merge queue is not looked at for a stored commit.
 - A stored commit that is gone or damaged ends the loop in one notice. No fix is repeated. A finished round whose commit is not on record is `undecided` in the table above, too.
 
@@ -296,6 +299,6 @@ A fix in shadow mode is not pushed, so the code host never shows it. Hail keeps 
 2. **Shadow.** List the repository with `mode: shadow`. Leave the old system in charge. Compare Hail's `effect.would` events with what the old system actually did on the same pull requests: the same verdicts at the same commits, the same merges, no notice the old system would not have posted.
 3. **Drain.** Stop the old system from starting new work on the repository and let what it has in flight finish. Two systems must never both be live on one pull request; there is no lease between Hail and a foreign bot, so this step is the operator's.
 4. **Go live.** Remove the repository from the old system's configuration, then set `mode: live`. Hail starts from the pull requests' current state on the forge; it does not import the old system's history. **Every open pull request that is opted in is reviewed again, and that costs tokens:** what shadow mode reviewed or finished does not count for a live run. Hail begins with at most 10 of them an hour per repository, those with the latest activity first, unless an event starts one sooner. To spend less, take the opt-in label off the pull requests that can wait before you go live.
-5. **Back out** by setting `mode: shadow` or `off` again, [in the file of every worker](deployment.md#receiving-webhooks). `off` refuses writes outright.
+5. **Back out** by setting `mode: shadow` or `off` again, [in the file of every worker](deployment.md#stopping-hail-for-a-repository). `off` refuses writes outright.
 
-Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos` and stop it cleanly (it releases the lease), or let its lease expire; the new instance takes the lease on its next tick.
+Moving a repository from one Hail instance to another is the same shape with the lease doing step 3: take the repository out of the old instance's `owned_repos`, in the file of every worker, and then stop or restart **all** of its workers. They share the lease, and it ends with the last one; that of a killed worker runs out by itself. The new instance takes the lease when its worker next renews its leases, at the latest after a third of `routing.lease_ttl`. That is the worker's own doing; `hail tick` has no part in it.

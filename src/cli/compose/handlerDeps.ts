@@ -227,6 +227,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         settleMs: parseDuration(config.reconcile.settle),
         lookbackMs: parseDuration(config.reconcile.lookback),
       },
+      namedBranches: {
+        baseBranches: settings.merge.base_branches,
+        protectedBranches: settings.merge.protected_branches,
+      },
     };
   };
 

@@ -1,7 +1,9 @@
-import type { HailConfig, RepoConfig } from "../../config/types.js";
+import { agentReviewersOf } from "../../config/reviewStages.js";
+import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { canRun, JOB_KINDS, JOB_NEEDS } from "../../core/types.js";
 import type { JobKind, JobNeed } from "../../core/types.js";
 import { formatDuration, parseDuration } from "../../util/duration.js";
+import { conflictRole } from "./conflictRole.js";
 import { ComposeError } from "./runtime.js";
 import { servedRepos } from "./startChecks.js";
 
@@ -31,7 +33,10 @@ const longest = (commands: readonly Command[]): number =>
   Math.max(0, ...commands.map(({ timeout }) => parseDuration(timeout)));
 
 /** Two runs of the slowest agent a role may use. */
-function agentTime(config: HailConfig, role: RepoConfig["roles"]["fix"] | undefined): number {
+function agentTime(
+  config: HailConfig,
+  role: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
+): number {
   if (role === undefined) return 0;
   const pinned = role.pinned === undefined ? [] : [role.pinned];
   const ids = [...role.agents, ...role.failover, ...pinned];
@@ -56,6 +61,27 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       const prepared = repo.fix.verify_checks ? total(setup) : 0;
       return agentTime(config, repo.roles.fix) + prepared + checks + claimed;
     }
+    case "run.update-branch":
+      return repo.sync.policy === "merge-base" ? total(repo.sync.lockfiles) : 0;
+    case "run.resolve-conflict": {
+      const settles = conflictRole(repo);
+      if (settles === null) return 0;
+      const { setup, commands, recheck_timeout: again } = repo.checks;
+      const checked = repo.fix.verify_checks && commands.length > 0;
+      // As for a fix, a failed command runs again, and then on the base branch.
+      const checks = checked ? total(setup) + total(commands) + 2 * parseDuration(again) : 0;
+      // The lockfiles are rebuilt once: by the merge, or after the agent.
+      return total(repo.sync.lockfiles) + agentTime(config, settles) + checks;
+    }
+    case "run.external-agent":
+      // One job is one review by one of them.
+      return Math.max(
+        0,
+        ...agentReviewersOf(config, repo).map((id) => {
+          const reviewer = config.reviewers[id];
+          return agentTime(config, reviewer?.type === "agent" ? reviewer : undefined);
+        }),
+      );
     case "run.scan":
       // Every audit runs on the head and on the commit the branch started from.
       return (
@@ -79,9 +105,9 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
  * fits ({@link ClaimWindow.fits}).
  *
  * Not counted: a second agent that takes over because the first one's
- * allowance ran out, a second command that fails in the same round, and
- * claimed tests after the first. A job that takes
- * longer for such a reason and is cut off by the host loses what its agent did:
+ * allowance ran out, a second command that fails in the same round, claimed
+ * tests after the first, and a second lockfile that one entry of
+ * `sync.lockfiles` names. A job that takes longer for such a reason and is cut off by the host loses what its agent did:
  * its lease runs out, another worker starts it again, and the claim counts
  * towards the limit of claims that nobody gave back.
  */

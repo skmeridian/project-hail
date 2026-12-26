@@ -11,6 +11,8 @@ export interface StatusEffects {
   readonly fixPush: string;
   /** The record of an `on` that did not count. */
   readonly onRefused: string;
+  /** The place in the merge line, with the number of the pull request in front. */
+  readonly line: string;
   /** The key in an effect's detail that marks a row of shadow mode. */
   readonly shadowFlag: string;
 }
@@ -115,7 +117,7 @@ export async function countLongOff(db: Pick<Db, "query">, seconds: number): Prom
 /**
  * One row per pull request. `$1` repositories, `$2` thread key, `$3` most
  * rows, `$4` to `$7` {@link StatusEffects}, `$8` one repository, `$9`
- * {@link HOUSEKEEPING}, `$10` the kind of a refused `on`; the jobs are ranked as `jobRank` does. The names in the JSON are those of
+ * {@link HOUSEKEEPING}, `$10` the kind of a refused `on`, `$11` that of a place in the merge line; the jobs are ranked as `jobRank` does. The names in the JSON are those of
  * {@link StatusFacts}; its times are told by {@link DATES}.
  */
 const READ = `
@@ -134,7 +136,11 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
       FROM agent_run a JOIN job j ON j.id::text = a.job_id AND j.state = 'claimed'
       WHERE a.thread_key = t.thread_key AND a.finished_at IS NULL
       ORDER BY a.started_at DESC LIMIT 1),
-    'wait', (SELECT jsonb_build_object('reason', w.reason, 'since', w.created_at, 'until', w.expires_at)
+    'wait', (SELECT jsonb_build_object('reason', w.reason, 'since', w.created_at, 'until', w.expires_at,
+        'front', CASE WHEN w.reason = 'merge-turn' THEN (SELECT jsonb_build_object(
+            'number', e.detail->'front', 'shared', e.detail->'shared' = 'true')
+          FROM effect e WHERE e.thread_key = t.thread_key AND e.kind = $11
+            AND jsonb_typeof(e.detail->'front') = 'number' LIMIT 1) END)
       FROM thread_wait w WHERE w.thread_key = t.thread_key
       ORDER BY COALESCE(w.expires_at <= now(), false), w.expires_at NULLS LAST LIMIT 1),
     'stop', (SELECT jsonb_build_object('reason', COALESCE(e.detail->>'reason', ''), 'at', e.updated_at,
@@ -228,7 +234,7 @@ export async function readStatus(
     const read = await tx.query<{ total: number; facts: string }>(READ, [
       ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.threadKey ?? null],
       ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
-      ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused],
+      ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused, effects.line],
     ]);
     const seen = await tx.query<WorkersSeen>(WORKERS, [PRESENCE_ALIVE_MS]);
     const [at, all] = [clock.rows[0]?.at, seen.rows[0]];

@@ -14,10 +14,11 @@ import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
 import type { NoticeContext } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
+import type { ReadingRefusal } from "./ports.js";
 import { isOutcome, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
-import type { LoopQuestion } from "./deps.js";
+import type { ConflictTry, LoopQuestion, RepeatedConflict } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
@@ -228,6 +229,10 @@ export type GovernedRound =
       readonly lineAllowance: number | null;
       /** Before a push: the size of the pull request before the first fix. Null when it is not known. */
       readonly sizeBefore: number | null;
+      /** Before a conflict goes to an agent: the number of the try. Null when the governor gave none. */
+      readonly conflictTry: ConflictTry | null;
+      /** The files that conflicted before in this pull request. */
+      readonly repeated: readonly RepeatedConflict[];
     };
 
 /**
@@ -252,7 +257,8 @@ export async function governRound(
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
     const { lineAllowance = null, sizeBefore = null } = decision;
-    return { stopped: null, lineAllowance, sizeBefore };
+    const { conflictTry = null, repeated = [] } = decision;
+    return { stopped: null, lineAllowance, sizeBefore, conflictTry, repeated };
   }
   const parked = decision.action === "park";
   const notice = buildNotice({
@@ -332,7 +338,25 @@ function budgetRefusal({ limit, used, projected }: BudgetStatus): {
   };
 }
 
-/** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
+/** Reason of the stop before an agent that may read outside its checkout. */
+export const READS_OUTSIDE = "agent-reads-outside";
+
+const AGENT_READS = "The agent for this step may be able to read files outside its checkout";
+
+/** What the pull request is told. What was found on the machine is only in the log of the start. */
+const READING_REFUSED: Readonly<Record<ReadingRefusal, string>> = {
+  public: `${AGENT_READS}, and this repository is public, or Hail could not read whether it is.`,
+  "not-accepted": `${AGENT_READS}, and the configuration of this repository does not accept that.`,
+  "sign-ins": `${AGENT_READS}, and the machine it would run on is not set up for that.`,
+};
+
+/** The reason code of a refusal, as its stop carries it. */
+export function refusalReason({ kind }: TicketRefusal): string {
+  if (kind === "halt") return "no-usable-runner";
+  return kind === "reads-outside" ? READS_OUTSIDE : "budget-exhausted";
+}
+
+/** The stop for a run that may not start: no usable runner, an agent that may read too much, or a budget that would be exceeded. */
 export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeWithFollowUps {
   if (refusal.kind === "halt") {
     const notice = stopNotice("runner-unavailable", at, {
@@ -341,6 +365,19 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
       why: refusal.reason,
     });
     return stopWith(notice, "no configured runner can take the role");
+  }
+  if (refusal.kind === "reads-outside") {
+    const notice = stopNotice(
+      "config-invalid",
+      at,
+      {
+        reason: READS_OUTSIDE,
+        what: "No agent was started for this step.",
+        why: READING_REFUSED[refusal.refusal],
+      },
+      ["Ask an operator of Hail to give this step an agent that stays inside its checkout."],
+    );
+    return stopWith(notice, "the agent may read files outside its checkout; nothing was run");
   }
   const { why, actions } = budgetRefusal(refusal.status);
   const what = "The step was not run: a budget would be exceeded.";

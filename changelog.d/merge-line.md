@@ -1,0 +1,1 @@
+Added: The store and the rule for the merge order: which pull requests are ready to merge, since when, and which of them change the same files (`src/pipeline/ordering`, migration `155_merge_line.sql`, an index). Nothing uses them yet, so nothing changes in how pull requests merge.

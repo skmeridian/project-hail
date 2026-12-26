@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { checkInstallation, settleDefaultForge } from "./checks/installation.js";
-import { checkRepo } from "./checks/repo.js";
+import { checkRepo, checkSeat } from "./checks/repo.js";
 import { checkSecrets } from "./checks/secrets.js";
 import { IssueList } from "./issues.js";
 import { deepFreeze, hasPath, isPlainObject, mergeOverrides } from "./merge.js";
@@ -16,7 +16,7 @@ type Root = z.output<typeof root>;
 const REPLACE_WHOLE: ReadonlySet<string> = new Set(["consent"]);
 
 /** Keys of a repository entry that are not settings. */
-const ENTRY_ONLY = new Set(["forge", "enabled", "mode"]);
+const ENTRY_ONLY = new Set([...["forge", "enabled", "mode"], "accept_agents_read_worker_files"]);
 
 /**
  * Builds each repository's resolved view and checks the rules that span
@@ -40,6 +40,12 @@ export function resolveConfig(
 
   const rawRoot = isPlainObject(raw) ? raw : {};
   checkSecrets(rawRoot, issues);
+  for (const [id, reviewer] of Object.entries(parsed.reviewers)) {
+    if (reviewer.type !== "agent") continue;
+    checkSeat(reviewer, parsed.agents, (path, message) => {
+      issues.add(["reviewers", id, ...path], message);
+    });
+  }
   const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
@@ -89,6 +95,7 @@ export function resolveConfig(
       ...viewOf(settings, mode, owned === undefined || owned.includes(slug.toLowerCase())),
       slug,
       forge: forgeId,
+      accept_agents_read_worker_files: entry.accept_agents_read_worker_files,
     };
   }
 
@@ -109,6 +116,7 @@ function viewOf(
     ...settings,
     enabled: mode !== "off",
     mode,
+    accept_agents_read_worker_files: [],
     owned,
     trust: {
       maintainers: authz.roles.maintainer.users,

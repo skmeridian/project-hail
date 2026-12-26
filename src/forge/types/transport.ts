@@ -30,6 +30,17 @@ export interface HttpRequest {
    * queue is one. A pause of everything and a spent limit hold it back too.
    */
   readonly pastWritePause?: true;
+  /**
+   * Finds a rate limit in an answer that looks like a success, for an API that
+   * reports one with status 200. It is then kept and shared like any other.
+   */
+  readonly limitIn?: (response: HttpResponse) => RateLimitFound | null;
+}
+
+/** A rate limit read from an answer. */
+export interface RateLimitFound {
+  readonly scope: "primary" | "secondary";
+  readonly resetAt: Date;
 }
 
 /** The response to an {@link HttpRequest}. Header names are lower-case. */

@@ -48,6 +48,7 @@ profiles:
       - "read-only"
   workspace-write:
     enforcement: prompt-only
+    reads_outside: "yes"
     args:
       - "--tools"
       - "run_terminal_cmd,read_file,search_replace,write,grep,list_dir"

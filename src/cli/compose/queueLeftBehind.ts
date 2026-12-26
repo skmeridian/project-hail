@@ -3,6 +3,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Queryable } from "../../core/db.js";
 import { wakeQueueLooks } from "../../core/killSwitch.js";
 import { repoIdOfLease } from "../../core/ownership.js";
+import { sharedWithOther } from "../../core/ownershipPg.js";
 import type { Logger } from "../../core/types.js";
 import { prRefFromThreadKey } from "../../forge/types.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
@@ -97,7 +98,7 @@ export async function followedEntries(
  *   took to end it: the looks at its entries are made due now, and they take
  *   the entries out (ADR 0012).
  *   An entry that no job looks at any more counts like one of the last kind.
- * - One whose lease another instance holds: that instance follows them.
+ * - One that another instance holds, or another worker of this one: that one follows them.
  * - Any other: nobody has a part in it, so a person must take them out.
  *
  * Invariant: one log line for each, and nothing is sent to a code host from
@@ -110,17 +111,24 @@ export async function warnLeftBehind(
   config: HailConfig,
   instanceId: string,
   log: Logger,
-  { told, serving }: { readonly told: ReadonlySet<string>; readonly serving: readonly string[] } = {
-    told: new Set(),
-    serving: [],
-  },
+  {
+    told = new Set(),
+    serving = [],
+    workerId = "",
+  }: {
+    readonly told?: ReadonlySet<string>;
+    readonly serving?: readonly string[];
+    /** This process, whose own share in a lease does not count. */
+    readonly workerId?: string;
+  } = {},
 ): Promise<ReadonlySet<string> | null> {
   try {
     const followed = await followedEntries(db, ["confirmed"]);
     if (followed.length === 0) return new Set();
     const leases = await db.query<{ repo_id: string }>(
-      "SELECT repo_id FROM repo_ownership WHERE expires_at > now() AND instance_id <> $1",
-      [instanceId],
+      `SELECT repo_id FROM repo_ownership
+       WHERE expires_at > now() AND (instance_id <> $1 OR ${sharedWithOther("$2::text")})`,
+      [instanceId, workerId],
     );
     const held = leases.rows.map((row) => row.repo_id);
     const found = leftBehind(config, followed, held);
@@ -132,8 +140,8 @@ export async function warnLeftBehind(
         repo,
         prs: prs.join(", "),
         todo:
-          "Another instance holds the repository and follows these merge-queue entries. " +
-          "If no instance is to serve it, a person must take them out of the queue.",
+          "Another worker or instance serves the repository and follows these merge-queue entries. " +
+          "If none is to serve it, change the configuration file of each one.",
       });
     }
     const ours = new Set(serving.map((slug) => slug.toLowerCase()));
@@ -186,6 +194,7 @@ export function leftBehindWatch(
   instanceId: string,
   log: Logger,
   ending: () => readonly string[] = () => [],
+  workerId = "",
 ): (now: HailConfig) => Promise<void> {
   let atStart: readonly string[] | undefined;
   let served: readonly string[] | undefined;
@@ -198,7 +207,7 @@ export function leftBehindWatch(
     told = new Set([...told].filter((slug) => !again.has(slug.toLowerCase())));
     if (before?.every((slug) => served?.includes(slug)) === true) return;
     const serving = [...atStart, ...ending()];
-    const found = await warnLeftBehind(db, now, instanceId, log, { told, serving });
+    const found = await warnLeftBehind(db, now, instanceId, log, { told, serving, workerId });
     // Not read: the next call looks again.
     if (found === null) served = before;
     else told = found;

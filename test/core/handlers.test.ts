@@ -38,7 +38,6 @@ describe("claimableKinds", () => {
     assert.deepEqual(claimableKinds(registry, new Set<JobNeed>(["workspace"])), [
       "comment",
       "run.merge",
-      "run.update-branch",
     ]);
     assert.equal(claimableKinds(registry, new Set<JobNeed>(["workspace", "agent"])).length, 4);
   });

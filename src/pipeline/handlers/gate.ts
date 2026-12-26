@@ -14,19 +14,20 @@ import {
   roundBrakeNotice,
 } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
-import type { Blocker, Notice, PrSnapshot } from "../types.js";
+import type { Blocker, Notice } from "../types.js";
 
 import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
-import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
+import type { GateAdvisory, GateDeps, GateFacts } from "./gateFacts.js";
 import { showReviews, unpublishedBlocker } from "./reviewCheck.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan, SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
 import { scansFinished, scanStop } from "./scanNotice.js";
+import { inTurn, skippedNote } from "./mergeTurn.js";
 import { postOnce } from "./post.js";
 import {
   judge,
@@ -41,7 +42,7 @@ import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK }
 import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 import { reopenThreads } from "./threadRecord.js";
-import { tellUncounted } from "./uncounted.js";
+import { passedOver, tellUncounted } from "./uncounted.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
 export const GATE_WAIT_EFFECT = "gate-wait";
@@ -279,6 +280,17 @@ async function evaluate(
     const inputs = { ...facts.inputs, waitingSince: { reason, since } };
     decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
   }
+  const { files } = facts.rules;
+  const pull = facts.snapshot.pr.ok ? facts.snapshot.pr.value : target.pull;
+  const request = { threadKey, scope: target, pull, files, setup, log: ctx.log };
+  // Before the order is asked: a new place in the line clears the note.
+  const note = decision.kind === "skip" ? null : await skippedNote(deps, request);
+  if (note !== null) await advise(deps, ctx, target, threadKey, [note]);
+  const turn =
+    decision.kind === "merge" && !canMerge
+      ? { decision, wake: [] }
+      : await inTurn(deps, request, decision);
+  decision = turn.decision;
   // The record of what the decision rests on: a scan that is off reads "not-scanned", never "clean".
   // One event per scan: a field named after secrets would be redacted.
   for (const scan of SCANS) {
@@ -294,12 +306,11 @@ async function evaluate(
       const blocker = unpublishedBlocker(reviewCheck);
       decision = { kind: "refuse", blocker, blockers: [blocker], notice: true };
     }
-    if (facts.snapshot.changeRequests.ok) {
-      // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
-      const { uncounted } = facts.snapshot.changeRequests.value;
-      await tellUncounted(deps, ctx, target, threadKey, uncounted);
-    }
-    await advise(deps, ctx, target, setup, facts.snapshot);
+    // Before the merge is queued: a comment that cannot be posted fails the job, and nothing is merged.
+    const merging = decision.kind === "merge";
+    await tellUncounted(deps, ctx, target, threadKey, passedOver(facts), merging);
+    const said = setup.advisories?.(facts.snapshot) ?? [];
+    await advise(deps, ctx, target, facts.snapshot.threadKey, said);
     const { internal, external } = deps.stages(target.repo);
     const threads = facts.snapshot.threads.ok ? facts.snapshot.threads.value : [];
     const reviewed = internal === "required" || external === "required";
@@ -334,7 +345,7 @@ async function evaluate(
   });
   // A pass that goes on is recorded by the merge, which decides the rest.
   const goesOn = (acted.followUps ?? []).length > 0 && said === null;
-  const outcome = { ...acted, followUps: [...tell, ...(acted.followUps ?? [])] };
+  const outcome = { ...acted, followUps: [...turn.wake, ...tell, ...(acted.followUps ?? [])] };
   if (decision.kind === "merge" && goesOn) return outcome;
   const look = inQueue ? [lookForGate(threadKey, head)] : [];
   const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
@@ -363,7 +374,7 @@ async function evaluate(
 }
 
 /**
- * Posts what the advisory rules have to say, once per (reason, head).
+ * Posts what the advisory rules and the merge order have to say, once per (reason, head) or as they ask.
  *
  * Invariants: an advisory never changes the decision; it is posted through
  * `postOnce` (consent re-read, the effect ledger, held back in shadow mode),
@@ -374,12 +385,14 @@ async function advise(
   deps: GateDeps,
   ctx: HandlerContext,
   target: StageTarget,
-  setup: GateSetup,
-  snapshot: PrSnapshot,
+  threadKey: string,
+  advisories: readonly GateAdvisory[],
 ): Promise<void> {
   const prefix = target.settings.markerNamespace ?? "hail";
-  for (const advisory of setup.advisories?.(snapshot) ?? []) {
-    const marker = `<!-- ${prefix}: advisory reason=${advisory.reason} head=${advisory.head} -->`;
+  for (const advisory of advisories) {
+    const { once } = advisory;
+    const about = once === undefined ? `head=${advisory.head}` : `once=${once}`;
+    const marker = `<!-- ${prefix}: advisory reason=${advisory.reason} ${about} -->`;
     const text = [advisory.what, advisory.why, ...advisory.actions.map((line) => `- ${line}`)];
     const body = guardOutbound(`${text.join("\n\n")}\n\n${marker}`, {
       origin: "host",
@@ -387,9 +400,9 @@ async function advise(
       commandTags: Object.values(target.settings.tags),
     }).text;
     const result = await postOnce(deps, ctx, target, {
-      threadKey: snapshot.threadKey,
+      threadKey,
       effectKind: ADVISORY_EFFECT,
-      effectKey: `${advisory.reason}:${advisory.head}`,
+      effectKey: `${advisory.reason}:${once ?? advisory.head}`,
       head: advisory.head,
       body,
       isThisPost: (comment) => comment.body.includes(marker),

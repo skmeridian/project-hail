@@ -12,10 +12,12 @@ import type {
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
-import { namedFix } from "../gate/threadAnswers.js";
+import { blockingThreads, namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
 import type { RerunSettings } from "../merge/rerun.js";
+import type { MergeLineStore } from "../ordering/line.js";
+import type { MergeOrder } from "../ordering/turn.js";
 import { rateLimited, readable, unreadable } from "../types.js";
 import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.js";
 
@@ -24,6 +26,8 @@ import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import { comparedBase, readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { readMergeability } from "./baseDrift.js";
+import { seated } from "./externalSeat.js";
 import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
 import { requestsThatStart } from "./requestStart.js";
@@ -39,6 +43,7 @@ import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
 import { headSince } from "./stageKit.js";
 import type { StageDeps } from "./stageKit.js";
+import { mayPassThreads, strangersThreads } from "./threadAccess.js";
 import { openRemarksOf, readSettledReplies } from "./threadRecord.js";
 import { readObjections } from "./threadVoices.js";
 import { isFixVerified } from "./verifiedFix.js";
@@ -54,6 +59,8 @@ export interface GateSetup {
   readonly gate: Gate;
   readonly merge: MergeConfig;
   readonly capabilities: MergeCapabilities;
+  /** How overlapping pull requests take turns. Absent: not at all. */
+  readonly order?: MergeOrder;
   /**
    * What the advisory rules have to say about this snapshot. An advisory
    * never blocks; the gate handler posts each once per (reason, head).
@@ -67,6 +74,8 @@ export interface GateSetup {
 export interface GateAdvisory {
   /** Stable lowercase reason; the advisory is posted once per (`reason`, `head`). */
   readonly reason: string;
+  /** What it is posted once for instead of the head. Fixed by Hail, never pull request text. */
+  readonly once?: string;
   readonly head: string;
   readonly what: string;
   readonly why: string;
@@ -142,6 +151,11 @@ export interface GateFactSources {
    * the commits. False saves reading them. Absent: true.
    */
   rulesRead?(repo: RepoRef, need: "files" | "commits"): boolean;
+  /**
+   * Whether a merge in the repository needs a branch that contains the latest
+   * commit of its base. False saves asking the code host. Absent: true.
+   */
+  needsUpToDate?(repo: RepoRef): boolean;
   /** The branches Hail merges into besides the default branch, by exact name. */
   baseBranches(repo: RepoRef): readonly string[];
   /** Stable account ids whose reply answers a review thread. */
@@ -175,7 +189,7 @@ export interface GateFactSources {
  */
 export type MergeStepPorts = Pick<
   GateDeps,
-  "externalReview" | "agentReviews" | "gateFor" | "facts"
+  "externalReview" | "agentReviews" | "gateFor" | "facts" | "mergeLine"
 >;
 
 /** The bundle the stage handlers take, from the one every handler is built from. */
@@ -193,6 +207,8 @@ export interface GateDeps extends StageDeps {
    */
   gateFor(repo: RepoRef, rules: GateRuleFacts): GateSetup | null;
   readonly facts: GateFactSources;
+  /** The pull requests that are ready to merge. Absent: nobody waits for a turn. */
+  readonly mergeLine?: MergeLineStore;
 }
 
 /**
@@ -212,9 +228,12 @@ export async function attempt<T>(read: () => Promise<T>): Promise<Readable<T>> {
   }
 }
 
-/** What is known about the scans when they may not be looked up: nothing. */
-function noScans(head: string): ScanFacts {
-  const scan = { head, outcome: "unreadable" } as const;
+/**
+ * What is known about the scans when they may not be looked up: nothing. Under
+ * a rate limit nobody knows yet whether they may, so there is no result yet.
+ */
+function noScans(head: string, limited = false): ScanFacts {
+  const scan = { head, outcome: limited ? "pending" : "unreadable" } as const;
   return { secrets: scan, vulnerabilities: scan, ask: null };
 }
 
@@ -273,6 +292,20 @@ function anyOf(a: Readable<boolean>, b: Readable<boolean>): boolean | null {
   return a.ok && b.ok ? false : null;
 }
 
+/** The threads that would block the merge and that it passes over, or undefined when none may be passed over here. */
+async function readPassedThreads(
+  deps: GateDeps,
+  scope: Scope,
+  threads: Readable<readonly ReviewThread[]>,
+  { hostRules }: ChecksInput,
+  by: GateInputs["replyAuthors"],
+  reviewed: boolean,
+): Promise<readonly ReviewThread[] | undefined> {
+  if (!threads.ok || !mayPassThreads(scope, hostRules)) return undefined;
+  const { open, silent } = blockingThreads(threads.value, by, reviewed);
+  return strangersThreads(deps, scope, [...open, ...silent]);
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -322,6 +355,8 @@ export async function readGateFacts(
     attempt(() => host.prs.get(ref)),
     deps.readConsent(ref),
   ]);
+  // As in `attempt`: what fails for the moment is tried again and never called unreadable.
+  if (decision.passing) throw new TransientError("consent could not be read just now");
   const consent = toReadableConsent(decision);
   const botId = deps.self(repo.forgeId).accountIds.find((id) => id !== "") ?? null;
   const selfIds = deps.self(repo.forgeId).accountIds.filter((id) => id !== "");
@@ -394,7 +429,7 @@ export async function readGateFacts(
         const starting = await requestsThatStart(deps, scope, threadKey, pull);
         return { requests, startsFixer: starting.length > 0 };
       }),
-      attempt(() => host.prs.mergeability(ref)),
+      attempt(() => readMergeability(host, pull, facts.needsUpToDate?.(repo) ?? true)),
       attempt(async () => {
         const compared = comparedBase(pull.baseBranch, facts.baseBranches(repo));
         return currentChecks(await host.checks.atCommit(repo, head, compared), head);
@@ -433,18 +468,22 @@ export async function readGateFacts(
         ...{ clearTag, fixTag },
       })
     : standing;
+  let externalLate = false;
+  let externalPausedUntil: Date | null = null;
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
     if (!activity.ok) throw new Error("activity unreadable");
     const reading = await readChain({
       deps,
       target: scope,
-      setup: chain,
+      setup: await seated(deps, scope, chain, { threadKey, head, claim: false }),
       threadKey,
       activity: activity.value,
       headSince: since,
       baseChange: await baseChange(deps, scope, threadKey, pull),
     });
+    externalLate = reading.verdict.kind === "waiting" && reading.late;
+    externalPausedUntil = reading.pausedUntil;
     // Nobody was asked yet: that is "no review on record", which routes to the stage, not a wait.
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
@@ -475,7 +514,9 @@ export async function readGateFacts(
     return { head, files, commits, waivers };
   };
   const readStored = () =>
-    decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
+    decision.granted
+      ? readScans(deps, scope, threadKey, pull)
+      : Promise.resolve(noScans(head, decision.reason === "rate-limited"));
   const scans = kept?.scans ?? (await readStored());
   const { scripts } = scans;
   const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
@@ -526,6 +567,15 @@ export async function readGateFacts(
     ]);
   const heard = decision.granted ? news : readable(null);
 
+  const by: GateInputs["replyAuthors"] = {
+    ...replyAuthors,
+    settledReplies,
+    objections: talk.ok ? talk.value.objections : [],
+    openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
+    ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
+  };
+  const passed = await readPassedThreads(deps, scope, threads, checksInput, by, reviewed);
+
   return {
     snapshot: {
       ref: pull.ref,
@@ -553,15 +603,10 @@ export async function readGateFacts(
       budget: budgetInput,
       ...{ base, pendingInstruction },
       newComments: heard.ok ? readable(pendingOf(heard.value)) : heard,
+      externalLate,
       waitingSince: null,
-      replyAuthors: {
-        ...replyAuthors,
-        settledReplies,
-        objections: talk.ok ? talk.value.objections : [],
-        openRemarks: threads.ok ? openRemarksOf(threads.value, chain, activity) : [],
-        ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
-      },
-      headSince: since,
+      replyAuthors: { ...by, ...(passed === undefined ? {} : { passedThreads: passed }) },
+      ...{ headSince: since, externalPausedUntil },
     },
     rules,
     scans,

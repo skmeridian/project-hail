@@ -30,18 +30,26 @@ export function lastLookOf(effects: Pick<EffectLedger, "get">): LastLook {
   };
 }
 
+/** The answers that say: this worker does not serve the repository. */
+const NOT_SERVED_HERE: readonly string[] = ["dropped", "not-listed", "off"];
+
 /**
- * The worker's question before a job: {@link ownershipOf}, except that a last
- * look at a repository the file gave up needs only the lease.
+ * The worker's question before a job: {@link ownershipOf}, except that
+ * - a job of a repository this worker does not serve is not its to end while
+ *   another worker or instance looks after the repository, and
+ * - a last look at a repository the file gave up needs only the lease.
  */
 export function decideForJob(
   input: OwnershipInput,
   modes: Pick<JobModes, "gaveUp">,
   isLastLook: LastLook,
+  servedElsewhere: (repo: RepoRef) => Promise<boolean>,
 ): (repo: RepoRef, job: Job) => Promise<OwnershipDecision> {
   return async (repo, job) => {
     const decision = await ownershipOf(input, repo);
-    if (decision.allowed || !modes.gaveUp(repo) || !(await isLastLook(job))) return decision;
+    if (decision.allowed || !NOT_SERVED_HERE.includes(decision.reason)) return decision;
+    if (await servedElsewhere(repo)) return { allowed: false, reason: "served-by-another-worker" };
+    if (!modes.gaveUp(repo) || !(await isLastLook(job))) return decision;
     return ownershipAtStart(input, repo);
   };
 }

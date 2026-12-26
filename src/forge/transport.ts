@@ -1,9 +1,15 @@
 import type { Clock } from "../core/types.js";
 import { redact } from "../util/redact.js";
+import { assertMayLeave, isSendRefusal } from "../util/sendCheck.js";
 import { etagCacheKey } from "./etagCache.js";
 import type { EtagCache } from "./etagCache.js";
 import { DEFAULT_BUCKET, headerRatePolicy } from "./rateBudget.js";
-import type { RateBudgetTracker, RatePolicy, RequestEffect } from "./rateBudget.js";
+import type {
+  RateBudgetTracker,
+  RateLimitSignal,
+  RatePolicy,
+  RequestEffect,
+} from "./rateBudget.js";
 import { HostError, RateLimited } from "./types.js";
 import type { AccessToken, HostErrorKind, HttpRequest } from "./types.js";
 import type { HttpResponse, HttpTransport, TokenProvider } from "./types.js";
@@ -68,9 +74,29 @@ export interface FetchTransportOptions {
   /** When set, `GET`s without an explicit `etag` are made conditional transparently. */
   readonly etagCache?: EtagCache;
   readonly retry?: Partial<RetryOptions>;
-  /** Per-try time limit. A try that exceeds it fails as `transient`. */
+  /**
+   * Per-try time limit, the answer's body included. Defaults to
+   * {@link REQUEST_TIMEOUT_MS}, and for a request that keeps only the end of a
+   * long body (`tailBytes`) to {@link DOWNLOAD_TIMEOUT_MS}. A read that exceeds
+   * it fails as `transient`; the outcome of a write is then unknown.
+   */
   readonly timeoutMs?: number;
+  /**
+   * True for a transport that only signs in: its requests change nothing on
+   * the forge, and one answer can serve several jobs, so no job's send check
+   * is asked for them.
+   */
+  readonly signsIn?: boolean;
 }
+
+/**
+ * How long an answer may take. GitHub ends a request itself after 10 seconds
+ * of work; three times that leaves room for the way there and back. Without a
+ * limit one request that hangs would hold every later write of the process.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** The same for the end of a long log, which is read as a whole while it downloads. */
+export const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 const DEFAULT_RETRY: RetryOptions = { attempts: 3, baseDelayMs: 500, maxDelayMs: 8_000 };
 const MESSAGE_LIMIT = 300;
@@ -186,6 +212,9 @@ function describeBody(text: string): string {
  * - Only `GET` is retried, and only for failures expected to pass. A write
  *   is sent at most once, because replaying it could apply it twice; when
  *   its outcome cannot be known it throws {@link WriteOutcomeUnknown}.
+ * - Directly before a write leaves, and before it is sent again with a fresh
+ *   credential, the send check of the job that made it is asked
+ *   (`assertMayLeave`). It may have waited in line since it was asked first.
  * - A rejected credential (401) is dropped and the request is tried once
  *   more with a fresh one.
  */
@@ -258,7 +287,8 @@ export class FetchTransport implements HttpTransport {
         return await this.once(request, url, token);
       } catch (err) {
         // Everything transient that `once` throws happened at or after the send.
-        if (err instanceof WriteOutcomeUnknown) throw err;
+        // A refusal of the send check is the exception: it comes right before.
+        if (err instanceof WriteOutcomeUnknown || isSendRefusal(err)) throw err;
         if (request.method !== "GET" && err instanceof HostError && err.kind === "transient") {
           throw new WriteOutcomeUnknown(err.message, err.status, { cause: err });
         }
@@ -312,7 +342,16 @@ export class FetchTransport implements HttpTransport {
     const validator = request.etag ?? cached?.etag;
     if (validator !== undefined) headers["if-none-match"] = validator;
 
+    if (effect === "write" && this.options.signsIn !== true) await assertMayLeave();
     const raw = await this.send(request, url, headers, body);
+    const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
+    const refused = async (limit: RateLimitSignal): Promise<RateLimited> => {
+      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
+      const met = past && paused !== undefined && paused !== null ? "read" : effect;
+      budget?.block(limit, met, clock.now());
+      await budget?.share();
+      return new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
+    };
     budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
     if (raw.status === 304) {
@@ -330,6 +369,8 @@ export class FetchTransport implements HttpTransport {
     if (raw.status >= 200 && raw.status < 300) {
       if (request.tailBytes !== undefined) return { ...raw, json: undefined, notModified: false };
       const json = parseJson(raw.text, raw.headers["content-type"], raw.status);
+      const found = request.limitIn?.({ ...raw, json, notModified: false }) ?? null;
+      if (found !== null) throw await refused({ ...found, bucket });
       const etag = raw.headers["etag"];
       if (cacheKey !== undefined && etag !== undefined && raw.status === 200) {
         etagCache?.set(cacheKey, { etag, status: 200, headers: raw.headers, text: raw.text });
@@ -338,14 +379,7 @@ export class FetchTransport implements HttpTransport {
     }
 
     const limit = this.policy.limitOf(raw.status, raw.headers, raw.text, clock.now());
-    const what = `${request.method} ${url.pathname} answered ${String(raw.status)}`;
-    if (limit !== null) {
-      // Refused although writes were paused: the code host wants quiet, so nothing more is sent.
-      const met = past && paused !== undefined && paused !== null ? "read" : effect;
-      budget?.block(limit, met, clock.now());
-      await budget?.share();
-      throw new RateLimited(`${what}: ${limit.scope} rate limit`, limit.scope, limit.resetAt);
-    }
+    if (limit !== null) throw await refused(limit);
     const detail = describeBody(raw.text);
     throw new HostError(
       errorKindForStatus(raw.status),
@@ -367,12 +401,10 @@ export class FetchTransport implements HttpTransport {
     truncated?: boolean;
   }> {
     const timeout = new AbortController();
-    const timer =
-      this.options.timeoutMs === undefined
-        ? undefined
-        : this.options.clock.setTimer(() => {
-            timeout.abort();
-          }, this.options.timeoutMs);
+    const usual = request.tailBytes === undefined ? REQUEST_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS;
+    const timer = this.options.clock.setTimer(() => {
+      timeout.abort();
+    }, this.options.timeoutMs ?? usual);
     const signal =
       request.signal === undefined
         ? timeout.signal
@@ -381,7 +413,7 @@ export class FetchTransport implements HttpTransport {
       // Aborted before anything left the host: nothing was sent, so the caller's reason stands.
       request.signal?.throwIfAborted();
     } catch (reason) {
-      timer?.cancel();
+      timer.cancel();
       throw reason;
     }
     try {
@@ -417,7 +449,7 @@ export class FetchTransport implements HttpTransport {
         cause,
       });
     } finally {
-      timer?.cancel();
+      timer.cancel();
     }
   }
 }

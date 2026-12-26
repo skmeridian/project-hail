@@ -1,5 +1,4 @@
 import type { JobKind } from "../../core/types.js";
-import type { ReviewThread } from "../../forge/types.js";
 import type { Blocker, StrictBlocker } from "../types.js";
 import { unreviewedMergeRefused } from "../../util/reviewStages.js";
 import { decideBaseDrift } from "../merge/drift.js";
@@ -7,6 +6,7 @@ import { decideBaseDrift } from "../merge/drift.js";
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
+import { placesOf, plain } from "./places.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 import { blockingThreads } from "./threadAnswers.js";
@@ -17,11 +17,6 @@ const MAX_PLACES = 5;
 
 /** The reason of the wait for the pull request that this one is stacked on. */
 export const BASE_STACKED = "base-stacked";
-
-/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
-function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
-  return text.replace(set, "?").slice(0, 160);
-}
 
 /** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
 function unboundText(checks: readonly UnboundCheck[]): string {
@@ -50,21 +45,6 @@ function unboundText(checks: readonly UnboundCheck[]): string {
   ].join(" ");
 }
 
-/**
- * Where the threads are, as `file:line`, for a notice. Pure.
- *
- * Invariant: a path comes from the pull request, so every character outside a
- * plain set becomes `?`; no comment text and no author is named.
- */
-function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
-  const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
-    if (path === null) return "one not tied to a file";
-    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
-  });
-  const more = threads.length - places.length;
-  return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
-}
-
 function route(
   predicate: string,
   reason: string,
@@ -73,6 +53,10 @@ function route(
 ): StrictBlocker {
   return { predicate, reason, message, stop: "route", routeTo };
 }
+
+/** Marks a stop that keeps no place in the merge line this time. */
+const holdsNobodyIf = (so: boolean | undefined, blocker: StrictBlocker): StrictBlocker =>
+  so === true ? { ...blocker, holdsNobody: true } : blocker;
 
 /**
  * The author is on the trusted-author allowlist. First in the list: nothing
@@ -259,11 +243,14 @@ export const externalReview: Predicate = {
     }
     const verdict = read.value;
     if (verdict === null) {
-      return route(
-        "external-review",
-        "external-missing",
-        "No external review is recorded for the current commit.",
-        "run.external-review",
+      return holdsNobodyIf(
+        context.inputs.externalLate,
+        route(
+          "external-review",
+          "external-missing",
+          "No external review is recorded for the current commit.",
+          "run.external-review",
+        ),
       );
     }
     switch (verdict.kind) {
@@ -284,11 +271,14 @@ export const externalReview: Predicate = {
           "run.fixer",
         );
       case "waiting":
-        return block(
-          "external-review",
-          "external-pending",
-          "An external review is still pending.",
-          "park",
+        return holdsNobodyIf(
+          context.inputs.externalLate,
+          block(
+            "external-review",
+            "external-pending",
+            "An external review is still pending.",
+            "park",
+          ),
         );
       case "stalled":
         return block(
@@ -319,7 +309,9 @@ const OPENED_AGAIN =
  * a comment after Hail's answer does. A thread somebody clicked "resolve" on
  * without a word is not answered. A thread the forge
  * marks as outdated (its code has since changed) needs no reply, only to be
- * resolved. An unreadable thread list counts as unresolved.
+ * resolved. An unreadable thread list counts as unresolved. Only the threads
+ * in `passedThreads` are not asked for either: Hail knows of each that nobody
+ * who may write here opened it or replied.
  */
 export const threadsResolved: Predicate = {
   id: "threads-resolved",
@@ -328,9 +320,11 @@ export const threadsResolved: Predicate = {
     const threads = need(snapshot.threads);
     // Commits after the measured one may undo the fix. Only a review this gate requires at the head would see it.
     const { internalReview: internal, externalReview: external } = context.config;
-    const reviewed = internal === "required" || external === "required";
     const by = context.inputs.replyAuthors;
-    const { open, objected, orphaned, silent } = blockingThreads(threads, by, reviewed);
+    const passed = new Set((by.passedThreads ?? []).map(({ id }) => id));
+    const counting = threads.filter(({ id }) => !passed.has(id));
+    const reviewed = internal === "required" || external === "required";
+    const { open, objected, orphaned, silent } = blockingThreads(counting, by, reviewed);
     if (open.length > 0) {
       const how =
         "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
@@ -504,13 +498,16 @@ export const checksGreen: Predicate = {
         return "pass";
       case "pending":
         // One reason code for both, so a check that starts late does not start a new waiting time.
-        return block(
-          id,
-          "checks-pending",
-          checks.reason === "checks-not-reported"
-            ? "A required check has not reported yet."
-            : "Required checks are still running.",
-          "park",
+        return holdsNobodyIf(
+          checks.awaitsPerson,
+          block(
+            id,
+            "checks-pending",
+            checks.reason === "checks-not-reported"
+              ? "A required check has not reported yet."
+              : "Required checks are still running.",
+            "park",
+          ),
         );
       case "missing":
         if (checks.reason === "required-unbound") {
@@ -687,6 +684,7 @@ export const mergeable: Predicate = {
     // The strategy's own need for an up-to-date branch is already folded into `requireUpToDate`.
     const drift = decideBaseDrift({
       behindBase: state.behindBase,
+      ...(state.baseHasQueue === undefined ? {} : { baseHasQueue: state.baseHasQueue }),
       policy: context.config.sync,
       requireUpToDate: context.config.requireUpToDate,
       strategy: "merge",

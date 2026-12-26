@@ -13,7 +13,9 @@ import { createGitHubAppTokens, parseAppPrivateKey } from "../../../src/forge/gi
 import { GITHUB_TOKEN_PERMISSIONS, splitGitHubSlug } from "../../../src/forge/github/auth.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import type { HttpRequest, HttpResponse, HttpTransport } from "../../../src/forge/types.js";
+import { verifyGitHubReads } from "../../../src/forge/github/verify.js";
 import { MemoryLogger } from "../../fakes/logger.js";
+import { setup } from "./hostSetup.js";
 import { StubFetch, SteppingClock } from "../stubFetch.js";
 
 // Keys are generated for each test run and never stored: no key material belongs in the repository.
@@ -222,6 +224,25 @@ describe("GitHubAppTokens", () => {
       Object.values(GITHUB_TOKEN_PERMISSIONS.read).every((level) => level === "read"),
       true,
     );
+  });
+
+  it("answers who the App is when the repository is named, as the verification does", async () => {
+    const clock = new SteppingClock(start);
+    const tokens = new GitHubAppTokens({ app: appStub(clock).app, clock });
+    const { host } = setup("app", {
+      transport: {
+        request: async (request) => {
+          await tokens.token(request);
+          const viewer = { __typename: "Bot", login: "hail-bot", databaseId: 9001 };
+          const json = { data: { viewer } };
+          return { status: 200, headers: {}, notModified: false, text: "", json };
+        },
+      },
+    });
+    const rows = await verifyGitHubReads(host, repo);
+    const row = rows.find(({ capability }) => capability === "identity.whoami");
+    assert.deepEqual([row?.result, row?.detail], ["pass", "bot account"]);
+    await assert.rejects(host.identity.whoami(), /always for a repository/u);
   });
 
   it("creates an installation-wide token only when configured to", async () => {

@@ -697,7 +697,7 @@ describe("an off on record whose work was lost", () => {
     });
   }
 
-  it("tries an answer that cannot be posted once per look, until it is there", async () => {
+  it("tries an answer that cannot be posted again at later looks, until it is there", async () => {
     const { h, posted, round } = await stopped();
     h.host.fail("comments.post", "transient");
     for (let look = 0; look < 3; look += 1) {
@@ -705,8 +705,12 @@ describe("an off on record whose work was lost", () => {
       h.clock.advance(HOUR);
     }
     h.host.clearFailures();
-    assert.equal(await round(), 1);
-    assert.equal((await posted()).length, 1);
+    // The first of these looks only reads that the last try did not arrive.
+    for (const there of [0, 1]) {
+      assert.equal(await round(), 1);
+      assert.equal((await posted()).length, there);
+      h.clock.advance(HOUR);
+    }
     assert.equal(await round(), 0);
   });
 

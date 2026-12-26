@@ -21,6 +21,7 @@ import type {
 import type { ChangedFile, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
   CapabilityProfile,
+  Independence,
   RoleAssignment,
   RunnerAuth,
   RunnerRegistry,
@@ -34,7 +35,7 @@ import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
-import type { SyncStepPorts } from "./syncPorts.js";
+import type { ResolvePorts, SyncStepPorts } from "./syncPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
 export interface ReviewStagePolicy extends StagePolicy {
@@ -77,7 +78,7 @@ export interface AgentRepoSettings {
    * reviewed by an agent that worked on it (`require`), or only when no other
    * agent can run now (`prefer`).
    */
-  readonly distinctFromFixer: "require" | "prefer" | "off";
+  readonly distinctFromFixer: Independence;
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }
@@ -99,6 +100,26 @@ export interface AgentStepSettings extends AgentRepoSettings {
  * handler holding any other host is refused every write.
  */
 export type HandlerHost = CodeHost;
+
+/**
+ * Why an agent that may read outside its checkout does not start: anybody can
+ * read the repository (or nobody could say), nobody accepted it for the role,
+ * or the worker's user can open the sign-in of another program.
+ */
+export type ReadingRefusal = "public" | "not-accepted" | "sign-ins";
+
+/**
+ * Looks whether an agent may work on a pull request although it may read files
+ * outside its checkout. Null: it may. Otherwise why not. One look asks the
+ * code host and each CLI at most once, however many turns the job takes.
+ * Throws when the code host gave no answer, so the job comes back.
+ */
+export type ReadingLook = (run: {
+  readonly threadKey: string;
+  readonly role: string;
+  readonly profile: CapabilityProfile;
+  readonly runner: string;
+}) => Promise<ReadingRefusal | null>;
 
 /** A checkout request: one pull request at one exact commit, for one job. */
 export interface CheckoutRequest {
@@ -138,6 +159,13 @@ export interface BaseChanges {
   }[];
 }
 
+/** A new file of the pull request and the base's file that has its path, or its leading number in the same folder. Repository text: untrusted. */
+export interface TakenName {
+  readonly path: string;
+  /** Equal to `path` when that very file is there now. */
+  readonly takenBy: string;
+}
+
 /**
  * A prepared checkout and the duty to give it back. The implementation
  * registers the checkout in the resource ledger before creating anything;
@@ -157,6 +185,8 @@ export interface Checkout {
    * never "none".
    */
   baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | "unknown" | null>;
+  /** The new files of this change whose name or number the base, read from the remote now, has given away. */
+  takenNames(): Promise<readonly TakenName[]>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**
@@ -255,6 +285,8 @@ export interface AgentStepPorts {
   runnerAuth(runnerId: string): RunnerAuth;
   /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
   accountOf(runnerId: string): AgentAccount | null;
+  /** A fresh {@link ReadingLook}, one for each job that starts agents. */
+  readingLook(): ReadingLook;
   /** How many checkouts of a pull request are still on this machine although no job uses them. */
   leftCheckouts(threadKey: string): Promise<number>;
   /**
@@ -284,6 +316,8 @@ export interface AgentStepPorts {
   readonly fixCheckouts: FixCheckoutPort;
   /** Checkouts in which the host brings a branch up to date with its base. No agent is involved. */
   readonly sync: SyncStepPorts;
+  /** Who settles a conflict with the base, the count of the tries, and the checkouts for it. */
+  readonly conflicts: ResolvePorts;
   /**
    * Whether one more fix round can still end before this process has to.
    * Asked before a correction inside a running job. Absent: the process has

@@ -67,10 +67,11 @@ export interface OnExhaustionOptions {
   readonly clock: Pick<Clock, "now">;
   readonly log: Logger;
   readonly metrics: Pick<Metrics<MetricName>, "inc">;
-  /** The role's other runners in the order they would be tried, with fresh facts about each. */
+  /** The runners of the role in the order they would be tried, with fresh facts about each. */
   candidates(subject: {
     readonly threadKey: string;
     readonly role: string;
+    readonly runner: string;
   }): Promise<readonly RunnerAvailability[]>;
   /** What the smallest configured run that counts against a budget adds to it; null when there is none. */
   smallestRun(limit: BudgetLimit): number | null;

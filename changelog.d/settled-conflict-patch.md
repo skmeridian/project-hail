@@ -1,0 +1,1 @@
+Added: in shadow mode Hail keeps what an agent made of a conflict with the base branch. `hail decisions show` and `hail patch list` name it, and `hail patch export` writes it to a file. It is kept as long as other stored work (`retention.preserved_work`).

@@ -165,6 +165,8 @@ export interface Mergeability {
   readonly conflicts: "none" | "conflicting" | "unknown";
   /** The head lacks base commits. Undefined: the forge does not report it. */
   readonly behindBase?: boolean;
+  /** The base branch uses a merge queue. Undefined: not asked, or not known. No adapter sets it. */
+  readonly baseHasQueue?: boolean;
   /** The forge's own protection verdict. Advisory: Hail's gate decides. */
   readonly hostVerdict?: "clean" | "blocked" | "unstable" | "unknown";
   /** Raw forge value, for logs and notices only. */
@@ -215,6 +217,12 @@ export interface PullCommit {
   readonly message: string;
   /** The parent commits, first parent first; two or more is a merge. */
   readonly parents: readonly Sha[];
+  /**
+   * The accounts the forge matches to the commit's author and committer.
+   * Weak: whoever makes a commit chooses the names in it. Good enough to
+   * become suspicious, never to trust.
+   */
+  readonly accountIds: readonly string[];
   /** The addresses the commit states for its author and its committer. Personal data: for a comparison in memory, never logged, stored or posted. */
   readonly emails: readonly string[];
 }
@@ -378,6 +386,8 @@ export interface ReviewThread extends EditState {
   readonly createdAt: IsoTime | null;
   readonly reviewId?: string;
   readonly reviewCommit?: Sha;
+  /** The address of the first comment, for people. Absent: the forge names none. */
+  readonly url?: string;
   /** Replies after the first comment, oldest first. */
   readonly replies: readonly ThreadReply[];
 }
@@ -402,6 +412,8 @@ export interface CheckRun {
   readonly otherWorkflow?: OtherWorkflow;
   readonly name: string;
   readonly status: CheckStatus;
+  /** The host says that this unfinished check does not start before somebody allows it. Absent: it does not say so. */
+  readonly awaitsPerson?: true;
   readonly conclusion?: CheckConclusion;
   /** The system that produced it, so configuration can ignore ambient checks. */
   readonly source?: string;
