@@ -29,7 +29,7 @@ after(async () => {
   await testDb.close();
 });
 beforeEach(async () => {
-  await testDb.db.query("TRUNCATE thread, agent_run, job");
+  await testDb.db.query("TRUNCATE thread, agent_run, job, resource");
 });
 
 const store = (options: Partial<StateStoreOptions> = {}, db: Db = testDb.db): PgAgentRunStore =>
@@ -80,6 +80,21 @@ async function count(): Promise<number> {
 }
 
 describe("PgAgentRunStore", () => {
+  it("keeps the open tool call until it is told otherwise, and why the run ended", async () => {
+    const { id } = await store().start(run());
+    const since = new Date("2031-03-04T12:00:00Z");
+    await store().touch(id, { state: "running", idleLimitMs: 600_000 });
+    await store().touch(id, { tool: { name: "bash", since } });
+    await store().touch(id, { lastActivityAt: since });
+    const busy = await store().get(id);
+    assert.deepEqual([busy?.tool, busy?.idleLimitMs], [{ name: "bash", since }, 600_000]);
+    assert.equal(busy?.ended, null);
+    await store().touch(id, { tool: null });
+    assert.equal((await store().get(id))?.tool, null);
+    await store().finish(id, { ...EXITED, ended: "silent" });
+    assert.equal((await store().get(id))?.ended, "silent");
+  });
+
   const place = (extra: Partial<AccountPlace> = {}): AccountPlace => ({
     ...{ account: "name:team", maxRuns: 1, everyHost: true, leaseMs: 300_000 },
     ...extra,
@@ -143,6 +158,44 @@ describe("PgAgentRunStore", () => {
     assert.equal((await runs.get(crashed?.id ?? ""))?.finishedAt, null);
   });
 
+  it("keeps the place while the ledger has a process of the run, until it is gone or expires", async () => {
+    const runs = store();
+    const crashed = await runs.startWithin(run(), place());
+    await testDb.db.query(
+      `INSERT INTO resource (kind, locator, host, owner_kind, owner_id, created_at, expires_at,
+                             last_used_at, updated_at)
+       VALUES ('process', '4242', 'host-a', 'run', $1, now(), now() + interval '3 hours', now(), now())`,
+      [crashed?.id ?? ""],
+    );
+    await testDb.db.query("UPDATE agent_run SET heartbeat_at = now() - interval '1 hour'");
+    assert.equal(await runs.startWithin(run(), place()), null, "the lease is over, the agent not");
+    assert.equal((await runs.markLost(600)).length, 1);
+    assert.equal(await runs.startWithin(run(), place()), null, "nor by ending the run's row");
+    await testDb.db.query("UPDATE resource SET state = 'released', released_at = now()");
+    const next = await runs.startWithin(run(), place());
+    assert.notEqual(next, null, "its process has ended");
+
+    await runs.finish(next?.id ?? "", EXITED);
+    await testDb.db.query(
+      "UPDATE resource SET state = 'active', released_at = NULL, expires_at = now() - interval '1 s'",
+    );
+    assert.notEqual(await runs.startWithin(run(), place()), null, "a host that never came back");
+  });
+
+  it("says which runs belong to an open pull request", async () => {
+    const other = "octo-org/widgets#8";
+    const open = await store().start(run());
+    const closed = await store().start(run({ threadKey: other }));
+    await testDb.db.query(
+      `INSERT INTO thread (thread_key, repo, pr, closed_at)
+       VALUES ($1, 'octo-org/widgets', 7, NULL), ($2, 'octo-org/widgets', 8, now())
+       ON CONFLICT (thread_key) DO UPDATE SET closed_at = EXCLUDED.closed_at`,
+      [KEY, other],
+    );
+    const found = await store().openRuns([open.id, closed.id]);
+    assert.deepEqual([...found], [[open.id, KEY]]);
+  });
+
   it("records a run before it is spawned and returns the stored row", async () => {
     const runs = store();
     const input = run({ model: "m-1", resultPath: "C:\\scratch\\r.json", transcriptPath: "/t/1" });
@@ -157,6 +210,9 @@ describe("PgAgentRunStore", () => {
       finishedAt: null,
       exitCode: null,
       failure: null,
+      tool: null,
+      idleLimitMs: null,
+      ended: null,
     });
     assert.deepEqual(await runs.get(id), started);
     assert.equal(await runs.get("no-such-run"), null);

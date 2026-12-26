@@ -1,10 +1,11 @@
 /** Merges two commits as git objects. Host git only; the workspace's working tree takes no part in it. */
 import { randomBytes } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
+import { withScratch } from "./remove.js";
 
 /** The host's git directory. No working tree. */
 type Local = Pick<GitRunOptions, "cwd" | "gitDir" | "signal">;
@@ -46,9 +47,9 @@ export async function mergeTrees(
 ): Promise<TreeMerge> {
   const name = `merge-${randomBytes(6).toString("hex")}`;
   const dir = path.join(local.cwd, "tmp", name);
-  try {
+  return withScratch([dir, `${dir}.index`], async () => {
     await mkdir(dir, { recursive: true });
-    const at = { ...local, cwd: dir, workTree: dir };
+    const at = { ...local, cwd: dir, workTree: dir, hostWorkTree: true as const };
     if (attributesFrom !== null) await writeAttributes(git, local, dir, attributesFrom);
     const result = await git.run(
       ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs],
@@ -59,10 +60,7 @@ export async function mergeTrees(
       throw new Error("git gave no answer to a merge");
     }
     return { tree, conflictedPaths: [...new Set(conflicted)] };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-    await rm(`${dir}.index`, { force: true });
-  }
+  });
 }
 
 /** Writes every `.gitattributes` file of a commit into `dir`, at its own place. */

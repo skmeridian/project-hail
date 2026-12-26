@@ -32,6 +32,7 @@ describe("watchOutput", () => {
     for (const argv of [
       ["decisions", "--json"],
       ["breaker", "list"],
+      ["log", "7"],
       ["worker", "--help"],
       ["--help"],
       [],
@@ -46,9 +47,9 @@ describe("watchOutput", () => {
   });
 
   it("stops a command whose log broke as two interrupts do, once, whatever broke it", () => {
-    for (const name of ["worker", "serve", "tick", "poll", "gc"]) {
+    for (const name of ["worker", "serve", "tick", "poll", "gc", "log 7 --follow"]) {
       for (const error of [closed, full]) {
-        const output = watch([name]);
+        const output = watch(name.split(" "));
         let asked = 0;
         output.onStop(() => (asked += 1));
         for (let count = 0; count < 3; count += 1) output.fail(error);

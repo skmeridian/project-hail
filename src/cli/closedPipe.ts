@@ -28,7 +28,9 @@ export interface OutputWatch {
  * - **A log.** The command is stopped as by two interrupts, the second of which
  *   means "do not finish what you are doing": a worker ends its agents, gives
  *   its jobs back and frees its repositories. Thrown on, the error would end
- *   the process at once and leave the agents running without it.
+ *   the process at once and leave the agents running without it. With
+ *   `--follow` a list goes on for as long as the run does, so it ends like that
+ *   too.
  *
  * Invariants: a log that fails again and again while the command ends asks
  * once and throws never; a listener that comes after the failure is asked,
@@ -40,7 +42,8 @@ export function watchOutput(
   streams: { readonly stdout: Output; readonly stderr: Output },
   onSignal: OnStop,
 ): OutputWatch {
-  const logs = LOGS.includes(argv[0] ?? "") && !argv.includes("--help");
+  const goesOn = LOGS.includes(argv[0] ?? "") || argv.includes("--follow");
+  const logs = goesOn && !argv.includes("--help");
   const listeners = new Set<() => void>();
   let lost = false;
   const stop = (listener: () => void): void => {

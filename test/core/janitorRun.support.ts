@@ -2,7 +2,12 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 
-import type { JanitorDeps, LeaseReader, LostRunMarker } from "../../src/core/janitorRun.js";
+import type {
+  JanitorDeps,
+  LeaseReader,
+  LostRunMarker,
+  OpenRunReader,
+} from "../../src/core/janitorRun.js";
 import { ensureManagedRoot } from "../../src/core/janitorScan.js";
 import type { JanitorPolicy } from "../../src/core/janitorTypes.js";
 import { DEFAULT_JANITOR_POLICY } from "../../src/core/janitorTypes.js";
@@ -40,11 +45,17 @@ export class FakeLeases implements LeaseReader {
 }
 
 /** Runs a test declares abandoned; ending one takes its lease away. */
-export class FakeRuns implements LostRunMarker {
+export class FakeRuns implements LostRunMarker, OpenRunReader {
   readonly abandoned = new Set<string>();
   failing = false;
   readonly asked: number[] = [];
+  /** Runs of open pull requests, with the pull request of each. */
+  readonly open = new Map<string, string>();
   constructor(private readonly leases: FakeLeases) {}
+  openRuns(runIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    if (this.failing) return Promise.reject(new Error("run table unreachable"));
+    return Promise.resolve(new Map([...this.open].filter(([id]) => runIds.includes(id))));
+  }
   markLost(staleSeconds: number): Promise<readonly string[]> {
     this.asked.push(staleSeconds);
     if (this.failing) return Promise.reject(new Error("run table unreachable"));
@@ -67,11 +78,17 @@ export interface World {
   readonly events: Logged[];
   /** Moves the janitor's and the ledger's clock forward. */
   advance(ms: number): void;
+  now(): Date;
   deps(
     overrides?: Partial<Omit<JanitorDeps, "policy">> & { policy?: Partial<JanitorPolicy> },
   ): JanitorDeps;
   /** Registers a workspace row and creates its directory with one file of `bytes`. */
-  workspace(name: string, owner: OwnerRef, bytes?: number): Promise<ResourceRecord>;
+  workspace(
+    name: string,
+    owner: OwnerRef,
+    bytes?: number,
+    dependsOn?: string,
+  ): Promise<ResourceRecord>;
   /** Removes the whole layout; call at the end of every test. */
   destroy(): Promise<void>;
 }
@@ -102,6 +119,7 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
     advance: (ms) => {
       skew += ms;
     },
+    now,
     deps: (overrides = {}) => ({
       store,
       leases,
@@ -120,9 +138,12 @@ export async function makeWorld(temp: TempRoot): Promise<World> {
       ...overrides,
       policy: { ...DEFAULT_JANITOR_POLICY, ...overrides.policy },
     }),
-    workspace: async (name, owner, bytes = 100) => {
+    workspace: async (name, owner, bytes = 100, dependsOn) => {
       const locator = path.join(work, name);
-      const row = await store.register({ kind: "workspace", locator, host: HOST, owner });
+      const row = await store.register({
+        ...{ kind: "workspace", locator, host: HOST, owner },
+        ...(dependsOn === undefined ? {} : { dependsOn }),
+      });
       await fs.mkdir(locator, { recursive: true });
       await fs.writeFile(path.join(locator, "file.txt"), "x".repeat(bytes));
       return row;
