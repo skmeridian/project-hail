@@ -13,6 +13,7 @@ import {
 } from "../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../forge/types.js";
 import { isCommitId } from "../util/commitId.js";
+import { conflictOrigins } from "./conflictOrigins.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -494,7 +495,10 @@ export class GitHost implements HostGit {
       (file) => this.lockfileRule(file) !== undefined,
     );
     const merge: OpenMerge = { tree, ours, theirs, conflictedPaths, lockfiles };
-    const files = await readConflicts(git, local, merge);
+    const conflicts = await readConflicts(git, local, merge);
+    const paths = conflicts.map((file) => file.path);
+    const origins = await conflictOrigins(git, local, merge, paths);
+    const files = conflicts.map((file) => ({ ...file, ...origins.get(file.path) }));
     await this.rebuildIndex(workspace, ours, signal);
     // What is in the tree from here on is not the agent's work, and must not be taken for it.
     this.unfinished.add(workspace.gitDir);
