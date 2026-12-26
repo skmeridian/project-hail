@@ -1,6 +1,6 @@
 # 0012. Ending what Hail started before a repository is dropped
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 
 ## Context

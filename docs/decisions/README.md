@@ -28,7 +28,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0007](0007-requirements-r1-r11.md)                                     | Requirements R1 to R11                                  | Accepted |
 | [0008](0008-issue-to-pull-request-builder.md)                           | A builder: from an issue to a pull request              | Proposed |
 | [0010](0010-leaving-the-merge-queue-after-a-stop.md)                    | Leaving the merge queue after a stop                    | Accepted |
-| [0012](0012-ending-what-hail-started-before-a-repository-is-dropped.md) | Ending what Hail started before a repository is dropped | Proposed |
+| [0012](0012-ending-what-hail-started-before-a-repository-is-dropped.md) | Ending what Hail started before a repository is dropped | Accepted |
 
 ## Template
 
