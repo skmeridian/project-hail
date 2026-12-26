@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { evaluateChain, type MemberState } from "../../src/reviewers/chain.js";
+import { evaluateChain, isLate, type MemberState } from "../../src/reviewers/chain.js";
 import { canSummonAgain, decideSummon, summonsUsed } from "../../src/reviewers/summonBudget.js";
 import type { ExternalVerdict, ReviewerChain } from "../../src/reviewers/types.js";
 import { HEAD, OLD, policy, receipt } from "./helpers.js";
@@ -40,6 +40,30 @@ function member(
 const all: ReviewerChain = { mode: "all", reviewers: ["a", "b", "c"] };
 const any: ReviewerChain = { mode: "any", reviewers: ["a", "b", "c"] };
 const two: ReviewerChain = { mode: "quorum", quorum: 2, reviewers: ["a", "b", "c"] };
+
+describe("isLate", () => {
+  const silent = member("a", none, { silent: true });
+  const table: [string, ReviewerChain, MemberState[], boolean][] = [
+    ["nobody was asked yet", any, [member("a", none)], false],
+    ["one says that it is at work", all, ["a", "b", "c"].map((id) => member(id, pending)), false],
+    ["past the silence limit, though it can be asked again", any, [silent], true],
+    ["no quota now, though it can be asked again", any, [member("a", retry)], true],
+    ["another one can still answer in time", any, [silent, member("b", none)], false],
+    ["one of all is past its time", all, [silent, member("b", approved), member("c", none)], true],
+    [
+      "an approval of the commit counts",
+      two,
+      [silent, member("b", approved), member("c", none)],
+      false,
+    ],
+    ["one of an older commit is no answer yet", any, [member("a", stale, { silent: true })], true],
+  ];
+  for (const [name, chain, members, late] of table) {
+    it(name, () => {
+      assert.equal(isLate(chain, members, HEAD), late);
+    });
+  }
+});
 
 describe("evaluateChain", () => {
   it("names each reviewer that is out, with the reason", () => {

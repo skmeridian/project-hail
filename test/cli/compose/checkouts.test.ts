@@ -11,7 +11,10 @@ import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { composeCheckouts } from "../../../src/cli/compose/checkouts.js";
 import type { CheckoutPorts, RunClaimedTest } from "../../../src/cli/compose/checkouts.js";
 import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
-import type { SyncCheckout } from "../../../src/pipeline/handlers/syncPorts.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
+import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
+import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
+import type { ConflictCheckout } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -40,6 +43,11 @@ describe("composeCheckouts", () => {
   let changes: (ShadowChange | null)[];
   let log: MemoryLogger;
   let exec: RecordingExec;
+  const { signal } = new AbortController();
+  /** The environment of the worker. */
+  let workerEnv: NodeJS.ProcessEnv = process.env;
+  /** What `checks.commands` holds in the test that runs. */
+  let checks: readonly HostCommand[] = [];
   let branchNo = 0;
 
   before(async () => {
@@ -61,6 +69,7 @@ describe("composeCheckouts", () => {
     changes = [];
     log = new MemoryLogger();
     exec = new RecordingExec();
+    checks = [];
   });
   after(async () => {
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -94,12 +103,21 @@ describe("composeCheckouts", () => {
       clock: systemClock,
       log,
       hostname: "host-a",
-      hostEnv: process.env,
+      hostEnv: workerEnv,
       identity: TEST_IDENTITY,
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
+      lockfilesFor: () => [],
       maxPatchBytes: 100_000,
       exec,
+      fixChecks: {
+        ...{ processHost: createNodeProcessHost(), platform: process.platform },
+        tracker: new MemoryResourceTracker(),
+        settingsFor: () => ({
+          ...{ setup: [], commands: checks, maxOutputChars: 1_000, recheckMs: 600_000 },
+          knownFailures: "push" as const,
+        }),
+      },
       ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     });
   };
@@ -432,7 +450,7 @@ describe("composeCheckouts", () => {
       origin.commit("main", files, "the base moves");
     const updating = async (
       request: CheckoutRequest,
-      use: (checkout: SyncCheckout) => Promise<void>,
+      use: (checkout: ConflictCheckout) => Promise<void>,
     ): Promise<void> => {
       const checkout = await (await compose()).syncCheckouts.acquire(request);
       assert.ok(!("movedTo" in checkout));
@@ -448,7 +466,7 @@ describe("composeCheckouts", () => {
       const request = await requestFor();
       const baseSha = await moveBase({ ".github/base.yml": "on: push\n", "src/base.txt": "b\n" });
       await updating(request, async (checkout) => {
-        const merged = await checkout.mergeBase();
+        const merged = await checkout.mergeBase(signal);
         assert.ok(merged.kind === "merged");
         assert.equal(merged.baseSha, baseSha);
         // A base that moves on now does not change what this commit is a merge of.
@@ -482,7 +500,7 @@ describe("composeCheckouts", () => {
       await writeFile(hook, "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 });
       try {
         await updating(request, async (checkout) => {
-          assert.equal((await checkout.mergeBase()).kind, "merged");
+          assert.equal((await checkout.mergeBase(signal)).kind, "merged");
           assert.deepEqual(await checkout.push("send"), {
             kind: "remote-refused",
             because: "branch-rules",
@@ -494,17 +512,133 @@ describe("composeCheckouts", () => {
       assert.equal(await remoteHead(request.branch), request.headSha);
     });
 
+    /** Leaves the conflict of `src/a.txt` settled, and the merge commit made. */
+    const settle = async (checkout: ConflictCheckout): Promise<string> => {
+      assert.equal((await checkout.mergeBase(signal)).kind, "conflict");
+      await checkout.openConflict();
+      await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
+      const done = await checkout.conclude(signal);
+      assert.ok(done.kind === "merged");
+      return done.head;
+    };
+
+    it("lets an agent settle a conflict, and commits and pushes it as the host", async () => {
+      const request = await requestFor();
+      const baseSha = await moveBase({ "src/a.txt": "another line of the base\n" });
+      await updating(request, async (checkout) => {
+        await assert.rejects(async () => checkout.openConflict(), /not merged yet/u);
+        assert.deepEqual(await checkout.mergeBase(signal), { kind: "conflict", baseSha });
+        const { files } = await checkout.openConflict();
+        assert.deepEqual(
+          files.map((file) => file.path),
+          ["src/a.txt"],
+        );
+        const left = { kind: "unresolved", reasons: ["markers-left"] };
+        assert.deepEqual(await checkout.conclude(signal), left);
+        await assert.rejects(checkout.push("send"), /no base merge/u);
+        await writeFile(path.join(checkout.cwd, "src", "a.txt"), "both lines\n", "utf8");
+        const done = await checkout.conclude(signal);
+        assert.ok(done.kind === "merged");
+        assert.deepEqual(done.untouched, []);
+        const pushed = { kind: "pushed", head: done.head, files: 1 };
+        assert.deepEqual(await checkout.push("send"), pushed);
+        assert.equal(await remoteHead(request.branch), done.head);
+      });
+    });
+
+    it("keeps what the agent made of both sides after a dry run, and nothing else", async () => {
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "a line of the base\n", "src/other.txt": "only the base\n" });
+      mode = "shadow";
+      await updating(request, async (checkout) => {
+        await settle(checkout);
+        await assert.rejects(checkout.keepSettled(), /no dry run accepted/u);
+        assert.equal((await checkout.push("dry-run")).kind, "would-push");
+        assert.equal(await checkout.keepSettled(), "kept");
+      });
+      const [work, ...others] = saved;
+      assert.deepEqual(others, []);
+      assert.match(work?.runId ?? "", /^conflict:job-1:/u);
+      assert.equal(work?.baseSha, request.headSha);
+      const patch = Buffer.from(work?.patch ?? []).toString("utf8");
+      const both =
+        /\n-<{7} [^]*\n-topic-\d+\n-={7}\n-a line of the base\n->{7} [^]*\n\+both lines\n/u;
+      assert.match(patch, both);
+      assert.doesNotMatch(patch, /only the base/u);
+    });
+
+    it("pushes no other commit than the one the host made", async () => {
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "one more line of the base\n" });
+      await updating(request, async (checkout) => {
+        await settle(checkout);
+        // Another commit with the same two parents.
+        const at = { cwd: checkout.cwd, identity: TEST_IDENTITY };
+        await writeFile(path.join(checkout.cwd, "src", "late.txt"), "late\n", "utf8");
+        await root.git.run(["add", "--all"], at);
+        await root.git.run(["commit", "--amend", "--no-edit", "--quiet"], at);
+        assert.deepEqual(await checkout.push("send"), {
+          kind: "refused",
+          violations: [{ rule: "commit-changed", action: "refuse" }],
+        });
+      });
+      assert.equal(await remoteHead(request.branch), request.headSha);
+    });
+
+    it("tells a check the merge breaks from one that fails on the base branch too", async () => {
+      const exits = (code: string): HostCommand => ({
+        ...{ name: "reads", run: [process.execPath, "-e", code], timeoutMs: 60_000 },
+      });
+      const text = 'require("fs").readFileSync("src/a.txt", "utf8")';
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "the last line of the base\n" });
+      await updating(request, async (checkout) => {
+        const head = await settle(checkout);
+        const { signal } = request;
+        assert.deepEqual(await checkout.runChecks(head, signal), { kind: "none" });
+        checks = [exits(`process.exit(${text} === "both lines\\n" ? 1 : 0)`)];
+        assert.equal((await checkout.runChecks(head, signal)).kind, "failed");
+        // It passes at the head before the merge, which says nothing about the base.
+        checks = [exits(`process.exit(${text}.startsWith("topic-") ? 0 : 1)`)];
+        assert.deepEqual(await checkout.runChecks(head, signal), {
+          ...{ kind: "not-the-fix", name: "reads" },
+        });
+      });
+    });
+
+    it("shows the checks of a settled conflict no credential of the worker", async () => {
+      // They run code that an agent has just written.
+      const planted = "planted-value-nobody-may-see";
+      const names = ["DATABASE_URL", "HAIL_DATABASE_URL", "HAIL_WEBHOOK_SECRET"];
+      names.push("HAIL_FORGE_TOKEN", "HAIL_APP_PRIVATE_KEY", "GH_TOKEN", "GITHUB_TOKEN");
+      const seen = `Object.values(process.env).some((v) => v.includes("${planted}"))`;
+      const named = `${JSON.stringify(names)}.some((name) => name in process.env)`;
+      const run = [process.execPath, "-e", `process.exit(${seen} || ${named} ? 1 : 0)`];
+      const request = await requestFor();
+      await moveBase({ "src/a.txt": "a line for the checks\n" });
+      workerEnv = { ...process.env, ...Object.fromEntries(names.map((name) => [name, planted])) };
+      try {
+        await updating(request, async (checkout) => {
+          const head = await settle(checkout);
+          checks = [{ name: "looks", run, timeoutMs: 60_000 }];
+          assert.deepEqual(await checkout.runChecks(head, request.signal), { kind: "passed" });
+        });
+      } finally {
+        workerEnv = process.env;
+      }
+    });
+
     it("pushes nothing after a conflict, without a merge, or when somebody pushed first", async () => {
       const request = await requestFor();
       const baseSha = await moveBase({ "src/a.txt": "the base's own line\n" });
       await updating(request, async (checkout) => {
-        assert.deepEqual(await checkout.mergeBase(), { kind: "conflict", baseSha });
+        assert.deepEqual(await checkout.mergeBase(signal), { kind: "conflict", baseSha });
         await assert.rejects(checkout.push("send"), /no base merge/u);
       });
       const other = await requestFor();
       await moveBase({ "src/other.txt": "other\n" });
       await updating(other, async (checkout) => {
-        assert.equal((await checkout.mergeBase()).kind, "merged");
+        assert.equal((await checkout.mergeBase(signal)).kind, "merged");
         const theirs = await origin.commit(other.branch, { "src/t.txt": "t\n" }, "theirs");
         assert.deepEqual(await checkout.push("send"), { kind: "head-moved", remoteHead: theirs });
       });

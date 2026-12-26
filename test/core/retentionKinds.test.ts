@@ -101,6 +101,8 @@ const GOES: readonly string[] = [
   "scan-ended",
   "scan-try",
   "scan-wait",
+  "resolve-ended",
+  "resolve-push",
   "shadow-accepted",
   "shadow-fix-summary",
   "shadow-scan",
@@ -112,6 +114,7 @@ const GOES: readonly string[] = [
   "thread-settled",
   "thread-stranger",
   "thread-would-resolve",
+  "update-ended",
   "update-push",
   "update-shadowed",
 ];

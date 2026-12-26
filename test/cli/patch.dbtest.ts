@@ -77,6 +77,17 @@ describe("hail patch against Postgres and real files", () => {
     assert.equal(one.out.trimEnd(), lines[1]);
   });
 
+  it("says of a settled conflict that it is to read, in the list and in the export", async () => {
+    const dir = await temp.dir("settled");
+    await keep(FIRST, "octo-org/widgets#7", 1);
+    await scratch.db.query("UPDATE preserved_work SET run_id = 'conflict:job-1:one'");
+    assert.match((await hail("list")).out, /base c{40} {2}settled conflict\n$/u);
+    const { out } = await hail("export", FIRST, "--dir", dir);
+    assert.match(out, /How an agent settled a conflict .* applies to no commit/u);
+    assert.doesNotMatch(out, /before you apply it/u);
+    await fs.rm(dir, { recursive: true });
+  });
+
   it("says when there are more than it shows", async () => {
     for (let n = 0; n <= PATCH_LIST_LIMIT; n += 1)
       await keep(`p-${String(n)}`, "octo-org/widgets#7", 1);

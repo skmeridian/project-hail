@@ -1,0 +1,1 @@
+Added: Pull requests that change the same files now take turns to merge, the one that was ready first goes first and holds the others back for an hour at most. **Behaviour change:** this is on by default for direct merges in live mode; `queue.conflict_order: off` switches it off.

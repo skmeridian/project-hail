@@ -80,6 +80,7 @@ With `--here` it looks at the machine it runs on. Use it where the worker will r
 | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Are `workspace.root` and `workspace.host_root` there, and kept from the agents? Asked as a worker does at its start | problem, or a warning when `accept_detection_only` accepts it |
 | Is the program of every agent that a role names on `PATH`, or at the full path in `command`?                        | problem                                                       |
+| Is the program of every command in `sync.lockfiles` there?                                                          | warning                                                       |
 | Are the workspace directories kept out of `PATH`?                                                                   | warning                                                       |
 | Is a variable with its API key set?                                                                                 | problem                                                       |
 | For a subscription: is the variable set that says where its sign-in is?                                             | warning                                                       |
@@ -640,7 +641,7 @@ bot:hold-merge waiting for the release
 - In the description a hold counts whoever wrote it, because it only stops. Hail records it at the first sight. **Removing the line lifts it only when a person who may `unhold` removed it,** by account id. Hail reads that from the versions of the description, and every removal of a hold line since it recorded the hold counts, not only the last one. Otherwise the hold stays, and the `unhold` word lifts it: everybody who can edit the description could remove the line, its untrusted author included. That is always so where the code host does not give the versions of the description: Bitbucket, GitLab, Gitea, Forgejo and Azure DevOps.
 - **A line that was written and removed again before Hail read the description is not seen.** Everybody who can edit the description could do that. When it must hold, place the hold in a comment, which only its author and people with write access can change, or take the opt-in label off.
 - In a comment the same forms work, and so does `bot:hold`. There the author must be allowed to `hold`, as for every command, and the `unhold` word lifts it. A changed or hidden comment holds too, and so does one from before the opt-in.
-- **A hold in a comment counts from the moment Hail reads the comment.** Hail reads all comments again right before it starts or pushes a fix, merges, or puts a pull request into the merge queue. If it cannot read them, it does nothing. A comment that somebody deletes, or whose tag somebody edits out, before that is lost. When it must be certain, take the opt-in label off, or stop all merging with [`hail kill-switch on`](merging.md).
+- **A hold in a comment counts from the moment Hail reads the comment.** Hail reads all comments again right before it starts or pushes a fix, merges, or puts a pull request into the merge queue, and once more directly before a push's commits leave. If it cannot read them, it does nothing. A comment that somebody deletes, or whose tag somebody edits out, before that is lost. When it must be certain, take the opt-in label off, or stop all merging with [`hail kill-switch on`](merging.md).
 - **The default words hold as well.** `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold also when `hold` names another word. So beside another bot one hold stops both. `default_hold_words: false` switches that off; [coexistence.md](coexistence.md#one-hold-for-both-bots-or-one-each) says when. What lifts a hold is only the word under `unhold`. No other command may use one of the two, whatever `default_hold_words` says.
 - The notice says on which line of the description, or in which comment, the hold stands, and how to lift it.
 
@@ -684,7 +685,7 @@ These names decide nothing. Who may give Hail commands is set in [`authz`](#auth
 
 ### `roles`
 
-Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
+Who does what. There are three roles: `review`, `fix` and `resolve` (resolving real merge conflicts; when omitted, the `fix` assignment is used while `fix.enabled`). `review` is required unless `review.internal` is `off`, and `fix` while `fix.enabled`.
 
 What a role may do is fixed and cannot be configured: `review` only reads; `fix` and `resolve` write only inside their workspace. No role can push, merge or reach the code host.
 
@@ -698,6 +699,8 @@ What a role may do is fixed and cannot be configured: `review` only reads; `fix`
 | `model`               | agent's  | Overrides the agent's model for this role.                                                                                         |
 | `effort`              | agent's  | Overrides the agent's effort for this role.                                                                                        |
 | `allow_downgrade`     | see text | Whether `exhaustion` may downgrade this role. Omitted: no for `review` (it pauses instead), yes for the others. **No effect yet.** |
+
+**`resolve` does not rotate.** The first of its agents that can run takes every conflict. `rotate_every_rounds` has no effect there, and `hail config check` warns when it is set for this role.
 
 **Rotation and independence.** Two settings keep roles apart: `review.distinct_from_fixer` (nobody reviews its own change) and `fix.distinct_from_reviewer` (nobody answers findings it raised). Both can be combined with rotation, and independence wins:
 
@@ -835,7 +838,7 @@ In every mode, a reviewer that asks for changes on the current commit blocks app
 | Key                   | Default   | Meaning                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `human_approvals`     | `0`       | Approvals required on the current commit, by people who may [`approve-merge`](authorization.md#whose-approval-counts). The same as the rule [`human-approvals`](rules.md) in mode `required` with this count. When nothing else is missing, Hail says so once in the pull request. It waits for up to 14 days, then stops with one notice. |
-| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                                                                                                                                            |
+| `change_requests`     | `writers` | Whose "Request changes" review [blocks the merge](merging.md#whose-request-blocks), and whose [open comment thread](merging.md#whose-comment-thread-blocks): `writers` (write access on the code host, or a role in Hail) or `everyone`.                                                                                                   |
 | `carry_on_base_merge` | `true`    | Keep an approval across a clean merge of the base branch whose files do not overlap the pull request's. **No effect yet.**                                                                                                                                                                                                                 |
 
 ### `gate`
@@ -997,7 +1000,7 @@ A name is never looked for in the working directory, and an entry of `PATH` that
 **What an `unproven` claim means for the merge.**
 
 - **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
-- **A review thread of a person or an external reviewer** stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
+- **A review thread of a person or an external reviewer** that [counts](merging.md#whose-comment-thread-blocks) stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
 
 `hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
@@ -1113,29 +1116,78 @@ Templates may use the placeholders `{number}`, `{repo}`, `{title}`, `{author}` a
 
 What to do when the base branch has moved. An update is always a merge of the base into the pull request's branch: never a rebase, never a force-push.
 
-| Key                  | Default      | Meaning                                                                                                                                                   |
-| -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                          |
-| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                               |
-| `resolve_conflicts`  | `true`       | Hand a real content conflict to the `resolve` role. **No effect yet.**                                                                                    |
-| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                  |
-| `backoff`            | `10m`        | The delay between those looks.                                                                                                                            |
-| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
+| Key                  | Default      | Meaning                                                                                                                                                                   |
+| -------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`             | `merge-base` | `merge-base`: Hail updates the branch. `require-human` and `never`: a person updates it, and one notice says so.                                                          |
+| `require_up_to_date` | `false`      | The branch must contain the tip of the base before a merge.                                                                                                               |
+| `resolve_conflicts`  | `true`       | Let an agent settle a content conflict. `false`: one notice asks a person to. See below.                                                                                  |
+| `max_attempts`       | `3`          | How often Hail looks again at one commit that it was asked to update and could not. After that it stops with one notice.                                                  |
+| `backoff`            | `10m`        | The delay between those looks.                                                                                                                                            |
+| `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). See [Lockfiles](#lockfiles) below. |
 
 Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. `hail worker` updates branches in shadow mode only: it makes and checks the merge, and pushes nothing.
 
 **An update asks for the approval again.** It is a new commit, so Hail reviews it anew, and an approval by a person for the commit before no longer counts. `approval.carry_on_base_merge` will change that and has no effect yet.
 
-**Hail settles no conflict yet.** One notice asks a person to merge the base branch, settle the conflict and push. Nothing looks for a conflict before a review.
+**A conflict is worked on when an update or the merge gate meets it,** not before a review. The host merges first. The agent of the `resolve` role gets the conflicted files, never the push and no credentials. The host then makes the merge commit from the files, runs `checks.commands` on it and pushes it. The new commit is reviewed like any other. A person is asked instead, with one notice, when:
+
+- `policy` is not `merge-base`, or `resolve_conflicts` is `false`;
+- `roles.resolve` is not set and `fix.enabled` is `false`, so nobody settles conflicts (`hail config check` names who does);
+- a conflicted file is under `fix.protected_paths`, is a lockfile that could not be rebuilt, or is not text;
+- the agent does not settle every file, changes another one, or a check fails on the merge;
+- `limits.update` is reached: by default 2 attempts per file and 5 rounds per pull request (see [limits.md](limits.md#conflicts-in-the-same-file)).
+
+A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
+
+**Wrong content inside a conflicted file is caught only by the checks or by a later review.** Hail sees that no conflict marker is left and that no other file changed. It cannot see that an agent dropped or bent one of the two sides. Configure `checks.commands`: without them, only the review of the new commit looks at the result.
+
+**The checks run code that an agent has just written.** Hail gives `checks.commands` no App key, no token and no database address in their environment. That is not a sandbox: the commands can reach the network and read every file the worker's account can read, so also Hail's configuration and its key file. The real protection is a separate user of the operating system for the worker's commands, or a sandbox around the worker.
+
+#### Lockfiles
+
+Hail never merges a lockfile as text and never gives one to an agent. It knows the usual names, those in `limits.lockfiles` and those you name in `sync.lockfiles`. **It cannot recognise a lockfile with any other name:** an agent gets a conflict in it as ordinary text. Name such a file here.
+
+With a command, Hail rebuilds a lockfile that conflicts, and one that both sides changed. No agent is needed when nothing else conflicts. A conflict in a lockfile goes to a person only when it has no command, when the command fails, or when the pull request changes what the tool does (see below).
+
+```yaml
+sync:
+  lockfiles:
+    - path: "**/pnpm-lock.yaml"
+      regenerate: [pnpm, install, --lockfile-only, --ignore-scripts]
+```
+
+| Package manager | `regenerate`                                                    |
+| --------------- | --------------------------------------------------------------- |
+| npm             | `[npm, install, --package-lock-only, --ignore-scripts]`         |
+| pnpm            | `[pnpm, install, --lockfile-only, --ignore-scripts]`            |
+| Yarn 2 or later | `[yarn, install, --mode=update-lockfile]`, which runs no script |
+
+**Use a form that runs no scripts of packages.** The command runs on the worker, with the worker's account, on files of a pull request. Some tools run code of a package only to read its dependencies; for those, leave the command out.
+
+- **Where it runs:** in a clean copy of the merged files, in the directory of the lockfile. It starts from the base branch's version, or from git's merge when the text did not conflict.
+- **What it sees:** the environment an agent gets, without credentials and with an empty home directory. So a private registry that needs a login does not work.
+- **What Hail takes:** the lockfile and nothing else. The log event `lockfile.rebuild` counts the other files the command changed (`other_files`); they are thrown away.
+- **The program** is looked up once, when the worker starts, and never in a checkout. When it is missing, the log says `lockfile.program-missing`, and conflicts go to a person. `hail config check --here` names it beforehand.
+- **The push policy** lets exactly the bytes through that the command wrote. A lockfile somebody changed afterwards is judged like any other file, and a rebuilt one is still reviewed after the push, like the rest of the commit.
+
+**Nothing is run when the pull request changes what the tool does.** Hail compares the merged files with the base branch, and asks a person when one of these differs or cannot be read:
+
+- a setting that chooses a program, a plugin, a hook or a registry, also in a file that such a setting names;
+- a dependency that comes from no registry: a git address, a tarball, a directory, or a protocol such as `exec:` or `portal:`. A tool may run code of such a package only to learn what it depends on.
+
+Hail knows the files of these tools: npm, pnpm, Yarn, Bun and Corepack; pip, uv, Poetry and Pipenv; Cargo and rustup; NuGet and .NET projects; Bundler; Gradle; Go; Composer; and the version managers asdf, mise, nvm and Volta. **For any other tool Hail cannot see such a change,** and a pull request could then decide what your command does. Leave the command out for those.
 
 ### `queue`
 
-How much of one repository's work may run at the same time, counted over all workers. See [Limits across workers](deployment.md#limits-across-workers).
+How much of one repository's work may run at the same time, counted over all workers, and in which order its pull requests merge. See [Limits across workers](deployment.md#limits-across-workers).
 
-| Key           | Default | Meaning                                                                                                                                                        |
-| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_working` | `4`     | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count. |
-| `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                  |
+| Key               | Default   | Meaning                                                                                                                                                                                      |
+| ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_working`     | `4`       | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count.                               |
+| `max_sync`        | `1`       | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                                                |
+| `conflict_order`  | `overlap` | Which pull requests for the same base branch take turns to merge. `overlap`: those that change the same file. `serial`: all. `off`: none. See [The merge order](merging.md#the-merge-order). |
+| `conflict_wait`   | `1h`      | The longest time one pull request holds others back, counted from when its turn came. Set it longer than your slowest checks plus one review. At least `1m`.                                 |
+| `conflict_ignore` | `[]`      | Files that do not count as shared, as globs. Meant for files that everybody only adds lines to, such as `CHANGELOG.md`. A pattern without a `/` matches the file name in any directory.      |
 
 ### `instructions`
 

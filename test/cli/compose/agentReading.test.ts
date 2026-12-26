@@ -88,6 +88,11 @@ describe("agents that read outside their checkout, in a live repository", () => 
     assert.doesNotMatch(text(problems), /claude/u, "its read-only profile was seen to refuse");
   });
 
+  it("counts the agents of fix for conflicts only while fixes are on", async () => {
+    const { problems } = await look(configOf({ fix: { enabled: false } }));
+    assert.doesNotMatch(text(problems), /roles\.resolve/u);
+  });
+
   it("takes an agent that nobody has tried like one that reads, a stand-in included", async () => {
     const { problems } = await look(configOf(BOTH, "claude", "codex", { failover: ["gemini"] }));
     assert.match(

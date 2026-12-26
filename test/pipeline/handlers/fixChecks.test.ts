@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import { RunnersPausedError } from "../../../src/core/types.js";
+import { HostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { FIX_CLAIMS_EFFECT } from "../../../src/pipeline/handlers/fixClaims.js";
 import { FIX_ANSWER_EFFECT } from "../../../src/pipeline/handlers/fixRecovery.js";
+import { headAuthors } from "../../../src/pipeline/handlers/headAuthors.js";
+import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
+import { PUSH_NOT_SENT } from "../../../src/pipeline/handlers/pushLeave.js";
 import { RUN_LOOK_MS, stoppableStep } from "../../../src/pipeline/handlers/runWatch.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { FIX_SIZE_EFFECT } from "../../../src/pipeline/limits/fixGrowth.js";
 import { ROUND_STEPS } from "../../../src/pipeline/limits/roundSteps.js";
+import { MONA } from "./harness.js";
 import { THREAD, answer, followUpKinds, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
@@ -443,4 +449,114 @@ test("consent withdrawn while the checks ran stops the push and the next round",
     assert.deepEqual(pushes, []);
     assert.equal(w.agents.calls.length, 1);
   }
+});
+
+/** What a stop before the push and a stop inside it must share. */
+const shape = (outcome: OutcomeWithFollowUps) => ({
+  kind: outcome.kind,
+  reason: outcome.reason,
+  summary: outcome.summary,
+  followUps: followUpKinds(outcome),
+});
+
+test("asks again inside the push, after the commits are inspected", async (t) => {
+  const stopped = async (prepare: (w: World) => void) => {
+    const w = world();
+    await w.harness.threads.ensure(THREAD, w.pr.repo.slug, w.pr.number);
+    const ran = await fix([PASSED], {}, prepare, w);
+    return { ...ran, w };
+  };
+  await t.test("consent withdrawn during the inspection", async () => {
+    const { w, outcome, pushes } = await stopped((made) => {
+      made.fixCheckouts.duringInspect = () => made.revokeConsent();
+    });
+    assert.deepEqual(shape(outcome), {
+      kind: "ignored",
+      reason: "no-consent",
+      summary: "consent is absent (not-opted-in); nothing was done",
+      followUps: [],
+    });
+    assert.deepEqual(pushes, []);
+    assert.deepEqual(w.posted(), []);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    const wrote = await headAuthors(
+      agentStepDeps(w.deps),
+      { host: w.host, repo: w.pr.repo },
+      THREAD,
+      w.pull(),
+    );
+    assert.notEqual(wrote.kind, "unknown");
+    const row = w.effects.all().find((one) => one.kind === "fix-push-outcome");
+    assert.equal(row?.detail?.["outcome"], PUSH_NOT_SENT);
+    const size = w.effects.all().find((one) => one.kind === "fix-size")?.detail?.["size"];
+    assert.equal(
+      typeof size === "object" && size !== null && "landed" in size ? size["landed"] : undefined,
+      false,
+    );
+  });
+  await t.test("an off written during the inspection", async () => {
+    const { w, outcome, pushes } = await stopped((made) => {
+      made.fixCheckouts.duringInspect = () => {
+        made.host.addComment({ kind: "pr", ...made.pr }, MONA, "bot:off");
+      };
+    });
+    assert.equal(outcome.kind, "ignored");
+    assert.equal(outcome.reason, "no-consent");
+    assert.deepEqual(pushes, []);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+    const row = w.effects.all().find((one) => one.kind === "fix-push-outcome");
+    assert.equal(row?.detail?.["outcome"], PUSH_NOT_SENT);
+  });
+  await t.test("a hold placed during the inspection", async () => {
+    const duringRun = await fix([PASSED], {}, (made) => {
+      // During the checks: the last look before the push is the one that sees it.
+      made.fixCheckouts.duringChecks = () => {
+        made.host.editPr(made.pr, { body: "bot:hold-merge until Friday" });
+      };
+    });
+    const { outcome, pushes, w } = await stopped((made) => {
+      made.fixCheckouts.duringInspect = () => {
+        made.host.editPr(made.pr, { body: "bot:hold-merge until Friday" });
+      };
+    });
+    assert.deepEqual(shape(outcome), shape(duringRun.outcome));
+    assert.deepEqual(pushes, []);
+    assert.deepEqual(w.posted(), []);
+    assert.ok(w.fixCheckouts.calls.includes("preserve"));
+  });
+  await t.test("a read that fails during the inspection", async () => {
+    let seen: World | undefined;
+    await assert.rejects(
+      () =>
+        stopped((made) => {
+          seen = made;
+          made.fixCheckouts.duringInspect = () => made.host.fail("comments.list", "transient");
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof HostError);
+        assert.equal(error.retryClass, "transient");
+        return true;
+      },
+    );
+    assert.ok(seen !== undefined);
+    assert.deepEqual(
+      seen.fixCheckouts.calls.filter((call) => call.startsWith("push")),
+      [],
+    );
+    assert.ok(seen.fixCheckouts.calls.includes("preserve"));
+  });
+  await t.test("nothing withdrawn during the inspection", async () => {
+    const seen = { reads: 0 };
+    const { outcome, pushes } = await fix([PASSED], {}, (made) => {
+      made.fixCheckouts.duringInspect = () => {
+        seen.reads = -made.host.callsTo("prs.get").length;
+      };
+      made.fixCheckouts.duringPush = () => {
+        seen.reads += made.host.callsTo("prs.get").length;
+      };
+    });
+    assert.equal(outcome.reason, "fix-pushed");
+    assert.deepEqual(pushes, ["push:send"]);
+    assert.equal(seen.reads, 3, "the leaving look runs once, not also on the earlier ask");
+  });
 });

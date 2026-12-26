@@ -18,7 +18,7 @@ import type { ReadingRefusal } from "./ports.js";
 import { isOutcome, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 export { ownershipLost } from "./common.js";
-import type { LoopQuestion } from "./deps.js";
+import type { ConflictTry, LoopQuestion, RepeatedConflict } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
@@ -229,6 +229,10 @@ export type GovernedRound =
       readonly lineAllowance: number | null;
       /** Before a push: the size of the pull request before the first fix. Null when it is not known. */
       readonly sizeBefore: number | null;
+      /** Before a conflict goes to an agent: the number of the try. Null when the governor gave none. */
+      readonly conflictTry: ConflictTry | null;
+      /** The files that conflicted before in this pull request. */
+      readonly repeated: readonly RepeatedConflict[];
     };
 
 /**
@@ -253,7 +257,8 @@ export async function governRound(
   const decision = await deps.kit.loopGovernor(question);
   if (decision.action === "continue") {
     const { lineAllowance = null, sizeBefore = null } = decision;
-    return { stopped: null, lineAllowance, sizeBefore };
+    const { conflictTry = null, repeated = [] } = decision;
+    return { stopped: null, lineAllowance, sizeBefore, conflictTry, repeated };
   }
   const parked = decision.action === "park";
   const notice = buildNotice({

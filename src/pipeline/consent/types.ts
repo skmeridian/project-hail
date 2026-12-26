@@ -45,6 +45,8 @@ export interface ConsentDecision {
   readonly retryAt?: Date;
   /** Set for `unreadable` when the forge gave an answer that will be the same next time (forbidden, not found). */
   readonly lasting?: true;
+  /** Set for `unreadable` when the forge failed for the moment (a timeout, a server error). */
+  readonly passing?: true;
 }
 
 /**

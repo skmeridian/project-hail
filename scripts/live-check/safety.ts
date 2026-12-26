@@ -24,6 +24,8 @@ export const OWN_PREFIX = "live-check/";
 export const OWN_TITLE = "Live check:";
 /** The one branch a person makes and protects. It stays after a run. */
 export const RULES_BRANCH = "live-check-rules";
+/** The one check that branch requires. The tool reports it, for its own commits alone. */
+export const RULES_CHECK = "live-check";
 
 /** What the command line and the environment say, once they agree. */
 export interface Request {

@@ -50,6 +50,7 @@ import type {
   SyncStepPorts,
 } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
+import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
@@ -66,7 +67,7 @@ import { EMPTY_ALLOW_LIST } from "../../../src/security/allowList.js";
 import { decidePush } from "../../../src/security/gate.js";
 import { scanDiff } from "../../../src/security/scan.js";
 import { SecretValueRegistry } from "../../../src/secrets/registry.js";
-import { assertMaySend } from "../../../src/util/sendCheck.js";
+import { assertMayLeave, assertMaySend } from "../../../src/util/sendCheck.js";
 import { FakeBreakerStore } from "../../fakes/breakerStore.js";
 
 export const REVIEWER_TEMPLATE =
@@ -365,6 +366,20 @@ const measureOf = (lines: number): ChangeMeasure =>
     { baseGeneratedPaths: [], manifestPaths: [], baseManifestPaths: [] },
   );
 
+/**
+ * What a real push asks after it has inspected the commits and before it records
+ * that anything left. A dry run asks nothing: shadow mode never reaches the last check.
+ */
+export async function checkedSend(
+  mode: "send" | "dry-run",
+  duringInspect: () => void | Promise<void>,
+): Promise<void> {
+  await duringInspect();
+  if (mode !== "send") return;
+  await assertMaySend();
+  await assertMayLeave();
+}
+
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
   readonly acquired: CheckoutRequest[] = [];
@@ -391,7 +406,9 @@ export class FakeFixCheckouts {
   pullLines = 10;
   /** Called while the checks run, for what a person does meanwhile. */
   duringChecks: (signal: AbortSignal) => void | Promise<void> = () => undefined;
-  /** Called while a push is under way. */
+  /** Called while the push inspects, before the send checks. */
+  duringInspect: () => void | Promise<void> = () => undefined;
+  /** Called while a push is under way, after the send checks have allowed it. */
   duringPush: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
   readonly commits: string[] = [];
@@ -448,8 +465,8 @@ export class FakeFixCheckouts {
       },
       push: async (mode, commit) => {
         this.commits.push(commit);
-        // As the real push does, right before anything leaves.
-        if (mode === "send") await assertMaySend();
+        // Inspect first, then the two asks a live push makes, and only then record that it left.
+        await checkedSend(mode, () => this.duringInspect());
         this.calls.push(`push:${mode}`);
         await this.duringPush();
         if (mode === "dry-run") {
@@ -499,6 +516,10 @@ export class FakeSync implements SyncStepPorts {
   pushOutcome: FixPushOutcome | (() => FixPushOutcome) | null = null;
   /** Called after the merge, so a test can change the world before the push. */
   onMerged: () => void = () => undefined;
+  /** Called while the push inspects, before the send checks. */
+  duringInspect: () => void | Promise<void> = () => undefined;
+  /** Called after those checks have allowed the push, before it is treated as sent. */
+  duringPush: () => void | Promise<void> = () => undefined;
   onPushed: (head: string) => void = () => undefined;
 
   settingsFor(): SyncSettings | null {
@@ -517,8 +538,10 @@ export class FakeSync implements SyncStepPorts {
         this.onMerged();
         return Promise.resolve(this.merged);
       },
-      push: (mode) => {
+      push: async (mode) => {
+        await checkedSend(mode, () => this.duringInspect());
         this.calls.push(`push:${mode}`);
+        await this.duringPush();
         const head = this.merged.kind === "merged" ? this.merged.head : "";
         const scripted =
           typeof this.pushOutcome === "function" ? this.pushOutcome() : this.pushOutcome;
@@ -726,6 +749,12 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       unpushedCheckouts,
       fixCheckouts,
       sync,
+      // Conflicts are left to a person; the tests of the resolver bring their own ports.
+      conflicts: {
+        resolverFor: () => null,
+        tries: new MemoryConflictTries(),
+        acquire: () => Promise.reject(new Error("no checkout for a conflict in this world")),
+      },
       hostName: "test-host",
       transcriptFor: ({ threadKey, role }) => `/host/transcripts/${threadKey}/${role}.log`,
       newNonce: () => {

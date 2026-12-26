@@ -31,10 +31,8 @@ export const UNDECIDED: Unsettled = {
  * before anything is spent.
  */
 export function beyondAnAgent(
-  { files, lockfiles }: LaidOutConflict,
+  { files, lockfiles, withoutCommand }: LaidOutConflict,
   settings: {
-    /** Whether a command that makes the lockfiles again is configured. */
-    readonly regenerates: boolean;
     /** Whether only a person may change this path. */
     isProtected(path: string): boolean;
   },
@@ -47,7 +45,7 @@ export function beyondAnAgent(
     };
   }
   // With a lockfile alone, its regeneration was tried by the merge and failed.
-  if (lockfiles.length > 0 && (!settings.regenerates || files.length === 0)) {
+  if (withoutCommand.length > 0 || (lockfiles.length > 0 && files.length === 0)) {
     return { reason: "lockfile", why: WHY.lockfile };
   }
   if (files.some(({ text }) => text === null)) {

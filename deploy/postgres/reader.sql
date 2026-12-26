@@ -98,6 +98,7 @@ changes-requested,
 changes-without-findings,
 check-declined,
 check-failed,
+check-fails-on-base,
 check-fails-without-fix,
 check-not-compared,
 checkout-unreadable,
@@ -295,6 +296,7 @@ merge-queued,
 merge-rejected,
 merge-shadowed,
 merge-turn,
+merge-turn-over,
 merge-unconfirmed,
 merge-waited,
 merge-waited-often,
@@ -751,8 +753,10 @@ CREATE OR REPLACE VIEW hail_read.effect AS
                             'state', CASE WHEN detail->>'state' = 'merged' THEN 'merged' END,
                             'reason', hail_read.code(detail->>'reason'),
                             'retryLimit', hail_read.code(detail->>'retryLimit'),
-                            'retryAtCeiling', detail->'retryAtCeiling' = 'true') AS detail
-    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push', 'command.on-refused');
+                            'retryAtCeiling', detail->'retryAtCeiling' = 'true',
+                            'front', CASE WHEN jsonb_typeof(detail->'front') = 'number' THEN detail->'front' END,
+                            'shared', detail->'shared' = 'true') AS detail
+    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push', 'command.on-refused', 'merge-line');
 
 CREATE OR REPLACE VIEW hail_read.shadow_decision AS
   SELECT thread_key, head_sha, outcome, decided_at,

@@ -3,7 +3,11 @@
   "level": "unit",
   "wired": "yes",
   "date": "2026-12-26",
-  "evidence": ["test/pipeline/handlers/updateBranch.test.ts"],
-  "limits": "Settles nothing: one notice per commit asks a person to. The limit per conflicting file is ready in the loop governor; the handler must name the files, record each attempt before the model starts and confirm it after the push (`ConflictTries`).",
+  "evidence": [
+    "test/pipeline/handlers/updateBranch.test.ts",
+    "test/pipeline/handlers/resolveConflict.test.ts",
+    "test/cli/compose/agentStep.dbtest.ts"
+  ],
+  "limits": "Shadow mode only: nothing is pushed. A lockfile is rebuilt by a command of the operator; without one, a conflict in it goes to a person. The role does not rotate its agents.",
   "covers": ["job:run.resolve-conflict"]
 }

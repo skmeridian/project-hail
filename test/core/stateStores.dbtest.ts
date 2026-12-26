@@ -343,12 +343,14 @@ it("PgEffectLedger: of a mark and a taking back at the same moment, exactly one 
       () => ledger.takeBackNeverLeft(thread, kind, "k", lease),
     ];
     const waiting = async (count: number) => {
+      const until = Date.now() + 30_000;
       for (;;) {
         const { rows } = await testDb.db.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM pg_stat_activity
            WHERE datname = current_database() AND wait_event_type = 'Lock'`,
         );
         if ((rows[0]?.n ?? 0) >= count) return;
+        assert.ok(Date.now() < until, `${String(count)} calls wait for the row`);
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
     };

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { createAnswerLoser } from "../../../scripts/live-check/answerLoser.js";
 import type { ReadsAfter } from "../../../scripts/live-check/answerLoser.js";
+import { createMergeRow } from "../../../scripts/live-check/leaving.js";
 import { createGitHubCodeHost } from "../../../src/forge/github/host.js";
 import { UNPACED } from "../../../src/forge/github/pacing.js";
 import { FetchTransport } from "../../../src/forge/transport.js";
@@ -70,6 +71,28 @@ describe("live check: a merge whose answer is lost", () => {
     await assert.rejects(merge("fail"), { kind: "transient" });
     assert.equal(loser.end(), 1);
     assert.equal(isMerged(), true);
+  });
+
+  for (const reads of ["work", "fail"] as const) {
+    it(`is on record as sent, and only once it leaves (reads ${reads})`, async () => {
+      const { loser, merge, merges } = setup();
+      const row = createMergeRow();
+      assert.equal(await row.stop(() => merge(reads)), "stopped unsent once");
+      assert.equal(merges(), 0, "the last check comes before the request");
+      const sent = row.send(() => merge(reads));
+      if (reads === "work") await sent;
+      else await assert.rejects(sent, { kind: "transient" });
+      assert.equal(await row.says(), "on record as sent");
+      assert.equal(loser.end(), 1);
+    });
+  }
+
+  it("is NOT on record when the adapter asks nobody before it sends", async () => {
+    const row = createMergeRow();
+    const silent = (): Promise<string> => Promise.resolve("sent without a question");
+    assert.equal(await row.stop(silent), "NOT stopped unsent once");
+    await row.send(silent);
+    assert.equal(await row.says(), "NOT on record as sent");
   });
 
   it("does not hide a refusal", async () => {

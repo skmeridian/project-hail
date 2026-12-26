@@ -43,7 +43,12 @@ import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { assertAgentReading, createReadingLook } from "./agentReading.js";
 import { toTrustPolicy } from "./access.js";
-import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import {
+  smallestRunOf,
+  toAgentRepoSettings,
+  toFixSettings,
+  toResolverSettings,
+} from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
@@ -55,7 +60,8 @@ import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
-import { toLoopLimits } from "./limits.js";
+import { toLockfileRules, toLoopLimits } from "./limits.js";
+import { lockfilePrograms } from "./lockfileRebuild.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
 import { failingChecksAt } from "./requiredChecks.js";
@@ -85,7 +91,7 @@ export interface AgentStepInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   /** From `createStateStores`. */
-  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits">;
+  readonly stores: Pick<StateStores, "verdicts" | "steps" | "runs" | "shadowCommits" | "conflicts">;
   /** Checked in the transaction of every budget reservation: a stale owner starts no paid run. */
   readonly fence: WriteFence;
   readonly tracker: TwoPhaseResourceTracker;
@@ -221,8 +227,8 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
  *   its settings and its checkouts refuse, so the job fails with its one
  *   notice. The mode is read at each call. Null settings mean only that the
  *   repository wants no fixer.
- * - Branch updates run in shadow mode only too: for a live repository their
- *   checkout refuses.
+ * - Branch updates and conflict resolutions run in shadow mode only too: for
+ *   a live repository their checkout refuses.
  * - Every push goes through the repository's own push policy
  *   (`toPushPolicy`); a repository that is not configured has none and
  *   refuses.
@@ -251,6 +257,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const resolver = await readPrompt(PROMPT_FILES.resolver);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -289,14 +296,18 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     if (settings !== null) assertShadow(repo, "the fix role");
     return settings;
   };
+  const resolverOf = (repo: RepoConfig) => toResolverSettings(config, repo, resolver);
   // Settings that cannot be honoured stop the worker here, not the first fix job.
   const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
     const fix = fixSettingsOf(repo)?.fix ?? null;
     if (routeRepo(config, slug) === "drop") return [];
     const { review } = toAgentRepoSettings(config, repo, reviewer);
-    return [review, fix, ...externalAgentsOf(config, repo, reviewer)].flatMap((settings) =>
-      settings === null ? [] : [{ repo: slug, settings }],
-    );
+    return [
+      review,
+      fix,
+      resolverOf(repo)?.role ?? null,
+      ...externalAgentsOf(config, repo, reviewer),
+    ].flatMap((settings) => (settings === null ? [] : [{ repo: slug, settings }]));
   });
   /** Several external reviewers share one role, so what counts are those that may use the agent. */
   const assignmentsOf = (repo: RepoRef, role: string, runner: string): RoleAssignment[] => {
@@ -305,6 +316,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return [
       toAgentRepoSettings(config, found, reviewer).review,
       fixSettingsOf(found)?.fix ?? null,
+      resolverOf(found)?.role ?? null,
       ...externalAgentsOf(config, found, reviewer),
     ]
       .flatMap((settings) => settings?.assignment ?? [])
@@ -363,6 +375,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ processHost: host, tracker, platform: input.platform },
     inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
   };
+  // Found once, before any pull request is checked out, and never inside a checkout.
+  const programs = new Map<string, string>();
+  const untrusted = [input.workRoot, input.hostRoot];
+  const search = { env, platform: input.platform, untrusted };
+  for (const [name, file] of lockfilePrograms(config, search)) {
+    if (file === null) log.event("lockfile.program-missing", { program: name });
+    else programs.set(name, file);
+  }
   const composed = await composeCheckouts({
     ...{ workRoot: input.workRoot, hostRoot: input.hostRoot },
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
@@ -376,6 +396,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       const found = repoOf(repo);
       if (found === null) throw new AgentPortUnavailableError("a push policy for this repository");
       return toPushPolicy(found);
+    },
+    lockfilesFor: (repo) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("lockfiles for this repository");
+      return toLockfileRules(found, programs);
     },
     sizeExclusionsFor: (repo) => {
       const found = repoOf(repo);
@@ -460,6 +485,17 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
       acquire: async (request) => {
         assertShadow(request.pull.ref.repo, "branch updates");
+        return composed.syncCheckouts.acquire(request);
+      },
+    },
+    conflicts: {
+      resolverFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : resolverOf(found);
+      },
+      tries: stores.conflicts,
+      acquire: async (request) => {
+        assertShadow(request.pull.ref.repo, "conflict resolution");
         return composed.syncCheckouts.acquire(request);
       },
     },

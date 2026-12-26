@@ -13,6 +13,8 @@ export const FIX_AUTHOR_EFFECT = "fix-author";
 /**
  * How the push of a recorded commit ended, keyed by that commit: `{ outcome }`.
  * Absent when the outcome is not known (the push said so, or the job died).
+ * `not-sent` means a check refused the push and nothing left; a later known
+ * outcome replaces it.
  */
 export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
 
@@ -22,6 +24,12 @@ export const FIX_PUSH_OUTCOME_EFFECT = "fix-push-outcome";
  * a job that died right after its push finds out what it had done.
  */
 export const UPDATE_PUSH_EFFECT = "update-push";
+
+/**
+ * The same record for a merge whose conflict an agent settled. A kind of its
+ * own, because such a commit names somebody new: that agent wrote part of it.
+ */
+export const RESOLVE_PUSH_EFFECT = "resolve-push";
 
 /**
  * Records who wrote `head`, which must be a commit the host is about to push,
