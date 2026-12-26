@@ -135,6 +135,8 @@ export interface FixScene {
    * computed them and the fixer was told. Null when no limit gave a number.
    */
   readonly lineAllowance: number | null;
+  /** Asked after each run and last before a push: the ending when what started the round is gone, or null. */
+  readonly stopBeforePush?: () => Promise<OutcomeWithFollowUps | null>;
 }
 
 /** A round whose agent has answered. */
@@ -290,6 +292,12 @@ export async function finishInCheckout(
     const grant = await ownership(deps.kit, scope.repo);
     if (!grant.allowed || grant.epoch !== scope.epoch) throw ownershipLost();
   };
+  /** The outcome when the request that started the round no longer stands, else null. */
+  const requestGone = async (): Promise<OutcomeWithFollowUps | null> => {
+    const gone = (await scene.stopBeforePush?.()) ?? null;
+    if (gone !== null) ctx.log.event("fix.request-gone", { head: pull.headSha });
+    return gone;
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
@@ -299,7 +307,7 @@ export async function finishInCheckout(
     if (fresh.state !== "open") return replan(null);
     // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
     if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
-    return fresh.headSha === pull.headSha ? null : replan(fresh.headSha);
+    return fresh.headSha === pull.headSha ? requestGone() : replan(fresh.headSha);
   };
   const unwanted = await noLongerWanted();
   if (unwanted !== null) return unwanted;
@@ -348,6 +356,8 @@ export async function finishInCheckout(
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", await host.prs.get(pr));
   if (held !== null) return held;
+  const gone = await requestGone();
+  if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
   await stillOwned();
 
@@ -357,7 +367,7 @@ export async function finishInCheckout(
     await leaveMergeQueue(deps, scene);
     // Nothing committed: the head is still somebody else's.
     if (commit !== headSha) {
-      await recordAuthors(deps, scope, threadKey, commit, authors);
+      await recordAuthors(deps, scope, threadKey, commit, authors, headSha);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
       const { internalIds, threadIds, shown } = scene;
       const kept = { result, internalIds, threadIds, shown, unanswered };
@@ -387,7 +397,7 @@ export async function finishInCheckout(
       const kept = await checkout.keepCommit();
       ctx.log.event("fix.shadow-commit", { outcome: kept, head: push.head });
       // The reviewer of this commit is chosen as after a push, so its authors are known too.
-      await recordAuthors(deps, scope, threadKey, push.head, authors);
+      await recordAuthors(deps, scope, threadKey, push.head, authors, headSha);
       await size?.record(true);
       await pushed(push.head, push.files);
       // Shadow goes on against the local head, so the claim checks, replies and resolves are exercised too.

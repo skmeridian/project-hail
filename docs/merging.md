@@ -62,8 +62,8 @@ A command can be written while the merge is under way, and its event can be late
 
 Hail merges only into the default branch, and into the branches listed in `merge.base_branches` (exact names, none by default). A pull request on any other branch is reviewed and fixed like every other one, and never merged. This holds in every merge mode, so in `manual` mode Hail does not call such a pull request ready either.
 
-- **Its base is the branch of another open pull request** (`base-stacked`): Hail says so once at that commit, names the branch and the pull request, and waits. The wait lasts as long as that pull request is open. Until then Hail asks nobody for an approval that the code host requires. A changed base wakes it at once; without an event Hail looks every hour. When such a look falls between the merge of the lower pull request and the change of the base, Hail stops with the notice of the next point, and the changed base alone does not lift that.
-- **Nobody has an open pull request for the base** (`base-not-allowed`), for example because that one was closed or merged: Hail stops with one notice. It never waits for something that is gone. Point the pull request at a branch Hail merges into, or list the branch. After that comment `bot:retry` or push a new commit: this stop does not end by itself.
+- **Its base is the branch of another open pull request** (`base-stacked`): Hail says so once at that commit, names the branch and the pull request, and waits. The wait lasts as long as that pull request is open. Until then Hail asks nobody for an approval that the code host requires. A changed base wakes it at once; without an event Hail looks every hour. When such a look falls between the merge of the lower pull request and the change of the base, Hail stops with the notice of the next point, and the changed base lifts that too.
+- **Nobody has an open pull request for the base** (`base-not-allowed`), for example because that one was closed or merged: Hail stops with one notice. It never waits for something that is gone. Point the pull request at a branch Hail merges into, and Hail goes on by itself. When the operator lists the branch instead, comment `bot:retry` or push a new commit after that.
 - **The base is read again right before the merge.** When it cannot be read, or it changed in between, nothing is merged. The code host's merge request names the expected head but not the expected base, so a change in the instant between that read and the request is not caught.
 - **A fork's branch of the same name** is not the base branch.
 - **Shadow mode** decides the same. `hail decisions` names the base and the pull request that has to be merged first.
@@ -180,6 +180,30 @@ If the code host itself requires reviews, clearing a review in Hail does not cha
 
 Reviews by bot accounts, also by one listed in [`foreign_bots`](configuration.md), are judged by the [external review](reviewers.md), not here: a request for changes by a bot that is no configured reviewer blocks nothing, and Hail does not mention it. Only the GitHub adapter reports who dismissed a review; elsewhere use the command.
 
+### What the fixer gets of such a request
+
+While the request of an account that may use `bot:fix` stands, every run of the fixer gets it: the text of the review, and each open comment that the same account made in it. All of it is quoted as data, and the fixer has to answer each point. A comment is answered in its thread, the review's text in the summary of the round.
+
+- The request alone does not start the fixer, unless the repository [switched that on](#start-the-fixer-by-itself). `bot:fix` does, and the notice says so.
+- A point that a round settled goes along as context only. It is work again when the reviewer replies in that thread or changes the text, or when somebody comments `bot:fix`.
+- The fixer's answer does not lift the request. Only the ways above do.
+- A review by anybody else does not reach the fixer, whoever starts it, and an account whose role cannot be read counts as a stranger here. The findings of a configured [external reviewer](reviewers.md) reach it on their own way.
+- In shadow mode only the first round gets the request, because the later ones work on a commit that is not on the code host.
+
+### Start the fixer by itself
+
+With `fix.on_change_request: true` a request for changes starts the fixer without a command. This is off by default.
+
+- **Who:** only a person who may use `bot:fix`, by account id. A stranger, a bot, an external reviewer and an account whose role cannot be read start nothing, whatever the setting says.
+- **How often:** once per review. Submitting or editing the same review again starts nothing, on this commit or a later one. A new review may start the fixer again. When a round for something else was already given the review, it starts none of its own.
+- **When the run cannot finish:** a job that comes back because no checkout could be made, every runner was used up or the worker stopped goes on with the same review, inside the usual limits for retries. After an answer, usable or not, Hail does not try again by itself, and neither does it when a new commit arrived while the job waited. `bot:fix` starts another round at any time.
+- **Read again:** directly before the run and once more before the push. When the review was dismissed, approved, edited or hidden by then, when its author lost the role, or when that cannot be told, nothing is run or pushed. The work of a stopped run is kept. An edit by the author counts too: comment `bot:fix` after correcting a review.
+- **Never** while a hold is in force, on a pull request by an author who is not trusted, or when the head is in a fork.
+- **Limits:** the round counts like any other, against the same limits and budgets.
+- **Other code hosts:** it works on GitHub only, because no other adapter can tell whether a review was edited.
+
+The request itself goes on blocking the merge until one of the ways above lifts it.
+
 ## Strategy and mode
 
 **Strategy** is per repository: `squash`, `merge`, `rebase` or `fast-forward`. It is validated against what the repository allows. `fast-forward` always needs an up-to-date branch.
@@ -209,12 +233,16 @@ For `squash` and `merge`, the title and body come from operator-written template
 
 With `merge.delete_branch`, the head branch is deleted after a confirmed merge. Directly before the deletion the pull request and the opt-in are read again: only a pull request that is merged at the expected commit loses its branch, and what cannot be read is kept. The branch is also kept when:
 
-- another open pull request targets it, **or whether one does could not be read**;
+- another open pull request merges into it, or comes from it (one to `main` and one to `release/1`, for example), because deleting it would end that one;
+- it is the repository's default branch;
+- **one of these could not be read**;
 - it belongs to a fork;
-- it is the base branch or matches `merge.protected_branches`;
+- it is the base branch, is listed in `merge.base_branches` (exact names) or matches `merge.protected_branches`;
 - it no longer points at the merged commit, because somebody pushed after the merge.
 
-Keeping a branch never blocks the merge.
+Keeping a branch never blocks the merge. The log says why it stayed (`merge.branch`, `reason`).
+
+Hail makes no branches of its own, and it deletes none of a pull request that somebody merged without Hail. For those the code host has a setting (on GitHub "Automatically delete head branches"). Hail need not know whether it is on: a branch that is already gone is left alone.
 
 ## Base drift
 
@@ -278,9 +306,9 @@ Its own entry Hail tracks step by step (`nextQueueStep`):
 
 - **An eviction is a fact bound to the head.** Hail will not enqueue that same commit again by itself: a pull request the queue keeps rejecting is not fed back in a loop. A new head, or a person asking for a retry, clears it.
 - **The notice says what failed in the queue.** The checks of a queue run on a commit the queue builds, so they do not show on the pull request. Hail reads the last removal from the code host, the failed checks at that commit, and what failed first in each: the test, or the file that did not load, with its error, file and line. The line comes from the remarks a check attaches to the code (annotations) and is named only when they belong to that failure. A queue can test several pull requests in one commit, so the notice does not say whose fault it is. What cannot be read is said to be unread. Only the GitHub adapter reads this today.
-- **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description, and so do a person's [request for changes](#when-a-person-requests-changes) and a review thread that is open or in which somebody [objected to Hail's answer](reviewers.md#a-comment-after-hails-answer). Such a thread counts here only when the external reviewer or somebody who can write to the repository or has a role in Hail opened it or wrote in it, or when Hail cannot read their access. A thread of strangers alone does not take a queued pull request out. Every look reads the comments too, so a hold that no job has handled counts. Hail looks as soon as the comment, the edit or the review arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again for a while (below) and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
+- **A hold takes the pull request out of the queue,** whether it was placed by command or written into the description, and so do a person's [request for changes](#when-a-person-requests-changes) and a review thread that is open or in which somebody [objected to Hail's answer](reviewers.md#a-comment-after-hails-answer). Such a thread counts here when the external reviewer, any other bot or app, or somebody who can write to the repository or has a role in Hail opened it or wrote in it, and when Hail cannot tell who did or cannot read their access. A thread in which only people without such access wrote does not take a queued pull request out. Every look reads the comments too, so a hold that no job has handled counts. Hail looks as soon as the comment, the edit or the review arrives, and at every regular look. **Holds that cannot be read count as a hold:** Hail reads them again for a while (below) and then takes the pull request out, without a notice of a hold, because nobody placed one. When the hold is lifted, or the holds can be read again, the gate decides again and the same commit may be queued again. The code host may finish a merge in the moment before Hail asks; that merge stands. Hail takes out only entries it made: it does not touch one a person made.
 - **A changed base branch takes it out as well.** At every look Hail compares the base branch with the one it queued the pull request for, and checks that it still merges into that branch. It does not count on the code host to drop the entry. The gate then decides again.
-- **A stop takes Hail's entry out.** When consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on, Hail takes its own entry out of the queue. This is the only thing it writes after a stop ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)). A label, a comment and the kill switch act at once, a changed configuration at the next look, within five minutes.
+- **A stop takes Hail's entry out.** When consent is withdrawn, the author is no longer allowed, the repository goes to shadow mode or the kill switch is switched on, Hail takes its own entry out of the queue. After a stop it writes nothing else, except the one answer to an `off` ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md), [ADR 0013](decisions/0013-off-by-comment-is-a-full-stop.md)). A label, a comment and the kill switch act at once, a changed configuration at the next look, within five minutes.
 - **What cannot be read counts as a stop or a hold, after a while.** Hail reads again first, so that one fault does not empty the queue: twice within seconds when the code host refuses (forbidden, not found), for two minutes after any other error, and until the reset after a rate limit, five minutes at most. Then the entry comes out, and the gate queues the commit again later.
 - **A request without an answer is settled first.** When the answer to Hail's own request got lost, Hail looks whether the entry is there and is its own, before it looks at stops and holds. So such an entry comes out like any other.
 - **Only its own.** Before it takes an entry out, for a hold or for a stop, Hail compares the entry with its own record: the account that queued it, and the entry's id, or the commit and the time it was queued. An entry that is somebody else's, or not certain, stays. When the pull request is on hold then, one notice says that it is in the queue by somebody else's hand.
@@ -303,19 +331,19 @@ Windows use a fixed UTC offset, not a named time zone, so they do not follow day
 
 These are the keys the logic expects. The configuration loader is a separate module and may not exist yet.
 
-| Key                             | Meaning                                                       |
-| ------------------------------- | ------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.       |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                |
-| `merge.base_branches`           | Branches merged into besides the default branch.              |
-| `merge.delete_branch`           | Delete the head branch after a merge, where safe.             |
-| `merge.protected_branches`      | Names or globs of branches never deleted.                     |
-| `merge.title_template`          | Commit title template.                                        |
-| `merge.body_template`           | Commit body template.                                         |
-| `merge.trailers`                | Trailer lines appended to the commit body.                    |
-| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                     |
-| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.        |
-| `merge.windows`                 | Weekly merge windows.                                         |
-| `merge.freeze`                  | Freeze periods.                                               |
-| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told. |
-| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.              |
+| Key                             | Meaning                                                         |
+| ------------------------------- | --------------------------------------------------------------- |
+| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.         |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                  |
+| `merge.base_branches`           | Branches merged into besides the default branch.                |
+| `merge.delete_branch`           | Delete the head branch after a merge, where safe.               |
+| `merge.protected_branches`      | Names or globs of branches never deleted. `*` also matches `/`. |
+| `merge.title_template`          | Commit title template.                                          |
+| `merge.body_template`           | Commit body template.                                           |
+| `merge.trailers`                | Trailer lines appended to the commit body.                      |
+| `merge.sync.policy`             | `merge-base`, `require-human` or `never`.                       |
+| `merge.sync.require_up_to_date` | Whether the head must contain the base before merging.          |
+| `merge.windows`                 | Weekly merge windows.                                           |
+| `merge.freeze`                  | Freeze periods.                                                 |
+| `merge.mergeability_wait`       | Quiet wait on "mergeability unknown" before a person is told.   |
+| `merge.queue_stuck_after`       | Age at which a queue entry is reported as stuck.                |

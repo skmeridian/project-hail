@@ -5,7 +5,12 @@ import type { PhaseGuard, Thread, ThreadFilter, ThreadPhase } from "../../src/co
 import type { ThreadStore } from "../../src/core/types.js";
 import type { WaitOptions, WaitRecord, WaitStore, WaitTrigger } from "../../src/core/types.js";
 import { expiryNoticeJob, followUpJob, waitRefusal } from "../../src/core/waits.js";
-import type { LimitGrant, LimitGrantStore, OptInStore } from "../../src/pipeline/handlers/deps.js";
+import type {
+  LimitGrant,
+  LimitGrantStore,
+  OptInStore,
+  OptInTime,
+} from "../../src/pipeline/handlers/deps.js";
 
 type Now = () => Date;
 
@@ -318,19 +323,23 @@ export class MemoryThreadStore implements ThreadStore {
 /** In-memory {@link OptInStore}. `failReads` makes `get` throw, to prove callers fail closed. */
 export class MemoryOptInStore implements OptInStore {
   failReads = false;
-  private readonly rows = new Map<string, { at: string }>();
+  private readonly rows = new Map<string, OptInTime>();
+  private readonly first = new Map<string, string>();
   /** Who opted each thread in, as first recorded; absent when no account was named. */
   readonly openedBy = new Map<string, string>();
 
-  get(threadKey: string): Promise<{ at: string } | null> {
+  get(threadKey: string): Promise<(OptInTime & { since: string }) | null> {
     if (this.failReads) return Promise.reject(new Error("opt-in store unavailable"));
-    return Promise.resolve(this.rows.get(threadKey) ?? null);
+    const row = this.rows.get(threadKey);
+    if (row === undefined) return Promise.resolve(null);
+    return Promise.resolve({ ...row, since: this.first.get(threadKey) ?? row.at });
   }
 
-  open(threadKey: string, at: string, byId?: string): Promise<{ at: string }> {
+  open(threadKey: string, at: string, byId?: string, stated = false): Promise<OptInTime> {
     if (!this.rows.has(threadKey) && byId !== undefined) this.openedBy.set(threadKey, byId);
-    const row = this.rows.get(threadKey) ?? { at };
+    const row = this.rows.get(threadKey) ?? { at, stated };
     this.rows.set(threadKey, row);
+    if (!this.first.has(threadKey)) this.first.set(threadKey, row.at);
     return Promise.resolve(row);
   }
 

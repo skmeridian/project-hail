@@ -59,11 +59,11 @@ GitHub does not tell Hail what a fine-grained token may do, so a worker starts w
 
 ## Three roles, one program
 
-| Role       | What it does                                                                                                                                     | Needs                                                                                          | Lifetime                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                      | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
-| **worker** | Claims jobs from the queue and runs them                                                                                                         | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
-| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
+| Role       | What it does                                                                                                                                                                | Needs                                                                                          | Lifetime                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **ingest** | Receives a webhook, verifies its signature over the raw bytes, normalises it, inserts a job                                                                                 | Postgres; an inbound HTTPS endpoint                                                            | Per request; holds nothing in memory         |
+| **worker** | Claims jobs from the queue and runs them                                                                                                                                    | Postgres; outbound access to the code host; for agent jobs also a workspace and the agent CLIs | A loop, one job, or until the queue is empty |
+| **tick**   | One pass of scheduled work: poll, take back jobs of dead workers, find missed closings, remind of forgotten holds, database retention. A running worker does this by itself | Postgres; outbound access to the code host                                                     | One short run, started by any timer          |
 
 These rules make the roles separable:
 
@@ -86,7 +86,8 @@ These rules make the roles separable:
 1. **Polling** (`ingest.poll:<forge>`), for each forge that has `polling.enabled`: the same pass as `hail poll --once`. A worker polls each forge every `polling.interval` of that forge. A repository that another process is polling at that moment is left out (`poll.repo.busy`).
 2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. A waiting job of a kind that this version no longer has ends as failed (`job.retired`). Every running worker does both on its own, more often.
 3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
-4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
+4. **Forgotten holds** (`holds.remind`): a hold by comment that is older than `notices.stop_reminder` (three days) is told once on its pull request: this queues the job that says it, at most 50 per run. `0` turns that off. A worker does it every hour.
+5. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
 
 It needs `HAIL_DATABASE_URL`, the configuration and the code-host credentials, and it never writes to the code host. It may run late, twice or on several hosts at once: every task is idempotent and the database settles who gets which row. A task that fails does not stop the others.
 
@@ -107,6 +108,8 @@ What it is not yet:
 - **Shadow mode only.** A served repository with `mode: live` is refused at start. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
 - **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. The handler that reads commands from comments is registered, but no test has run it through the worker yet. Nothing is kept in memory between jobs.
 - **A worker whose log cannot be written stops,** because nobody would hear what it goes on doing: the reader of its output is gone (`hail worker | head`), or the disk is full. It notices with the next line it writes. It then interrupts its agents, gives its jobs back without counting the attempt, and exits with code 1. `serve`, `poll`, `tick` and `gc` stop in the same way.
+- **A worker that cannot write its log does not start agents without end** when a supervisor restarts it each time. If the output is broken from the start, it claims nothing. If it breaks during an agent run, the attempt stays free three times for the same pull request, commit and step. After that it counts like a temporary failure: the agent runs once more after a delay, and then the job stops with one notice. `bot:retry` then gives it one more run, and a new commit starts the count again.
+- **An interruption by you or by a service manager is no failed attempt.** A second Ctrl+C or a second stop signal counts as a deferral, and the job ends with one notice when it passes `jobs.max_deferrals` (200) at one commit. A worker that is killed, for example because the grace period ran out, can write nothing any more: after three such ends of the same step at the same commit, the job is not started again and posts one notice.
 - **A wait that runs out is taken up by the next worker run.** A pull request can wait for an answer, for example an external reviewer's. The worker looks for waits that ran out when it starts, about once a minute while it runs, and before a `--mode drain` run ends. A host that runs `hail worker` from a schedule therefore needs no other command for this, but nothing happens between two runs.
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal. **A name that now belongs to another repository is held** until you [confirm it](configuration.md#when-a-repository-name-changes-hands).
 - **GitHub only.** A served repository on another forge kind is refused at start.
@@ -158,21 +161,26 @@ How long a platform lets a process run is in its own documentation, and it chang
 
 What Hail counts for one job, as if every command ran into its own `timeout`:
 
-| Job    | Time                                                                                                                                                                      |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                    |
-| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, and one claimed test with the fix and without it                                   |
-| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                          |
-| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute |
+| Job    | Time                                                                                                                                                                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Two runs of the slowest agent of the `review` role: the review, and one to repair an unreadable answer                                                                                                                                                                                                     |
+| Fix    | Two runs of the slowest agent of the `fix` role, `checks.setup` and `checks.commands`, `checks.setup` once more in the checkout of the agent, twice `checks.recheck_timeout` when there are commands (a failed one runs again, and then without the fix), and one claimed test with the fix and without it |
+| Scan   | Every audit command twice: at the head and at the commit the branch started from                                                                                                                                                                                                                           |
+| All    | 15 minutes on top for the checkout, measuring, posting and cleaning up. A job without a workspace counts as one minute. The start of the worker counts as one more minute                                                                                                                                  |
 
 With the default `agents.*.timeout` of 2 hours a review needs 4 hours and 16 minutes. Lower the timeout if your agents are faster.
 
-A job can still take longer: when a second agent takes over because the first one's allowance ran out, or when many claimed tests run into their time-out. If the host then ends the process, nothing is lost. The job's lease runs out and another worker takes the job.
+A fix job may go through more than one round: when `checks.commands` fail on the fixer's commits, it corrects them. The table counts one round. Before each correction the worker looks at the time again. If another round does not fit, it keeps the work, puts the job back (`fix.correction-put-off` in the log) and claims no more fix jobs. The next worker starts a new round from the pull request's head, without the output of the failed check. The rounds that ran stay counted, so `limits.fix` holds across workers. Give the worker time for two or three rounds if your checks often fail.
 
-Two notes on the agent worker:
+A job can still take longer: when a second agent takes over because the first one's allowance ran out, when more than one command fails in the same round, or when many claimed tests run into their time-out. If the host then ends the process, what the agent did in that job is lost, and its tokens are spent. The job's lease runs out and another worker starts it again. Such a claim counts: after three of them for one step at one commit, the next one ends the job with one notice (`claims-abandoned`).
+
+Three notes on the agent worker:
 
 - A runner that uses a **signed-in CLI session** (subscription authentication) needs that session's configuration directory on the worker. That is straightforward on a VM and possible in a container with a mounted volume or secret; it is a poor fit for anything that starts from a blank file system each time. A runner that uses an **API key** or a self-hosted model endpoint needs only environment variables and runs anywhere a container can.
 - The workspace is ephemeral per job by default, so an `emptyDir`, a `tmpfs` or a scratch disk is enough. A worker cleans it by itself ([cleanup.md](cleanup.md#running-it)).
+- Install **git 2.38 or later**. Merging the base branch and checking a change before a push use `git merge-tree --write-tree`, which older versions do not have. With an older git a worker that takes agent jobs does not start, and says which version it found. When `git --version` names no version, it starts with a warning. A `short` worker, `hail serve` and `hail tick` do not need git.
+
+**Repositories with SHA-256 commit ids** (64 digits instead of 40) need no setting. The commit a job is about says which format the repository has, and Hail makes its mirror and its checkouts in that format. When a repository is replaced by one of the other format under the same name, the mirror is removed and made again. This was tried with real git against local repositories only, in both formats. It was not tried on any code host: not on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps.
 
 ### A step that no worker starts
 
@@ -220,14 +228,51 @@ It says why on standard error, exits 1 and has claimed nothing. No message conta
 
 On a host that runs agents, memory is usually what runs out first: each agent job is an agent process plus whatever the repository's checks start. Two settings keep a worker inside its host:
 
-- `jobs.concurrency` is the most agent jobs one worker runs at a time.
+- `jobs.concurrency` is the most heavy jobs one worker runs at a time: agent runs, and the security scans and measuring, which clone the repository and may take minutes.
 - `jobs.min_free_memory` (default `2GB`) must be free before a worker that already runs an agent starts another. An agent that started less than a minute ago has not taken its memory yet, so the same amount is set aside for it as well.
 
-Below the minimum the worker logs `worker.claim.hold` once, leaves agent jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no agent always takes one, so a small host is slow but never stuck.
+Below the minimum the worker logs `worker.claim.hold` once, leaves heavy jobs in the queue for itself later or for another host, and goes on running short jobs. A worker that runs no heavy job always takes one, so a small host is slow but never stuck.
+
+Several workers of one installation, on one host or on many, use the same `routing.instance_id` and the same database. They share the [ownership of the repositories](coexistence.md), and one that ends or starts does not disturb the runs of the others. One exception, once: during the upgrade that applies migration `183`, a worker of the old version that ends still gives up the repositories for all, so a run in progress on another worker may be done again.
 
 **Run one agent worker per host** and set its `jobs.concurrency` to what the host can carry. What a worker sets aside for agents that have just started is known to that worker only, so two workers on one host can both take a job against the same free memory. Containers whose memory limits together fit the host do not have this problem: each measures its own limit.
 
 What counts as free: on Linux, the smaller of what the machine has available and what the container's or service's memory limit leaves (control groups version 1 or 2; file cache does not count as used). On macOS it is the free, inactive and speculative memory `vm_stat` reports, on Windows the available physical memory. The container case has been checked in a memory-limited Linux container with version 2; version 1 and macOS are tested against sample output only. `hail worker` applies it.
+
+### Limits across workers
+
+`jobs.concurrency` limits one worker. Two more limits are counted in Postgres over every worker, so they hold however many workers run:
+
+| Setting                             | Default | Why this default                                                                                                                                                      |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs.max_heavy_jobs`               | `8`     | Agents share provider accounts, and every push they make starts a CI run. This is four workers at their default. Raise it when the accounts and the CI can take more. |
+| `queue.max_working`, per repository | `4`     | The more pull requests of one repository are worked on at once, the more often one merge makes the others out of date.                                                |
+| `queue.max_sync`, per repository    | `1`     | Bringing a branch up to date starts a CI run and nobody waits for it.                                                                                                 |
+
+A pull request counts only while a heavy job of it is running, not while it is open and waiting. A job kept back by a limit stays in the queue in its place, spends no attempt, and causes no notice; short jobs are never limited. A worker that died still counts until its lease is reaped.
+
+Every worker claims under the same limits. A worker stores the ones from its configuration in the database when it starts, and all workers read them from there before each claim. If the files of two workers differ, the worker started last decides, and it logs `worker.limits.replaced.warn`. Limits of repositories that only another instance lists are kept. After a change of these settings one restarted worker is enough.
+
+When a worker has a free place and jobs are due but it may claim none, it logs `worker.claim.waiting`, so a queue that stands still does not look like an empty one. The line has the number of due jobs, how many each reason holds back, the repositories at their limit or not owned, and the longest wait. A job counts under every reason that applies to it:
+
+| Field               | What holds the jobs back                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------- |
+| `overall_limit`     | `jobs.max_heavy_jobs`                                                                                     |
+| `repository_limit`  | `queue.max_working` or `queue.max_sync` of the job's repository                                           |
+| `not_owned`         | Another instance serves the repository, or this one does not hold its lease at the moment                 |
+| `agents_paused`     | Jobs that were put back because an agent, the repository or everything is paused; see `hail breaker list` |
+| `memory`            | `jobs.min_free_memory` on this host                                                                       |
+| `worker_paused`     | The runtime setting `worker.max_jobs` or `worker.max_long_jobs` is `0`                                    |
+| `excluded`          | This host cannot take the kind now, for example because its disk is full                                  |
+| `unexplained`       | None of these, at two looks in a row. Please report it                                                    |
+| `worker_limit`      | This worker's own places for heavy jobs are taken. Ordinary, so it gives no line alone                    |
+| `pull_request_busy` | Another job of the same pull request is running. Ordinary as well                                         |
+
+`reasons` lists the ones that gave cause for the line. A worker looks at most once a minute and repeats the line at growing intervals of up to 6 hours; a reason it has not named yet is logged at once. An empty queue gives no line.
+
+A job of a repository that this instance does not hold is left out of the claim. It takes no turn, spends nothing and stays due for the instance that serves the repository. A job whose agents are paused is still claimed, because that is how the pull request is told. It is then put back until the pause is expected to end, or for half an hour when no end is known, and takes no turn meanwhile.
+
+How many runs may share one vendor sign-in is a limit of its own ([`accounts`](configuration.md#accounts)). A runner that reports a usage or capacity limit is paused by its breaker (see [budgets](budgets.md)).
 
 ## Receiving webhooks
 

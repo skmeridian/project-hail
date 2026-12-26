@@ -1,6 +1,6 @@
 /** Reads which people's "Request changes" reviews stand, for the gate and for the command that clears one. */
 import { isBotIdentity } from "../../authz/roles.js";
-import type { ReviewDismissal } from "../../forge/types.js";
+import type { Review, ReviewDismissal } from "../../forge/types.js";
 import {
   countsUnread,
   isPersonsReview,
@@ -9,7 +9,7 @@ import {
 } from "../gate/changeRequests.js";
 import type { ChangeRequest, StandingRequests } from "../gate/changeRequests.js";
 import { accountRole } from "./accountRole.js";
-import type { KeptRoles } from "./accountRole.js";
+import type { AccountRole, KeptRoles } from "./accountRole.js";
 import { accountOf } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -17,6 +17,14 @@ import { isDone } from "./effect.js";
 
 /** The effect kind of a review an authorised person cleared by command. Key: the review id. */
 export const REVIEW_CLEARED_EFFECT = "review-cleared";
+
+/** One request that stands, with what is known about the role of who made it. */
+interface StandingReview {
+  readonly review: Review;
+  readonly role: AccountRole;
+  /** What kept Hail from knowing whether the review was dismissed, when that may pass. */
+  readonly undecided: Error | undefined;
+}
 
 /**
  * The reviews by people that request changes and still stand on the pull
@@ -26,19 +34,13 @@ export const REVIEW_CLEARED_EFFECT = "review-cleared";
  * installation lists as a bot is no person's, like one the code host marks.
  * Who dismissed a review is asked of the code host, and where that cannot be
  * told the request stands. A read that fails throws; it is never "no request".
- * Whose request counts is decided in one place, `requestCounts`; the others
- * are returned apart, as `uncounted`. When every request that counts does so
- * only because of a failure that may pass, while the role of its author or of
- * who dismissed it was read, that failure is in `failure`.
- *
- * @param kept For a regular look at the merge queue: which entry it is about.
  */
-export async function findChangeRequests(
+async function readStanding(
   deps: HandlerDeps,
   scope: Scope,
   threadKey: string,
   kept?: KeptRoles,
-): Promise<StandingRequests & { readonly failure?: Error }> {
+): Promise<StandingReview[]> {
   const { host, pr } = scope;
   const selfIds = deps.self(scope.repo.forgeId).accountIds;
   const { sources } = scope.settings.authz;
@@ -49,7 +51,7 @@ export async function findChangeRequests(
   const asked = reviews.filter(
     ({ state }) => state === "dismissed" || state === "changes_requested",
   );
-  if (asked.length === 0) return { standing: [], uncounted: [] };
+  if (asked.length === 0) return [];
 
   const dismissals = asked.some(({ state }) => state === "dismissed")
     ? ((await host.reviews.dismissals?.(pr)) ?? [])
@@ -69,24 +71,68 @@ export async function findChangeRequests(
     if (await isDone(deps, scope, { threadKey, kind: REVIEW_CLEARED_EFFECT, key: id }))
       cleared.add(id);
   }
-  const made = standingReviews({ reviews, dismissals, cleared, selfIds, authorised });
+  const out: StandingReview[] = [];
+  for (const review of standingReviews({ reviews, dismissals, cleared, selfIds, authorised })) {
+    const { author: actor, id: reviewId } = review;
+    const role = await accountRole(deps, scope, { actor, reviewId, kept });
+    out.push({ review, role, undecided: undecided.get(reviewId) });
+  }
+  return out;
+}
+
+/**
+ * The requests that stand, sorted by whether they count. Whose request counts
+ * is decided in one place, `requestCounts`; the others are returned apart, as
+ * `uncounted`. When every request that counts does so only because of a
+ * failure that may pass, while the role of its author or of who dismissed it
+ * was read, that failure is in `failure`.
+ *
+ * @param kept For a regular look at the merge queue: which entry it is about.
+ */
+export async function findChangeRequests(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+  kept?: KeptRoles,
+): Promise<StandingRequests & { readonly failure?: Error }> {
   const standing: ChangeRequest[] = [];
   const uncounted: ChangeRequest[] = [];
   const failures: Error[] = [];
   const from = scope.settings.requestsFrom;
-  for (const { id: reviewId, author, submittedAt } of made) {
-    const accountId = author.id ?? null;
-    const asker = { actor: author, reviewId, kept };
-    const { failure, ...read } = await accountRole(deps, scope, asker);
-    const role = { ...read, writes: read.writes ?? "unread" };
+  for (const { review, role: read, undecided } of await readStanding(
+    deps,
+    scope,
+    threadKey,
+    kept,
+  )) {
+    const { id: reviewId, author, submittedAt } = review;
+    const { failure, ...known } = read;
+    const role = { ...known, writes: known.writes ?? "unread" };
     const counts = requestCounts(role, from);
-    (counts ? standing : uncounted).push({ reviewId, accountId, submittedAt, ...role });
-    const cause = (countsUnread(role, from) ? failure : undefined) ?? undecided.get(reviewId);
+    const request = { reviewId, accountId: author.id ?? null, submittedAt, ...role };
+    (counts ? standing : uncounted).push(request);
+    const cause = (countsUnread(role, from) ? failure : undefined) ?? undecided;
     if (counts && cause !== undefined) failures.push(cause);
   }
   const [failure] = failures;
   const unsure = failure !== undefined && failures.length === standing.length;
   return { standing, uncounted, ...(unsure ? { failure } : {}) };
+}
+
+/**
+ * The standing requests of trusted accounts, with their text, for the fixer.
+ *
+ * Invariant: the opposite of blocking. Only an account that is known to have
+ * the right to use the fix command counts; one whose role could not be read
+ * is a stranger here.
+ */
+export async function readTrustedRequests(
+  deps: HandlerDeps,
+  scope: Scope,
+  threadKey: string,
+): Promise<Review[]> {
+  const standing = await readStanding(deps, scope, threadKey);
+  return standing.filter(({ role }) => role.trusted).map(({ review }) => review);
 }
 
 /**

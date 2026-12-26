@@ -392,36 +392,36 @@ Local disk is cache and scratch only. All state is in the database, so anything 
 | `transcripts.max_file_size`  | `20MB`  | The most the [log of one agent run](observability.md#the-log-of-an-agent-run) may grow to. After that only its end is written.                    |
 | `transcripts.max_age`        | `3d`    | Logs of agent runs older than this are removed. The log of a run still going and the newest log of each open pull request stay.                   |
 | `transcripts.max_total_size` | `1GB`   | The most disk all these logs may use; the oldest go first.                                                                                        |
-| `delete_merged_branches`     | `false` | Delete branches Hail itself created once their pull request is merged. Never a branch another open pull request targets. **No effect yet.**       |
 | `batch_size`                 | `500`   | Rows or resources handled per pass.                                                                                                               |
 
 ## `retention`
 
 How long finished rows are kept in the database. All are durations.
 
-| Key              | Default | Rows                                                                                                          |
-| ---------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
-| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                  |
-| `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                     |
-| `agent_runs`     | `30d`   | Finished agent runs.                                                                                          |
-| `effects`        | `90d`   | Records of side effects already performed. One whose outcome is not known stays.                              |
-| `audit`          | `365d`  | Audit rows.                                                                                                   |
-| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
-| `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |
-| `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.           |
-| `preserved_work` | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                     |
+| Key              | Default | Rows                                                                                                            |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------------- |
+| `deliveries`     | `14d`   | Received webhook deliveries.                                                                                    |
+| `jobs`           | `30d`   | Finished jobs, and the generations of supervised workers.                                                       |
+| `agent_runs`     | `30d`   | Finished agent runs.                                                                                            |
+| `effects`        | `90d`   | Side effects already performed; one of unknown outcome stays. Running times and conflict attempts stay as sums. |
+| `audit`          | `365d`  | Audit rows.                                                                                                     |
+| `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository.   |
+| `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                      |
+| `usage`          | `400d`  | The usage ledger. A value shorter than the window of a budget (31 days for `per_month`) is refused.             |
+| `preserved_work` | `30d`   | Patches of interrupted agent runs ([cleanup.md](cleanup.md#patches-of-interrupted-runs)).                       |
 
 ## `jobs`
 
 | Key                      | Default | Meaning                                                                                                                                                                             |
 | ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`            | `2`     | Agent jobs one worker runs at a time.                                                                                                                                               |
+| `concurrency`            | `2`     | Heavy jobs one worker runs at a time: agent runs, security scans and measuring a change.                                                                                            |
+| `max_heavy_jobs`         | `8`     | Heavy jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                                            |
 | `short_concurrency`      | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                                               |
-| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs an agent job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                         |
+| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs a heavy job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                          |
 | `lease`                  | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long.                     |
 | `heartbeat`              | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                                                  |
 | `max_attempts`           | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                                              |
-| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice.                                                                                   |
+| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice. Waiting for a used-up budget to reset is not counted.                             |
 | `backoff_base`           | `45s`   | The retry delay grows by this much per attempt.                                                                                                                                     |
 | `backoff_max`            | `5m`    | The longest retry delay.                                                                                                                                                            |
 | `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
@@ -441,11 +441,12 @@ How long finished rows are kept in the database. All are durations.
 
 ## `notices`
 
-| Key             | Default | Meaning                                                            |
-| --------------- | ------- | ------------------------------------------------------------------ |
-| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                 |
-| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.** |
-| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**      |
+| Key             | Default | Meaning                                                                                                             |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `max_size`      | `48KB`  | The largest comment Hail posts. **No effect yet.**                                                                  |
+| `quote_limit`   | `4KB`   | The most untrusted text quoted into one notice. **No effect yet.**                                                  |
+| `post_attempts` | `3`     | Retries when a notice could not be posted. **No effect yet.**                                                       |
+| `stop_reminder` | `3d`    | After how long Hail reminds people once of a hold by comment that still stands on an open pull request. `0`: never. |
 
 Everything Hail posts also passes through its secret redactor.
 
@@ -504,7 +505,7 @@ The lease belongs to the repository's immutable id on the code host, not to its 
 
 #### When a repository name changes hands
 
-Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too. Polling reads the new repository once and then leaves it alone (`poll.repo.held`), so no jobs pile up; the first poll after the confirmation finds what happened meanwhile. An event that arrives by webhook does no harm either: the worker puts it back without doing anything. After `jobs.max_deferrals` tries, about six hours with the defaults, it is dropped. If you do not poll, a label set in that time has to be set again.
+Hail stores which repository each listed name stood for when it first read it. If the name later belongs to another repository (the old one was deleted and made anew, or another one was renamed to it), **Hail holds the name**: it runs no job for the new repository and writes and posts nothing there, because nobody opted that repository in. This holds at a restart too. Polling reads the new repository once and then leaves it alone (`poll.repo.held`), so no jobs pile up; the first poll after the confirmation finds what happened meanwhile. An event that arrives by webhook does no harm either: its job stays in the queue, and no worker takes it. After the confirmation such jobs run, and each checks the opt-in label again before it does anything.
 
 - **How you learn it:** the log says `ownership.identity-held` once per process, the gauge `hail_repositories_held` is above zero (where metrics are exported), and `hail repo list` shows the name with both ids.
 - **To serve the new repository,** run `hail repo confirm <forge>:<name> <id>` with the id from the list. A running worker takes it up at its next lease renewal, and what waited in the queue goes on. The audit table records who confirmed it.
@@ -531,7 +532,7 @@ A slug may be listed once; two entries that differ only by letter case are rejec
 
 ## `defaults`
 
-Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync` and `instructions`.
+Per-repository settings, applied to every repository unless its entry overrides them. The sections are `trust`, `authz`, `consent`, `commands`, `markers`, `mentions`, `roles`, `review`, `fix`, `external_review`, `approval`, `gate`, `checks`, `security`, `merge`, `sync`, `queue` and `instructions`.
 
 ### `trust`
 
@@ -569,13 +570,15 @@ Who may make Hail do work. Deny by default: an account holds a role only when a 
 
 How a human opts one pull request in. Whatever the mode, consent is read fresh before every action, and an unreadable answer means "no consent".
 
-| `mode`     | Keys                                               | A pull request is opted in when                                                      |
-| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `auto`     | `label` (default `bot`)                            | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
-| `label`    | `label` (default `bot`)                            | It carries the label.                                                                |
-| `reviewer` | none                                               | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
-| `command`  | `on` (default `bot:on`), `off` (default `bot:off`) | A trusted author commented the `on` tag and no later `off` tag.                      |
-| `branch`   | `pattern`                                          | Its head branch matches the glob.                                                    |
+| `mode`     | Keys                    | A pull request is opted in when                                                      |
+| ---------- | ----------------------- | ------------------------------------------------------------------------------------ |
+| `auto`     | `label` (default `bot`) | Default. `label` where the forge has pull request labels, `reviewer` elsewhere.      |
+| `label`    | `label` (default `bot`) | It carries the label.                                                                |
+| `reviewer` | none                    | The bot account is a requested reviewer or assignee. Needs `bot_login` on the forge. |
+| `command`  | none                    | A trusted author commented the `on` tag and no later `off` tag.                      |
+| `branch`   | `pattern`               | Its head branch matches the glob.                                                    |
+
+Every mode also takes `on` (default `bot:on`) and `off` (default `bot:off`), the words in a comment. `off` stops Hail in every mode. `on` gives consent with `command`; elsewhere it only lifts an `off`. Another word replaces the default one, which then does nothing. See [consent.md](consent.md#botoff-works-everywhere).
 
 ### `commands`
 
@@ -719,6 +722,7 @@ The fixer commits in its workspace; Hail checks the commits and pushes them itse
 | ------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`           | `true`          | Run the fixer on findings. `false`: findings go to a person.                                                                                                                                                                                                                         |
 | `auto_retry`        | `1`             | Automatic retries after a failed fixer run, counted per commit: a new commit starts again. **No effect yet.**                                                                                                                                                                        |
+| `on_change_request` | `false`         | Start the fixer when somebody who may use `bot:fix` requests changes, once per review. See [When a person requests changes](merging.md#start-the-fixer-by-itself).                                                                                                                   |
 | `verify_checks`     | `true`          | Run `checks.commands` before pushing, and refuse the push when they fail.                                                                                                                                                                                                            |
 | `protected_paths`   | git's own files | Globs a fixer commit may never touch. A commit that does is not pushed. The default is `.gitattributes` and `.gitmodules`, in any directory: they tell git how to read, compare and merge the other files. A list of your own replaces it, so name them there too.                   |
 | `test_paths`        | common layouts  | Where tests, their snapshots and their data live. A fixer commit that changes, deletes or switches off an existing one is not pushed; a human decides. New files are free, and so are complete new tests added to an existing file.                                                  |
@@ -763,7 +767,7 @@ A limit is written `{ max: <number>, action: <action> }`: `max` is the limit and
 | `external.max_unanswered_per_pr`    | `{ max: 12, action: park }`                                       | The same over the life of the pull request.                                                                                                  |
 | `update.max_attempts_per_file`      | `{ max: 2, action: stop }`                                        | Attempts of a model at one conflicting file since the last confirmed success on it.                                                          |
 | `update.max_rounds_per_pr`          | `{ max: 5, action: park }`                                        | Conflict resolutions by a model over the life of the pull request, plus base-branch updates that led to a new review.                        |
-| `max_elapsed`                       | `{ max: 12h, action: park }`                                      | Time in which its jobs were running since the loop started.                                                                                  |
+| `max_elapsed`                       | `{ max: 12h, action: park }`                                      | Time in which its jobs were running, over the life of the pull request.                                                                      |
 | `no_progress.max_repeated_findings` | `3`                                                               | Times a finding may come back after a fix round, whatever the fixer answered.                                                                |
 | `no_progress.stalled_rounds`        | `3`                                                               | Rounds in a row without fewer findings, or with only findings that do not block.                                                             |
 | `no_progress.flip_flop_rounds`      | `3`                                                               | Rounds in a row with a new, different finding on the same lines.                                                                             |
@@ -804,7 +808,7 @@ The optional rules of the repository: host-computed conditions that need no mode
 
 Each key is a rule id. Its value is a mode (`off`, `advisory` or `required`) or a mapping with `mode` and the rule's parameters. An unknown rule id or parameter stops loading.
 
-`hail worker` checks all of them except `commit-signoff`: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
+`hail worker` checks all of them on GitHub. On another code host it cannot check `commit-signoff` yet: while that one is `required` it refuses every merge, and as `advisory` it reports nothing. `hail config check` warns about both.
 
 | Key                               | Parameters                         |
 | --------------------------------- | ---------------------------------- |
@@ -844,7 +848,7 @@ rules:
 | `publish.enabled`       | `true`        | Publish Hail's own checks on the pull request, where the forge allows. **No effect yet.**                                                                                      |
 | `publish.review`        | `hail/review` | The name of the check that shows the review state. **No effect yet.**                                                                                                          |
 | `publish.gate`          | `hail/gate`   | The name of the check that shows the gate state. **No effect yet.**                                                                                                            |
-| `setup`                 | `[]`          | Commands run once in a fresh workspace, such as installing dependencies.                                                                                                       |
+| `setup`                 | `[]`          | Commands run in a fresh workspace, such as installing dependencies: before the fixer starts, and before `commands`.                                                            |
 | `commands`              | `[]`          | Commands run to verify a fix before it is pushed, such as lint and tests.                                                                                                      |
 | `recheck_timeout`       | `30m`         | The most time for running a failed command again, and once more the same for running it without the fix. Each includes `setup`.                                                |
 | `known_failures`        | `push`        | What becomes of a fix when only tests fail that fail without it too: `push` it, or `wait` for a person. Needs a `report`; see below.                                           |
@@ -853,9 +857,17 @@ A required check that never reported is missing, and missing is not green. Check
 
 Each entry of `setup` and `commands` has a `name`, a `run` argument list and a `timeout` (default `15m`). An entry of `commands` can have a `report` too: `junit` or `jest-json`, the format of the report of its tests. Then `run` holds `{report}`, and Hail puts the path of a new file there.
 
+**Preparing the fixer's checkout.** With `fix.verify_checks` on, Hail runs `setup` in the fixer's checkout before the agent starts, once for each fix round, so the agent can run your tests without installing anything first. A correction after a failed check goes on in the same checkout and needs no second one.
+
+- Afterwards Hail puts the checkout back to its commit, with the agent's git directory. Only files that your `.gitignore` names stay, such as `node_modules`. So a lockfile that `setup` rewrites never becomes part of a fix. A submodule is empty again.
+- When a command fails, the ones after it do not run, and the agent starts all the same: the finding may be about just that. It is told the name of the command and not what it printed.
+- When the checkout cannot be put back, or a command could not be ended, the agent gets a new checkout without `setup` (event `fix.setup.unusable`).
+- A commit with a symbolic link that leads out of the repository gets no `setup` (event `fix.setup.refused`).
+- The commands have the environment allowlist of the agents, no credentials, and a home directory of their own. What they install outside the checkout may be out of reach for an agent that runs in a sandbox. The time counts in `limits.max_elapsed`.
+
 **Checking a fix before the push.** With `fix.verify_checks` on, Hail runs `setup` and then `commands`, in order, on the commit it is about to push. The first one that fails is looked at more closely, because a test can fail for reasons that are not the fix's:
 
-1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`).
+1. `setup` and the commands up to that one run again, in a new clean copy of the same commit, so that nothing the first run left behind changes the answer. When the command passes now, it is not reliable: Hail goes on, and the summary of the fix names it (event `fix.check.unstable`), with the tests that failed first when `report` tells them.
 2. When it fails again, the same runs in a clean copy of the commit the fix started from, without the fix. Each run waits for the one before, because load makes unreliable tests fail.
 
 What Hail does then:
@@ -1006,7 +1018,7 @@ A vulnerability source has a `type`:
 
 The first element of `run` is a program name or an absolute path. A relative path would name a file of the pull request and is refused. `config_files` lists globs of files in the repository that configure the tool, such as its ignore list: Hail takes them from the base branch, so a pull request cannot change them. The files of common package managers are treated this way without being listed.
 
-`hail worker` does not check `risky_changes` yet. While an entry has the action `require-approval` it refuses every merge, and an entry with `finding` raises nothing. `hail config check` warns about both.
+An entry with `require-approval` holds the merge until somebody who may approve merges has approved the current commit; [the security gate](security-gate.md#risky-change-rules) says how. When one of its `paths` names a place of CI definitions, it also covers the scripts these definitions call, and the repository needs a worker with a workspace. **An entry with `finding` has no effect yet.** `hail config check` warns about it.
 
 Each entry of `risky_changes`:
 
@@ -1030,7 +1042,8 @@ Each entry of `risky_changes`:
 | `allow_unreviewed`             | `false`  | Allow merging while neither `review.internal` nor `review.external` is `required`. Without it such a configuration does not load, unless `mode` is `manual` or `dry-run`.                                                                                    |
 | `co_author_trailers`           | `true`   | Add co-author trailers to the merge commit. **No effect yet.**                                                                                                                                                                                               |
 | `base_branches`                | `[]`     | The branches Hail merges into besides the default branch, by exact name. A pull request on any other branch is reviewed and never merged; see [stacked pull requests](merging.md#stacked-pull-requests).                                                     |
-| `delete_branch`                | `false`  | Delete the head branch after the merge. Never a branch another open pull request targets.                                                                                                                                                                    |
+| `delete_branch`                | `false`  | Delete the head branch after the merge. Never the default branch, one listed in `base_branches`, nor one that another open pull request uses ([merging.md](merging.md#deleting-the-branch)).                                                                 |
+| `protected_branches`           | `[]`     | Names or globs of branches that `delete_branch` never deletes, such as `develop` or `release/*`.                                                                                                                                                             |
 | `ready_label`                  | none     | In `manual` mode: the label that marks a pull request ready. **No effect yet.**                                                                                                                                                                              |
 | `windows`                      | `[]`     | When merging is allowed. Empty: always. Each has `days` (`mon` to `sun`), `from` and `to` (`"09:00"`).                                                                                                                                                       |
 | `timezone`                     | `UTC`    | The IANA time zone the windows are in.                                                                                                                                                                                                                       |
@@ -1064,6 +1077,15 @@ What to do when the base branch has moved. An update is always a merge of the ba
 | `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). **No effect yet.** |
 
 **Hail updates no branch yet.** The merge gate looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. With `merge-base` the step that would update the branch then fails with one notice, and so does the step that would resolve a conflict. Update the branch yourself; Hail then reviews the new commit. Nothing looks for a conflict before a review.
+
+### `queue`
+
+How much of one repository's work may run at the same time, counted over all workers. See [Limits across workers](deployment.md#limits-across-workers).
+
+| Key           | Default | Meaning                                                                                                                                                        |
+| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_working` | `4`     | Pull requests with heavy work under way at the same time: an agent run, a security scan or measuring. Open pull requests that wait for something do not count. |
+| `max_sync`    | `1`     | Background jobs (bringing branches up to date, reconciling) at the same time.                                                                                  |
 
 ### `instructions`
 

@@ -30,24 +30,24 @@ const plural = (count: number): string => `${String(count)} test${count === 1 ? 
  * outbound guard.
  */
 export function checkNotes(
-  { unstable = [], old = [], unreliable = [] }: CheckNotes,
+  { unstable = [], unstableTests = [], old = [], unreliable = [] }: CheckNotes,
   { commandTags }: Pick<AgentStepSettings, "commandTags">,
 ): string[] {
-  const listed = (intro: string, tests: readonly CommandTests[]): string[] => {
-    if (tests.length === 0) return [];
-    const lines = tests.map((one) => {
+  const lines = (tests: readonly CommandTests[]): string[] =>
+    tests.map((one) => {
       const guard = { origin: "untrusted" as const, maxChars: 2_000, commandTags };
       const names = guardOutbound(testNames(one), guard).text;
       return `- ${JSON.stringify(one.command)}: ${plural(one.count)}. ${names}`;
     });
-    return ["", intro, ...lines];
-  };
+  const listed = (intro: string, tests: readonly CommandTests[]): string[] =>
+    tests.length === 0 ? [] : ["", intro, ...lines(tests)];
   return [
     ...(unstable.length === 0
       ? []
       : [
           "",
           `Failed first and passed when run again on the same commit, so not reliable: ${unstable.map((name) => JSON.stringify(name)).join(", ")}`,
+          ...lines(unstableTests),
         ]),
     ...listed(
       `These tests fail, and they fail without the fix too${unreliable.length === 0 ? ". It adds no failure" : ""}:`,

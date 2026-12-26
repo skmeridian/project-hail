@@ -3,6 +3,9 @@ import { guardOutbound } from "./outboundGuard.js";
 import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
+/** What a `run.notice` job names to ask for the reminder of a hold. It announces no stop, so it is no notice kind. */
+export const HOLD_REMINDER = "hold-reminder";
+
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
 export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "budget-warning",

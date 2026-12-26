@@ -209,6 +209,14 @@ export interface PrSize {
   readonly deletions: number | null;
 }
 
+/** One commit of a pull request, as the forge lists it. `message` is untrusted text. */
+export interface PullCommit {
+  readonly sha: Sha;
+  readonly message: string;
+  /** The parent commits, first parent first; two or more is a merge. */
+  readonly parents: readonly Sha[];
+}
+
 /** One file changed by a pull request. */
 export interface ChangedFile {
   readonly path: string;
@@ -336,6 +344,7 @@ export interface ReviewDismissal {
 export interface ThreadReply extends EditState {
   /** Tells this reply from every other one on the pull request. Absent only when the forge gave none. */
   readonly id?: string;
+  /** Null when the forge says there is no author any more: a deleted account, a removed app. A read that failed throws. */
   readonly author: Actor | null;
   readonly body: string;
   readonly published: boolean;

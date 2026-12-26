@@ -236,6 +236,18 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         OwnershipLostError,
         "outside a job that holds the repository, a write is refused",
       );
+      const limits = await worker.db.query<{ value: unknown }>(
+        "SELECT value FROM runtime_config WHERE key = 'queue.limits'",
+      );
+      assert.deepEqual(
+        limits.rows[0]?.value,
+        {
+          heavyTotal: 8,
+          defaultRepo: { heavy: 1, sync: 1 },
+          perRepo: { "octo-org/widgets": { heavy: 4, sync: 1 } },
+        },
+        "the worker claimed under the configured limits, shared through the database",
+      );
     } finally {
       await worker.close();
     }
@@ -679,12 +691,12 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     assert.equal(notice.payload["failedJobId"], stopped.id);
   });
 
-  it("leaves a job alone, attempt refunded, while another instance holds the repository", async () => {
+  it("does not claim a job while another instance holds the repository", async () => {
     const worker = await compose();
     let jobId: string;
     try {
       // Another instance takes the lease after this one released it at the end of its last run.
-      const ownership = createRepoOwnershipStore(worker.db);
+      const ownership = createRepoOwnershipStore(worker.db, "other-process");
       const key = repoOwnershipId(worker.forges.get("main").instance, { id: String(REPO_ID) });
       assert.ok(key !== null);
       assert.equal(await ownership.owner(key), null, "a finished run releases its leases");
@@ -696,15 +708,27 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
         payload: { headSha: HEAD },
       });
       jobId = queued.jobId;
+      // The same instance serves a repository that this configuration does not list.
+      const other = repoOwnershipId(worker.forges.get("main").instance, { id: "990" });
+      assert.ok(other !== null && (await ownership.claim(other, "hail-other", 3_600_000)).held);
+      await worker.db.query(
+        "INSERT INTO repo_name (forge, repo_id, repo, held) VALUES ('', '990', 'octo-org/unlisted', true)",
+      );
+      const threadKey = "octo-org/unlisted#1";
+      const theirs = { kind: "run.merge", threadKey, dedupeKey: `${threadKey}:run.merge` } as const;
+      await queueOf(worker).enqueue({ ...theirs, payload: { headSha: HEAD } });
     } finally {
       await worker.close();
     }
     lines.length = 0;
-    assert.deepEqual(await once(), { claimed: 1, failed: 0 });
+    assert.deepEqual(await once(), { claimed: 0, failed: 0 });
     const after = (await jobs()).find((job) => job.id === jobId);
     assert.equal(after?.state, "queued", "the job is not consumed");
-    assert.equal(after.attempts, 0, "and its attempt is refunded");
-    assert.ok(events().some((line) => line.event === "ownership.not-now"));
+    assert.equal(after.attempts, 0, "and spends nothing");
+    const theirs = (await jobs()).find((job) => job.threadKey === "octo-org/unlisted#1");
+    assert.deepEqual([theirs?.state, theirs?.attempts], ["queued", 0], "not listed here either");
+    const waiting = events().find((line) => line.event === "worker.claim.waiting");
+    assert.deepEqual(waiting?.["reasons"], ["not_owned"], "the log says why");
     assert.ok(events().some((line) => line.event === "ownership.denied"));
   });
 

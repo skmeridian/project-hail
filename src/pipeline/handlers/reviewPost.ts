@@ -12,6 +12,7 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
+import { diffHash } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import {
   isSizeFinding,
@@ -28,7 +29,7 @@ import { stepJob } from "./stages.js";
 export const REVIEW_POST_EFFECT = "review-post";
 
 /** The part of a review's base that its post names. */
-export type PostedBase = Pick<ReviewedBase, "branch" | "diff">;
+export type PostedBase = Pick<ReviewedBase, "branch" | "diff" | "branchOnly">;
 
 /** What a posted review says. Summary and findings are model text. */
 export interface ReviewPosting {
@@ -101,7 +102,10 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-/** Names one post: the head, the diff that was reviewed there, and which review it is after a "superseded". */
+/**
+ * Names one post: the head, the diff that was reviewed there, with its branch when the review is about that or follows
+ * a "superseded", and which review it is after one.
+ */
 function postId({
   headSha,
   base,
@@ -111,9 +115,12 @@ function postId({
 > & {
   readonly head: string;
 } {
+  // After a "superseded" each branch gets a review of its own, also when both have the same diff.
+  const ownBranch = base.branchOnly === true || supersededBefore > 0;
+  const branch = ownBranch ? `-${diffHash(base.branch ?? "").slice(0, 8)}` : "";
   return {
     head: headSha,
-    diff: (base.diff ?? "").slice(0, 16),
+    diff: `${(base.diff ?? "").slice(0, 16)}${branch}`,
     ...(supersededBefore > 0 ? { after: String(supersededBefore) } : {}),
   };
 }

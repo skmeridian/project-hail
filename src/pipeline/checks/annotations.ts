@@ -64,9 +64,9 @@ export function failurePlaces(
   });
 }
 
-/** The test's own name, without the file and the groups a runner prints before it. */
+/** The test's own name, without the file and the groups a runner prints before it; "" for none. */
 function ownName(test: string): string {
-  return test.split(/::|\s+[>›]\s+/u).at(-1) ?? test;
+  return (test.split(/::|\s+[>›](?:\s+|$)/u).at(-1) ?? "").trim();
 }
 
 /**
@@ -87,9 +87,11 @@ export function withPlace(
     const error = first.error ?? (places.length === 1 ? said?.error : undefined);
     return { ...at(first), ...(error === undefined ? {} : { error }) };
   }
-  const { test, file } = said;
+  const { file } = said;
+  const name = ownName(said.test ?? "");
   const place =
-    (test === undefined ? undefined : places.find(({ text }) => text.includes(ownName(test)))) ??
+    // Every text contains the empty one, so no name must never look like a match.
+    (name === "" ? undefined : places.find(({ text }) => text.includes(name))) ??
     (file === undefined ? undefined : places.find((one) => one.file === file)) ??
     (places.length === 1 && file === undefined ? first : undefined);
   if (place === undefined) return said;

@@ -4,7 +4,7 @@
  * loop governor is asked.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
+import type { BudgetStatus, HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { FailureVerdict } from "../../runners/types.js";
@@ -300,6 +300,38 @@ export function internalAt(
   );
 }
 
+/** Why a budget has no room for a run, and what a person can do. Names and numbers only. */
+function budgetRefusal({ limit, used, projected }: BudgetStatus): {
+  readonly why: string;
+  readonly actions: string[];
+} {
+  const budget = `${limit.scope} budget in ${limit.unit}`;
+  const number = (value: number): string => String(Number(value.toFixed(2)));
+  const [all, spent] = [number(limit.limit), number(used)];
+  if (used <= 0 && limit.window.kind !== "per_run") {
+    const why = `One run needs more than the whole ${budget} (${all}), so waiting does not help.`;
+    return { why, actions: ["Raise the budget."] };
+  }
+  const wait = "Raise the budget, or wait for its window to roll over.";
+  if (used >= limit.limit || projected === undefined) {
+    return { why: `The ${budget} is used up (${spent} of ${all}).`, actions: [wait] };
+  }
+  const shared = limit.scope !== "thread" && limit.scope !== "run";
+  return {
+    why:
+      `The ${budget} is not used up (${spent} of ${all}), but this run is expected to add ${number(projected - used)}, which is more than is left.` +
+      (shared ? " Only this pull request stops; smaller runs go on." : ""),
+    actions: [
+      wait,
+      ...(limit.unit === "tokens"
+        ? [
+            "Or lower `review.max_diff_size`: a run is expected to need as much as the largest diff it may get.",
+          ]
+        : []),
+    ],
+  };
+}
+
 /** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
 export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeWithFollowUps {
   if (refusal.kind === "halt") {
@@ -310,19 +342,9 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
     });
     return stopWith(notice, "no configured runner can take the role");
   }
-  const { limit, used } = refusal.status;
-  const never = used <= 0 && limit.window.kind !== "per_run";
-  const notice = stopNotice(
-    "budget-exhausted",
-    at,
-    {
-      reason: "budget-exhausted",
-      what: "The step was not run: a budget would be exceeded.",
-      why: never
-        ? `One run needs more than the whole ${limit.scope} budget in ${limit.unit} (${String(limit.limit)}), so waiting does not help.`
-        : `The ${limit.scope} budget in ${limit.unit} is used up (${String(used)} of ${String(limit.limit)}).`,
-    },
-    [never ? "Raise the budget." : "Raise the budget, or wait for its window to roll over."],
-  );
+  const { why, actions } = budgetRefusal(refusal.status);
+  const what = "The step was not run: a budget would be exceeded.";
+  const said = { reason: "budget-exhausted", what, why };
+  const notice = stopNotice("budget-exhausted", at, said, actions);
   return stopWith(notice, "a budget would be exceeded; nothing was run");
 }

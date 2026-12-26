@@ -1,4 +1,3 @@
-import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
@@ -9,6 +8,7 @@ import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
   optInByRole,
@@ -149,6 +149,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),
+      fixOnChangeRequest: settings.fix.enabled && settings.fix.on_change_request,
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
@@ -156,7 +157,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         hold: settings.commands.default_hold_words
           ? DEFAULT_COMMAND_TAG_SET.hold
           : settings.commands.hold,
-        ...consentWords(settings.consent),
+        on: settings.consent.on,
+        off: settings.consent.off,
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
@@ -187,6 +189,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
           policy: { mode: "label", label: "" },
           getPr: (ref) => forges.get(ref.repo.forgeId).prs.get(ref),
           threadKeyOf,
+          stopsOf: () => Promise.resolve([]),
         })(pr);
       }
       const host = forges.get(pr.repo.forgeId);
@@ -198,6 +201,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         getPr: (ref) => host.prs.get(ref),
         threadKeyOf,
         commandStore: stores.commandConsent,
+        stopsOf: (ref) => activeStops(stores, threadKeyOf(ref)),
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },

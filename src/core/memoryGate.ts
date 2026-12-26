@@ -14,7 +14,7 @@ export interface MemoryProbe {
   sample(): MemorySample;
 }
 
-/** The threshold below which a worker stops taking on more concurrent agent jobs. */
+/** The threshold below which a worker stops taking on more concurrent heavy jobs. */
 export interface MemoryGatePolicy {
   /** Hold agent claims while less than this many bytes are available. Zero disables the check. */
   readonly minAvailableBytes: number;

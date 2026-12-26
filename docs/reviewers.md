@@ -299,6 +299,8 @@ So after your own comment you have two ways:
 
 Hail never opens a thread that a person resolved. When the code host names nobody as the one who resolved it, as GitHub may for an app, Hail opens it only if it has its own act on record. When somebody who is not trusted resolved it, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
 
+**When the author of the comment no longer exists**, because the account was deleted or the app removed, the comment holds the thread like one by an account whose access Hail could not read. The notice says so, and a trusted person resolves the thread if it is settled. The comment never answers a thread. When Hail saw the comment earlier and knew its author as somebody whose comment does not count, it holds nothing.
+
 **While a fix round runs**, the fixer knows only the comments it was shown at the start. When somebody whose comment counts here, or the external reviewer, wrote or changed a comment that the fixer was not shown, Hail posts its reply but does not record it as the answer, and leaves the thread open. The same holds for a comment that Hail withholds from the fixer.
 
 **Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
@@ -364,6 +366,8 @@ A review binds to a commit. An approval counts only for the head it names. A rev
 
 - **Commit binding (default).** The reviewer's answer names the commit it read, and that commit is the current head. Reviewers often abbreviate, so a prefix of at least seven hexadecimal digits is accepted. An approval that names a different commit is not an approval of this one.
 - **Time binding (opt-in).** Some reviewers do not say which commit they read. With `allowTimeBoundApproval` set, an approval that names no commit is accepted when it was posted strictly after the head was pushed and the push time is known. This is weaker (the reviewer may have read an earlier commit), so it is never the default, and it never overrides an answer that names a different commit. The pipeline passes no such time today, so nothing is bound by time: the first sighting of a commit is not enough, because a push followed by a force-push back would let an approval of the other commit count. Even with the right time, this binding could not protect against a reviewer that read an older commit and answered after the push.
+
+An external reviewer does not say which base branch it looked at. So when a pull request is pointed at another branch and would change something else there, only answers from after that moment count, and Hail asks again at the same commit. The rounds that were used stay used, and a request that the change overtook counts as one without a verdict, so changing the base back and forth does not get around a limit. A check counts from its start. Open review threads stay open. A reviewer that only reviews pushes by itself cannot be asked: Hail waits for it as at a new commit and then stops with one notice, which a new commit clears.
 
 A reviewer definition under which no approval could ever bind is refused when it is loaded.
 

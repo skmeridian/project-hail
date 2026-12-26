@@ -44,6 +44,8 @@ export interface FixPromptInput {
   readonly lineAllowance: number | null;
   /** Set when the fixer is asked to correct its own commits, which are in the checkout. */
   readonly failedCheck?: FailedCheck;
+  /** The operator's name of the setup command that failed in the checkout. Never what it printed. */
+  readonly failedSetup?: string;
 }
 
 const MAX_THREADS = 30;
@@ -51,6 +53,12 @@ const MAX_THREADS = 30;
 /** The most of a prompt's data that the output of failing checks may take, in characters. */
 export function checkOutputRoom(maxDataChars: number): number {
   return Math.floor(maxDataChars / 4);
+}
+
+/** An operator's name in the letters a run parameter may have. A name is free text in the configuration. */
+function plainName(name: string): string {
+  const plain = name.replace(/[^A-Za-z0-9._:/#@+=,-]+/gu, " ").trim();
+  return plain.slice(0, 100).trim() || "setup";
 }
 
 function findingText(finding: Finding): string {
@@ -139,6 +147,9 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
       head: input.headSha,
       startHead: input.headSha,
       ...rules.run,
+      ...(input.failedSetup === undefined
+        ? {}
+        : { failedSetupCommand: plainName(input.failedSetup) }),
       ...(input.lineAllowance === null ? {} : { maxChangedLines: String(input.lineAllowance) }),
     },
     nonce: input.nonce,

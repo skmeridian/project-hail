@@ -13,7 +13,11 @@ const closed = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
 const full = Object.assign(new Error("no space left"), { code: "ENOSPC" });
 
 const watch = (argv: readonly string[]) => {
-  const streams = { stdout: new EventEmitter(), stderr: new EventEmitter() };
+  const write = (_text: string, done: () => void): void => {
+    done();
+  };
+  const stream = () => Object.assign(new EventEmitter(), { write });
+  const streams = { stdout: stream(), stderr: stream() };
   const signals = new Set<() => void>();
   const output = watchOutput(argv, streams, (listener) => {
     signals.add(listener);
