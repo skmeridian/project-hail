@@ -159,6 +159,12 @@ export interface ExhaustionState {
   readonly interrupted: boolean;
   /** The run produced a valid result block before it was interrupted. */
   readonly resultValid: boolean;
+  /**
+   * What the smallest run that counts against the refused budget adds to it,
+   * in the budget's unit. Null or absent when nobody knows: then the budget
+   * counts as used up for everybody.
+   */
+  readonly smallestRun?: number | null;
   /** Failed probes of the breaker already open for this scope, if any. */
   readonly probeAttempts: number;
 }
@@ -249,6 +255,16 @@ export function reasonCode(event: ExhaustionEvent): string {
 
 type Chosen = Pick<ExhaustionDecision, "action" | "breaker">;
 
+/**
+ * Whether a refused run is itself the reason, and others may still run: with
+ * nothing spent no pause makes it fit, and with something left that is enough
+ * for a smaller run a pause would stop those too.
+ */
+function onlyThisRun({ used, limit }: BudgetStatus, smallestRun: number | null): boolean {
+  if (used <= 0) return true;
+  return used < limit.limit && smallestRun !== null && used + smallestRun <= limit.limit;
+}
+
 function pause(
   until: PauseUntil,
   event: ExhaustionEvent,
@@ -258,8 +274,7 @@ function pause(
   const { scope, scopeId } = scopeOf(event);
   // A single run cannot be paused: its budget is spent.
   if (scope === "run") return null;
-  // Nothing was spent and the run still does not fit: no pause makes it fit, and others may.
-  if (event.kind === "budget" && event.status.used <= 0) return null;
+  if (event.kind === "budget" && onlyThisRun(event.status, state.smallestRun ?? null)) return null;
   const now = state.now.getTime();
   let end: Date | null = null;
   let probeAt: Date | null = null;

@@ -111,7 +111,9 @@ describe("requests of an hour of polling", () => {
       optIns: {
         get: (key) => {
           const at = "2026-03-01T09:00:00Z";
-          return Promise.resolve(Number(key.split("#")[1]) <= 40 ? { at, since: at } : null);
+          return Promise.resolve(
+            Number(key.split("#")[1]) <= 40 ? { at, stated: true, since: at } : null,
+          );
         },
       },
     };
