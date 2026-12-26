@@ -188,6 +188,28 @@ describe("merge executor: the last look at the pull request", () => {
     }
   });
 
+  it("tells people about a request that does not block and came after planning, before it merges", async () => {
+    const said = (s: Scene): string[] =>
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .map(({ body }) => body)
+        .filter((body) => body.includes("does NOT block"));
+    const ask = (s: Scene) =>
+      s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" });
+    const s = await passing();
+    betweenPlanAndCall(s, () => ask(s));
+    await s.merge();
+    assert.deepEqual([sent(s), said(s).length], [1, 1]);
+
+    const silent = await passing();
+    betweenPlanAndCall(silent, () => {
+      ask(silent);
+      silent.h.host.fail("comments.post", "transient");
+    });
+    await silent.merge();
+    assert.deepEqual([sent(silent), said(silent).length], [0, 0], "untold is not merged");
+  });
+
   it("scans nothing itself", async () => {
     const s = await passing();
     await s.merge();
