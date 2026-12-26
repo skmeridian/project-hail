@@ -143,6 +143,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
   "work-was-lost": "Hail found a pull request without any work and planned it again.",
   "worker-shutdown": "The worker was stopped. The work goes back into the queue.",
+  "write-not-visible-yet":
+    "Hail does not know whether something it sent to the code host, such as a comment, arrived. It looks again before it sends it once more.",
   "wrong-start-head": "A new commit arrived during the fix, so it was not used.",
 };
 

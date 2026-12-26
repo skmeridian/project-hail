@@ -1,0 +1,1 @@
+Changed: An agent that reviews as an external reviewer is chosen by the same independence and rotation rule as the internal reviewer and the fixer, so taking turns continues from the agents that really reviewed.

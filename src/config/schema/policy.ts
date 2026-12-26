@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { staffing } from "./agents.js";
 import { boundedCount } from "./limits.js";
 import {
   account,
@@ -25,7 +26,7 @@ import { DEFAULT_HARNESS_PATHS, DEFAULT_TEST_PATHS } from "../../util/testPaths.
  * now, else the same one. `off`: no rule. The older booleans still read:
  * `true` as `require`, `false` as `off`.
  */
-const distinctFromFixer = z.union([
+const independence = z.union([
   z.enum(["require", "prefer", "off"]),
   z.boolean().transform((value): "require" | "off" => (value ? "require" : "off")),
 ]);
@@ -172,7 +173,7 @@ export const review = z
     /** When every changed file matches, no model is called and the review passes by rule. */
     skip_paths: globs.default([]),
     /** Whether the reviewer may be the agent that wrote the change under review. */
-    distinct_from_fixer: distinctFromFixer.prefault("require"),
+    distinct_from_fixer: independence.prefault("require"),
     /** Upper bound on the diff handed to the reviewer; beyond it the prompt says what was cut. */
     max_diff_size: size.default("256KB"),
     /**
@@ -195,6 +196,8 @@ export const review = z
 export const fix = z
   .strictObject({
     enabled: z.boolean().default(true),
+    /** Whether the fixer may be the agent that raised the findings it answers. */
+    distinct_from_reviewer: independence.prefault("prefer"),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
     /** Start the fixer when a person who may use the fix command requests changes, once per review. */
@@ -285,11 +288,15 @@ const commitPattern = pattern
     "must match from the start of a line, or a sentence quoted inside other text could pass for the reviewer's own; begin with ^ and then at least one whole word of the reviewer's own (a space, a mark or \\b after it), with nothing but spaces or marks such as \\*\\* in between, and put alternatives in a group (?:...); the words and the commit have to stand on one line",
   );
 
-const reviewerPolicy = {
+const requests = {
   /** Requests per head before the host stops with one notice. */
   max_summons_per_head: positiveInt.default(3),
   /** Time without any answer before the reviewer counts as silent. Omitted: never. */
   silence: duration.optional(),
+};
+
+const reviewerPolicy = {
+  ...requests,
   summon_identity: z.enum(["bot", "operator"]).default("bot"),
   /** The reviewer reviews every push by itself, so no summon is posted. */
   auto_reviews_on_push: z.boolean().default(false),
@@ -301,9 +308,9 @@ const reviewerPolicy = {
 };
 
 /**
- * One external reviewer. Three kinds: an account whose comments follow
- * recognisable patterns, an account that leaves native reviews, and a
- * required status check.
+ * One external reviewer. Four kinds: an account whose comments follow
+ * recognisable patterns, an account that leaves native reviews, a required
+ * status check, and an agent that Hail runs itself, read-only.
  */
 export const reviewer = z.discriminatedUnion("type", [
   z.strictObject({
@@ -339,6 +346,15 @@ export const reviewer = z.discriminatedUnion("type", [
     source: checkSource,
     ...reviewerPolicy,
   }),
+  z.strictObject({
+    type: z.literal("agent"),
+    ...staffing,
+    ...requests,
+    /** Whether the agent may be one that wrote the commit under review. */
+    distinct_from_fixer: independence.prefault("require"),
+    /** Whether the agent may be the one that did the internal review of the same commit. */
+    distinct_from_reviewer: independence.prefault("prefer"),
+  }),
 ]);
 
 /** Which external reviewers a repository uses and how their answers combine. An empty list turns the stage off. */
@@ -348,6 +364,8 @@ export const externalReview = z
     mode: z.enum(["all", "any", "quorum"]).default("all"),
     /** Approvals needed in `quorum` mode. */
     quorum: positiveInt.optional(),
+    /** Above 0 the reviewers take turns, one per commit, changing after this many reviewed commits. 0: all are asked. */
+    rotate_every_rounds: count.default(0),
   })
   .prefault({});
 

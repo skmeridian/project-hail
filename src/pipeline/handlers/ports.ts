@@ -21,6 +21,7 @@ import type {
 import type { ChangedFile, CodeHost, PullRequest, RepoRef } from "../../forge/types.js";
 import type {
   CapabilityProfile,
+  Independence,
   RoleAssignment,
   RunnerAuth,
   RunnerRegistry,
@@ -77,7 +78,7 @@ export interface AgentRepoSettings {
    * reviewed by an agent that worked on it (`require`), or only when no other
    * agent can run now (`prefer`).
    */
-  readonly distinctFromFixer: "require" | "prefer" | "off";
+  readonly distinctFromFixer: Independence;
   /** Automatic re-runs of a step that produced no usable result, per head. */
   readonly maxAutoRetries: number;
 }

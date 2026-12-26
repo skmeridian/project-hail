@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { Handler, JsonObject, Logger, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
-import type { FindingRef } from "../../reviewers/types.js";
+import type { AgentReviewRecord, FindingRef } from "../../reviewers/types.js";
 import { buildNotice, retryAction } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
@@ -12,6 +12,7 @@ import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
+import { seated } from "./externalSeat.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
@@ -85,6 +86,7 @@ async function recordVerdicts(
   head: string,
   members: readonly MemberState[],
   log: Logger,
+  agentReviews: readonly AgentReviewRecord[] = [],
 ): Promise<void> {
   // Read only when there is something new to record, and once for all of it.
   let reading: Promise<ReviewedBase> | undefined;
@@ -96,10 +98,13 @@ async function recordVerdicts(
     if ((verdict.kind !== "approved" && verdict.kind !== "changes") || verdict.at !== head)
       continue;
     const outcome = verdict.kind === "approved" ? "pass" : "changes";
+    const newest = agentReviews.findLast((one) => one.reviewerId === id && one.head === head);
+    const turn: JsonObject = newest?.turnOf === undefined ? {} : { turnOf: newest.turnOf };
     const detail: JsonObject =
       verdict.kind === "approved"
-        ? { evidenceId: verdict.evidenceId, binding: verdict.binding }
+        ? { evidenceId: verdict.evidenceId, binding: verdict.binding, ...turn }
         : {
+            ...turn,
             // Only an agent reviewer's verdict names its independence record.
             findings: verdict.findings.map((finding) =>
               findingDetail(finding, verdict.independence !== undefined),
@@ -193,8 +198,8 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       const skipped = ignore(ctx, EVENT, "stage-off", "external review is switched off here");
       return { ...skipped, followUps: toGate };
     }
-    const setup = deps.externalReview(ref.repo);
-    if (setup === null || setup.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
+    const configured = deps.externalReview(ref.repo);
+    if (configured === null || configured.chain.reviewers.some((id) => OWN_SOURCES.includes(id))) {
       return stop(
         buildNotice({
           kind: "config-invalid",
@@ -233,6 +238,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const govern = (step: "fix" | "external"): Promise<StageOutcome | null> =>
       externalLimit(deps, target, threadKey, step);
 
+    const setup = await seated(deps, target, configured, { threadKey, head, claim: true });
     const at = { deps, target, setup, threadKey };
     const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
@@ -246,12 +252,28 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
+        await recordVerdicts(
+          deps,
+          target,
+          threadKey,
+          head,
+          reading.members,
+          ctx.log,
+          activity.agentReviews,
+        );
         return limited;
       }
       reading = await readChain({ ...chain, ctx });
     }
-    await recordVerdicts(deps, target, threadKey, head, reading.members, ctx.log);
+    await recordVerdicts(
+      deps,
+      target,
+      threadKey,
+      head,
+      reading.members,
+      ctx.log,
+      activity.agentReviews,
+    );
     const { verdict } = reading;
     // An answer ends the wait for one: left behind, it would only ask for this look again.
     if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
