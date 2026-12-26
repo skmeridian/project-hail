@@ -7,7 +7,7 @@ import type { FetchFn } from "../../src/forge/transport.js";
 import { createWritePacer } from "../../src/forge/github/pacing.js";
 import { createBench } from "./bench.js";
 import { cleanUp, describeCleanup, kindOf } from "./cleanup.js";
-import { compare, formatTable, runSteps } from "./compare.js";
+import { STEPS, compare, formatTable, runSteps } from "./compare.js";
 import { fakeRun } from "./fakeRun.js";
 import { createFetchGate } from "./fetchGate.js";
 import type { FetchGate } from "./fetchGate.js";
@@ -23,7 +23,6 @@ import {
   refusals,
 } from "./safety.js";
 import type { Inventory, Request } from "./safety.js";
-import { STEPS } from "./steps.js";
 
 /** The tool's ways to the outside. */
 export interface LiveCheckIo {
@@ -46,6 +45,9 @@ export const EXIT = { ok: 0, failed: 1, refused: 2 } as const;
 const shown = (row: VerifyRow): VerifyRow =>
   row.result === "fail" ? { ...row, detail: row.detail.split(":", 1)[0] ?? "" } : row;
 
+/** Between two looks at a change the code host still works on. */
+const PAUSE_MS = 3000;
+
 /** Tries the writes unless only a cleanup was asked for, and cleans up whatever happened. */
 async function writeAndClean(
   io: LiveCheckIo,
@@ -61,6 +63,7 @@ async function writeAndClean(
     io.write("Stopping. What was made is cleaned up first; please wait.");
   });
   let good = true;
+  const run = `r${io.clock.now().getTime().toString(36)}`;
   gate.openWrites();
   try {
     if (mode === "write") {
@@ -69,7 +72,7 @@ async function writeAndClean(
         {
           ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer) },
           selfId: String(selfId),
-          run: `r${io.clock.now().getTime().toString(36)}`,
+          ...{ run, pause: () => io.clock.sleep(PAUSE_MS) },
         },
         () => stopped,
       );
@@ -78,7 +81,7 @@ async function writeAndClean(
       good = rows.every(({ verdict }) => verdict === "as expected");
     }
   } finally {
-    const cleaned = await cleanUp(api, repo, { appId, selfId, defaultBranch }, pacer);
+    const cleaned = await cleanUp(api, repo, { appId, selfId, defaultBranch, run }, pacer);
     for (const line of describeCleanup(cleaned)) io.write(line);
     good &&= cleaned.failed.length === 0;
   }

@@ -11,6 +11,10 @@ const own = (name: unknown): boolean =>
 const ownPart = (name: string): string =>
   name.startsWith(OWN_PREFIX) ? name.slice(OWN_PREFIX.length) : "";
 
+/** A full commit id. A merge or an update without one would take whatever is there. */
+const isCommit = (value: unknown): boolean =>
+  typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
+
 interface WriteRule {
   readonly method: string;
   /** The path below the repository, decoded. A group named `name` must be the tool's own name. */
@@ -46,6 +50,17 @@ const RULES: readonly WriteRule[] = [
     method: "PATCH",
     path: /^\/pulls\/\d+$/u,
     body: (body) => at(body, "base") === undefined || own(at(body, "base")),
+  },
+  // The base of a pull request is one of the tool's branches, by the rules above.
+  {
+    method: "PUT",
+    path: /^\/pulls\/\d+\/merge$/u,
+    body: (body) => isCommit(at(body, "sha")),
+  },
+  {
+    method: "PUT",
+    path: /^\/pulls\/\d+\/update-branch$/u,
+    body: (body) => isCommit(at(body, "expected_head_sha")),
   },
   { method: "POST", path: /^\/pulls\/\d+\/(?:comments|reviews)$/u },
   { method: "POST", path: /^\/issues\/\d+\/comments$/u },
@@ -93,12 +108,29 @@ const MUTATIONS: ReadonlySet<string> = new Set([
   "unresolveReviewThread",
 ]);
 
+/** The one way the adapter calls `updateRefs`: one ref, from a commit it names. */
+const ONE_REF =
+  /refUpdates:\s*\[\{ name: \$name, beforeOid: \$expected, afterOid: \$zero \}\]\s*\}/u;
+
+/** `updateRefs` may do one thing: delete a branch of the tool at a commit it names. */
+const isOwnDeletion = (query: string, variables: unknown): boolean => {
+  const name = at(variables, "name");
+  return (
+    ONE_REF.test(query) &&
+    typeof name === "string" &&
+    name.startsWith("refs/heads/") &&
+    own(name.slice(11)) &&
+    isCommit(at(variables, "expected")) &&
+    /^0{40}$/u.test(String(at(variables, "zero")))
+  );
+};
+
 /** Whether a GraphQL document is exactly one mutation on the list. */
-export function isListedMutation(query: string): boolean {
+export function isListedMutation(query: string, variables: unknown): boolean {
   const name = /^\s*mutation\s*\([^)]*\)\s*\{\s*(\w+)\s*\(\s*input\s*:/u.exec(query)?.[1];
   return (
     name !== undefined &&
-    MUTATIONS.has(name) &&
+    (MUTATIONS.has(name) || (name === "updateRefs" && isOwnDeletion(query, variables))) &&
     query.split(/\binput\s*:/u).length === 2 &&
     query.split(/\b(?:mutation|query|subscription)\b/u).length === 2
   );
