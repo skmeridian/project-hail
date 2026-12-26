@@ -434,11 +434,19 @@ How long finished rows are kept in the database. All are durations.
 
 ## `reconcile`
 
-| Key        | Default | Meaning                                                                                       |
-| ---------- | ------- | --------------------------------------------------------------------------------------------- |
-| `enabled`  | `true`  | Periodically re-derive what should be queued, to recover from lost events. **No effect yet.** |
-| `lookback` | `24h`   | How far back to look for pull requests. **No effect yet.**                                    |
-| `settle`   | `2m`    | Leave a pull request alone for this long after its last event. **No effect yet.**             |
+| Key        | Default | Meaning                                                                                                               |
+| ---------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `true`  | Once an hour, look for open, opted-in pull requests nobody works on and plan them again, to recover from lost events. |
+| `lookback` | `24h`   | A pull request Hail has never seen is looked at only when it changed within this time.                                |
+| `settle`   | `2m`    | Leave a pull request alone for this long after it last changed.                                                       |
+
+A pull request counts as lost only when no job, wait, hold, pause or notice carries it and no step has run at this commit. Hail plans it once per commit, without posting anything, and logs `reconcile.planned`. If the work is lost again at the same commit, Hail posts one notice, which says what it would do next, and logs `reconcile.lost-again`. The notice stops nothing: later events go on as usual. Both are counted in `hail_reconcile_total`; a number that grows points to webhooks that do not arrive or to a defect.
+
+Where a step ran at this commit and no job, wait or notice followed it, Hail cannot tell a lost job from a wait for something outside. So it plans nothing. When the next look, an hour later, still finds that step the last one, Hail posts one notice for this commit and logs `reconcile.idle`. It stops nothing either.
+
+The same look finishes a `bot:off` that Hail recorded and whose work was then lost: the opt-in is still open, or the one answer on the pull request is missing. It works from the record, so the comment may be gone, and logs `reconcile.off-resumed`. An answer that cannot be posted is tried once per look, only while the pull request is open. When the opt-in itself was taken away before the `bot:off` was handled, no answer is due any more.
+
+One run plans at most 10 pull requests per repository, those longest without activity first, and `reconcile.done` says how many it left for the next run. Each planned one then passes the same limits and budgets as any other work. Each pull request that is left alone although no job and no wait carries it has a line `reconcile.skipped-pr` with the reason: `handled` (a step ran at this commit; the notice about it comes at the second look), `stopped`, `finished`, `held`, `paused`, `no-consent`, `settling`, `too-old`, `told` (its work was lost twice), `unreadable`, `too-many-jobs` (1,000 or more are stored for it) or `left`. A webhook that arrives at the very moment of planning can lead to two jobs; they run one after the other, and the second finds what the first did. A label that was taken off, a hold and, where consent is given by command, `bot:off` stay in force at a new commit; a stop that was announced holds for its commit only.
 
 ## `notices`
 
