@@ -3,6 +3,7 @@ import type { ConnectOptions, Db } from "../core/db.js";
 import type { Migration } from "../core/migrate.js";
 import type { Clock } from "../core/types.js";
 import type { FetchFn } from "../forge/transport.js";
+import type { CloneProbe } from "./compose/cloneProbe.js";
 import type { ArgSpec, ParsedArgs } from "./args.js";
 
 /** Exit code for a successful run. */
@@ -35,6 +36,8 @@ export interface CliContext {
   readonly readMigrations: () => Promise<Migration[]>;
   /** The network. Injected, so a command never opens a socket in a test. */
   readonly fetch: FetchFn;
+  /** Asks a remote with git whether it can be read. It changes nothing and writes no file. */
+  readonly probeClone: CloneProbe;
   readonly clock: Clock;
   /** This host's name and process id, for the worker id. */
   readonly hostname: string;

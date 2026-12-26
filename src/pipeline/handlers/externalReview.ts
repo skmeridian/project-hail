@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Handler, JsonObject, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { FindingRef } from "../../reviewers/types.js";
-import { buildNotice } from "../notices.js";
+import { buildNotice, retryAction } from "../notices.js";
 import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
@@ -13,10 +13,10 @@ import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
 import { stepJob } from "./stages.js";
-import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome } from "./common.js";
+import { TERMINAL_NOTICE_EFFECT, ignore, isOutcome, stopJob } from "./common.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
-import { consentStop, headSince, openStage, stopJob } from "./stageKit.js";
+import { consentStop, headSince, openStage } from "./stageKit.js";
 import type { StageDeps, StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Wait reason of a thread parked on its external reviewers. */
@@ -178,7 +178,10 @@ export function externalReviewHandler(deps: StageDeps): Handler {
           reason: "external-not-configured",
           what: "The external review did not run.",
           why: "External review is switched on for this repository, but no usable reviewer chain is configured.",
-          actions: ["Ask the operator to configure the reviewer chain or to switch the stage off."],
+          actions: [
+            "Ask the operator to configure the reviewer chain or to switch the stage off.",
+            retryAction({ retryTag: settings.tags.retry }),
+          ],
         }),
         "no usable reviewer chain is configured",
       );

@@ -188,13 +188,13 @@ If your set-up differs:
 | Your project needs no install step   | Remove `setup`.                                                                                                                                                                                                                                                     |
 | You want reviews only, and no fixes  | Add `fix: { enabled: false }` under `defaults`. This saves the most tokens.                                                                                                                                                                                         |
 
-Then let Hail check the file:
+Create a label named exactly `bot` in the repository. Then let Hail check the file, and ask GitHub about it:
 
 ```sh
-hail config check
+hail config check --online
 ```
 
-It must say `configuration is valid`. It does not ask GitHub, so a wrong number shows only later.
+It must say `configuration is valid` at the top and `nothing found that keeps Hail from working` near the end. Otherwise it lists what is wrong: a wrong App ID or repository name, a missing label, a number that is no account. It only reads. A warning about the rules of the branch does not matter here, because in shadow mode Hail does not merge.
 
 ## 6. Start Hail
 
@@ -215,25 +215,24 @@ Keep the `-i`: without it, Ctrl+C ends Hail at once and leaves the agent running
 
 It writes one line for everything it does. Good signs in the first minute are `ownership.claimed` (it found your repository) and `poll.repo.done` (it read the pull requests).
 
-If it stops at once, the last line says why:
+If it stops at once, its last lines say why:
 
-| It says                                    | Do this                                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `HAIL_DATABASE_URL is not set`             | Type the `export` line of step 3 again.                                            |
-| `ECONNREFUSED`                             | Start the database: `docker start hail-db`.                                        |
-| `28P01`                                    | The password in `HAIL_DATABASE_URL` is wrong.                                      |
-| `migration(s) are not applied`             | Run `hail migrate`.                                                                |
-| `host-root-missing` or `ENOENT`            | Create the two directories of step 2, or correct their paths in the file.          |
-| `SecretError`                              | The path of `app-key.pem` in the file is wrong, or the file cannot be read.        |
-| `no served repository could be identified` | Check the App ID, the name of the repository, and that the app is installed on it. |
+| It says                                                              | Do this                                                                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `HAIL_DATABASE_URL is not set`                                       | Type the `export` line of step 3 again.                                                           |
+| `no database answers at the host and port in HAIL_DATABASE_URL`      | Start the database: `docker start hail-db`.                                                       |
+| `the database refused the user or the password in HAIL_DATABASE_URL` | Type the `export` line of step 3 again, with the password you chose.                              |
+| `migration(s) are not applied`                                       | Run `hail migrate`.                                                                               |
+| `the workspace directories cannot be used:`                          | Create the two directories of step 2, or correct their paths in the file.                         |
+| `cannot be read:` after the name of a setting                        | The text after it says what is missing. For `private_key` it is mostly the path of `app-key.pem`. |
+| `no served repository could be identified`                           | Check the App ID, the name of the repository, and that the app is installed on it.                |
 
 ## 7. Give it a pull request
 
 Hail touches nothing until you say so, for each pull request.
 
-1. Create a label named exactly `bot` in the repository.
-2. Choose a small, open pull request that **you** wrote, from a branch in the same repository. Hail ignores forks, and authors who are not listed under `maintainers`.
-3. Add the label, **while Hail is running**. A label from before the first start is found only if the pull request changed within the last hour.
+1. Choose a small, open pull request that **you** wrote, from a branch in the same repository. Hail ignores forks, and authors who are not listed under `maintainers`.
+2. Add the label, **while Hail is running**. A label from before the first start is found only if the pull request changed within the last hour.
 
 Within two minutes the log shows `agent.start`. A review and a fix take as long as your agents need, often several minutes each.
 
@@ -272,11 +271,41 @@ grep '"agent.done"' hail.log | tail -1
 | `"failure":"auth"`, `Not logged in` | The agent is not signed in, and Hail starts it no more. Sign in with the agent's own program. If the two `export` lines of step 6 were missing, stop Hail, type them and start it again. Then run `hail breaker list` in the second terminal, and `hail breaker clear runner:checker` with the name it shows. The pull request goes on by itself. |
 | `spawn claude ENOENT`               | Hail does not find the program. Correct that, then comment `bot:retry` on the pull request.                                                                                                                                                                                                                                                       |
 
-To read what Hail would have written on GitHub, look for `effect.would` in the log. The text is in `detail`:
+To read what Hail found, what it fixed and what it would have written on GitHub, name the pull request:
 
 ```sh
-grep '"effect.would"' hail.log | tail -5
+hail decisions show octo-org/widgets#10
 ```
+
+```text
+octo-org/widgets#10, commit c07d5518e2ab
+Hail would merge this once these are true (it is not a yes yet): [would-merge-if]
+- the checks of the commit pass (cannot be known, because the fix was not pushed) [checks-green: not-available-for-an-unpushed-commit]
+This is about the fix 66ab09d1f3c4, which Hail stored and did not push. Decided 2031-03-04 07:05 UTC.
+
+Every line that begins with "  | " is text of an AI agent or of a comment, not a
+statement of Hail. Long lines are folded, and nothing is cut.
+
+1. REVIEW of c07d5518e2ab, the pushed commit by checker, 2031-03-04 06:41 UTC: changes requested, 1 finding
+  | The cache is new and works, but it never forgets an entry.
+  finding 1 of 1, BLOCKER
+  | F1  src/cache.ts:41
+  | The cache grows without a limit
+  | Every request adds an entry and nothing removes one.
+
+2. FIX 66ab09d1f3c4, stored and not pushed, 2031-03-04 06:52 UTC: 1 file changed since the pushed commit
+  | +12 -4     src/cache.ts
+  To read it: hail decisions show octo-org/widgets#10 --fix fix.patch
+
+3. REVIEW of 66ab09d1f3c4, the stored fix by checker, 2031-03-04 06:58 UTC: passed, 0 findings
+
+WHAT HAIL WOULD HAVE POSTED on the pull request. Nothing was posted.
+
+The review, 2031-03-04 06:41 UTC
+  | (the whole comment)
+```
+
+`--fix fix.patch` writes the fix to a new file and says first whether it may hold a secret. It changes nothing else. An AI agent wrote the fix and nobody has reviewed it, so read it before you apply it. The fix stays available until 14 days after the pull request was closed.
 
 [Shadow mode](coexistence.md#shadow-mode) explains every field, and how to compare Hail with what you did yourself.
 

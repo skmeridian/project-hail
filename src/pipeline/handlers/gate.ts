@@ -4,11 +4,17 @@ import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
 import { awaitsScan, lacksScan, unfinishedScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
-import { buildNotice, gateBlockedNotice, noticeKey, roundBrakeNotice } from "../notices.js";
+import {
+  buildNotice,
+  gateBlockedNotice,
+  noticeKey,
+  retryAction,
+  roundBrakeNotice,
+} from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice, PrSnapshot } from "../types.js";
 
-import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome } from "./common.js";
+import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import { readGateFacts } from "./gateFacts.js";
@@ -26,7 +32,7 @@ import {
 import type { DecisionTarget } from "./shadowDecision.js";
 import { decideUnpushed } from "./shadowGate.js";
 import { entryOf, loopStepOf, skipMeasured, stepJob, updateFacts, OVERDUE_LOOK } from "./stages.js";
-import { gateMissing, openStage, stopJob } from "./stageKit.js";
+import { gateMissing, openStage } from "./stageKit.js";
 import type { StageOutcome, StageTarget } from "./stageKit.js";
 
 /** Effect kind recording when a quiet stop of the gate began: key `<head>:<reason>`, detail `{ since }`, bound to the head. */
@@ -218,11 +224,11 @@ async function evaluate(
 ): Promise<StageOutcome> {
   const { deps, ctx, threadKey } = at;
   await recordFailedScan(deps, target, threadKey, ctx.job.payload);
-  const facts = await readGateFacts(deps, target, threadKey);
+  const facts = await readGateFacts(deps, ctx, target);
   // Built for this decision from the facts just read: the optional rules judge this head.
   const setup = deps.gateFor(target.repo, facts.rules);
   const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
-  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head);
+  if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
   await endScanWait(deps, target, threadKey, head, facts.scans);
   let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
   if (
@@ -255,8 +261,9 @@ async function evaluate(
     scans: facts.scans,
     pushedBySelf: pushedBySelf(facts),
     notice: (notice) => (said = setup.notice?.(notice) ?? notice),
+    // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
-      limits.push({ predicate: "stop", reason, message: detail, stop: "park" }),
+      limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
     noticeStands: (reason) => {
       const key = noticeKey({ kind: "gate-blocked", reason, head });
       return isDone(deps, target, { threadKey, kind: NOTICE_EFFECT, key });
@@ -325,7 +332,7 @@ async function advise(
 interface ActOn {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
-  /** Told when the loop waits at one of its limits instead of taking the next step. */
+  /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
   atLimit(limit: { readonly reason: string; readonly detail: string }): void;
   /** Whether the gate's notice with this reason was posted for this head. */
   noticeStands(reason: string): Promise<boolean>;
@@ -467,7 +474,10 @@ async function act(
             reason: "required-stage-off",
             what: "The pull request was not merged.",
             why: `${blocker.message} The gate requires a review stage that is switched off for this repository.`,
-            actions: ["Ask the operator to switch the stage on or to stop requiring it."],
+            actions: [
+              "Ask the operator to switch the stage on or to stop requiring it.",
+              retryAction(on),
+            ],
           }),
         );
       }
@@ -476,15 +486,14 @@ async function act(
         const base = step === "update" ? { baseSha: await on.baseTip(), ...updateFacts(to) } : {};
         const planned = { threadKey, headSha: head, step, planning: true } as const;
         const loop = await deps.loopGovernor({ ...planned, ...base });
-        if (loop.action === "park" && loop.until > deps.clock.now()) {
+        if (loop.action !== "continue") {
+          const kind = limitNoticeKind(loop.action);
+          const notice = roundBrakeNotice(on, loop.reason, loop.detail, kind);
+          if (loop.action === "stop" || loop.until <= deps.clock.now()) return refuse(notice);
+          // A park at a limit waits for a person, so the person is told when it begins.
           await park(loop.reason, loop.until, true);
           on.atLimit(loop);
-          return done(`parked by the loop governor: ${loop.reason}`);
-        }
-        if (loop.action !== "continue") {
-          return refuse(
-            roundBrakeNotice(on, loop.reason, loop.detail, limitNoticeKind(loop.action)),
-          );
+          return done(`parked by the loop governor: ${loop.reason}`, [stopJob(on.notice(notice))]);
         }
         unmeasured = loop.unmeasured;
       }
