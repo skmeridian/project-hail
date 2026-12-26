@@ -7,6 +7,12 @@ import type { Readable, Unread } from "../types.js";
  * commit as not available, so a stale answer can never open it.
  */
 
+/** A required check nobody in particular may satisfy, and who reported it. */
+export interface UnboundCheck {
+  readonly name: string;
+  readonly reportedBy: readonly string[];
+}
+
 /**
  * What Hail knows of the code host's rules about a merge.
  *
@@ -60,6 +66,13 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /**
+   * With `required-unbound`: each required check that names no producer, and
+   * the ids that reported a result under its name at this commit. Names and
+   * ids come from the code host. The ids are for a person to look at: that
+   * somebody reported a check is no reason to trust them with it.
+   */
+  readonly unbound?: readonly UnboundCheck[];
   /** On an `unreadable` verdict: the cause passes by itself (a timeout, a server error), so retry quietly. */
   readonly transient?: boolean;
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
