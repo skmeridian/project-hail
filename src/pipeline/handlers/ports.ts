@@ -209,6 +209,8 @@ export interface AgentStepPorts {
   runnerAuth(runnerId: string): RunnerAuth;
   /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
   accountOf(runnerId: string): AgentAccount | null;
+  /** How many checkouts of a pull request are still on this machine although no job uses them. */
+  leftCheckouts(threadKey: string): Promise<number>;
   /**
    * Applies the exhaustion policy to a provider-side exhaustion event. It
    * must open the breaker the policy names before it resolves: assignment

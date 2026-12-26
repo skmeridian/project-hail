@@ -81,6 +81,10 @@ export class MemoryResourceTracker implements TwoPhaseResourceTracker {
     return Promise.resolve(row?.state === "active");
   }
 
+  isNeeded(resourceId: string): Promise<boolean> {
+    return Promise.resolve(this.active().some((row) => row.dependsOn === resourceId));
+  }
+
   /** Rows not yet released. Empty at the end of a test means nothing leaked. */
   active(): ResourceRecord[] {
     return [...this.rows.values()].filter((row) => row.state !== "released");

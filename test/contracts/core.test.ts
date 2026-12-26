@@ -185,6 +185,7 @@ describe("core contracts", () => {
       register: never,
       release: () => Promise.resolve(),
       extend: () => Promise.resolve(true),
+      isNeeded: () => Promise.resolve(false),
     };
     const breakers: BreakerStore = {
       listOpen: () => Promise.resolve([]),

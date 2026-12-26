@@ -22,7 +22,7 @@ import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
 import { authorsOf } from "./fixAuthor.js";
-import { announcePause } from "./pausedNotice.js";
+import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { AgentStepDeps, StepHandler } from "./ports.js";
 import { publish } from "./reviewPost.js";
@@ -324,7 +324,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       repoConfigTrusted: !pull.headIsFork && consent.authorTrusted,
       exclude: authors,
       excludeIsPreference: settings.distinctFromFixer === "prefer",
-      onHeld: (held) => announcePause(kit, ctx, scope, at, held),
+      ...waitNotices(kit, ctx, scope, at),
       now: clock.now(),
       queuedAt: job.createdAt,
       log,

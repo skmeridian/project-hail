@@ -44,7 +44,7 @@ By default a checkout lives for one job. Keeping one per pull request is an expl
 
 `CappedFile` (`src/core/cappedFile.ts`) is a writer for logs that rotate through a fixed number of generations. The log of an agent run is cut at its cap with one marker line; only how the run ended is written after that. Neither can grow without bound.
 
-The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file.
+The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file. The newest log of each open pull request does not go for its age, because it says why that pull request is stuck.
 
 ## What the janitor removes
 
@@ -86,6 +86,7 @@ The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. 
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
 - **It never removes a checkout before the last process in it is gone.** The row of each agent process depends on the row of its checkout. That the run ended, or counts as lost, is not enough: the process itself is looked up by its id and start time, and a process list that cannot be read counts as alive. When the row of the process expires, the process is ended even if its worker still runs, and the checkout follows. A process that survives that too is tried again on later passes (`gc.failed`), and its checkout stays.
+- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.

@@ -8,6 +8,7 @@ import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifacts.js";
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
@@ -305,7 +306,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     hostScratchRoot: layout.hostRuns,
     transcriptRoot: layout.transcripts,
     scrub: (text) => input.registry.scrub(text),
-    limits: { transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size) },
+    transcriptMaxBytes: bytes(config.cleanup.transcripts.max_file_size),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
   });
   /** How the operator's commands are run, for the checks and for claims. */
@@ -357,6 +358,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
+    leftCheckouts: (threadKey) =>
+      countLeftCheckouts(db, { host: hostname, threadKey, now: clock.now() }),
     onExhaustion: createOnExhaustion({
       ...{ breakers, clock, log, candidates },
       policy: toExhaustionConfig(config),

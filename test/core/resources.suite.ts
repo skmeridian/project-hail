@@ -153,6 +153,20 @@ export function resourceStoreSuite(name: string, factory: StoreFactory): void {
       assert.equal((await store.get(row.id))?.expiresAt.getTime(), later.getTime());
     });
 
+    it("says that a row is needed until everything that depends on it is released", async () => {
+      const checkout = await store.register(workspace());
+      assert.equal(await store.isNeeded(checkout.id), false);
+      const process = await store.register(
+        workspace({ kind: "process", locator: "4242", dependsOn: checkout.id }),
+      );
+      assert.equal(await store.isNeeded(checkout.id), true);
+      await store.beginRelease(process.id, { staleAfterMs: 0 });
+      assert.equal(await store.isNeeded(checkout.id), true, "it may still be there");
+      await store.release(process.id);
+      assert.equal(await store.isNeeded(checkout.id), false);
+      assert.equal(await store.isNeeded("not-an-id"), false);
+    });
+
     it("lists live rows oldest first and filters by host, kind and owner", async () => {
       const a = await store.register(workspace());
       clock.advance(10);

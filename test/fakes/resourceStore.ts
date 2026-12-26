@@ -153,6 +153,12 @@ export class MemoryResourceStore implements ResourceStore {
     return Promise.resolve(extended !== null);
   }
 
+  isNeeded(id: string): Promise<boolean> {
+    const needs = (row: ResourceRecord): boolean =>
+      row.dependsOn === id && row.state !== "released";
+    return Promise.resolve([...this.rows.values()].some(needs));
+  }
+
   get(id: string): Promise<ResourceRecord | null> {
     return Promise.resolve(this.rows.get(id) ?? null);
   }

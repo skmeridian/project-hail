@@ -4,7 +4,12 @@
  * started without a row and a reservation, and none ends without a settle.
  */
 import type { BreakerRecord, BudgetStatus, Logger, NewAgentRun } from "../../core/types.js";
-import { AccountBusyError, RunnersPausedError, TransientError } from "../../core/types.js";
+import {
+  AccountBusyError,
+  CheckoutsLeftError,
+  RunnersPausedError,
+  TransientError,
+} from "../../core/types.js";
 import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
@@ -39,11 +44,19 @@ export interface TurnInput {
   readonly excludeIsPreference?: boolean;
   /** Called before the job goes back to waiting for a pause only a person can end. */
   readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
+  /** Called before the job goes back to waiting for the cleanup of `count` checkouts. */
+  readonly onCheckoutsLeft?: (count: number) => Promise<void>;
   /** When the job was made: the longer it waits for a free account, the less often it looks. */
   readonly queuedAt?: Date;
   readonly now: Date;
   readonly log: Logger;
 }
+
+/**
+ * How many checkouts one pull request may leave on a machine. Each one is a
+ * whole copy of the repository, and every later run would add another.
+ */
+export const MAX_LEFT_CHECKOUTS = 3;
 
 /** The first and the last time between two looks at an account without a free place. */
 const BUSY_LOOK_MS = { first: 30_000, last: 10 * 60_000 } as const;
@@ -98,6 +111,7 @@ type TurnDeps = Pick<
   | "runners"
   | "runnerAuth"
   | "accountOf"
+  | "leftCheckouts"
   | "runs"
   | "budget"
   | "agents"
@@ -118,6 +132,9 @@ type TurnDeps = Pick<
  *   (`AccountBusyError`, no attempt spent, nobody told: the place becomes free
  *   by itself), or, where the operator chose it, the failover agent runs. It
  *   is never a reason to let the author of a change review it.
+ * - While `MAX_LEFT_CHECKOUTS` checkouts of the pull request could not be
+ *   removed from this machine, no run starts: `onCheckoutsLeft` is called and
+ *   the job waits (`CheckoutsLeftError`, no attempt spent).
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded.
@@ -127,6 +144,15 @@ export async function openTicket(
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
   const { role, threadKey, repo } = input;
+  const left = await deps.leftCheckouts(threadKey);
+  if (left >= MAX_LEFT_CHECKOUTS) {
+    input.log.event("assignment.checkouts-left", { role, count: left });
+    await input.onCheckoutsLeft?.(left);
+    throw new CheckoutsLeftError(
+      `${String(left)} checkouts of the pull request could not be removed yet`,
+      busyRetryAt(input.now, input.queuedAt),
+    );
+  }
   /** Agents found without a free place in this call. */
   const busy: string[] = [];
   for (;;) {
