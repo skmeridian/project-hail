@@ -40,7 +40,7 @@ All keys are under `limits`, per repository (`defaults.limits` or `repos.<slug>.
 
 | Limit                               | Default | Ceiling | Default action | What it bounds                                                                                                                                                                                                                                                           | What a person can do at the stop                                                                                                  |
 | ----------------------------------- | ------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `pr.max_changed_lines`              | 1000    | 20000   | `stop`         | Added plus removed lines of the pull request, excluded files left out.                                                                                                                                                                                                   | Split the change. List generated paths in `excluded_paths`. Extend once.                                                          |
+| `pr.max_changed_lines`              | 600     | 20000   | `stop`         | Added plus removed lines of the pull request, excluded files left out.                                                                                                                                                                                                   | Split the change. List generated paths in `excluded_paths`. Extend once.                                                          |
 | `pr.max_files`                      | 60      | 1000    | `stop`         | Files changed by the pull request, excluded files left out.                                                                                                                                                                                                              | Split the change. Extend once.                                                                                                    |
 | `file.max_lines`                    | 1000    | 20000   | `warn`         | Length of a file the pull request touches, when the pull request took it over the limit or made it longer.                                                                                                                                                               | Split the file. A file that was already too long and did not grow never stops the loop and posts nothing.                         |
 | `fix.max_changed_lines_per_round`   | 300     | 5000    | `stop`         | Lines one fixer round may change. Judged before the host pushes.                                                                                                                                                                                                         | Look at what the fixer wrote; fix by hand; extend once.                                                                           |
@@ -109,6 +109,14 @@ A fix that a size limit stops after its run has used its tokens for nothing. So 
 
 When there is room, the governor also says how many lines the fix may change: the smallest of `fix.max_changed_lines_per_round` and the room under those limits. A limit set to `warn` leaves room up to its ceiling. The fixer is told this number in its brief (`maxChangedLines`). The push does not refuse a larger fix by this number yet, only by `fix.max_changed_lines_per_round.max`.
 
+**A pull request that starts near the limit has little room.** One that starts at 550 lines is reviewed like any other. With the default of 600 lines, its fixes may add up to 50 changed lines together:
+
+- The fixer is told 50, or what is left of it after earlier fixes.
+- When nothing is left, no fix starts. The loop stops with one notice at `pr.max_changed_lines`, with the findings still open.
+- A fix that changed more than it was told is pushed. The next review does not start, and the same notice says so.
+
+A person can then split the pull request, finish by hand, or raise the limit once with the `extend` command. So plan a split at about 450 lines, not at the limit: fixes add lines, and tests are part of a fix.
+
 ## What counts as working time
 
 `max_elapsed` adds up the time in which a job of the pull request was running since the pull request opted in: agent runs, and also the short jobs around them. Runs that fail and are retried count.
@@ -141,18 +149,18 @@ After a stop or park at a limit, a maintainer can raise that limit once for that
 
 One command buys exactly this, and nothing more:
 
-| Stopped at                                             | One `extend` gives                                                                                                            | With the defaults                           |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| a round limit for the whole pull request, before a fix | one complete round: 1 fix, 1 internal review, and 1 external review where that stage is required                              | 8 fixes become 9, and 10 reviews become 11  |
-| `fix.max_rounds_per_head`, before a fix                | 1 more fix at this commit; no count of the whole pull request changes                                                         | 2 fixes at the commit become 3              |
-| `review.max_rounds_*`, before a review                 | 1 internal review, counted at the limit that stopped it                                                                       | 10 reviews become 11                        |
-| `external.max_rounds_*`, before an external review     | 1 external review, counted at the limit that stopped it                                                                       | 8 become 9                                  |
-| `external.max_unanswered_*`                            | 1 more request, counted at the limit that stopped it                                                                          | 3 become 4, or 12 become 13                 |
-| `update.max_attempts_per_file`                         | 1 more attempt, for all files that conflict then; it is used up when the attempt starts, and 5 attempts at a file are the end | 2 become 3                                  |
-| `update.max_rounds_per_pr`                             | 1 more update or conflict resolution, counted at the limit that stopped it                                                    | 5 become 6                                  |
-| a size limit                                           | the configured value of that one limit, added once                                                                            | 1000 lines become 2000; 60 files become 120 |
-| `max_elapsed`                                          | the configured time again, counted as working time from the moment of the command                                             | 12 more hours of work                       |
-| "not converging"                                       | 1 more lap, until the next review is recorded                                                                                 | 1 fix and its review                        |
+| Stopped at                                             | One `extend` gives                                                                                                            | With the defaults                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| a round limit for the whole pull request, before a fix | one complete round: 1 fix, 1 internal review, and 1 external review where that stage is required                              | 8 fixes become 9, and 10 reviews become 11 |
+| `fix.max_rounds_per_head`, before a fix                | 1 more fix at this commit; no count of the whole pull request changes                                                         | 2 fixes at the commit become 3             |
+| `review.max_rounds_*`, before a review                 | 1 internal review, counted at the limit that stopped it                                                                       | 10 reviews become 11                       |
+| `external.max_rounds_*`, before an external review     | 1 external review, counted at the limit that stopped it                                                                       | 8 become 9                                 |
+| `external.max_unanswered_*`                            | 1 more request, counted at the limit that stopped it                                                                          | 3 become 4, or 12 become 13                |
+| `update.max_attempts_per_file`                         | 1 more attempt, for all files that conflict then; it is used up when the attempt starts, and 5 attempts at a file are the end | 2 become 3                                 |
+| `update.max_rounds_per_pr`                             | 1 more update or conflict resolution, counted at the limit that stopped it                                                    | 5 become 6                                 |
+| a size limit                                           | the configured value of that one limit, added once                                                                            | 600 lines become 1200; 60 files become 120 |
+| `max_elapsed`                                          | the configured time again, counted as working time from the moment of the command                                             | 12 more hours of work                      |
+| "not converging"                                       | 1 more lap, until the next review is recorded                                                                                 | 1 fix and its review                       |
 
 The reviews of a complete round belong to the commit that the fix pushes. A review of any other commit, for example one somebody pushed on top of the fix, cannot use them. If such a commit needs another review, the loop stops again and needs another command.
 
@@ -188,7 +196,7 @@ defaults:
   limits:
     excluded_paths: ["gen/**"]
     pr:
-      max_changed_lines: { max: 800, action: park }
+      max_changed_lines: { max: 500, action: park }
     fix:
       max_rounds_per_pr: { max: 4 }
     max_elapsed: { max: 12h, action: stop }
