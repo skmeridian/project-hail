@@ -50,11 +50,13 @@ The generic rules skip placeholders (`${NAME}`, `<password>`, `changeme` and sim
 
 **A change is read commit by commit.** `readHistory` prints what each commit adds, so a secret that a later commit removes is found too: it stays readable in the history. Every file is read as text, whatever an attribute in the repository says about it. A merge commit shows what its author added beyond the automatic merge, so the base's content is not blamed on the change. A finding then names its commit.
 
+**Before a push the commits themselves are read as well.** For each new commit that is the whole stored object: the message, the names and e-mail addresses of author and committer, and every extra header. It makes no difference how the message came about, for example with `git commit -F <file>`. The names of new files are scanned too. An allow-list entry for a `path` covers files and their names, never a message; an entry for a `rule` alone covers everything. A commit object of more than 64 KB is not scanned and not cut: it counts as not seen, and the push is refused.
+
 **A scan that did not see everything is never clean.** A text that is cut off, or in which git left content out, gives an `incomplete` result. It refuses the push (reason `scan-incomplete`) and blocks `secrets-clean`. A merge of more than two parents cannot be shown this way and is an error.
 
 **A line is scanned as a whole, however long it is.** Generated files often hold everything on one line; 10 MB take a few seconds. The regular expression engine gives up on one match of several million characters, for example a token prefix with that much data behind it. Such a line is reported as `unscanned-line`, with its file and number, and stops the push or the merge like any other finding. Break the line up, or allow-list the rule for that file if the file is generated.
 
-**When an agent's commit contains a hit,** `decidePush` refuses the push. Nothing leaves the host, and the refusal carries the text of one notice listing file, line and rule id.
+**When an agent's commit contains a hit,** `decidePush` refuses the push. Nothing leaves the host, and the refusal carries the text of one notice listing file, line and rule id. For a hit in a message or a header it names the commit, the line and the rule, and for one in a file name the commit and the rule. It never repeats the text.
 
 **When a hit is already in the pull request,** `secretReviewFindings` produces BLOCKER findings and `secrets-clean` blocks the merge gate. The gate's notice lists file, line and rule id too.
 
@@ -188,7 +190,7 @@ What an audit command gets:
 
 - A history longer than 16 Mi characters, and a merge of more than two parents, are `unreadable`.
 - A tool that reads settings from a file Hail does not know takes them from the pull request until `config_files` names it.
-- Secrets in commit messages, branch names and the pull request text are not looked for.
+- In the head of a pull request, secrets in commit messages and file names are not looked for: Hail scans them only in the commits it pushes itself. Branch names and the pull request text are not scanned at all. Commit messages can reach the base branch: with its default settings GitHub puts the title and message of a single commit into a squash merge, and the list of commits when there are several.
 - Only a worker started with `--capabilities agent`, which has `workspace.root` and `workspace.host_root`, can scan. A deployment that scans needs at least one, even if no agent is used.
 - Hail does not know which workers are running. The notice at the end of the wait says that none has completed the scan, which is also what happens when every one of them was busy for the whole hour.
 - Where the base branch moves faster than even the short job that confirms a result, the gate never sees a result for the newest base. The wait then ends in its one notice. The remedy is a merge queue on the code host, which takes the pull requests one after the other.

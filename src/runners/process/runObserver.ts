@@ -10,6 +10,8 @@ export interface RunObserverOptions {
   readonly loop?: LoopLimits;
   /** Called on every event: a sign of life for the job's activity heartbeat. */
   readonly onActivity?: () => void;
+  /** Called with every event. */
+  readonly onEvent?: (event: AgentEvent) => void;
   /** Called once, at the agent's final-answer signal. */
   readonly onFinal?: () => void;
   /** Called once, when the loop guard decides the run is going nowhere. */
@@ -64,6 +66,7 @@ export class RunObserver {
     for (const event of events) {
       this.options.transcript?.event(event);
       this.options.onActivity?.();
+      this.options.onEvent?.(event);
       this.record(event);
       if (this.stopped) continue;
       if (event.kind === "final" && !this.finalNotified) {

@@ -145,7 +145,7 @@ For `squash` and `merge`, the title and body come from operator-written template
 - The message is built from trusted fields only. The pull request title is used only when its last editor is trusted; otherwise `{title}` becomes `Merge pull request #<n>`.
 - Every substituted value is forced onto a single line, so no field can add a trailer or a paragraph.
 - An unknown placeholder or a malformed trailer is a refusal, not text passed through.
-- No code-host adapter sends this message yet: until one does, the code host writes its own default message.
+- No code-host adapter sends this message yet: until one does, the code host writes its own default message. By default GitHub builds the message of a squash merge from the title and message of a single commit, or from the pull request title and the list of commits. Text from commit messages then reaches the base branch. The repository's settings on GitHub can limit it to the pull request title.
 
 ### Deleting the branch
 

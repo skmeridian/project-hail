@@ -303,6 +303,17 @@ describe("universalGate", () => {
     });
   }
 
+  it("says whether a required check is late or none is required at all", () => {
+    const textFor = (reason: string): string => {
+      const checks = { head: HEAD, verdict: "missing", reason, hostRules: NO_HOST_RULES } as const;
+      const result = mergeEligibility(passingSnapshot(), passingInputs({ checks }));
+      const decision = decideStop(result);
+      return decision.kind === "merge" ? "" : decision.blocker.message;
+    };
+    assert.match(textFor("checks-missing"), /has not reported/u);
+    assert.match(textFor("no-checks-configured"), /^No check is required.*checks\.required/u);
+  });
+
   it("passes with an external approval at the head and with resolved threads", () => {
     assert.equal(
       gate({
@@ -892,6 +903,18 @@ describe("a thread is answered only by the bot or a trusted account, by id", () 
     const none = { replyAuthors: { botId: null, trustedIds: [] } };
     assert.equal(answered([by({ login: "alice", id: ALICE_ID })], none), unanswered);
   });
+});
+
+it("takes no reply for a person's when its trusted account is also a listed bot", () => {
+  const alice = { login: "Alice", id: ALICE_ID };
+  const answered = (ids: string[], logins: string[]): string =>
+    gate(
+      { threads: readable([thread(true, [{ author: alice, body: "Done.", published: true }])]) },
+      { replyAuthors: { botId: BOT_ID, trustedIds: [ALICE_ID], bots: { ids, logins } } },
+    );
+  assert.equal(answered([BOT_ID], ["hail-bot[bot]"]), "merge");
+  assert.equal(answered([ALICE_ID], []), "refuse:threads-unanswered");
+  assert.equal(answered([], ["alice"]), "refuse:threads-unanswered");
 });
 
 describe("the bot's own reply answers a thread only in a canonical form", () => {
