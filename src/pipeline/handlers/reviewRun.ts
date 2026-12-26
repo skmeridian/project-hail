@@ -1,4 +1,5 @@
 /** Running one review by an agent: checkout, turn, one repair, parsed result. */
+import { errorText } from "../../core/retry.js";
 import type { HandlerContext, VerdictRecord } from "../../core/types.js";
 import type { RunResult } from "../../runners/types.js";
 import type { RenderedPrompt } from "../prompts.js";
@@ -51,7 +52,12 @@ async function openMaterial(
   const checkout = await open();
   try {
     if (limits === null) return { checkout, baseChanges: null, baseUnknown: false, taken: [] };
-    const taken = await checkout.takenNames();
+    // A hint for the reviewer, no part of the verdict: without it the review goes on.
+    const taken = await checkout.takenNames().catch((error: unknown) => {
+      if (ctx.signal.aborted) throw error;
+      ctx.log.event("review.names-unread", { head: headSha, error: errorText(error) });
+      return [];
+    });
     if (taken.length > 0) {
       ctx.log.event("review.names-taken", { head: headSha, files: taken.length });
     }

@@ -35,6 +35,8 @@ export type AgentReviewOutcome =
 /** A stored result with everything needed to post it again after a crash. */
 export interface StoredAgentReview {
   readonly outcome: AgentReviewOutcome;
+  /** How often a person had asked for a `retry` when a declined request was stored. */
+  readonly retries?: number;
   readonly at: string;
   /** The agent that reviewed; empty when none ran. */
   readonly runner: string;
@@ -88,7 +90,12 @@ export async function recordAgentReview(
     ...{ at, runner, author: { ...author }, result: outcome.kind },
     ...(review.turnOf === undefined ? {} : { turnOf: review.turnOf }),
     ...("reason" in outcome ? { reason: outcome.reason } : {}),
-    ...(outcome.kind === "declined" ? { retryable: outcome.retryable } : {}),
+    ...(outcome.kind === "declined"
+      ? {
+          retryable: outcome.retryable,
+          retries: await retriesGranted(deps.effects, threadKey, head),
+        }
+      : {}),
   };
   await recordFact(deps, target, keyOf(threadKey, head, request), detail);
 }
@@ -116,6 +123,7 @@ function parseRow(row: EffectRecord | null): StoredAgentReview | null {
   }
   return {
     outcome,
+    ...(typeof detail["retries"] === "number" ? { retries: detail["retries"] } : {}),
     at: typeof at === "string" ? at : row.updatedAt.toISOString(),
     runner: typeof runner === "string" ? runner : "",
     author: authorIn(author),
@@ -149,6 +157,13 @@ function findingRef(reviewerId: string, finding: Finding): FindingRef {
   };
 }
 
+/** A decline that asking again cannot help is asked about once more after a person's `retry`. Pure. */
+function askedSince({ outcome, retries }: StoredAgentReview, granted: number): AgentReviewOutcome {
+  return outcome.kind === "declined" && retries !== undefined && retries < granted
+    ? { ...outcome, retryable: true }
+    : outcome;
+}
+
 /**
  * Builds `StageDeps.agentReviews`: the recorded results of a repository's
  * agent reviewers at one head.
@@ -172,7 +187,8 @@ export function agentReviewReader(deps: () => StageDeps): NonNullable<StageDeps[
       for (let attempt = 1; attempt <= most; attempt += 1) {
         const review = await readAgentReview(kit, target, threadKey, head, { reviewerId, attempt });
         if (review === null) continue;
-        const { outcome, at, runner, author, findings } = review;
+        const { at, runner, author, findings } = review;
+        const outcome = askedSince(review, retries);
         records.push({
           ...{ reviewerId, head, at, runner, author },
           id: `${reviewerId}:${String(attempt)}`,

@@ -22,6 +22,8 @@ export type BaseDriftDecision =
 export interface BaseDriftInput {
   /** Whether the head lacks base commits; undefined when that is not known. */
   readonly behindBase: boolean | undefined;
+  /** Whether the base uses a merge queue, which tests a pull request on top of the latest base itself. */
+  readonly baseHasQueue?: boolean;
   readonly policy: SyncPolicy;
   readonly requireUpToDate: boolean;
   readonly strategy: MergeStrategy;
@@ -41,11 +43,14 @@ export interface BaseDriftInput {
  *   Updating on every base push would void the review each time and two busy
  *   pull requests would keep invalidating each other.
  * - The update is a merge of the base into the head, never a rebase.
+ * - With a merge queue on the base, being behind asks for nothing, in the
+ *   queue or before it: an update would cost the review and gain nothing.
  * - "Not known" is never read as "up to date".
  */
 export function decideBaseDrift(input: BaseDriftInput): BaseDriftDecision {
   const needed = input.requireUpToDate || input.strategy === "fast-forward";
   if (!needed) return { kind: "proceed" };
+  if (input.baseHasQueue === true) return { kind: "proceed" };
   if (input.behindBase === undefined) return { kind: "unknown" };
   if (!input.behindBase) return { kind: "proceed" };
   switch (input.policy) {

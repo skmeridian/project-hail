@@ -49,7 +49,7 @@ function setup(reviewers: Readonly<Record<string, Raw>>, repo: Raw = {}) {
   );
   const found = configFor(config, SLUG);
   assert.ok(found);
-  return { config, repo: found, of: () => composeExternalReviewers(config)(found) };
+  return { config, repo: found, of: () => composeExternalReviewers(config, "PROMPT")(found) };
 }
 
 function reviewerOf(entry: Raw): ExternalReviewer {
@@ -76,6 +76,7 @@ describe("composeExternalReviewers", () => {
         runtimeConfig: { get: unused },
         registry: { spans: () => [] },
         effects: { get: unused },
+        reviewerTemplate: "PROMPT",
       };
       const input = { config, forges, clock, log, db: NO_DB, ...elsewhere };
       const { externalReview, gateFor } = composeGateStep(input);
@@ -185,11 +186,17 @@ describe("composeExternalReviewers", () => {
     });
   });
 
-  it("refuses an agent reviewer, so that nobody waits for one in silence", () => {
-    assert.throws(setup({ second: { type: "agent", agents: ["helper"] } }).of, {
-      name: "ComposeError",
-      message: /octo-org\/widgets.*second.*cannot run as a reviewer yet/u,
-    });
+  it("builds an agent reviewer together with how its agent is run", () => {
+    const local = { type: "agent", agents: ["helper"] };
+    const built = setup({ second: SERVICE, local }).of();
+    assert.deepEqual(built?.reviewers.ids(), ["second", "local"]);
+    assert.deepEqual(
+      [...(built.agents ?? [])].map(([id]) => id),
+      ["local"],
+    );
+    const { template, assignment } = built.agents?.get("local")?.role ?? {};
+    assert.deepEqual([template, assignment?.runners], ["PROMPT", ["helper"]]);
+    assert.equal(setup({ second: SERVICE }).of()?.agents, undefined);
   });
 
   it("carries the chain and waits exactly as long as the merge gate does", () => {
