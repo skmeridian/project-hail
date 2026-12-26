@@ -9,13 +9,45 @@ import type { ThreadResolutionInput } from "../protocol/claims.js";
 
 import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
-import type { ChecksInput, GateContext, ScanInput } from "./inputs.js";
+import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { block, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 
 export type { Predicate } from "./predicateKit.js";
 
 const MAX_PLACES = 5;
+
+/** Text from the code host for a notice: every character outside a plain set becomes `?`. */
+function plain(text: string, set = /[^A-Za-z0-9._/+-]/gu): string {
+  return text.replace(set, "?").slice(0, 160);
+}
+
+/** The checks that name no producer, and the ids that reported them, for a notice. Pure. */
+function unboundText(checks: readonly UnboundCheck[]): string {
+  const quoted = (text: string): string => `\`${plain(text, /[^A-Za-z0-9 ._/+:*-]/gu)}\``;
+  const some = (texts: readonly string[]): string => {
+    const more = texts.length - MAX_PLACES;
+    return [...texts.slice(0, MAX_PLACES), ...(more > 0 ? [`${String(more)} more`] : [])].join(
+      ", ",
+    );
+  };
+  const lines = checks
+    .slice(0, MAX_PLACES)
+    .map(({ name, reportedBy }) =>
+      reportedBy.length === 0
+        ? `${quoted(name)}: nothing with an id has reported it at this commit.`
+        : `${quoted(name)}: reported at this commit by ${some(reportedBy.map(quoted))}.`,
+    );
+  const more = checks.length - lines.length;
+  const known = checks.some(({ reportedBy }) => reportedBy.length > 0);
+  return [
+    ...lines,
+    ...(more > 0 ? [`${String(more)} more.`] : []),
+    ...(known
+      ? ["Anyone who can post a check can choose its name, so look at who that is first."]
+      : []),
+  ].join(" ");
+}
 
 /**
  * Where the threads are, as `file:line`, for a notice. Pure.
@@ -26,8 +58,7 @@ const MAX_PLACES = 5;
 function placesOf(threads: readonly Pick<ReviewThread, "path" | "line">[]): string {
   const places = threads.slice(0, MAX_PLACES).map(({ path, line }) => {
     if (path === null) return "one not tied to a file";
-    const safe = path.replace(/[^A-Za-z0-9._/+-]/gu, "?").slice(0, 160);
-    return `\`${safe}${line === null ? "" : `:${String(line)}`}\``;
+    return `\`${plain(path)}${line === null ? "" : `:${String(line)}`}\``;
   });
   const more = threads.length - places.length;
   return [...places, ...(more > 0 ? [`${String(more)} more`] : [])].join(", ");
@@ -502,7 +533,10 @@ export const checksGreen: Predicate = {
           return block(
             id,
             "required-unbound",
-            "A required check does not name the system that must produce it, so no result can be accepted for it.",
+            [
+              "A required check does not name the system that must produce it, so no result can be accepted for it.",
+              ...(checks.unbound === undefined ? [] : [unboundText(checks.unbound)]),
+            ].join(" "),
             "refuse",
           );
         }

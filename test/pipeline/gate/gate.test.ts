@@ -6,6 +6,7 @@ import {
   DEFAULT_GATE_CONFIG,
   NO_HOST_RULES,
   UNIVERSAL_PREDICATES,
+  checksGreen,
   decideStop,
   evaluateGate,
   universalGate,
@@ -1003,5 +1004,41 @@ describe("a rate limit is a wait until the stated time", () => {
     );
     assert.ok(inCheck.kind === "blocked");
     assert.deepEqual(inCheck.blockers[0]?.retryAt, retryAt);
+  });
+});
+
+describe("the notice for a required check that names no producer", () => {
+  const messageFor = (unbound?: GateInputs["checks"]["unbound"]): string => {
+    const checks: GateInputs["checks"] = {
+      ...{ head: HEAD, verdict: "missing", reason: "required-unbound", hostRules: NO_HOST_RULES },
+      ...(unbound === undefined ? {} : { unbound }),
+    };
+    const result = checksGreen.check(passingSnapshot(), context({ ...passingInputs(), checks }));
+    assert.ok(result !== "pass" && "message" in result);
+    return result.message;
+  };
+
+  it("says who reported it, without advising to trust them", () => {
+    const text = messageFor([
+      { name: "build", reportedBy: ["app:4242", "user:77"] },
+      { name: "deploy", reportedBy: [] },
+    ]);
+    assert.match(text, /`build`: reported at this commit by `app:4242`, `user:77`\./u);
+    assert.match(text, /`deploy`: nothing with an id has reported it/u);
+    assert.match(text, /Anyone who can post a check can choose its name/u);
+    assert.doesNotMatch(messageFor([{ name: "deploy", reportedBy: [] }]), /Anyone/u);
+    assert.doesNotMatch(messageFor(), /reported/u);
+  });
+
+  it("quotes names and ids as data and keeps the list short", () => {
+    const text = messageFor([
+      { name: "a`@octo-org/all <b>\n# hi", reportedBy: ["app:1:workflow:x`](https://e.test)"] },
+      { name: "many", reportedBy: Array.from({ length: 8 }, (_, i) => `app:${String(i)}`) },
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `c${String(i)}`, reportedBy: [] })),
+    ]);
+    assert.doesNotMatch(text, /[@<>()[\]#\n]/u);
+    assert.equal((text.match(/`/gu) ?? []).length % 2, 0);
+    assert.match(text, /`app:4`, 3 more\./u);
+    assert.match(text, /`c2`: .* 3 more\. Anyone/u);
   });
 });
