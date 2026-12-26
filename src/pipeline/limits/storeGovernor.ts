@@ -233,7 +233,8 @@ export function decideWithGrants(
  * - A change that could not be measured throws too: retried, then one
  *   failure notice. It never passes in silence.
  * - A grant is recorded as spent before the answer is `continue`. If another
- *   job spent it first the question fails and is asked again.
+ *   job spent it first the question fails and is asked again. Only a question
+ *   that starts nothing (`onlyAsking`) spends none.
  * - Asking twice about one round is harmless: a spent grant stays in force
  *   for what it bought.
  */
@@ -328,7 +329,7 @@ export function storeGovernor(
       now,
     };
     const { decision, uses } = decideWithGrants(state, limits, grants);
-    for (const [commentId, use] of uses) {
+    for (const [commentId, use] of question.onlyAsking === true ? [] : uses) {
       if (!(await deps.grants.use(threadKey, commentId, use))) {
         throw new TransientError("a limit extension was spent by another job");
       }
@@ -340,7 +341,7 @@ export function storeGovernor(
     if (decision.kind === "unmeasured") {
       throw new TransientError(`the size of the change is unknown (${decision.reason})`);
     }
-    if (decision.kind !== "continue") {
+    if (decision.kind !== "continue" && question.onlyAsking !== true) {
       const { limit, reached } = decision;
       deps.log.event("limit.reached", { threadKey, step, action: decision.kind, limit, reached });
     }
