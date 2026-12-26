@@ -98,7 +98,7 @@ export const GOOD: Scenario = {
   headSince: new Date(NOW.getTime() - 60_000),
   budget: { stopped: false },
   queueFailure: ok(null),
-  openPrsTargetingHead: ok(0),
+  branchUse: ok({ isDefault: false, openInto: 0, openFrom: 0 }),
   title: ok({ text: "Make widgets faster", trusted: true }),
 };
 
@@ -172,7 +172,7 @@ export function factsFor(s: Scenario, config: MergeConfig): MergeFacts {
     pr: s.pr,
     headSince: s.headSince,
     queueFailure: s.queueFailure,
-    openPrsTargetingHead: s.openPrsTargetingHead,
+    branchUse: s.branchUse,
     title: s.title,
   };
 }

@@ -20,7 +20,8 @@ import { GitHost } from "../../src/workspace/hostGit.js";
 import { importAgentCommit } from "../../src/workspace/quarantine.js";
 import type { Workspace } from "../../src/workspace/types.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { commitFiles, makeOrigin, makeTempRoot, TEST_IDENTITY } from "./support/harness.js";
+import { commitFiles, makeOrigin, makeTempRoot } from "./support/harness.js";
+import { TEST_FORMAT, TEST_IDENTITY } from "./support/harness.js";
 import type { HostRig } from "./support/rig.js";
 import { makeHostRig, TEST_POLICY } from "./support/rig.js";
 
@@ -43,7 +44,8 @@ describe("taking over the commits of an agent", () => {
     first = await origin.commit("topic", { "src/a.txt": "one\n", "src/b.txt": "b\n" }, "one");
     head = await origin.commit("topic", { "src/a.txt": "two\n" }, "two");
     const dir = path.join(root.dir, "other");
-    await root.git.run(["init", "--quiet", "--", dir], { cwd: root.dir });
+    const format = `--object-format=${TEST_FORMAT}`;
+    await root.git.run(["init", "--quiet", format, "--", dir], { cwd: root.dir });
     const sha = await commitFiles(root.git, dir, { "notes.txt": "elsewhere\n" }, "elsewhere");
     const blob = await root.git.text(["rev-parse", "HEAD:notes.txt"], { cwd: dir });
     other = { dir, sha, blob };

@@ -684,6 +684,34 @@ describe("run.merge handler: the gate", () => {
     assert.equal(await reason(), "threads-unresolved", "a comment without an id");
   });
 
+  it("a comment after Hail's answer without an author holds the merge, unless a stranger is on record for it", async () => {
+    for (const seen of [false, true]) {
+      const s = scene();
+      const said = { author: BOT, body: "Declined. Spec: caching is opt-in", published: true };
+      const eve: Actor = { login: "eve", id: "u-eve" };
+      const thread = s.h.host.addThread(s.pr.ref, {
+        ...{ author: BOT, resolved: true, resolvedBy: BOT },
+        replies: [said, { author: seen ? eve : null, body: "No, wrong.", published: true }],
+      });
+      const [answer, comment] = thread.replies;
+      assert.ok(answer !== undefined && comment !== undefined);
+      const settled = `${thread.id}:${answer.id ?? ""}`;
+      await s.h.effects.record(s.key, THREAD_SETTLED_EFFECT, settled, { head: s.pr.headSha });
+      if (seen) {
+        assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+        const replies = [answer, { ...comment, author: null }];
+        s.h.host.changeThread(s.pr.ref, thread.id, { replies });
+        assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+        continue;
+      }
+      const { job, queued } = await s.run();
+      assert.equal(job.outcome?.reason, "threads-unresolved");
+      assert.match(JSON.stringify(notices(queued)), /author of this comment no longer exists/u);
+      s.h.host.changeThread(s.pr.ref, thread.id, { resolved: true, resolvedBy: MONA });
+      assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+    }
+  });
+
   it("retry: a fix record that cannot be read now is read again, never taken for unverified", async () => {
     const { s, record, checkouts } = answered({}, true);
     await record("d".repeat(40));
