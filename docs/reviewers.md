@@ -298,6 +298,8 @@ So after your own comment you have two ways:
 
 When Hail or somebody who is not trusted had resolved the thread, such as the author of the pull request, it stays resolved and still blocks. A trusted person then opens it and resolves it again.
 
+**Object before you resolve, not after.** Hail does not know when a thread was resolved, because GitHub does not say it. When a trusted person resolves a thread and objects in it afterwards, Hail takes the thread as settled. To object then, open the thread again, or [hold the merge](configuration.md#commands).
+
 **Azure DevOps** does not say who resolved a thread. There the trusted person's comment itself is the decision: the thread counts as answered. To object, set the thread to active again.
 
 #### A reply that somebody changed

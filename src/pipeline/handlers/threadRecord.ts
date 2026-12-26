@@ -6,7 +6,6 @@
 import { z } from "zod";
 
 import type { HandlerContext } from "../../core/types.js";
-import { classifyError } from "../../core/types.js";
 import type { PullRequest, ReviewThread } from "../../forge/types.js";
 import type { PrActivity } from "../../reviewers/types.js";
 import type { GateInputs, SettledReplyInput } from "../gate/inputs.js";

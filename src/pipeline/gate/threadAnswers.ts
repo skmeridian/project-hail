@@ -166,6 +166,10 @@ export function commentAfterAnswer(
  *   trusted person's comment, only a trusted person who resolves the thread
  *   settles it. After a reviewer's, its passing verdict on this head does
  *   (`openRemarks` leaves such a comment out).
+ * - When a thread was resolved is not known, because GitHub does not say it.
+ *   So a trusted person who resolved the thread first and objected afterwards
+ *   counts as having settled it. Opening the thread again, or a hold, says
+ *   otherwise.
  * - Where the code host does not say who resolved a thread, nobody could
  *   settle it that way: there a trusted person's comment is the decision.
  */

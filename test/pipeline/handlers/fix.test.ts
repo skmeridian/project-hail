@@ -14,7 +14,7 @@ import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdenti
 import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
-import { BOT, MONA } from "./harness.js";
+import { MONA } from "./harness.js";
 import {
   THREAD,
   answer,
