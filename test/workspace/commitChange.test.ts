@@ -80,12 +80,12 @@ describe("the change of a commit nobody received", () => {
     await inCheckout(async (workspace) => {
       const at = (name: string): string => path.join(workspace.path, name);
       await root.git.run(["config", "diff.renames", "copies"], { cwd: workspace.path });
-      await rename(at("pnpm-lock.yaml"), at("notes.txt"));
+      await rename(at("pnpm-lock.yaml"), at("notes.md"));
       await commitFiles(root.git, workspace.path, {}, "a rename");
       const to = await rig.host.head(workspace);
       const { files } = await commitChange(root.git, workspace, { from, to }, LIMITS);
       const names = files.map((file) => file.path);
-      assert.deepEqual(names, ["notes.txt", "pnpm-lock.yaml"]);
+      assert.deepEqual(names, ["notes.md", "pnpm-lock.yaml"]);
       assert.ok(names.some(isAuditInput), "the vulnerability check sees a changed input");
     });
   });

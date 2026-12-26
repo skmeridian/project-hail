@@ -250,9 +250,9 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
-        kind: "run.cleanup-workspace",
+        kind: "run.update-branch",
         threadKey: THREAD,
-        dedupeKey: `${THREAD}:run.cleanup-workspace`,
+        dedupeKey: `${THREAD}:run.update-branch`,
         payload: { headSha: HEAD },
       });
     } finally {
@@ -275,7 +275,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
       await root.dispose();
     }
     const all = await jobs();
-    const failed = only(all, "run.cleanup-workspace");
+    const failed = only(all, "run.update-branch");
     assert.equal(failed.state, "failed");
     assert.equal(failed.outcome?.reason, "unhandled");
     const notice = only(all, "run.notice");
