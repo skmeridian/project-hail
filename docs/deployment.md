@@ -84,7 +84,7 @@ These rules make the roles separable:
 `hail tick [--config <file>] [--schema <name>]` runs the scheduled work once and exits. **An installation with a running worker does not need it:** every worker does the work that is due by itself. A worker in loop mode asks the database every minute; one in once or drain mode asks after its last job and spends at most about a minute on it. The database hands each piece of work to one worker (`scheduled_task`), so more workers do not repeat it. A timer is useful where no worker runs for a long time. The work, in this order:
 
 1. **Polling** (`ingest.poll:<forge>`), for each forge that has `polling.enabled`: the same pass as `hail poll --once`. A worker polls each forge every `polling.interval` of that forge. A repository that another process is polling at that moment is left out (`poll.repo.busy`).
-2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. Every running worker does this on its own, more often.
+2. **Queue upkeep** (`queue.reap`): jobs whose worker went silent for `jobs.lease` go back in the queue. A waiting job of a kind that this version no longer has ends as failed (`job.retired`). Every running worker does both on its own, more often.
 3. **Closings nobody saw** (`threads.unseen`): it asks the code host about open pull requests that nothing has touched for a day, at most 20 per run, and queues the closing of those that are closed or merged. A worker does it every hour.
 4. **Database retention** (`retention`): finished rows older than `retention.*` are deleted, in batches of `cleanup.batch_size`. A large backlog takes several ticks. What an open pull request still needs is kept; see [cleanup](cleanup.md). A worker does it every hour.
 
@@ -292,3 +292,5 @@ Whatever the platform: secrets come from the platform's secret store at run time
 ## Upgrades
 
 Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and the agent manifest allow 130 minutes, more than the 2 hour default of `agents.*.timeout`). Ingest instances can be replaced at any time.
+
+While both versions run, a job of a kind that only the new one knows waits for a new worker; the old ones leave it alone. A waiting job of a kind that the new version no longer has is ended by the new one, and one that an old worker is running is left to it.

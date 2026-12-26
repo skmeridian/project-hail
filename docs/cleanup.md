@@ -151,6 +151,8 @@ The janitor is idempotent and safe to run late, twice, or on several machines at
 - In loop mode when it starts (`cleanup.on_worker_start`, on by default) and every 15 minutes after that, beside its jobs.
 - In run-once and drain mode after its last job, when 15 minutes have passed since the last pass on this host, and for at most a minute. What is left waits for the next pass.
 
+**A closed pull request needs no job of its own.** Every job removes its checkout and its directories when it ends, so a normal close leaves nothing on a disk. Only a worker that was killed leaves something, and only a worker on the same host can reach it. A job in the queue goes to any host, so it could not do this; the cleaning pass runs on each host, whether or not the pull request is closed. The shared object cache stays until it expires, because it belongs to the repository and not to one pull request.
+
 The time of the last pass stands in the database for each host name (`scheduled_task`), so several workers on one host share one pass. With `cleanup.on_worker_start: false` a starting worker cleans only when that is due. Database retention has its own schedule and does not wait for the disk.
 
 You need `hail gc` for a host where no worker runs any more, to clean at once, and to look first (`--dry-run`).
