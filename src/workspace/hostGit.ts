@@ -29,14 +29,14 @@ import type { PushFacts, PushPolicy, PushViolation } from "./policy.js";
 import { evaluatePushPolicy } from "./policy.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
-import { countNewlyIgnored, stageTree } from "./stage.js";
+import { withScratch } from "./remove.js";
+import { countNewlyIgnored, stageFiles, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, takeFiles } from "./treeMerge.js";
 import type {
   HostGit,
   LockfileRegeneration,
   MergeOptions,
   MergeOutcome,
-  MergePrediction,
   PushAuth,
   PushCheck,
   PushOutcome,
@@ -267,21 +267,6 @@ export class GitHost implements HostGit {
     return this.fetchVerified(workspace, `refs/heads/${branch}`, auth, signal);
   }
 
-  async predictMerge(
-    workspace: Workspace,
-    ours: string,
-    theirs: string,
-    signal?: AbortSignal,
-  ): Promise<MergePrediction> {
-    assertFullSha(ours, "ours");
-    assertFullSha(theirs, "theirs");
-    await this.sync(workspace, signal);
-    const { tree, conflictedPaths } = await mergeTrees(this.options.git, at(workspace, signal), {
-      ...{ ours, theirs, attributesFrom: theirs },
-    });
-    return conflictedPaths.length === 0 ? { clean: true, tree } : { clean: false, conflictedPaths };
-  }
-
   async mergeBase(
     workspace: Workspace,
     baseBranch: string,
@@ -373,34 +358,22 @@ export class GitHost implements HostGit {
     // When the incoming side deleted the file there is no such version: that
     // is a real conflict, not a regeneration.
     const index = path.join(workspace.hostDir, "tmp", `merge-${randomBytes(6).toString("hex")}`);
-    let start: string | null;
-    try {
-      start = await takeFiles(git, local, tree, {
-        from: theirs,
-        files: conflictedPaths,
-        index,
-      });
-    } finally {
-      await rm(index, { force: true });
-    }
+    const start = await withScratch([index], () =>
+      takeFiles(git, local, tree, { from: theirs, files: conflictedPaths, index }),
+    );
     if (start === null) return conflict(false);
 
     const target = inTree(workspace, options.signal);
-    /** Stages files by name on standard input, so git reads these and walks nothing. */
-    const stage = (files: readonly string[], place: typeof target): Promise<unknown> =>
-      git.run(["update-index", "--add", "--remove", "-z", "--stdin"], {
-        ...place,
-        stdin: files.map((file) => `${file}\0`).join(""),
-      });
     await moveTree(git, target, ours, start);
     // From here until the commit is on the branch, the tree is ahead of it.
     this.unfinished.add(workspace.gitDir);
     /** Back to the commit the branch is on. Also after an abort, so without its signal. */
     const putBack = async (): Promise<void> => {
       const place = inTree(workspace);
-      await stage(
-        rebuild.map(({ file }) => file),
+      await stageFiles(
+        git,
         place,
+        rebuild.map(({ file }) => file),
       );
       const now = await git.text(["write-tree"], at(workspace));
       await moveTree(git, place, now, ours);
@@ -409,7 +382,7 @@ export class GitHost implements HostGit {
     try {
       for (const { file, command } of rebuild) {
         const ok = await regenerate?.({ workspace, lockfile: file, command });
-        await stage([file], target);
+        await stageFiles(git, target, [file]);
         if (ok === true) continue;
         await putBack();
         log.event("workspace.lockfile.regenerate-failed", { thread: workspace.threadKey });
@@ -459,11 +432,12 @@ export class GitHost implements HostGit {
       throw error;
     });
     // Said whether or not anything is left to commit: these files stay behind.
-    if (hidden !== 0 || staged.nested > 0) {
+    if (hidden !== 0 || staged.nested + staged.movedSubmodules > 0) {
       log.event("workspace.leftovers.skipped", {
         thread: workspace.threadKey,
         ignored_by_new_rules: hidden,
         nested_repositories: staged.nested,
+        moved_submodules: staged.movedSubmodules,
       });
     }
     if (staged.after === staged.before) return false;

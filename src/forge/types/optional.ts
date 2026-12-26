@@ -141,9 +141,14 @@ export interface EditHistory {
    * does not say (`PullRequest.bodyLastEditor`), with the same meaning: null
    * when nobody edited it, undefined when that is not certain. The answer
    * belongs to exactly the text in `pull.body`. It may cost a request, so ask
-   * once per job. Throws when asking again later can help.
+   * once per job. An adapter may answer undefined at no cost for a body
+   * without a line that could instruct; `anyText` asks about every body.
+   * Throws when asking again later can help.
    */
-  bodyEditor?(pull: PullRequest): Promise<Actor | null | undefined>;
+  bodyEditor?(
+    pull: PullRequest,
+    options?: { readonly anyText?: boolean },
+  ): Promise<Actor | null | undefined>;
   /** When the label was last added, or null when unknown. */
   labelAddedAt(target: Target, label: string): Promise<string | null>;
   /**

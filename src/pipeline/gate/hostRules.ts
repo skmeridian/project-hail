@@ -162,6 +162,39 @@ function rebaseBlocker(
   );
 }
 
+/**
+ * The refusal that holds for every pull request into a branch, whatever is in
+ * it: a rule Hail cannot prove and may be able to bypass, rules it was not
+ * shown, or a planned merge the rules do not allow. Null: none of these. Pure.
+ *
+ * Invariant: the gate and `hail config check --online` both ask here, so the
+ * check cannot promise a merge that the gate refuses for good.
+ */
+export function standingRefusal(
+  host: Pick<ReadRules, "sources" | "hidden"> & {
+    /** Whether this code host tells which commits are signed. */
+    readonly seesSignatures: boolean;
+  },
+  plan: GateConfig["plannedMerge"],
+): StrictBlocker | null {
+  const { sources, hidden, seesSignatures } = host;
+  const unprovable = sources
+    .filter((source) => !isBound(source))
+    .map((source) => ({
+      ...source,
+      rules: [
+        ...source.rules,
+        ...(source.terms?.signed === true && !seesSignatures ? ["signed commits"] : []),
+        ...(source.terms?.codeOwners === true ? ["code owner review"] : []),
+      ],
+    }))
+    .filter((source) => source.rules.length > 0);
+  if (unprovable.length > 0) {
+    return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
+  }
+  return hidden === null ? planBlocker(sources, plan) : unreadRules(ID, hidden);
+}
+
 /** Whether the rules ask for signed commits, whoever is held by them. The one place that decides it. */
 export function signaturesAsked(sources: readonly RulesLeftToHost[]): boolean {
   return sources.some(({ terms }) => terms?.signed === true);
@@ -321,21 +354,11 @@ export const hostRules: Predicate = {
       return unread(ID, host.cause, "Could not read what the code host requires for a merge.");
     }
     const { sources } = host;
-    const unprovable = sources
-      .filter((source) => !isBound(source))
-      .map((source) => ({
-        ...source,
-        rules: [
-          ...source.rules,
-          ...(source.terms?.signed === true && host.unsigned === null ? ["signed commits"] : []),
-          ...(source.terms?.codeOwners === true ? ["code owner review"] : []),
-        ],
-      }))
-      .filter((source) => source.rules.length > 0);
-    if (unprovable.length > 0) {
-      return block(ID, "host-rules-bypass", bypassText(unprovable), "refuse");
-    }
-    if (host.hidden !== null) return unreadRules(ID, host.hidden);
+    const refusal = standingRefusal(
+      { sources, hidden: host.hidden, seesSignatures: host.unsigned !== null },
+      context.config.plannedMerge,
+    );
+    if (refusal !== null) return refusal;
     const pull = need(snapshot.pr);
     const { selfIds, botId, bots } = context.inputs.replyAuthors;
     const facts = {
@@ -345,7 +368,6 @@ export const hostRules: Predicate = {
       bots,
     };
     return (
-      planBlocker(sources, context.config.plannedMerge) ??
       signatureBlocker(sources, host, pull.headSha) ??
       approvalBlocker(sources, host, facts, pull.headIsFork) ??
       "pass"

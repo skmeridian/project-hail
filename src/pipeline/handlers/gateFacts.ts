@@ -20,7 +20,9 @@ import type { BodyTrust, Notice, PrSnapshot, Readable, Unread } from "../types.j
 
 import { approverRoles, ROLES_NOT_ASKED } from "./accountRole.js";
 import type { Scope } from "./common.js";
+import { isDone } from "./effect.js";
 import { readActivity, readChain } from "./externalChain.js";
+import { THREAD_SETTLED_EFFECT } from "./fixAfter.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { HandlerDeps } from "./deps.js";
 import type { CheckLogSettings, FailingCheck } from "./fixPorts.js";
@@ -227,6 +229,24 @@ async function readVerifiedFixes(
   return verified;
 }
 
+/** The threads with a reply of the bot's that the host recorded as a decline or a deferral. A failed read throws. */
+async function readSettledThreads(
+  deps: GateDeps,
+  scope: Scope,
+  threadKey: string,
+  threads: Readable<readonly ReviewThread[]>,
+  botId: string | null,
+): Promise<readonly string[]> {
+  if (!threads.ok || botId === null) return [];
+  const settled: string[] = [];
+  for (const { id, replies } of threads.value) {
+    if (!replies.some(({ author }) => author?.id === botId)) continue;
+    const row = { threadKey, kind: THREAD_SETTLED_EFFECT, key: id };
+    if (await isDone(deps, scope, row)) settled.push(id);
+  }
+  return settled;
+}
+
 /** Everything one gate decision uses, read in one pass. */
 export interface GateFacts {
   readonly snapshot: PrSnapshot;
@@ -323,6 +343,8 @@ export async function readGateFacts(
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
+  // One read for the holds and for the reviewers.
+  const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
   const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
@@ -332,7 +354,7 @@ export async function readGateFacts(
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
-          holdsInForce(deps, scope, threadKey, pull),
+          holdsInForce(deps, scope, threadKey, pull, listed),
         ]);
         return {
           ...body,
@@ -344,7 +366,7 @@ export async function readGateFacts(
         if (stages.internal === "off") return null;
         return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
       }),
-      attempt(() => readActivity(deps, host, pull, threadKey)),
+      attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;
@@ -383,7 +405,7 @@ export async function readGateFacts(
     decision.granted ? readScans(deps, scope, threadKey, pull) : Promise.resolve(noScans(head));
   const scans = kept?.scans ?? (await readStored());
 
-  const [checksInput, pendingInstruction, verifiedFixes] = await Promise.all([
+  const [checksInput, pendingInstruction, verifiedFixes, settledThreads] = await Promise.all([
     deps.facts.checks(pull, checks),
     attempt(async () => {
       const fixing = await deps.jobs.list({
@@ -395,6 +417,7 @@ export async function readGateFacts(
       return (await deps.facts.pendingInstruction?.(threadKey, head)) ?? false;
     }),
     readVerifiedFixes(deps, scope, threadKey, threads, botId),
+    readSettledThreads(deps, scope, threadKey, threads, botId),
   ]);
 
   return {
@@ -423,7 +446,11 @@ export async function readGateFacts(
       budget: budgetInput,
       pendingInstruction,
       waitingSince: null,
-      replyAuthors: { ...replyAuthors, ...(verifiedFixes === undefined ? {} : { verifiedFixes }) },
+      replyAuthors: {
+        ...replyAuthors,
+        settledThreads,
+        ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
+      },
       headSince: since,
     },
     rules,

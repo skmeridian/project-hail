@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { CloneProbe } from "../../src/cli/compose/cloneProbe.js";
+import { trialFindings } from "../../src/cli/compose/onlineCheck.js";
+import type { OnlineFindings } from "../../src/cli/compose/onlineCheck.js";
+import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
+import { parseConfig } from "../../src/config/parse.js";
+import { HostError } from "../../src/forge/types.js";
+import type { ForgeRegistry, RequiredChecks } from "../../src/forge/types.js";
+import { guardWrites } from "../../src/forge/writeGuard.js";
+import { minimal } from "../config/fixtures.js";
+import type { Raw } from "../config/fixtures.js";
+import { FakeConfigFiles } from "../fakes/configFiles.js";
+import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import type { FakeCodeHostOptions } from "../fakes/fakeCodeHost.js";
+import { MemoryLogger } from "../fakes/logger.js";
+import { memoryFetch, testContext } from "./support.js";
+
+const SLUG = "octo-org/widgets";
+const REPO = { forgeId: "main", slug: SLUG };
+const READABLE: CloneProbe = () => Promise.resolve("readable");
+
+/** A repository on which a trial works: label, accounts and rules are as they should be. */
+function goodHost(options: FakeCodeHostOptions = {}): FakeCodeHost {
+  const host = new FakeCodeHost({ forgeId: "main", ...options });
+  host.addLabel(host.addRepo(SLUG), "bot");
+  host.addAccount({ id: "4000", login: "hail-bot[bot]", isBot: true });
+  host.addAccount({ id: "1001", login: "alice", isBot: false });
+  return host;
+}
+
+const ask = (
+  host: FakeCodeHost,
+  { repo = {}, patch = {}, probe = READABLE }: { repo?: Raw; patch?: Raw; probe?: CloneProbe } = {},
+): Promise<OnlineFindings> => {
+  const guarded = guardWrites(host, () => "shadow", { log: new MemoryLogger() });
+  const forges: ForgeRegistry = {
+    defaultForgeId: "main",
+    ids: () => ["main"],
+    get: () => guarded,
+  };
+  const config = parseConfig(minimal({ repos: { [SLUG]: { mode: "shadow", ...repo } }, ...patch }));
+  return trialFindings(config, forges, probe);
+};
+const texts = (issues: OnlineFindings["notes"]) =>
+  issues.map(({ path, message }) => `${path}: ${message}`).join("\n");
+
+describe("what the code host says about a trial", () => {
+  it("finds nothing wrong with a repository that is set up, and only reads", async () => {
+    const host = goodHost();
+    const { problems, warnings, notes } = await ask(host);
+    assert.deepEqual([problems, warnings], [[], []]);
+    assert.match(texts(notes), /can be cloned without a credential/u);
+    assert.match(texts(notes), /the rules of the default branch can be read; they require 0/u);
+    assert.match(texts(notes), /the label "bot" exists/u);
+    assert.deepEqual(host.writes(), []);
+  });
+
+  it("says when the repository is not shown, and asks nothing more about it", async () => {
+    const host = new FakeCodeHost({ forgeId: "main" });
+    const { problems, warnings, notes } = await ask(host);
+    assert.equal(problems.length, 1);
+    assert.match(texts(problems), /does not show this repository to Hail \(not_found\)/u);
+    assert.deepEqual([warnings, notes], [[], []]);
+  });
+
+  it("says when git cannot read it, and that the credential was withheld", async () => {
+    const { problems } = await ask(goodHost(), { probe: () => Promise.resolve("refused") });
+    assert.equal(problems.length, 1);
+    assert.match(texts(problems), /cannot be cloned: the code host refused git/u);
+    assert.match(texts(problems), /withheld outside live.*auth\.read_token/u);
+  });
+
+  it("says when the label is missing, or is spelled in another letter case", async () => {
+    const missing = await ask(goodHost(), { repo: { consent: { mode: "label", label: "hail" } } });
+    assert.match(texts(missing.problems), /has no label "hail", so nobody can opt/u);
+    const other = await ask(goodHost(), { repo: { consent: { mode: "label", label: "Bot" } } });
+    assert.match(texts(other.problems), /in other letter case than "Bot"/u);
+    const command = await ask(goodHost(), { repo: { consent: { mode: "command" } } });
+    assert.deepEqual(command.problems, []);
+  });
+
+  it("names an account id that is no account: of a maintainer, a reviewer and Hail itself", async () => {
+    const host = new FakeCodeHost({ forgeId: "main" });
+    host.addLabel(host.addRepo(SLUG), "bot");
+    const { problems } = await ask(host, {
+      repo: { external_review: { reviewers: ["second"] } },
+      patch: { reviewers: { second: { type: "native-review", accounts: ["5005"] } } },
+    });
+    for (const [path, id] of [
+      ["forges.main.bot_id", "4000"],
+      ["reviewers.second.accounts", "5005"],
+      [`repos["${SLUG}"].trust.maintainers`, "1001"],
+    ] as const) {
+      assert.ok(
+        texts(problems).includes(`${path}: the code host has no account with the id ${id}`),
+        texts(problems),
+      );
+    }
+    assert.match(texts(problems), /names nobody who can opt a pull request in/u);
+  });
+
+  it("warns about another login, and says when every maintainer is a bot", async () => {
+    const renamed = goodHost();
+    renamed.addAccount({ id: "1001", login: "mallory", isBot: false });
+    const { warnings, problems } = await ask(renamed);
+    assert.match(texts(warnings), /1001 has another login than the one written/u);
+    assert.equal(texts(warnings).includes("mallory"), false);
+    assert.deepEqual(problems, []);
+
+    // The bot's own id is often the one that is wrong: the id of the App instead of its account.
+    const forge = (login: string): Raw => {
+      const { main } = minimal()["forges"] as { main: Raw };
+      return { forges: { main: { ...main, bot_login: login } } };
+    };
+    const own = async (login: string) =>
+      texts((await ask(goodHost(), { patch: forge(login) })).warnings);
+    assert.equal(await own("Hail-Bot"), "", "with or without [bot]");
+    assert.match(await own("other-bot"), /^forges\.main\.bot_id: the account 4000 has another/u);
+
+    const bot = goodHost();
+    bot.addAccount({ id: "1001", login: "alice", isBot: true });
+    assert.match(texts((await ask(bot)).problems), /names nobody who can opt/u);
+
+    // One that only the configuration calls a bot, by its login.
+    const { main } = minimal()["forges"] as { main: Raw };
+    const foreign_bots = [{ id: "7007", login: "Alice" }];
+    const listed = await ask(goodHost(), {
+      patch: { forges: { main: { ...main, foreign_bots } } },
+    });
+    assert.match(texts(listed.problems), /names nobody who can opt/u);
+  });
+
+  it("says what the gate says about rules that stop every merge", async () => {
+    const bound = { mayBypass: false } as const;
+    const parts = [{ rules: "rulesets", permission: "Metadata: read" }];
+    const cases: [RequiredChecks, RegExp | null][] = [
+      [{ checks: [], unread: { parts, mayBypass: null } }, /rulesets \(needs Metadata: read\)/u],
+      [{ checks: [], unread: { parts, ...bound } }, null],
+      [
+        { checks: [], unread: null, unevaluated: [{ kind: "unknown", name: "\u001b[31mnew" }] },
+        /1 rule\(s\) that Hail read and cannot evaluate/u,
+      ],
+      [
+        {
+          checks: [],
+          unread: null,
+          leftToHost: [{ rules: ["code_scanning"], mayBypass: null, confirmable: true }],
+        },
+        /rules for this branch that Hail does not check yet: `code_scanning`/u,
+      ],
+    ];
+    for (const [rules, says] of cases) {
+      const host = goodHost();
+      host.setRequiredChecks(REPO, "main", rules);
+      const { warnings, problems } = await ask(host);
+      assert.deepEqual(problems, []);
+      assert.equal(warnings.length, says === null ? 0 : 1);
+      if (says === null) continue;
+      assert.match(texts(warnings), /The gate refuses every merge into the default branch/u);
+      assert.match(texts(warnings), says);
+      assert.equal(texts(warnings).includes("\u001b"), false);
+    }
+  });
+
+  it("warns about what it could not ask, without the text of the code host", async () => {
+    const host = goodHost();
+    for (const op of ["checks.requiredFor", "labels.find", "identity.account"] as const) {
+      host.fail(op, new HostError("transient", "text of the host"));
+    }
+    const { warnings, problems } = await ask(host);
+    assert.deepEqual(problems, []);
+    assert.ok(warnings.length >= 3, texts(warnings));
+    assert.match(texts(warnings), /\(transient\)/u);
+    assert.equal(texts(warnings).includes("text of the host"), false);
+  });
+
+  it("asks nothing about a repository that is off", async () => {
+    const host = goodHost();
+    const found = await ask(host, { repo: { mode: "off" } });
+    assert.deepEqual(found, { problems: [], warnings: [], notes: [] });
+    assert.deepEqual(host.calls, []);
+  });
+});
+
+describe("hail config check --online", () => {
+  const API = "https://api.github.com";
+  const TOKEN = "invented-bot-value";
+  const text = JSON.stringify(
+    minimal({
+      secrets: { bot: "env:HAIL_BOT_CREDENTIAL" },
+      routing: { instance_id: "trial" },
+      workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
+      repos: { [SLUG]: { mode: "shadow", fix: { enabled: false } } },
+      forges: {
+        main: {
+          ...{ kind: "github", auth: { type: "token", token: "${secret:bot}" }, bot_id: "4000" },
+          ...{ webhook: { enabled: false }, polling: { enabled: true } },
+        },
+      },
+    }),
+  );
+  const ROUTES = {
+    [`GET ${API}/repos/${SLUG}`]: { id: 11, full_name: SLUG, default_branch: "main" },
+    [`GET ${API}/repos/${SLUG}/branches/main`]: { protected: false },
+    [`GET ${API}/repos/${SLUG}/rules/branches/main?per_page=100`]: [],
+    [`GET ${API}/repos/${SLUG}/labels/bot`]: { name: "bot" },
+    [`GET ${API}/user/4000`]: { id: 4000, login: "hail-bot", type: "User" },
+    [`GET ${API}/user/1001`]: { id: 1001, login: "alice", type: "User" },
+  };
+  async function check(argv: readonly string[], env: Record<string, string>, routes: Raw = ROUTES) {
+    const net = memoryFetch(routes);
+    const cloned: unknown[] = [];
+    const { context, out, err } = testContext({
+      ...{ env, fetch: net.fetch },
+      probeClone: (remote) => {
+        cloned.push(remote);
+        return Promise.resolve("readable");
+      },
+      files: new FakeConfigFiles({ "hail.yaml": text }),
+    });
+    const code = await runCli(["config", "check", "hail.yaml", ...argv], context);
+    return { code, out: out(), err: err(), seen: net.seen, cloned };
+  }
+  const env = { HAIL_BOT_CREDENTIAL: TOKEN };
+
+  it("reads with the configured credential, prints no value of it and exits 0", async () => {
+    const result = await check(["--online"], env);
+    assert.equal(result.code, EXIT_OK, result.err + result.out);
+    assert.match(result.out, /asked the code hosts: nothing found that keeps Hail from working/u);
+    assert.ok(result.seen.every((request) => request.method === "GET"));
+    assert.deepEqual(result.cloned, [{ url: `https://github.com/${SLUG}.git` }]);
+    assert.equal((result.out + result.err).includes(TOKEN), false);
+  });
+
+  it("exits 1 when a trial could not work", async () => {
+    const routes = Object.fromEntries(
+      Object.entries(ROUTES).filter(([route]) => !route.endsWith("/labels/bot")),
+    );
+    const result = await check(["--online"], env, routes);
+    assert.equal(result.code, EXIT_FAILURE);
+    assert.match(result.out, /Hail could not work like this\nproblems \(1\):\n.*no label "bot"/u);
+  });
+
+  it("uses no network and no secret without the flag, and says how one is missing with it", async () => {
+    const offline = await check([], {});
+    assert.equal(offline.code, EXIT_OK, offline.out);
+    assert.deepEqual([offline.seen, offline.cloned], [[], []]);
+    const missing = await check(["--online"], {});
+    assert.equal(missing.code, EXIT_FAILURE);
+    assert.match(missing.err, /config check --online/u);
+  });
+});
