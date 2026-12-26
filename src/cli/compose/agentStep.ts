@@ -12,7 +12,8 @@ import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import type { Clock, Logger, TwoPhaseResourceTracker, VerdictRecord } from "../../core/types.js";
 import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
-import type { CodeHost, ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
+import type { BodyHistory, BodyRevision, CodeHost } from "../../forge/types.js";
+import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
@@ -136,33 +137,33 @@ export async function readInstructions(
     readonly defaultForgeId: string;
   },
 ): Promise<TrustedInstructions> {
-  const editor =
-    pull.bodyLastEditor === undefined
-      ? await from.host.editHistory?.bodyEditor?.(pull)
-      : pull.bodyLastEditor;
+  const { editor, revisions }: BodyHistory = (await from.host.editHistory?.bodyHistory?.(pull)) ?? {
+    editor: pull.bodyLastEditor,
+  };
   if (editor === undefined) return instructionsOf(config, repo, pull);
   const byHail = isSelf(editor ?? pull.author, toTrustPolicy(config, repo));
   const stored = byHail
     ? storedBodyOf(await from.history(threadKeyFor(pull.ref, from.defaultForgeId)))
     : null;
-  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored);
+  return instructionsOf(config, repo, { ...pull, bodyLastEditor: editor }, stored, revisions);
 }
 
 /**
  * What may instruct the agent for a pull request. Pure.
  *
  * Invariant: `Spec:` lines come only from a body whose last editor may
- * instruct. The forge reports the editor in the same read as the body, so
- * nobody's trust is lent to text someone else wrote in between. A forge that
- * does not say who edited the body last gives no lines.
+ * instruct, and only those that such an account brought in. The forge reports
+ * both in the same read as the body, so nobody's trust is lent to text
+ * someone else wrote. A forge that does not say gives no lines.
  */
 export function instructionsOf(
   config: HailConfig,
   repo: RepoConfig,
   pull: PullRequest,
   stored: StoredBodyState | null = null,
+  revisions?: readonly BodyRevision[],
 ): TrustedInstructions {
-  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored);
+  const { specLines, ignoredSpecLines } = trustOfBody(config, repo, pull, stored, revisions);
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 

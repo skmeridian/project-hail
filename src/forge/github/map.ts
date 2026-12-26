@@ -118,7 +118,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
       ? mergeMethod(reqString(autoMerge, "merge_method", WHAT))
       : undefined,
     maintainerCanModify: optBool(json, "maintainer_can_modify", WHAT),
-    // Neither is in the REST answer. `editHistory.bodyEditor` reads the editor when it is needed.
+    // Neither is in the REST answer. `editHistory.bodyHistory` reads the editor when it is needed.
     inMergeQueue: undefined,
     bodyLastEditor: undefined,
   });

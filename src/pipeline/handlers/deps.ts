@@ -239,6 +239,8 @@ export interface RepoSettings {
   readonly tags: CommandTagSet;
   /** Marker tag that holds the merge when it stands in the description. */
   readonly holdMarker: string;
+  /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */
+  readonly holdEndsWithLine: boolean;
   /** Hidden-marker namespace, or null where the forge strips or shows HTML comments. */
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
