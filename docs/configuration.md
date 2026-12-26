@@ -381,6 +381,7 @@ How long finished rows are kept in the database. All are durations.
 | `effects`        | `90d`   | Records of side effects already performed.                                                                    |
 | `audit`          | `365d`  | Audit rows.                                                                                                   |
 | `shadow_commits` | `7d`    | Commits a fix made in [shadow mode](cleanup.md#commits-of-shadow-mode). They hold content of your repository. |
+| `shadow_patches` | `14d`   | What those commits change, for you to read, counted from the time the pull request closed.                    |
 | `usage`          | `400d`  | The usage ledger. **No effect yet.**                                                                          |
 
 ## `jobs`

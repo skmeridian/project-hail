@@ -1,3 +1,4 @@
+import { storable } from "../util/storable.js";
 import { sha256Hex } from "./artifacts.js";
 import type { Db } from "./db.js";
 import { writeState } from "./stateRows.js";
@@ -11,6 +12,15 @@ export const MAX_SHADOW_BUNDLE_BYTES = 5 * 1024 * 1024;
  * host does not have, so an older one adds nothing to a newer one.
  */
 export const SHADOW_COMMITS_KEPT = 3;
+
+/** The largest patch that is stored for a person. A larger one is left out, never cut. */
+export const MAX_SHADOW_PATCH_BYTES = 5 * 1024 * 1024;
+
+/** How many patches a pull request keeps, whatever head they build on. */
+export const SHADOW_PATCHES_KEPT = 3;
+
+/** How many files a stored patch names beside its text. */
+export const MAX_SHADOW_FILES = 500;
 
 /**
  * SQL: a job that has not ended names this row's commit, so a round still
@@ -34,6 +44,21 @@ export interface ShadowCommit {
   readonly bundle: Uint8Array;
 }
 
+/** One file of a stored change. The counts are null for a binary file. */
+export interface ShadowFile {
+  /** Untrusted text. */
+  readonly path: string;
+  readonly added: number | null;
+  readonly deleted: number | null;
+}
+
+/** What a commit changes against the head on the code host, for a person to read. */
+export interface ShadowChange {
+  readonly files: readonly ShadowFile[];
+  /** Null when it is over {@link MAX_SHADOW_PATCH_BYTES}. */
+  readonly patch: Uint8Array | null;
+}
+
 /** Keeps the commits of shadow mode, so that a later step can look at them. */
 export interface ShadowCommitStore {
   /**
@@ -41,19 +66,26 @@ export interface ShadowCommitStore {
    * that build on another remote head are removed: that head was left. Of the
    * others the newest {@link SHADOW_COMMITS_KEPT} stay, and any that a job
    * which has not ended names.
+   *
+   * `change` is stored beside the commit and outlives it: the newest
+   * {@link SHADOW_PATCHES_KEPT} stay until the pull request has been closed
+   * for `retention.shadow_patches`. No step of the loop reads it.
+   *
    * The caller has scanned the commit for secrets and applied the push policy.
    *
-   * @throws when the repository is not in shadow mode or the bundle is too large.
+   * @throws when the repository is not in shadow mode, or the bundle or the patch is too large.
    */
-  save(threadKey: string, commit: ShadowCommit, at: Date): Promise<void>;
+  save(threadKey: string, commit: ShadowCommit, change: ShadowChange, at: Date): Promise<void>;
   /** The commit, or null when it is gone, damaged, or the repository is live now. */
   read(threadKey: string, headSha: string): Promise<ShadowCommit | null>;
 }
 
 /**
- * Shadow commits on Postgres. Requires `migrations/170_shadow_commit.sql`.
- * Writes run behind the ownership fence. The rows of a pull request go when it
- * is seen closed (`PgThreadStore.setClosed`), and by age (`retention.ts`).
+ * Shadow commits on Postgres. Requires `migrations/170_shadow_commit.sql`
+ * and `171_shadow_commit_patch.sql`. Writes run behind the ownership fence. The
+ * commits of a pull request go when it is seen closed
+ * (`PgThreadStore.setClosed`), and by age; its patches go by age after that
+ * (`retention.ts`).
  */
 export class PgShadowCommitStore implements ShadowCommitStore {
   constructor(
@@ -61,11 +93,23 @@ export class PgShadowCommitStore implements ShadowCommitStore {
     private readonly options: StateStoreOptions,
   ) {}
 
-  async save(threadKey: string, commit: ShadowCommit, at: Date): Promise<void> {
+  async save(
+    threadKey: string,
+    commit: ShadowCommit,
+    change: ShadowChange,
+    at: Date,
+  ): Promise<void> {
     const { headSha, parentSha, remoteSha, bundle } = commit;
     if (bundle.byteLength > MAX_SHADOW_BUNDLE_BYTES) {
       throw new RangeError("the bundle of a shadow commit is too large to store");
     }
+    const { files, patch } = change;
+    if (patch !== null && patch.byteLength > MAX_SHADOW_PATCH_BYTES) {
+      throw new RangeError("the patch of a shadow commit is too large to store");
+    }
+    const named = files
+      .slice(0, MAX_SHADOW_FILES)
+      .map((file) => ({ ...file, path: storable(file.path) }));
     await writeState(this.db, this.options, threadKey, "replay-safe", async (tx, shadow) => {
       if (!shadow) throw new Error("a live repository stores no shadow commit");
       await tx.query(`DELETE FROM shadow_commit WHERE thread_key = $1 AND remote_sha <> $2`, [
@@ -85,6 +129,24 @@ export class PgShadowCommitStore implements ShadowCommitStore {
             AND head_sha NOT IN (SELECT head_sha FROM shadow_commit WHERE thread_key = $1
                                  ORDER BY created_at DESC, head_sha LIMIT $3)`,
         [threadKey, headSha, SHADOW_COMMITS_KEPT],
+      );
+      await tx.query(
+        `INSERT INTO shadow_patch (thread_key, head_sha, parent_sha, remote_sha,
+                                   files, file_count, patch, sha256, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
+         ON CONFLICT (thread_key, head_sha) DO NOTHING`,
+        [
+          ...[threadKey, headSha, parentSha, remoteSha],
+          ...[JSON.stringify(named), files.length],
+          ...[patch, patch === null ? null : sha256Hex(patch), at],
+        ],
+      );
+      await tx.query(
+        `DELETE FROM shadow_patch
+          WHERE thread_key = $1 AND head_sha <> $2
+            AND head_sha NOT IN (SELECT head_sha FROM shadow_patch WHERE thread_key = $1
+                                 ORDER BY created_at DESC, head_sha LIMIT $3)`,
+        [threadKey, headSha, SHADOW_PATCHES_KEPT],
       );
     });
   }

@@ -1101,6 +1101,14 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
   );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
+  );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);
 
