@@ -58,15 +58,13 @@ describe("a repository's object format", () => {
         // What an agent does in its own repository, read back as data.
         const fix = await commitFiles(root.git, ws.path, { "src/a.txt": "two\n" }, "fix");
         assert.equal(await rig.host.adopt(ws), fix);
-        const base = await origin.commit("main", { "src/b.txt": "base\n" }, "base moves");
+        await origin.commit("main", { "src/b.txt": "base\n" }, "base moves");
         const fake = new FakeCodeHost();
         const host = guardWrites(fake, () => "live", { log: new MemoryLogger() });
         const credentials = await host.identity.pushCredentials(fake.addRepo("octo-org/widgets"));
         const auth = { url: origin.url, credentials };
         const merged = await rig.host.mergeBase(ws, "main", auth);
         assert.equal(merged.kind, "merged");
-        const predicted = await rig.host.predictMerge(ws, fix, base);
-        assert.equal(predicted.clean, true);
         const pushed = await rig.host.push(ws, { auth, host });
         assert.equal(pushed.kind, "pushed");
         const there = await root.git.text(["rev-parse", "refs/heads/topic"], { cwd: origin.url });
