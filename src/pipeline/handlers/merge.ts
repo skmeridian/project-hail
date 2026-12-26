@@ -15,7 +15,7 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, countIn } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -186,6 +186,11 @@ async function mergeHead(
   if (last.kind !== "plan") {
     await deps.effects.release(threadKey, MERGE_EFFECT, rowKey);
     return last;
+  }
+  if (last.mode === "queue") {
+    // Before the request, so an entry whose answer got lost has it too. The queue's hold check reads it.
+    await deps.effects.reserve(threadKey, QUEUED_BASE_EFFECT, head, head);
+    await deps.effects.confirm(threadKey, QUEUED_BASE_EFFECT, head, { branch: last.baseBranch });
   }
   // Fenced by the lease. A row left `reserved` was never sent, so the next holder plans again.
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease))) {
