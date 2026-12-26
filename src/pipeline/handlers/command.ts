@@ -44,6 +44,7 @@ import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
+import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
 import { lookAtQueueNow } from "./queueHold.js";
@@ -197,12 +198,16 @@ async function clearReviews(a: Act): Promise<NewJob[]> {
   return tryAgain(a);
 }
 
+/** The commands that hold or stop the pull request. Every other one takes it up again. */
+const STOPPING: readonly CommandName[] = ["hold", "off"];
+
 /** Runs one authorised command. Returns the jobs that continue the thread. */
 async function act(name: CommandName, a: Act): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr, actor, comment } = a;
   const head = pr.headSha;
   const by = { id: actor.id, login: actor.login };
   const tag = tagHint(scope.settings.tags[name]);
+  if (!STOPPING.includes(name)) await mentionAgain(deps, threadKey);
   switch (name) {
     case "review": {
       const stages = deps.stages(scope.repo);
