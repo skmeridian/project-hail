@@ -102,7 +102,7 @@ From the second conflict in the same file on, the normal status text of the pull
 
 When both limits are reached, one `extend` command allows the one attempt.
 
-> **Not wired yet.** No handler updates branches or resolves conflicts yet, so nothing is counted and the `update` limits cannot apply today. The limits, their counts and their notices are built and tested. The handler of `run.update-branch` must record `update-clean` at the commit it makes. The handler of `run.resolve-conflict` must name the conflicting files when it asks, record the attempt before the model starts and confirm it after the push (`ConflictTries`).
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. `hail worker` runs updates in shadow mode only: nothing is pushed there, so nothing is counted either. No handler resolves conflicts yet; the one that will must name the conflicting files when it asks, record the attempt before the model starts and confirm it after the push (`ConflictTries`).
 
 ## Room for a fix
 

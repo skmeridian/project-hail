@@ -52,7 +52,7 @@ import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
 import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
-import { toBudgetRules, toExhaustionConfig } from "./loop.js";
+import { toBudgetRules, toExhaustionConfig, toSyncSettings } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
 import { toPushPolicy } from "./pushPolicy.js";
 import { readRepoInstructions } from "./repoInstructions.js";
@@ -425,6 +425,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     },
     fixCheckouts,
     sync: {
+      settingsFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toSyncSettings(found);
+      },
       acquire: async (request) => {
         assertShadow(request.pull.ref.repo, "branch updates");
         return composed.syncCheckouts.acquire(request);

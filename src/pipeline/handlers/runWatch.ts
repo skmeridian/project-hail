@@ -104,6 +104,44 @@ async function consentNow(
   return { consent: await deps.readConsent(pr), offs };
 }
 
+/** The end of a step because of an `off` nobody acted on, which is put on record first. */
+async function offFound(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  pr: PrRef,
+  off: DueStop | StandingOff,
+  consent: ConsentDecision,
+): Promise<OffFoundError> {
+  const { threadKey } = ctx.job;
+  const stopped = { ...consent, granted: false, reason: "opted-out" } as const;
+  const job = commentJob({ repo: pr.repo }, threadKey, off.comment);
+  // Before the run ends: by then the comment may be gone.
+  const act = await noteOff(deps, ctx, threadKey, off, job);
+  return new OffFoundError(stopped, act, job);
+}
+
+/**
+ * Ends a step when a comment says `off` and nobody acted on it, as a run is
+ * ended. For a step that runs no agent and is about to work or to push; it
+ * must be wrapped by {@link stoppableStep}.
+ *
+ * @throws when there is one, and when the comments or its author's role cannot be read
+ */
+export async function endOnOff(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  { settings, pr }: { readonly settings: RepoSettings; readonly pr: PrRef },
+  threadKey: string,
+): Promise<void> {
+  const { consent, offs } = await consentNow(deps, settings, pr, threadKey);
+  const off = offs.find(({ unsure }) => !unsure);
+  if (off !== undefined) throw await offFound(deps, ctx, pr, off, consent);
+  if (offs.length === 0) return;
+  // Whether it counts is for the job of the comment, so this one steps back behind it.
+  const retryAt = new Date(ctx.clock.now().getTime() + CONSENT_RETRY_MS);
+  throw new RunnersPausedError("a comment says off", retryAt);
+}
+
 /** Puts an `off` that a look found on record. Null when the repository is not this installation's to act on. */
 async function noteOff(
   deps: HandlerDeps,
@@ -206,11 +244,8 @@ export const consentCheck: RunCheckFactory = (deps, ctx) => {
       }
       const off = offs.find(({ unsure }) => !unsure);
       if (off !== undefined) {
-        const stopped = { ...consent, granted: false, reason: "opted-out" } as const;
-        const job = commentJob({ repo: pr.repo }, threadKey, off.comment);
-        // Before the run ends: by then the comment may be gone.
-        const act = await noteOff(deps, ctx, threadKey, off, job);
-        return { reason: "consent-withdrawn", error: new OffFoundError(stopped, act, job) };
+        const error = await offFound(deps, ctx, pr, off, consent);
+        return { reason: "consent-withdrawn", error };
       }
       news.forEach((mark) => seen.add(mark));
       notBefore = 0;

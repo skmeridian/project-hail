@@ -260,7 +260,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     );
   });
 
-  it("ends a step nobody implements as failed, with its notice job in the same write", async () => {
+  it("ends a step this worker cannot carry out as failed, with its notice job in the same write", async () => {
     const worker = await compose();
     try {
       await queueOf(worker).enqueue({
@@ -291,7 +291,7 @@ describe("shadow mode, end to end: ingest, then worker --mode once", () => {
     const all = await jobs();
     const failed = only(all, "run.update-branch");
     assert.equal(failed.state, "failed");
-    assert.equal(failed.outcome?.reason, "unhandled");
+    assert.equal(failed.outcome?.reason, "handler-error");
     const notice = only(all, "run.notice");
     assert.equal(notice.state, "queued", "the follow-up exists as soon as the failure does");
     assert.equal(notice.payload["failedJobId"], failed.id);

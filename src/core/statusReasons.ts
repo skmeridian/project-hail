@@ -138,6 +138,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "stage-off": "This step is switched off for the repository.",
   stale: "The security result is for an older commit. Hail needs a new one.",
   superseded: "Newer work took its place.",
+  "update-already-shadowed": "The update of this commit was already made in shadow mode.",
   "update-shadowed": "Hail would have updated the branch. In shadow mode it pushes nothing.",
   "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
   "work-was-lost": "Hail found a pull request without any work and planned it again.",
@@ -187,6 +188,8 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "threads-unresolved": "Review threads are still open.",
   "vulns-blocked": "The change brings in known security problems.",
   "vulns-over-policy": "The change brings in known security problems.",
+  "update-conflict":
+    "The base branch changed the same places. Somebody has to merge it into the branch and settle the conflict.",
 };
 
 /** What whoever approves, merges and commands can move. */
@@ -304,6 +307,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "outside-conflict": "The AI agent changed files that were not in conflict.",
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
+  "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",
   "push-refused": "The fix was not pushed, because it broke a rule for pushes.",
   "queue-check-pending": "Something stands in the way of the merge while it is in the merge queue.",
   "queue-entry-gone": "It left the merge queue without a merge.",

@@ -16,6 +16,7 @@ import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
+import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
@@ -78,7 +79,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
     return gateHandler(stage, mergeHandler(stage));
   },
   "run.resolve-conflict": notImplemented("run.resolve-conflict"),
-  "run.update-branch": notImplemented("run.update-branch"),
+  "run.update-branch": stoppableStep(createUpdateBranchHandler),
   "reconcile.repo": reconcileHandler,
 
   "run.notice": noticeHandler,
