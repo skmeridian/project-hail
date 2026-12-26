@@ -105,7 +105,7 @@ describe("hail tick against Postgres", () => {
     const first = await tick();
 
     assert.equal(first.code, EXIT_OK);
-    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "retention"]);
+    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "holds.remind", "retention"]);
     assert.deepEqual(
       first.seen,
       [],
@@ -144,7 +144,7 @@ describe("hail tick against Postgres", () => {
     try {
       const { code, tasks, events } = await tick();
       assert.equal(code, EXIT_FAILURE);
-      assert.deepEqual(tasks, ["queue.reap", "threads.unseen"]);
+      assert.deepEqual(tasks, ["queue.reap", "threads.unseen", "holds.remind"]);
       const failed = events.find(({ event }) => event === "tick.failed");
       assert.match(String(failed?.["error"]), /retention failed for scan_result \(42703\)/u);
       assert.equal(await count("delivery"), 0);
