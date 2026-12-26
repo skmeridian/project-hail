@@ -7,31 +7,55 @@ import { formatMarker } from "../../util/markers.js";
 import type { NoticeContext } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Finding } from "../types.js";
+import { inlineName } from "../gate/predicateKit.js";
 import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
-import { isSizeFinding, nextStageKind, ownershipLost, stopNotice, stopWith } from "./shared.js";
+import { diffHash } from "./reviewedBase.js";
+import type { ReviewedBase } from "./reviewedBase.js";
+import {
+  isSizeFinding,
+  isSuperseded,
+  nextStageKind,
+  ownershipLost,
+  stopNotice,
+  stopWith,
+} from "./shared.js";
+import { supersededStop } from "./superseded.js";
 import { stepJob } from "./stages.js";
 
-/** The effect kind under which a posted review is recorded: one per thread and head. */
+/** The effect kind under which a posted review is recorded: one per thread, head and reviewed diff. */
 export const REVIEW_POST_EFFECT = "review-post";
+
+/** The part of a review's base that its post names. */
+export type PostedBase = Pick<ReviewedBase, "branch" | "diff" | "branchOnly">;
 
 /** What a posted review says. Summary and findings are model text. */
 export interface ReviewPosting {
   readonly headSha: string;
+  /** The base the review was made on. One head has one post for each diff that was reviewed. */
+  readonly base: PostedBase;
   readonly verdict: "pass" | "changes";
   /** True when the stage is advisory: the verdict is shown and does not block. */
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
+  /** How many earlier reviews of this commit found the change superseded. */
+  readonly supersededBefore: number;
 }
 
 const MAX_FIELD_CHARS = 2_000;
 
 /** The first line of a review comment; also how a posted review is found again on a forge without markers. */
-export function reviewHeading(headSha: string): string {
-  return `**Review of \`${headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12)}\`**`;
+export function reviewHeading({
+  headSha,
+  base,
+  supersededBefore,
+}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore">): string {
+  const against = base.branch === null ? "" : ` against ${inlineName(base.branch)}`;
+  const commit = headSha.replace(/[^0-9A-Za-z]/gu, "").slice(0, 12);
+  return `**${supersededBefore > 0 ? "New review" : "Review"} of \`${commit}\`**${against}`;
 }
 
 /**
@@ -49,7 +73,7 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
   const oneLine = (text: string): string => guard(text.replace(/\s+/gu, " ").trim(), 300);
   const verdict = posting.verdict === "pass" ? "passed" : "changes requested";
   const lines = [
-    `${reviewHeading(posting.headSha)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
+    `${reviewHeading(posting)}: ${verdict}${posting.advisory ? " (advisory, does not block)" : ""}`,
     "",
     guard(posting.summary.trim()),
   ];
@@ -74,14 +98,37 @@ export function renderReview(posting: ReviewPosting, settings: AgentStepSettings
     maxChars: DEFAULT_MAX_COMMENT_CHARS,
     commandTags: settings.commandTags,
   }).text;
-  const marker = reviewMarker(posting.headSha, settings);
+  const marker = reviewMarker(posting, settings);
   return marker === null ? body : `${body}\n\n${marker}`;
 }
 
-function reviewMarker(headSha: string, settings: AgentStepSettings): string | null {
+/**
+ * Names one post: the head, the diff that was reviewed there, with its branch when the review is about that or follows
+ * a "superseded", and which review it is after one.
+ */
+function postId({
+  headSha,
+  base,
+  supersededBefore,
+}: Pick<ReviewPosting, "headSha" | "base" | "supersededBefore">): Readonly<
+  Record<string, string>
+> & {
+  readonly head: string;
+} {
+  // After a "superseded" each branch gets a review of its own, also when both have the same diff.
+  const ownBranch = base.branchOnly === true || supersededBefore > 0;
+  const branch = ownBranch ? `-${diffHash(base.branch ?? "").slice(0, 8)}` : "";
+  return {
+    head: headSha,
+    diff: `${(base.diff ?? "").slice(0, 16)}${branch}`,
+    ...(supersededBefore > 0 ? { after: String(supersededBefore) } : {}),
+  };
+}
+
+function reviewMarker(posting: ReviewPosting, settings: AgentStepSettings): string | null {
   return settings.markerNamespace === null
     ? null
-    : formatMarker(settings.markerNamespace, "review", { head: headSha });
+    : formatMarker(settings.markerNamespace, "review", postId(posting));
 }
 
 /** What the review handler knows about the job it runs for. */
@@ -93,16 +140,17 @@ export interface Scene {
 }
 
 /**
- * Posts the review of one head, once, through the kit's `postOnce`.
+ * Posts the review of one head and diff, once, through the kit's `postOnce`.
  *
  * Invariants (`postOnce` holds them; this names the post):
  * - Consent is read again immediately before the post.
- * - The effect ledger, keyed by thread and head and fenced by the job's
+ * - The effect ledger, keyed by thread, head and diff (and apart for the
+ *   review that follows one that found the change superseded) and fenced by the job's
  *   lease and the ownership epoch, decides whether the write runs; a
  *   repeated job posts nothing.
  * - An earlier attempt whose outcome is unknown is settled by reading the
  *   comments back: only a comment by the bot's own account id that carries
- *   this head's marker (or heading) counts. Nothing is posted again blind.
+ *   this post's marker (or heading) counts. Nothing is posted again blind.
  * - In shadow mode the comment is held back and the effect is recorded
  *   flagged `shadow`, which never stands for a real post: the review is
  *   posted for real once the repository goes live.
@@ -113,12 +161,13 @@ export function postReview(
   posting: ReviewPosting,
 ): Promise<PostResult> {
   const { settings } = scene;
-  const needle = reviewMarker(posting.headSha, settings) ?? reviewHeading(posting.headSha);
+  const needle = reviewMarker(posting, settings) ?? reviewHeading(posting);
+  const id = postId(posting);
   return postOnce(deps.kit, scene.ctx, scene.scope, {
     threadKey: scene.threadKey,
     effectKind: REVIEW_POST_EFFECT,
-    effectKey: posting.headSha,
-    head: posting.headSha,
+    effectKey: Object.values(id).join(":"),
+    head: id.head,
     body: renderReview(posting, settings),
     isThisPost: (comment) => comment.body.includes(needle),
   });
@@ -131,23 +180,29 @@ export function postReview(
  * - Consent is read again immediately before the post; without it nothing is
  *   posted and nothing is queued. When the repository is no longer this
  *   installation's, nothing is posted and the job comes back later (paused).
- * - The review is posted through the effect ledger, at most once per head.
+ * - The review is posted through the effect ledger, at most once per head and diff.
  * - A size finding is never handed to the fixer. When only size findings
  *   block, a human is told once instead.
+ * - While a finding says the change is superseded, nothing goes to the fixer,
+ *   whatever else was found: a person decides first.
  * - An advisory verdict is posted and then routed as a pass, unless the
  *   repository asks for advisory findings to be fixed.
  */
 export async function publish(
   deps: AgentStepDeps,
   scene: Scene,
-  headSha: string,
+  on: Pick<ReviewPosting, "headSha" | "base">,
   verdict: "pass" | "changes",
   summary: string,
   findings: readonly Finding[],
+  supersededBefore: number,
 ): Promise<OutcomeWithFollowUps> {
   const { threadKey, settings } = scene;
+  const { headSha } = on;
   const advisory = settings.stages.internal === "advisory";
-  const posted = await postReview(deps, scene, { headSha, verdict, advisory, summary, findings });
+  const posted = await postReview(deps, scene, {
+    ...{ ...on, verdict, advisory, summary, findings, supersededBefore },
+  });
   // The verdict is recorded: the job that comes back only posts it and routes on.
   if (posted === "not-owned") throw ownershipLost();
   if (posted === "no-consent") {
@@ -167,22 +222,36 @@ export async function publish(
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);
   if (routed.next === "fix") return done(routed.reason, stepJob("run.fixer", threadKey, headSha));
-  return sizeStop({ threadKey, head: headSha, retryTag: settings.retryTag }, findings);
+  const at = { threadKey, head: headSha, retryTag: settings.retryTag };
+  return personStop(routed.next, at, findings, scene.scope.settings.tags.review);
 }
-/** Where a verdict sends the thread: past the review, to the fixer, or to a person because of the size. Pure. */
+
+/** The one notice of a verdict that only a person can settle. */
+export function personStop(
+  next: "size" | "superseded",
+  at: NoticeContext,
+  findings: readonly Finding[],
+  reviewTag: string,
+): OutcomeWithFollowUps {
+  return next === "size" ? sizeStop(at, findings) : supersededStop(at, reviewTag);
+}
+
+/** Where a verdict sends the thread: past the review, to the fixer, or to a person. Pure. */
 export function afterVerdict(
   settings: Pick<AgentStepSettings, "stages">,
   verdict: "pass" | "changes",
   findings: readonly Finding[],
-): { readonly next: "onward" | "fix" | "size"; readonly reason: string } {
+): { readonly next: "onward" | "fix" | "size" | "superseded"; readonly reason: string } {
   if (verdict === "pass") return { next: "onward", reason: "review-pass" };
   const advisory = settings.stages.internal === "advisory";
-  const fixable = findings.some(
-    (finding) => finding.severity !== "MINOR" && !isSizeFinding(finding),
-  );
+  const superseded = findings.some(isSuperseded);
+  const fixable =
+    !superseded &&
+    findings.some((finding) => finding.severity !== "MINOR" && !isSizeFinding(finding));
   if (advisory && (settings.stages.advisoryFindings === "post-only" || !fixable)) {
     return { next: "onward", reason: "review-advisory" };
   }
+  if (superseded) return { next: "superseded", reason: "change-superseded" };
   return fixable
     ? { next: "fix", reason: "review-changes" }
     : { next: "size", reason: "size-limit" };

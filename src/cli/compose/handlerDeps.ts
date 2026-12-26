@@ -1,4 +1,3 @@
-import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
@@ -8,7 +7,9 @@ import { threadKeyFor } from "../../forge/types.js";
 import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
-import type { HandlerDeps, RepoSettings } from "../../pipeline/handlers/deps.js";
+import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
+import { parseDuration } from "../../util/duration.js";
+import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
   optInByRole,
@@ -16,7 +17,10 @@ import {
   toAuthzOptions,
   trustedPeople,
 } from "./access.js";
+import type { EndingRepos } from "./endingRepos.js";
 import { listedRepo } from "./forges.js";
+import { stricterMode } from "./jobModes.js";
+import type { JobModes } from "./jobModes.js";
 import { toConsentPolicy } from "./loop.js";
 import type { RepoIdentities } from "./repoIdentity.js";
 import { toReviewStages } from "./review.js";
@@ -44,11 +48,15 @@ export interface HandlerDepsInput {
   readonly forges: ForgeRegistry;
   readonly stores: HandlerStores;
   /**
-   * The configuration as its file says now ({@link followRemovals}). It can
-   * only stop work on a repository; every setting comes from `config`.
-   * Absent: a repository is served as `config` says until the process ends.
+   * The configuration as its file says now ({@link followStops}). It can
+   * only stop work on a repository or its writes; every setting comes from
+   * `config`. Absent: a repository is served as `config` says until the process ends.
    */
   readonly configNow?: () => Promise<HailConfig>;
+  /** The mode source the write guard of `forges` asks, when a mode can change while a job runs. */
+  readonly modes?: Pick<JobModes, "outlived" | "isLast">;
+  /** Repositories given up before the start, of which only the merge-queue entries are still taken out. */
+  readonly ending?: Pick<EndingRepos, "settingsOf">;
   readonly ownership: Pick<RepoOwnershipStore, "owner">;
   /** Connects a repository's slug to its lease key. */
   readonly identities: Pick<RepoIdentities, "leaseKeyOf">;
@@ -64,6 +72,31 @@ export interface HandlerDepsInput {
   readonly mergeStep: HandlerDeps["mergeStep"];
 }
 
+/** What the ownership decision needs. */
+export interface OwnershipInput extends Pick<
+  HandlerDepsInput,
+  "config" | "configNow" | "ending" | "ownership" | "identities" | "instanceId"
+> {
+  readonly forges: Pick<ForgeRegistry, "ids">;
+}
+
+/**
+ * {@link ownershipOf} by the configuration the process started with, whatever
+ * the file says now. One that was given up before that needs only the lease.
+ */
+export async function ownershipAtStart(
+  input: OwnershipInput,
+  repo: RepoRef,
+): Promise<OwnershipDecision> {
+  const { config, forges, ownership, identities, instanceId } = input;
+  if (input.ending?.settingsOf(repo) !== undefined && forges.ids().includes(repo.forgeId)) {
+    const key = identities.leaseKeyOf(repo);
+    const allowed = { mode: "shadow", owned: true } as const;
+    return mayActOn(key, await readOwnership(ownership, key), { instanceId, repo: allowed });
+  }
+  return ownershipOf({ config, forges, ownership, identities, instanceId }, repo);
+}
+
 /**
  * Whether this instance may act on a repository right now, with the reason
  * when it may not. Reads the lease from the store on every call.
@@ -77,30 +110,53 @@ export interface HandlerDepsInput {
  * for it waits, because it may come back; see `ownedOrNotNow`.
  */
 export async function ownershipOf(
-  input: Pick<
-    HandlerDepsInput,
-    "config" | "configNow" | "forges" | "ownership" | "identities" | "instanceId"
-  >,
+  input: OwnershipInput,
   repo: RepoRef,
 ): Promise<OwnershipDecision> {
   const settings = listedRepo(input.config, repo);
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  let { owned } = settings;
-  if (input.configNow !== undefined && owned && settings.mode !== "off") {
+  let { mode, owned } = settings;
+  if (input.configNow !== undefined && owned && mode !== "off") {
     const now = listedRepo(await input.configNow(), repo);
     // Routed to another instance is not dropped: the work is that instance's.
     if (now === undefined || (now.owned && now.mode === "off")) {
       return { allowed: false, reason: "dropped" };
     }
+    mode = stricterMode(mode, now.mode);
     ({ owned } = now);
   }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: { mode: settings.mode, owned },
+    repo: { mode, owned },
   });
+}
+
+/**
+ * What a handler is told when it asks whether it may act (`mayAct`).
+ *
+ * Invariants:
+ * - A job that was told a mode the file no longer allows gets "not now": it
+ *   goes back to the queue, where the next look decides. Ended instead, an
+ *   entry in a merge queue would have nobody to take it out.
+ * - A job that ends what Hail started in a given-up repository needs the
+ *   lease like any other, but not the file.
+ */
+export async function grantOf(
+  input: OwnershipInput & Pick<HandlerDepsInput, "modes">,
+  repo: RepoRef,
+): Promise<OwnershipGrant> {
+  const { modes } = input;
+  const decision =
+    modes?.isLast(repo) === true
+      ? await ownershipAtStart(input, repo)
+      : await ownershipOf(input, repo);
+  if (modes?.outlived(repo) === true) return { allowed: false, notNow: true };
+  if (decision.allowed) return { allowed: true, epoch: decision.epoch };
+  // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
+  return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
 }
 
 /**
@@ -127,7 +183,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     threadKeyFor(pr, forges.defaultForgeId);
 
   const settingsFor = (repo: RepoRef): RepoSettings | null => {
-    const settings = listedRepo(config, repo);
+    const settings = listedRepo(config, repo) ?? input.ending?.settingsOf(repo);
     const forge = config.forges[repo.forgeId];
     if (settings === undefined || forge === undefined) return null;
     const host = forges.get(repo.forgeId);
@@ -144,6 +200,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),
+      fixOnChangeRequest: settings.fix.enabled && settings.fix.on_change_request,
       rateLimits: authz.rateLimits,
       denialNotice: authz.denialNotice,
       tags: {
@@ -151,7 +208,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         hold: settings.commands.default_hold_words
           ? DEFAULT_COMMAND_TAG_SET.hold
           : settings.commands.hold,
-        ...consentWords(settings.consent),
+        on: settings.consent.on,
+        off: settings.consent.off,
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
@@ -165,6 +223,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
+      reconcile: {
+        settleMs: parseDuration(config.reconcile.settle),
+        lookbackMs: parseDuration(config.reconcile.lookback),
+      },
     };
   };
 
@@ -182,6 +244,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
           policy: { mode: "label", label: "" },
           getPr: (ref) => forges.get(ref.repo.forgeId).prs.get(ref),
           threadKeyOf,
+          stopsOf: () => Promise.resolve([]),
         })(pr);
       }
       const host = forges.get(pr.repo.forgeId);
@@ -193,15 +256,11 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         getPr: (ref) => host.prs.get(ref),
         threadKeyOf,
         commandStore: stores.commandConsent,
+        stopsOf: (ref) => activeStops(stores, threadKeyOf(ref)),
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
       })(pr);
     },
-    mayAct: async (repo) => {
-      const decision = await ownershipOf(input, repo);
-      if (decision.allowed) return { allowed: true, epoch: decision.epoch };
-      // The same line as the worker's preflight draws: nobody here will ever do work that is not listed or off.
-      return { allowed: false, notNow: !["not-listed", "off"].includes(decision.reason) };
-    },
+    mayAct: (repo) => grantOf(input, repo),
     settingsFor,
     stages: (repo) => {
       const stages = toReviewStages(config, repo.slug);

@@ -55,6 +55,7 @@ const TABLES = [
   "retry_budget",
   "preserved_work",
   "opt_in",
+  "loop_start",
   "limit_grant",
   "command_consent",
   "verdict",
@@ -329,9 +330,10 @@ async function contents(): Promise<string> {
 }
 
 async function lease(instanceId: string, repo = REPO): Promise<OwnershipFence> {
-  const claim = await createRepoOwnershipStore({
-    query: async (text, values) => testDb.db.query(text, values as string[]),
-  }).claim(repo, instanceId, 600_000);
+  const claim = await createRepoOwnershipStore(
+    { query: async (text, values) => testDb.db.query(text, values as string[]) },
+    "process-1",
+  ).claim(repo, instanceId, 600_000);
   assert.ok(claim.held, `${instanceId} takes the lease`);
   return claim.ownership;
 }
@@ -694,7 +696,7 @@ describe("a repository takes the name of a renamed one", () => {
     };
     await ledger(KEY, "octo-org/widgets");
     const all = await parkedUnder(KEY);
-    assert.equal(all.length, 10, all.join(", "));
+    assert.equal(all.length, 11, all.join(", "));
 
     const other = await see(KEY, "202");
     assert.deepEqual([other.threadKey, other.repoId, other.cycle], [KEY, "202", 0]);

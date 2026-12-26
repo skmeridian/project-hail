@@ -24,7 +24,18 @@ A consent policy has one of four modes. One policy applies per repository.
 | `command`  | Somebody who may opt in commenting `bot:on`          | Comments (every code host has them)       | The same people commenting `bot:off` |
 | `branch`   | Naming the head branch to match a pattern            | Nothing                                   | Renaming is not possible; see below  |
 
-The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`. The `on` tag is a command only with `command`; with any other mode a comment that says it does nothing.
+The label and tag names are configurable. The defaults are the label `bot` and the tags `bot:on` and `bot:off`. The `on` tag gives consent only with `command`. With any other mode it does one thing: it lifts a stop by `bot:off`. While there is none, a comment that says it does nothing.
+
+### `bot:off` works everywhere
+
+Besides the way out in the table, a comment that says `bot:off` stops Hail on that pull request in every mode ([ADR 0013](decisions/0013-off-by-comment-is-a-full-stop.md)).
+
+- **Who:** an account with the role that `consent.off` needs, `maintainer` by default ([authorization](authorization.md#what-each-role-may-do)). With `command`, a trusted author as well.
+- **What stops:** everything, as if the label had been taken off: reviews, fixes, requests to outside reviewers and the merge. Hail's own entry comes out of the merge queue, and an agent at work is ended. A new commit does not lift the stop. Hail does not touch the label or the request.
+- **The answer:** Hail posts one comment that says who stopped it and how to start it again. It posts none where the pull request was not opted in; the stop is recorded all the same.
+- **Starting again:** a person who may opt pull requests in comments `bot:on`, or takes the label (or the review request) away and gives it again. Hail then starts afresh at the current commit. `bot:on` replaces no missing label or request. Hail has to see that a request is gone before it can see a new one, so wait a moment in between.
+- **Which one counts:** the newer comment, whatever order the events arrive in. An `off` counts from its last edit, so editing a comment into `off` stops. An `on` counts from its creation, so to start again write a new comment. When both are of the same second, `off` counts. Editing the `off` away or deleting it lifts nothing. (With `command`, an `off` of a trusted author follows the rules [below](#command).)
+- **When the role cannot be read,** Hail tries once more, and then the `off` counts. The answer says so.
 
 ### Accounts are identified by id
 
@@ -75,10 +86,11 @@ A trusted author posts a comment with the `on` tag. A later comment with the `of
 
 - With `authz.forge_permission.enabled`, an account with `maintain` or `admin` on the repository counts as a trusted author for these two tags, for as long as it has that access ([authorization.md](authorization.md)). As the last editor of somebody else's comment it counts only when it wrote one of these tags on the pull request itself.
 - A tag counts only when it opens a line of prose. A tag mid-sentence, in a `>` quote or inside a fenced code block is not a command.
-- Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:off`: a person who is not trusted cannot switch someone else's loop off with this tag. (Anyone with permission on the pull request can still stop Hail by other means, such as a hold marker or closing it.)
+- Only comments by trusted authors count. A comment by anyone else is data, whatever it says, and that includes `bot:on`. The one exception is `bot:off` from an account with the role for it, which [stops Hail everywhere](#botoff-works-everywhere).
 - The bot's own comments are never commands.
 - A comment that contains both tags means `off`, and so do an `on` and an `off` of the same second.
 - Comments are read as they are now. A trusted person who edits the tag out of a comment withdraws that command. When that gives consent back, Hail starts again at the current head.
+- **An `on` that did not count after an `off` is not answered on the pull request.** [`hail status`](ask-hail.md) says why. An `on` of an account that may not opt in at all is left out where consent is given by command.
 - **`on` counts only from a text that is surely a trusted person's.** Everybody with write access can edit or hide somebody else's comment. So the comment must be shown, and either unchanged or last changed by a trusted account, by id. If not, it gives no consent, and the log event `consent.on-refused` says why: `hidden`, `editor-not-trusted` or `editor-unknown`. The remedy is a new comment.
 - **`off` counts from any comment of a trusted author,** also a changed or hidden one. Once Hail has recorded an `off`, only a newer `on` ends it, or a trusted person who edits the tag out. Deleting the comment, or an edit by somebody else, does not (`consent.off-kept` in the log).
 - Hiding a comment sends no event. Hail notices it when the next comment on the pull request arrives.
@@ -97,6 +109,8 @@ Whether a changed `on` can count depends on what the code host tells Hail:
 
 The current state is stored by Hail, one row per pull request, so checking it does not mean re-reading every comment. It is recomputed from the full comment list whenever a comment on the pull request is created, edited or deleted. The row is marked stale before the comments are read and the mark is cleared only when the new state is written; a stale row reads as "no consent". If the refresh fails half-way, consent stays closed until a later refresh succeeds.
 
+Long after a pull request was closed, Hail forgets this row and most of what it knew about it. What that means for one that is opened again stands in [Closed pull requests](cleanup.md#closed-pull-requests).
+
 Limit: where a code host lets people other than the author edit a comment, such a person could edit a tag into a trusted author's comment. That requires write permission on the repository, which is already beyond what this policy defends against.
 
 ### `branch`
@@ -114,13 +128,13 @@ For example `hail/*` matches `hail/widget` but not `hail/a/b` or `feature/hail/w
 
 A pattern that is empty, contains whitespace, is longer than 200 characters or has more than eight wildcards is refused at startup. Branch names longer than 255 characters never match.
 
-This is the weakest policy: the opt-in is a naming convention, and it cannot be withdrawn on an open pull request without another mechanism (a hold marker, or closing the pull request). The author allowlist still applies. Prefer one of the other policies where the code host allows it.
+This is the weakest policy: the opt-in is a naming convention, and on an open pull request only a comment with [`bot:off`](#botoff-works-everywhere) or closing it takes it back. The author allowlist still applies. Prefer one of the other policies where the code host allows it.
 
 ## Reading consent
 
 - **Fresh, every time.** Consent is read from the code host (and, for `command`, from Hail's store) immediately before each side effect. It is never taken from a webhook payload and never cached between side effects. A label removed a moment ago stops the next comment, push or merge.
-- **While an agent runs, too.** Hail looks every 10 seconds whether an event came in after which consent may be gone, and then reads consent. Without an event it reads consent every 5 minutes, because an event can get lost; with `command` it reads the comments again for that. A read that fails is repeated a minute later. An `off` ends the agent at once; a missing label, request or `on` ends it when it is still missing at the next look, 10 seconds later. The agent is ended with everything it started, and its result does not count. The same holds for the check commands of a fix. A push or a comment that is under way is never cut off; the next one reads consent. What it used is counted. While consent cannot be read the agent goes on, because nothing is written without reading consent again.
-- **One write is allowed without it.** Hail takes its own entry out of a merge queue when consent ends, because the queue would merge after the stop otherwise ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)).
+- **While an agent runs, too.** Hail looks every 10 seconds whether an event came in after which consent may be gone, and then reads consent. Without an event it reads consent every 5 minutes, because an event can get lost. Each time it reads the comments again too, for a `bot:off`. A read that fails is repeated a minute later. An `off` ends the agent at once; a missing label, request or `on` ends it when it is still missing at the next look, 10 seconds later. The agent is ended with everything it started, and its result does not count. The same holds for the check commands of a fix. A push or a comment that is under way is never cut off; the next one reads consent. What it used is counted. While consent cannot be read the agent goes on, because nothing is written without reading consent again. Only when such an event came in and could not be checked for 5 minutes is the agent ended; its job goes back to the queue and nothing is posted.
+- **Two writes are allowed without it.** Hail takes its own entry out of a merge queue when consent ends, because the queue would merge after the stop otherwise ([ADR 0010](decisions/0010-leaving-the-merge-queue-after-a-stop.md)). And it posts the one answer to a `bot:off` ([ADR 0013](decisions/0013-off-by-comment-is-a-full-stop.md)).
 - **Fail closed.** If anything needed for the decision cannot be read, the answer is "no consent". That covers a code-host error, a rate limit, a list that could not be read whole, a store error, a stale `command` row, a policy that cannot be evaluated and a mode Hail does not know.
 - **A rate limit is still "not now".** The decision records it separately from other failures, with the reset time when the code host states one, so the job can be re-queued instead of being treated as a refusal.
 
@@ -131,7 +145,7 @@ A decision carries a reason code:
 | `granted`          | The opt-in was observed and the author is trusted                       |
 | `author-untrusted` | The author is not on the allowlist                                      |
 | `not-opted-in`     | The policy's signal is absent                                           |
-| `opted-out`        | `command` mode: the newest command is the `off` tag                     |
+| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it               |
 | `unreadable`       | A needed fact could not be read                                         |
 | `rate-limited`     | A needed fact could not be read because of a rate limit                 |
 | `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode) |

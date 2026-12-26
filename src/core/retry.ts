@@ -198,7 +198,11 @@ export function isUncounted(classified: Classification, now: Date): boolean {
  *   step by `maxAgentAttempts`: one automatic retry per head), refunded
  *   re-queues by the job's age (`notNowBudgetSeconds`) and, when counted, by
  *   their number (`maxNotNowRequeues`). A wait that names `uncountedUntil` is
- *   bounded by that time first, and by these after it.
+ *   bounded by that time first, and by these after it. The one exception is a
+ *   budget that opens again at a stated time (`untilReset`): the operator set
+ *   it, it may last a month, and giving up on every job that waits for it would
+ *   turn one pause into a failure for each pull request. It is looked at again
+ *   every `maxNotNowDelaySeconds` at the latest, so it cannot spin.
  * - A stale plan (`replan`) is never a failure and never a notice. It cannot
  *   spin by itself: each one needs the head to have moved again.
  * - A refunded re-queue is clamped to `[min, max]` delay, so neither a reset
@@ -264,7 +268,9 @@ export function decideAfterError(
       const ageSeconds = (nowMs - input.ageFrom.getTime()) / 1000;
       const overCount =
         input.notNowCount !== undefined && input.notNowCount > policy.maxNotNowRequeues;
-      if (overCount || ageSeconds >= policy.notNowBudgetSeconds) {
+      const tooLong = overCount || ageSeconds >= policy.notNowBudgetSeconds;
+      const opens = classified.retryClass === "paused" && classified.untilReset === true;
+      if (tooLong && !opens) {
         return spendAttempt(input, policy, error, delaySeconds, `${reason}-too-long`, reason);
       }
       return {
@@ -272,6 +278,10 @@ export function decideAfterError(
         availableAt,
         reason,
         error,
+        // The job's own row counts its re-queues too, and a budget may stay used up for a month.
+        ...(opens && nowMs < (classified.retryAt?.getTime() ?? 0)
+          ? { uncounted: true as const }
+          : {}),
       };
     }
 

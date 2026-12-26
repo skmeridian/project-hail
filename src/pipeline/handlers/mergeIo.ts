@@ -6,7 +6,7 @@ import { isShadowed, WriteRefusedError, writeModeOf } from "../../forge/writeGua
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { mergeFactsReader } from "../merge/eligibility.js";
 import type { MergeAfter, MergeCallOutcome } from "../merge/result.js";
-import type { MergeFacts, MergePlan, MergePrFacts } from "../merge/types.js";
+import type { HeadBranchUse, MergeFacts, MergePlan, MergePrFacts } from "../merge/types.js";
 import { readable } from "../types.js";
 import type { Readable } from "../types.js";
 
@@ -17,10 +17,14 @@ import { headSince } from "./stageKit.js";
 
 /**
  * Effect kind of the merge of one head: key = the head, bound to it. Detail
- * `{ mode, state, enqueuedAt?, absent? }`, with `state` one of `merged`,
- * `requested` (in the queue), `other-head`, `evicted`.
+ * `{ mode, state, enqueuedAt?, absent?, waitingSince?, why? }`, with `state` one of
+ * `merged`, `requested` (in the queue), `other-head`, `evicted`. An evicted
+ * head has `waitingSince` while its checks run again, then `why`, the text of
+ * its notice.
  */
 export const MERGE_EFFECT = "merge";
+/** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
+export const READY_EFFECT = "merge-ready";
 /** Effect kind counting the confirmation reads of an unconfirmed merge: key = the head, detail `{ reads }`. */
 export const MERGE_READ_EFFECT = "merge-read";
 /** Effect kind of the base branch a head was queued for: key = the head, detail `{ branch }`. */
@@ -65,6 +69,30 @@ export async function readAfter(scope: Scope): Promise<Readable<MergeAfter>> {
   });
 }
 
+/**
+ * Who else uses the head branch of `pull`, read now. A pull request from a
+ * fork that has a branch of the same name does not use this one.
+ *
+ * @throws when any part cannot be read: "nobody" must never be a guess.
+ */
+export async function readBranchUse(
+  host: Scope["host"],
+  { ref, headBranch }: PullRequest,
+): Promise<HeadBranchUse> {
+  const [defaultBranch, into, from] = await Promise.all([
+    host.repo.defaultBranch(ref.repo),
+    host.prs.list(ref.repo, { state: "open", baseBranch: headBranch }),
+    host.prs.list(ref.repo, { state: "open", headBranch }),
+  ]);
+  const others = (list: readonly PullRequest[]) =>
+    list.filter((pr) => pr.ref.number !== ref.number);
+  return {
+    isDefault: defaultBranch === headBranch,
+    openInto: others(into).length,
+    openFrom: others(from).filter((pr) => !pr.headIsFork).length,
+  };
+}
+
 /** Whether the title may appear in the commit message. Unknown or unreadable counts as untrusted. */
 async function titleTrusted(deps: GateDeps, pull: PullRequest | null): Promise<boolean> {
   if (pull === null || deps.facts.titleTrusted === undefined) return false;
@@ -87,7 +115,7 @@ export function readMergeFacts(
   expectedHead: string,
   gateFacts: GateFacts,
 ): Promise<MergeFacts> {
-  const { host, repo } = scope;
+  const { host } = scope;
   const fresh = (): Promise<GateFacts> => Promise.resolve(gateFacts);
   return mergeFactsReader(setup.gate, {
     threadKey,
@@ -98,7 +126,7 @@ export function readMergeFacts(
       const { snapshot } = await fresh();
       const pr = snapshot.pr;
       const pull = pr.ok ? pr.value : null;
-      const [killSwitch, queueFailure, openPrsTargetingHead, trusted, since] = await Promise.all([
+      const [killSwitch, queueFailure, branchUse, trusted, since] = await Promise.all([
         attempt(() => deps.facts.killSwitch()),
         attempt(async () => {
           if (setup.merge.mode !== "queue") return null;
@@ -107,9 +135,9 @@ export function readMergeFacts(
           return typeof reason === "string" ? { head: expectedHead, reason } : null;
         }),
         attempt(async () => {
-          if (pull === null) throw new Error("pull request unreadable");
-          const open = await host.prs.list(repo, { state: "open", baseBranch: pull.headBranch });
-          return open.filter((other) => other.ref.number !== pull.ref.number).length;
+          // Nothing asks for it unless the branch is to go, so it costs no request then.
+          if (pull === null || !setup.merge.deleteBranch) throw new Error("not read");
+          return readBranchUse(host, pull);
         }),
         titleTrusted(deps, pull),
         headSince(deps, scope, threadKey, expectedHead),
@@ -119,7 +147,7 @@ export function readMergeFacts(
         pr: pr.ok ? readable(prFacts(pr.value)) : pr,
         headSince: since,
         queueFailure,
-        openPrsTargetingHead,
+        branchUse,
         title:
           pull === null
             ? { ok: false, why: "unreadable" }

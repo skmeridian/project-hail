@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 
 import type { Db, Queryable, SqlParam } from "../../src/core/db.js";
 import { withDbRetry } from "../../src/core/db.js";
+import { PgEffectLedger } from "../../src/core/effects.js";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { PgJobStoreOptions } from "../../src/core/queue.js";
@@ -13,6 +14,7 @@ import type { JobKind, NewJob } from "../../src/core/types.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { jobStoreConformance } from "./jobStoreConformance.js";
+import { enqueueIfIdleSuite } from "./suites/enqueueIfIdle.suite.js";
 import { jobStoreSuite } from "./suites/jobStore.suite.js";
 import { stopNotice } from "./support/stopNotice.js";
 import { openTestDb } from "./support/testDb.js";
@@ -38,7 +40,9 @@ after(async () => {
 });
 
 async function reset(): Promise<void> {
-  await testDb.db.query("TRUNCATE job, delivery, retry_budget RESTART IDENTITY");
+  await testDb.db.query(
+    "TRUNCATE job, delivery, retry_budget, effect, claim_turn RESTART IDENTITY",
+  );
 }
 
 /** Shifts every stored time into the past, which is how these tests wait. */
@@ -57,6 +61,12 @@ async function age(seconds: number): Promise<void> {
 jobStoreSuite("PgJobStore", async (options) => {
   await reset();
   return { store: pgStore(testDb.db, options), now: () => new Date(), age };
+});
+
+enqueueIfIdleSuite("PgJobStore", async () => {
+  await reset();
+  const effects = new PgEffectLedger(testDb.db, { fence: unfenced("queue tests") });
+  return { store: pgStore(testDb.db), effects };
 });
 
 // The contract suite every job store runs, the in-memory fake included.

@@ -15,6 +15,7 @@ import { gateBlockedNotice } from "../notices.js";
 import { retryAtOf } from "../types/snapshot.js";
 import { readable, unreadable } from "../types.js";
 import type { Blocker, Notice, PrSnapshot, Readable } from "../types.js";
+import { markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_LOOK_MS, ROLE_UNREAD } from "./newComments.js";
@@ -159,7 +160,10 @@ async function factsAt(
   const { verifiedFixes, settledReplies, ...replyAuthors } = inputs.replyAuthors;
   const missing = new Map([["external-review", NOT_AVAILABLE]]);
 
-  const review = newestUnpushedAt(await deps.verdicts.history(threadKey), commit);
+  // `requireFacts` ended the job when the pull request could not be read.
+  const history = snapshot.pr.ok ? await deps.verdicts.history(threadKey) : [];
+  const branch = snapshot.pr.ok ? snapshot.pr.value.baseBranch : "";
+  const review = newestUnpushedAt(history, commit, branch);
   const accepted = review !== null && (await acceptedAt(deps, scope, threadKey, commit));
   const internal = accepted
     ? { ...review, source: DECLINE_SOURCE, verdict: "pass" as const }
@@ -187,6 +191,8 @@ async function factsAt(
   return {
     snapshot: {
       ...snapshot,
+      // Nobody approved this commit, so no change of the base voided an approval of it.
+      voided: undefined,
       pr: snapshot.pr.ok ? readable({ ...snapshot.pr.value, headSha: commit }) : snapshot.pr,
       approval: snapshot.approval.ok
         ? readable(approvalAt(snapshot.approval.value))
@@ -375,6 +381,7 @@ export async function decideUnpushed(
         ? { vulnerabilities: { commit: vulns.scanned, outcome: vulns.outcome } }
         : {}),
     });
+    await markFinished(deps, scope, threadKey, pull.headSha);
     return {
       kind: "done",
       reason: "shadow-decided",

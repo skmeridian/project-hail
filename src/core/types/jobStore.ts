@@ -8,7 +8,35 @@ import type {
   Lease,
 } from "./jobs.js";
 import type { Queryable } from "../db.js";
+import type { JsonObject } from "./json.js";
 import type { NewDelivery, NewJob, Outcome } from "./jobs.js";
+
+/** Most claimed jobs of one repository at a time. */
+export interface RepoClaimLimits {
+  /**
+   * Heavy jobs ({@link HEAVY_KINDS}). One pull request has at most one job in
+   * flight, so this is the number of pull requests being measured, scanned,
+   * reviewed or fixed right now. Open pull requests that wait for something
+   * do not count.
+   */
+  readonly heavy: number;
+  /** Background sync jobs ({@link claimLane} `sync`). */
+  readonly sync: number;
+}
+
+/**
+ * Limits on what may be claimed at the same time, counted over every worker
+ * that shares the store. A job left in the queue by a limit keeps its place
+ * and spends nothing. Short jobs are never limited here.
+ */
+export interface ClaimLimits {
+  /** Heavy jobs of all repositories together. */
+  readonly heavyTotal: number;
+  /** For a repository that `perRepo` does not name. */
+  readonly defaultRepo: RepoClaimLimits;
+  /** By repository key: a thread key without its number (`owner/name`, `owner/name@forge`). */
+  readonly perRepo: Readonly<Record<string, RepoClaimLimits>>;
+}
 
 /** Options for {@link JobStore.claim}. */
 export interface ClaimOptions {
@@ -18,8 +46,20 @@ export interface ClaimOptions {
   readonly includeKinds?: readonly JobKind[];
   /** Never claim these kinds (applied after `includeKinds`). */
   readonly excludeKinds?: readonly JobKind[];
-  /** Threads to serve first; among equals the order is first in, first out. */
+  /**
+   * Repositories whose jobs stay in the queue, as `job.repo_key` names them.
+   * They get no turn, so leaving them costs the others nothing.
+   */
+  readonly excludeRepos?: readonly string[];
+  /**
+   * Threads to serve first within their repository; among equals the order is
+   * first in, first out. Never across repositories: a priority thread does
+   * not take another repository's turn. Every other turn of the repository is
+   * plain first in, first out, so its other threads are never starved.
+   */
   readonly priorityThreads?: readonly string[];
+  /** Omitted: no limit beyond one claimed job per thread. */
+  readonly limits?: ClaimLimits;
 }
 
 /** How a failed attempt ends: retried later, or failed for good. */
@@ -97,6 +137,22 @@ export interface QueueStats {
   readonly oldestQueuedAt: Date | null;
 }
 
+/** The due and the running jobs of one kind in one repository. For logs, never for a decision. */
+export interface DueJobs {
+  readonly repo: string;
+  readonly kind: JobKind;
+  /** Queued jobs whose time has come. */
+  readonly due: number;
+  /** How many of them wait because another job of their thread is claimed. */
+  readonly busy: number;
+  /** Claimed jobs, counted over every worker. */
+  readonly running: number;
+  /** Queued jobs of later that were put back because their agents are paused; not part of `due`. */
+  readonly agentsPaused: number;
+  /** How long the longest waiting due job that is not `busy` has been due; 0 without one. */
+  readonly waitedSeconds: number;
+}
+
 /** Filter for {@link JobStore.list}. All conditions are combined with AND. */
 export interface JobFilter {
   readonly states?: readonly JobState[];
@@ -104,6 +160,14 @@ export interface JobFilter {
   readonly threadKey?: string;
   /** Maximum rows, newest first. The store applies its own cap when omitted. */
   readonly limit?: number;
+}
+
+/** A fact about a thread, as a row of the effect ledger. With `head` it is bound to that commit, so `clearHead` removes it. */
+export interface ThreadFact {
+  readonly kind: string;
+  readonly key: string;
+  readonly head?: string;
+  readonly detail: JsonObject;
 }
 
 /**
@@ -161,6 +225,25 @@ export interface JobStore {
 
   /** Enqueues one job, or merges it into the queued row with the same dedupe key. */
   enqueue(job: NewJob): Promise<EnqueueResult>;
+
+  /**
+   * Enqueues a job only while nothing has happened on its thread since the
+   * caller looked: no job of the thread is queued or claimed, and there is
+   * none but those in `seen`, the ids of all jobs of the thread that the
+   * caller read. Both are checked in the transaction that inserts, so a job
+   * that was queued, claimed and finished in between is noticed too. The ids
+   * are compared one by one, because neither an id nor a time of creation
+   * says in which order rows became visible.
+   *
+   * An event that is being stored at the same moment under another key is not
+   * seen. Then both jobs are queued, one after the other is claimed, and the
+   * second finds what the first did.
+   * With `fact`, that is stored as a confirmed effect of the thread in the
+   * same transaction: both are there or neither is. One that is there already
+   * is left as it is. A store that cannot do that must reject the call.
+   * @returns false when it was refused; nothing is stored then.
+   */
+  enqueueIfIdle(job: NewJob, seen: readonly string[], fact?: ThreadFact): Promise<boolean>;
 
   /** Like {@link enqueue}, claimable no earlier than `availableAt`. */
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult>;
@@ -262,6 +345,12 @@ export interface JobStore {
 
   /** Queue counters. */
   stats(): Promise<QueueStats>;
+
+  /**
+   * Counts the due jobs of the given kinds and the running jobs of every kind,
+   * by repository and kind. It takes no part in claiming and holds no claim back.
+   */
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]>;
 
   /** Lists jobs for operators and tests. */
   list(filter?: JobFilter): Promise<Job[]>;

@@ -10,7 +10,7 @@ import { linksLeadingOut } from "./links.js";
 import type { WorkRootLayout } from "./paths.js";
 import { safeDirName } from "./paths.js";
 import { assertFullSha } from "./refs.js";
-import { removeTree } from "./remove.js";
+import { removeTree, withScratch } from "./remove.js";
 import type { Workspace } from "./types.js";
 
 /** The commit holds a link that leads out of the copy. Nothing was run in it. */
@@ -87,10 +87,12 @@ async function applyOverlay(
   const changed: string[] = [];
   for (const file of new Set([...own.keys(), ...theirs.keys()])) {
     const wanted = theirs.get(file);
-    if (wanted === own.get(file)) continue;
+    const present = own.get(file);
+    if (wanted === present) continue;
     changed.push(file);
-    // Mode 0 removes the entry.
-    lines.push(`${wanted ?? `0 ${"0".repeat(40)}`}\t${file}\0`);
+    // Mode 0 removes the entry. Its object id is all zeros, as long as every id of the repository.
+    const removal = `0 ${"0".repeat((present ?? "").split(" ")[1]?.length ?? 40)}`;
+    lines.push(`${wanted ?? removal}\t${file}\0`);
   }
   if (lines.length > 0) {
     await git.run(["update-index", "-z", "--replace", "--index-info"], {
@@ -126,6 +128,23 @@ async function linksOf(
     from += 1;
   }
   return links;
+}
+
+/** Throws a {@link LinkLeadsOutError} when the commit a workspace was made at holds a link that leads out of it. */
+export async function assertNoLinkOut(
+  git: GitRunner,
+  { gitDir, hostDir, headSha, path: repoDir }: Workspace,
+  signal: AbortSignal,
+): Promise<void> {
+  const env = { GIT_INDEX_FILE: path.join(hostDir, `index-${randomUUID()}`) };
+  const at = { cwd: hostDir, gitDir, env, signal };
+  await withScratch([env.GIT_INDEX_FILE], async () => {
+    await git.run(["read-tree", `${headSha}^{tree}`], at);
+    const links = await linksOf(git, at);
+    const [out] = linksLeadingOut(links);
+    if (out !== undefined) throw new LinkLeadsOutError(out);
+    await assertInside(repoDir, links);
+  });
 }
 
 /** Throws for a link that leads out, by its target or by what the file system makes of it. */

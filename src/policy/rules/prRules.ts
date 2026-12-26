@@ -3,6 +3,7 @@ import { globToRegExp } from "../paths.js";
 import { RULE_PARAMS } from "./params.js";
 import { APPROVER_ROLE, approvalState, humanApprovalsAtHead, visibleText } from "./text.js";
 import { defineRule } from "./types.js";
+import type { RuleCommit } from "./types.js";
 
 const TITLE = /^([a-z][a-z0-9-]*)(?:\(([^()\r\n]+)\))?!?: \S/u;
 
@@ -171,6 +172,7 @@ export const humanApprovals = defineRule({
   needs: ["pr", "approval", "approverRoles"],
   fixable: false,
   waivableBy: "operator",
+  waitsForApproval: true,
   notice: {
     what: "The current commit lacks human approvals.",
     why: "This repository requires people who may approve merges to approve the exact commit that is merged.",
@@ -192,9 +194,25 @@ export const humanApprovals = defineRule({
   },
 });
 
-const SIGN_OFF = /^Signed-off-by: \S[^<>\r\n]* <[^<>\s]+>[ \t]*$/mu;
+const SIGN_OFF = /^Signed-off-by: \S[^<>\r\n]* <([^<>\s]+)>[ \t]*$/gmu;
+/** How many commits a finding names. */
+const NAMED_COMMITS = 3;
 
-/** Every commit carries a `Signed-off-by:` trailer. */
+/** Whether a sign-off line of the commit gives the address of its author or its committer, in any case. */
+function isSignedOff({ message, emails }: RuleCommit): boolean {
+  const known = new Set(emails.map((email) => email.toLowerCase()));
+  const text = message.slice(0, 16_384).replace(/\r\n?/gu, "\n");
+  return [...text.matchAll(SIGN_OFF)].some(([, email]) => known.has(email?.toLowerCase() ?? ""));
+}
+
+/**
+ * Every commit of a person carries a `Signed-off-by:` trailer by its author or
+ * its committer. A sign-off is a person's statement, so Hail makes none for
+ * the commits it pushed itself.
+ *
+ * Invariant: the addresses are only compared. A finding names commits, never
+ * an address.
+ */
 export const commitSignoff = defineRule({
   id: "commit-signoff",
   title: "Every commit is signed off",
@@ -205,20 +223,27 @@ export const commitSignoff = defineRule({
   fixable: false,
   waivableBy: "maintainer",
   notice: {
-    what: "A commit has no `Signed-off-by:` line.",
+    what: "A commit has no `Signed-off-by:` line with the address of its author or committer.",
     why: "This repository requires contributors to sign off every commit.",
     actions: [
-      "Add commits with `git commit --signoff`; Hail never rewrites history, so a maintainer decides about the earlier commits.",
+      "Sign off new commits with `git commit --signoff`.",
+      "For commits that are already here, their author can rewrite the branch (`git rebase --signoff`) and push it again. Hail never rewrites history.",
     ],
   },
   check({ commits }, params) {
     const unsigned = commits.filter(
       (commit) =>
+        commit.own !== true &&
         !(params.ignore_merges && commit.parents > 1) &&
-        !SIGN_OFF.test(commit.message.slice(0, 16_384).replace(/\r\n?/gu, "\n")),
+        !isSignedOff(commit),
     );
-    return unsigned.length === 0
-      ? []
-      : [{ message: `${String(unsigned.length)} commit(s) have no \`Signed-off-by:\` line.` }];
+    if (unsigned.length === 0) return [];
+    const named = unsigned.slice(0, NAMED_COMMITS).map(({ sha }) => sha.slice(0, 12));
+    const more = unsigned.length > named.length ? ", and more" : "";
+    return [
+      {
+        message: `${String(unsigned.length)} commit(s) have no \`Signed-off-by:\` line with the address of the commit's author or committer: ${named.join(", ")}${more}.`,
+      },
+    ];
   },
 });

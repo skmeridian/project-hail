@@ -1,0 +1,1 @@
+Added: `hail status` says why a `bot:on` after a `bot:off` did not count, such as a changed or hidden comment or a role that is too low. On the pull request Hail stays silent about it. **After the update** run `deploy/postgres/reader.sql` again where the reader account is used.

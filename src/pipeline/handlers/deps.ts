@@ -144,11 +144,18 @@ export type LoopVerdict =
       /** Files that conflict again, for the pull request's normal status text. Absent when there are none. */
       readonly repeated?: readonly RepeatedConflict[];
     }
-  | { readonly action: "stop"; readonly reason: string; readonly detail: string }
+  | {
+      readonly action: "stop";
+      readonly reason: string;
+      readonly detail: string;
+      /** Set when no `extend` lifts it. */
+      readonly atCeiling?: true;
+    }
   | {
       readonly action: "park";
       readonly reason: string;
       readonly detail: string;
+      readonly atCeiling?: true;
       readonly until: Date;
     };
 
@@ -166,20 +173,35 @@ export type OwnershipGrant =
   | { readonly allowed: true; readonly epoch: number }
   | { readonly allowed: false; readonly notNow?: boolean };
 
+/** When an opt-in began. */
+export interface OptInTime {
+  readonly at: IsoTime;
+  /**
+   * True when the code host stated the time. Otherwise it is Hail's own clock,
+   * read some time after the opt-in, and says nothing about the order of the
+   * opt-in and a comment.
+   */
+  readonly stated: boolean;
+}
+
 /**
  * Hail's own record of when a pull request's current opt-in began. A command
  * counts only when its comment was created after this time, so text written
  * before a maintainer opted the pull request in can never start work.
  */
 export interface OptInStore {
-  /** The opt-in in force, or null when the pull request is not opted in. Throws when unreadable. */
-  get(threadKey: string): Promise<{ readonly at: IsoTime } | null>;
+  /**
+   * The opt-in in force, or null when the pull request is not opted in. Throws when unreadable.
+   * `since` is when it was opted in for the first time, whatever was taken back since.
+   */
+  get(threadKey: string): Promise<(OptInTime & { readonly since: IsoTime }) | null>;
   /**
    * Records an opt-in. Idempotent: an opt-in already in force keeps its time
    * and its actor. `byId` is the stable account id of who opted the pull
    * request in, for the record only; pass it whenever the forge named one.
+   * `stated`: see {@link OptInTime}; false unless it is given.
    */
-  open(threadKey: string, at: IsoTime, byId?: string): Promise<{ readonly at: IsoTime }>;
+  open(threadKey: string, at: IsoTime, byId?: string, stated?: boolean): Promise<OptInTime>;
   /** Ends the opt-in in force. A later `open` starts a new one. */
   close(threadKey: string): Promise<void>;
 }
@@ -251,6 +273,8 @@ export interface RepoSettings {
    * fixer, as quoted data. It gives them no role and no command.
    */
   readonly externalReviewerIds: readonly string[];
+  /** Whether a trusted person's request for changes starts the fixer (`fix.on_change_request`). */
+  readonly fixOnChangeRequest: boolean;
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
@@ -264,6 +288,15 @@ export interface RepoSettings {
   readonly markerNamespace: string | null;
   /** Who is mentioned when a notice waits for a person, as the operator wrote the names. Empty lists: nobody. */
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
+  readonly reconcile: ReconcileSettings;
+}
+
+/** How `reconcile.repo` tells lost work from work that is only late. */
+export interface ReconcileSettings {
+  /** A pull request that changed less than this long ago is left alone: its event may be on the way. */
+  readonly settleMs: number;
+  /** A pull request Hail has never seen is looked at only when it changed within this time. */
+  readonly lookbackMs: number;
 }
 
 /**
@@ -291,8 +324,12 @@ export interface HandlerDeps {
    * fact a handler acts on is read from it, fresh.
    */
   readonly forges: ForgeRegistry;
-  /** Queue reads and the supersede of queued work; never `enqueue` (see above). */
-  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued">;
+  /**
+   * Queue reads and the supersede of queued work; never `enqueue` (see above).
+   * `enqueueIfIdle` is for `reconcile.repo` alone, which must know whether the
+   * job was taken, and stores with it that the commit was planned.
+   */
+  readonly jobs: Pick<JobStore, "list" | "get" | "supersedeQueued" | "enqueueIfIdle">;
   readonly threads: ThreadStore;
   /** Idempotency of every side effect. Forge writes go through `effect()`, never `effects.once` directly. */
   readonly effects: EffectLedger;

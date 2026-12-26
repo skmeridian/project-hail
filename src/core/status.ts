@@ -1,7 +1,9 @@
 import { DEFAULT_IDLE_TIMEOUT_MS } from "../util/idleTimeout.js";
+import { describeRun } from "./runActivity.js";
 import type { ShadowOutcome } from "./shadowDecisions.js";
 import { explainReason, safeCode } from "./statusReasons.js";
 import type { WhoActs } from "./statusReasons.js";
+import type { OpenToolCall } from "./types.js";
 
 /** What the database holds about one pull request, read in one snapshot. Codes, commits and times only. */
 export interface StatusFacts {
@@ -25,14 +27,30 @@ export interface StatusFacts {
     readonly waitReason: string | null;
   } | null;
   /** The agent that the claimed job runs. `lastOutputAt` is null before its first output. */
-  readonly agent: { readonly startedAt: Date; readonly lastOutputAt: Date | null } | null;
+  readonly agent: {
+    readonly startedAt: Date;
+    readonly lastOutputAt: Date | null;
+    /** The tool call that is open longest. */
+    readonly tool: OpenToolCall | null;
+    /** How long it may be silent; null when the row does not say. */
+    readonly idleLimitMs: number | null;
+  } | null;
   readonly wait: {
     readonly reason: string;
     readonly since: Date;
     readonly until: Date | null;
   } | null;
   /** The stop that was announced at this head, in this mode. */
-  readonly stop: { readonly reason: string; readonly at: Date } | null;
+  readonly stop: {
+    readonly reason: string;
+    readonly at: Date;
+    /** The limit that would have stopped a retry at once when the notice was written. Null: none was found. */
+    readonly retryLimit: string | null;
+    /** No `extend` lifts that limit. */
+    readonly retryAtCeiling: boolean;
+    /** The newest `extend` given at this head, in this mode. */
+    readonly extendedAt: Date | null;
+  } | null;
   /** The newest look at the merge conditions, in live mode. */
   readonly gate: {
     readonly head: string | null;
@@ -51,6 +69,17 @@ export interface StatusFacts {
     readonly at: Date;
   } | null;
   readonly holds: { readonly count: number; readonly since: Date } | null;
+  /** A person switched Hail off with a comment, and no later opt-in answered it. */
+  readonly off: {
+    /** When the comment said so; null when that is not known. */
+    readonly since: Date | null;
+    /** The same, or else when Hail took note of it: it is off at least since then. */
+    readonly notedAt: Date;
+    /** Whether Hail knows who it was. The name is never read. */
+    readonly byKnown: boolean;
+    /** The newest `on` after it that did not count. */
+    readonly refusedOn: { readonly reason: string; readonly at: Date } | null;
+  } | null;
   /** The newest verdict of each source, at whatever commit it is about. */
   readonly reviews: readonly {
     readonly source: string;
@@ -66,6 +95,8 @@ export interface StatusFacts {
   }[];
   /** How the pull request stood when the repository was last polled; null without polling. */
   readonly polled: { readonly at: Date; readonly state: string | null } | null;
+  /** Whether any worker process is running. Null when none has ever signed in. */
+  readonly workerRunning: boolean | null;
 }
 
 /** In the order in which a person should look at them. */
@@ -79,6 +110,7 @@ export const STATUS_STATES = [
   "queued",
   "waiting",
   "unknown",
+  "off",
   "not-opted-in",
   "merged",
   "closed",
@@ -96,6 +128,8 @@ export interface Status {
   /** `assumption`: it looks like this, and the stored facts do not prove it. */
   readonly certainty: "fact" | "assumption";
   readonly since: Date | null;
+  /** What the agent does now, as `hail runs` says it. Null when none is at work, or its worker gives no sign. */
+  readonly doing: string | null;
   /** What Hail does next by itself, and when it is due. */
   readonly next: { readonly step: string; readonly at: Date | null } | null;
   /** What a person can write or run to move it. Never run by Hail. */
@@ -108,6 +142,12 @@ export interface Status {
     readonly forThisHead: boolean;
     readonly at: Date;
     readonly reasons: readonly { readonly code: string | null; readonly sentence: string }[];
+  } | null;
+  /** Why the newest `on` since the pull request was switched off did not count. */
+  readonly refusedOn: {
+    readonly code: string | null;
+    readonly sentence: string;
+    readonly at: Date;
   } | null;
   /** What Hail does not know and says so. */
   readonly unknown: readonly string[];
@@ -148,21 +188,23 @@ export interface CommandWords {
   readonly extend: string;
   readonly unhold: string;
   readonly clearReview: string;
+  readonly on: string;
 }
 
 const DEFAULT_WORDS: CommandWords = {
   ...{ retry: "bot:retry", extend: "bot:extend", unhold: "bot:unhold" },
-  clearReview: "bot:clear-review",
+  ...{ clearReview: "bot:clear-review", on: "bot:on" },
 };
 
 /** The place of a word in a command, filled in by {@link statusOf}. */
-const WORD = /\{(retry|extend|unhold|clearReview)\}/u;
+const WORD = /\{(retry|extend|unhold|clearReview|on)\}/u;
 const RETRY = "comment on the pull request: {retry}";
+const EXTEND = "comment on the pull request: {extend}";
 
 /** What a person can write for a stop, with a place for the word. */
 function commandFor(code: string): string {
   if (/^limit-|^no-progress-|^size-limit$/u.test(code)) {
-    return "comment on the pull request: {extend}";
+    return EXTEND;
   }
   if (code === "hold") return "comment on the pull request: {unhold}";
   // A second try does not lift a request for changes.
@@ -176,11 +218,28 @@ function commandFor(code: string): string {
   return RETRY;
 }
 
-type Answer = Omit<
-  Status,
-  "defaultWord" | "gate" | "unknown" | "certainty" | "code" | "next" | "command"
-> &
-  Partial<Pick<Status, "certainty" | "code" | "next" | "command">>;
+/**
+ * What a person can write for the stop that was announced at this head. Where
+ * a limit ruled the retry out, it is what lifts that limit. That was a fact
+ * when the notice was written: an `extend` given afterwards makes it void.
+ */
+function commandForStop(stop: NonNullable<StatusFacts["stop"]>): string {
+  const usual = commandFor(stop.reason);
+  const { retryLimit, extendedAt } = stop;
+  if (usual !== RETRY || retryLimit === null || (extendedAt !== null && extendedAt > stop.at)) {
+    return usual;
+  }
+  if (!stop.retryAtCeiling) return EXTEND;
+  return retryLimit.endsWith("-per-head")
+    ? "push a new commit: no command lifts the limit at this one"
+    : /^limit-(?:pr|file)-|^size-/u.test(retryLimit)
+      ? "make the change smaller, as the notice says, and push: no command lifts the limit"
+      : "finish it by hand, or open a new pull request: no command lifts the limit that a retry would reach";
+}
+
+type Optional = "certainty" | "code" | "doing" | "next" | "command";
+type Answer = Omit<Status, "defaultWord" | "gate" | "refusedOn" | "unknown" | Optional> &
+  Partial<Pick<Status, Optional>>;
 
 /** A stored code as the cause. A person who has to act is named, also where the code alone names nobody. */
 function because(state: StatusState, code: string, since: Date, person: boolean): Answer {
@@ -194,6 +253,16 @@ const nobody = (state: StatusState, cause: string, since: Date | null): Answer =
   ...{ state, who: "nobody", cause, since },
 });
 
+/** The words for a run at work. A tool's name is one word, or it is not a name. */
+function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): string {
+  const { startedAt, lastOutputAt, tool, idleLimitMs } = agent;
+  const named = tool === null || /^\w{1,40}$/u.test(tool.name) ? tool : { ...tool, name: "other" };
+  return describeRun({
+    ...{ startedAt, lastActivityAt: lastOutputAt, tool: named, idleLimitMs, readAt: new Date(now) },
+    ...{ state: "running", supervised: true, finishedAt: null, failure: null, ended: null },
+  });
+}
+
 /** A job that a worker holds: at work, or silent for so long that it looks lost. */
 function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const step = stepName(job.kind);
@@ -205,18 +274,26 @@ function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: 
     };
   }
   const { agent } = facts;
-  const output = agent?.lastOutputAt ?? agent?.startedAt;
-  // The setting of one agent is not in the database, so the default is the measure.
-  if (output !== undefined && now - output.getTime() > DEFAULT_IDLE_TIMEOUT_MS) {
+  if (agent === null) return nobody("working", `Hail is at work: ${step}.`, job.since);
+  const doing = doingOf(agent, now);
+  const output = agent.lastOutputAt ?? agent.startedAt;
+  if (now - output.getTime() > (agent.idleLimitMs ?? DEFAULT_IDLE_TIMEOUT_MS)) {
     return {
+      doing,
       ...{ state: "stuck", who: "operator", since: output, certainty: "assumption" },
-      cause: `The AI agent that does ${step} has been silent for long. It may hang, or think.`,
+      cause: `The AI agent that does ${step} has given no sign for long. It may hang, or think.`,
     };
   }
-  return nobody("working", `Hail is at work: ${step}.`, job.since);
+  return { ...nobody("working", `Hail is at work: ${step}.`, job.since), doing };
 }
 
-function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
+const NOT_TAKEN_UP = {
+  running: "A worker is running, so it is busy, or it lacks what this step needs.",
+  none: "No worker is running now.",
+  unknown: "All are busy, or none is running.",
+};
+
+function queued(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const next = { step: stepName(job.kind), at: job.dueAt };
   if (job.waitReason?.startsWith("runners-paused") === true) {
     const paused = because("paused", "runners-paused", job.since, false);
@@ -224,9 +301,11 @@ function queued(job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   }
   const due = job.dueAt.getTime();
   if (now - due > OVERDUE_MS) {
+    const { workerRunning: runs } = facts;
+    const why = NOT_TAKEN_UP[runs === null ? "unknown" : runs ? "running" : "none"];
     return {
       ...{ state: "queued", who: "operator", since: job.dueAt, certainty: "assumption", next },
-      cause: `No worker has taken up ${next.step}. All are busy, or none is running.`,
+      cause: `No worker has taken up ${next.step}. ${why}`,
     };
   }
   if (due > now && job.waitReason !== null) {
@@ -240,7 +319,9 @@ function decided(facts: StatusFacts): Answer | null {
   if (decision !== null) {
     const { at, onlyIf } = decision;
     const [first] = [...decision.because, ...onlyIf];
-    const byHand = onlyIf.length > 0 && onlyIf.every((code) => code === "manual");
+    // The person who merges meets the rules Hail cannot read: the code host holds them against the merge.
+    const open = onlyIf.filter((code) => code !== "unchecked-on-this-forge");
+    const byHand = open.length > 0 && open.every((code) => code === "manual");
     if (decision.outcome === "would-merge") {
       return nobody("ready", "Every condition holds. Hail would have merged it.", at);
     }
@@ -272,6 +353,12 @@ function answer(facts: StatusFacts, now: number): Answer {
       facts.closedAt,
     );
   }
+  if (facts.off !== null) {
+    const cause =
+      "A person switched Hail off here with a comment. It does nothing until somebody who may opt pull requests in switches it on.";
+    const command = "comment on the pull request: {on}";
+    return { ...nobody("off", cause, facts.off.since), command };
+  }
   if (facts.shadow === null) {
     return {
       ...because("not-opted-in", "not-opted-in", facts.optedInAt ?? new Date(now), false),
@@ -279,13 +366,13 @@ function answer(facts: StatusFacts, now: number): Answer {
     };
   }
   const planned = (it: NonNullable<StatusFacts["job"]>): Answer =>
-    it.claimed ? claimed(facts, it, now) : queued(it, now);
+    it.claimed ? claimed(facts, it, now) : queued(facts, it, now);
   const step = job !== null && jobRank(job.kind) === 0 ? job : null;
   if (step?.claimed === true) return planned(step);
   if (holds !== null) return because("held", "hold", holds.since, true);
   // Somebody asked for a step after the stop: `bot:fix` and `bot:review` leave its record standing.
   if (stop !== null && !(step !== null && step.since > stop.at)) {
-    return because("needs-you", stop.reason, stop.at, true);
+    return { ...because("needs-you", stop.reason, stop.at, true), command: commandForStop(stop) };
   }
   if (job !== null && jobRank(job.kind) < 2) return planned(job);
   const over = wait?.until != null && now - wait.until.getTime() > OVERDUE_MS;
@@ -351,8 +438,12 @@ export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | nu
     decision !== null
       ? { head, at: decision.at, codes: [...decision.because, ...decision.onlyIf] }
       : gate !== null && { head: gate.head, at: gate.at, codes: gate.reasons };
+  const on = found.state === "off" ? (facts.off?.refusedOn ?? null) : null;
   return {
-    ...{ code: null, certainty: "fact", next: null, command: null },
+    refusedOn: on && {
+      ...{ code: safeCode(on.reason), sentence: explainReason(on.reason).sentence, at: on.at },
+    },
+    ...{ code: null, certainty: "fact", doing: null, next: null, command: null },
     ...found,
     command:
       command.replace(WORD, (_, name: keyof CommandWords) => (words ?? DEFAULT_WORDS)[name]) ||
@@ -367,6 +458,10 @@ export function statusOf(facts: StatusFacts, now: Date, words: CommandWords | nu
     unknown: over
       ? []
       : [
+          ...(found.state === "off" && facts.off?.since === null
+            ? ["when it was switched off"]
+            : []),
+          ...(found.state === "off" && facts.off?.byKnown === false ? ["who switched it off"] : []),
           ...(head === null ? ["the current commit"] : []),
           `whether a newer commit came after ${polled === null ? "the last event from the code host" : "the last look at the repository"}`,
           ...(conditions ? [] : ["the merge conditions: they were not looked at yet"]),

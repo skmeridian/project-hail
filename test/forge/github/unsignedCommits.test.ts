@@ -45,3 +45,51 @@ describe("the commits of a pull request that GitHub does not call verified", () 
     }
   });
 });
+
+describe("the commits of a pull request, for the rules about them", () => {
+  const read = (json: readonly unknown[]) => {
+    const { transport, host } = setup();
+    transport.on("GET", `${R}/pulls/7/commits?per_page=100`, { json });
+    return host.prs.commits(pull);
+  };
+  const commit = (id: string, message: unknown, ...parents: string[]) => ({
+    ...{ sha: id, commit: { message } },
+    parents: parents.map((parent) => ({ sha: parent })),
+  });
+
+  it("are named with their message and their parents, oldest first", async () => {
+    const merge = commit(pull.headSha, "Merge\r\n\r\nmain", sha("1"), sha("2"));
+    assert.deepEqual(await read([commit(sha("1"), "Add a widget", sha("0")), merge]), [
+      { sha: sha("1"), message: "Add a widget", parents: [sha("0")], emails: [] },
+      {
+        sha: pull.headSha,
+        message: "Merge\r\n\r\nmain",
+        parents: [sha("1"), sha("2")],
+        emails: [],
+      },
+    ]);
+  });
+
+  it("come with the addresses they state for author and committer, as far as there are any", async () => {
+    const stated = async (author: unknown, committer: unknown) => {
+      const entry = {
+        sha: pull.headSha,
+        commit: { message: "Add", author, committer },
+        parents: [],
+      };
+      return (await read([entry]))?.[0]?.emails;
+    };
+    const [one, two] = ["alice", "bob"].map((name) => [name, "users.example"].join("@"));
+    assert.deepEqual(await stated({ email: one }, { email: two }), [one, two]);
+    assert.deepEqual(await stated(null, { email: two }), [two]);
+    assert.deepEqual(await stated({ name: "Alice" }, null), []);
+    await assert.rejects(stated({ email: 7 }, null));
+  });
+
+  it("are an error when the list ends elsewhere or a message is missing", async () => {
+    await assert.rejects(read([commit(sha("1"), "Add")]), (error) =>
+      isHostError(error, "transient"),
+    );
+    await assert.rejects(read([commit(pull.headSha, null)]));
+  });
+});

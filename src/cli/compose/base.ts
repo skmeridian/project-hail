@@ -6,8 +6,13 @@ import type { Logger } from "../../core/types.js";
 import { SharedPauses } from "../../forge/sharedPauses.js";
 import type { ForgeRegistry } from "../../forge/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
+import { fixedConfig } from "./configNow.js";
+import type { ConfigNow } from "./configNow.js";
+import { NONE_ENDING } from "./endingRepos.js";
+import type { EndingRepos } from "./endingRepos.js";
 import { composeForges } from "./forges.js";
 import type { ForgeDeps } from "./forges.js";
+import { JobModes } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeSecrets } from "./secrets.js";
@@ -22,6 +27,10 @@ export interface ProcessBase {
   readonly log: Logger;
   /** The guarded code host of every forge a served repository lives on. */
   readonly forges: ForgeRegistry;
+  /** Where the guard of `forges` gets the write mode of a repository. */
+  readonly modes: JobModes;
+  /** What `readEnding` found; nothing without it. */
+  readonly ending: EndingRepos;
   /** What the code hosts were built from, for a check before the first claim. */
   readonly forgeDeps: ForgeDeps;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
@@ -116,6 +125,8 @@ export async function composeStore(
 /**
  * Builds what the worker and the scheduled commands share: secrets, the
  * logger, the guarded code hosts and a database whose schema was checked.
+ * With `follow`, the write mode follows the configuration file downwards.
+ * With `readEnding`, the code hosts of the repositories it finds are built too.
  *
  * Invariants:
  * - The database URL and every declared secret are registered for redaction
@@ -128,16 +139,27 @@ export async function composeBase(
   config: HailConfig,
   runtime: HostRuntime,
   options: { readonly schema?: string } = {},
+  follow: (log: Logger) => ConfigNow = () => fixedConfig(config),
+  readEnding: (db: Db) => Promise<EndingRepos> = () => Promise.resolve(NONE_ENDING),
 ): Promise<ProcessBase> {
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const pauses = new SharedPauses({ clock: runtime.clock, log });
   const forgeDeps = { secrets, log, pauses, fetch: runtime.fetch, clock: runtime.clock };
-  const forges = await composeForges(config, forgeDeps);
   const db = await logging.openDb();
   pauses.use(new PgForgePauses(db));
+  const compose = async () => {
+    const ending = await readEnding(db);
+    const modes = new JobModes(config, follow(log), log, ending);
+    const wanted = ending.repos.map(({ forgeId }) => forgeId);
+    return { ending, modes, forges: await composeForges(config, forgeDeps, modes.of, wanted) };
+  };
+  const composed = await compose().catch(async (error: unknown) => {
+    await db.close().catch(() => undefined);
+    throw error;
+  });
   return {
-    ...{ log, forges, forgeDeps, db },
+    ...{ log, forgeDeps, db, ...composed },
     secrets: secrets.registry,
     readSecret: (setting) => secrets.read(setting),
     protect: (value) => {

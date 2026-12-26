@@ -5,12 +5,17 @@ import type { Job } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
+import { finishedAt } from "../../../src/pipeline/handlers/finished.js";
 import { isDone } from "../../../src/pipeline/handlers/effect.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
-import { READY_EFFECT } from "../../../src/pipeline/handlers/merge.js";
+import { READY_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { BRANCH_DELETE_EFFECT } from "../../../src/pipeline/handlers/mergeAfter.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { UNIVERSAL_PREDICATES } from "../../../src/pipeline/gate/index.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
+import { composeGate } from "../../../src/policy/compose.js";
+import { toRulePredicates } from "../../../src/policy/rules/index.js";
+import type { RuleFacts } from "../../../src/policy/rules/index.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
@@ -84,6 +89,42 @@ function atTheEnd(change: (s: Scene) => unknown, config: Partial<MergeConfig> = 
 }
 
 describe("run.merge handler: the merge executor", () => {
+  for (const [what, onRelease] of [
+    [
+      "the changed files",
+      (s: Scene) => s.h.host.setFiles(s.pr.ref, [{ path: "package.json", status: "modified" }]),
+    ],
+    ["the scans", (s: Scene) => (s.h.world.secrets = "blocked")],
+  ] as const) {
+    it(`goes back to the gate, which reads ${what} again, when the base changed since the plan`, async () => {
+      const s = scene();
+      s.h.world.baseBranches = ["release"];
+      s.h.composeRules = (facts) => {
+        const { required } = toRulePredicates({ "dependency-added-needs-approval": "required" }, {
+          ...facts,
+          bots: { ids: [], logins: [] },
+        } as RuleFacts);
+        const invariantIds = UNIVERSAL_PREDICATES.map(({ id }) => id);
+        return {
+          predicates: composeGate([...UNIVERSAL_PREDICATES, ...required], [], { invariantIds }),
+          advisories: () => [],
+          notice: (notice) => notice,
+        };
+      };
+      s.h.host.setFiles(s.pr.ref, [{ path: "README.md", status: "modified" }]);
+      betweenPlanAndWrite(s, () => {
+        s.h.host.editPr(s.pr.ref, { baseBranch: "release" });
+        onRelease(s);
+      });
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, "base-changed");
+      assert.equal(s.sent("prs.merge"), 0);
+      assert.equal(merges(queued)[0]?.payload["execute"], undefined, "back to the gate");
+      const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+      assert.notEqual(gate.job.outcome?.reason, "gate-pass");
+    });
+  }
+
   it("is reached from a gate pass, merges once at the expected head and deletes the branch", async () => {
     const s = scene();
     const gate = await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
@@ -321,18 +362,118 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
   });
 
-  it("never deletes a branch another open pull request targets, that moved, or that it cannot check", async () => {
-    const targeted = scene();
-    targeted.h.host.addPr({ baseBranch: targeted.pr.headBranch });
-    const moved = scene();
-    const unread = scene();
-    unread.h.host.fail("prs.list", "forbidden");
-    moved.h.host.setBranch(moved.pr.ref.repo, moved.pr.headBranch, "f".repeat(40));
-    for (const s of [targeted, moved, unread]) {
+  const kept: Readonly<Record<string, (s: Scene) => unknown>> = {
+    "that another open pull request merges into": ({ h, pr }) =>
+      h.host.addPr({ baseBranch: pr.headBranch }),
+    "that another open pull request comes from": ({ h, pr }) =>
+      h.host.addPr({ headBranch: pr.headBranch, headSha: pr.headSha, baseBranch: "release/1" }),
+    "that is the default branch": ({ h, pr }) =>
+      h.host.addRepo(pr.ref.repo.slug, { defaultBranch: pr.headBranch }),
+    "when the default branch cannot be read": ({ h }) => {
+      h.host.fail("repo.defaultBranch", "forbidden");
+    },
+    "that moved": ({ h, pr }) => {
+      h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+    },
+    "when the pull requests cannot be listed": ({ h }) => {
+      h.host.fail("prs.list", "forbidden");
+    },
+    "that the configuration protects": ({ h }) => {
+      h.mergeConfig = { ...h.mergeConfig, protectedBranches: ["feature/*"] };
+    },
+    "that the configuration merges into": ({ h, pr }) => {
+      h.mergeConfig = { ...h.mergeConfig, baseBranches: [pr.headBranch] };
+    },
+  };
+  for (const [what, arrange] of Object.entries(kept)) {
+    it(`merges and keeps a branch ${what}`, async () => {
+      const s = scene();
+      // Named, so that the gate does not ask for the default branch: only the deletion does.
+      s.h.world.baseBranches = [s.pr.baseBranch];
+      arrange(s);
       assert.equal((await s.merge()).job.outcome?.reason, "merged");
       assert.equal(s.sent("repo.deleteBranch"), 0);
       assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+    });
+  }
+
+  it("deletes a branch although a fork has an open pull request from one of that name", async () => {
+    const s = scene();
+    s.h.host.addPr({ headBranch: s.pr.headBranch, headIsFork: true });
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(s.sent("repo.deleteBranch"), 1);
+  });
+
+  it("an ending that leaves the pull request open with nothing queued counts as finished", async () => {
+    const endings: [string, Partial<MergeConfig>, ((s: Scene) => unknown)?][] = [
+      ["merge-dry-run", { mode: "dry-run" }],
+      ["merge-marked-ready", { mode: "manual" }],
+      ["merge-shadowed", {}, ({ h }) => (h.mode = "shadow")],
+      [
+        "already-armed",
+        { mode: "auto-merge" },
+        // Somebody else asked the code host to merge it.
+        ({ h, pr }) => h.host.editPr(pr.ref, { autoMerge: true }),
+      ],
+    ];
+    for (const [reason, config, prepare] of endings) {
+      const s = scene(config);
+      prepare?.(s);
+      const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+      const finished = () => finishedAt(s.h.deps, at, s.key, s.pr.headSha);
+      assert.equal(await finished(), false, reason);
+      const { job, queued } = await s.merge();
+      assert.deepEqual([job.outcome?.reason, queued.length], [reason, 0]);
+      assert.equal(await finished(), true, reason);
+      // What was only held back in shadow mode is not finished for a live run.
+      s.h.mode = "live";
+      assert.equal(await finished(), reason !== "merge-shadowed", reason);
     }
+    // Whoever reopens it may count on a look, also when that event is lost.
+    const s = scene();
+    s.h.host.editPr(s.pr.ref, { state: "closed" });
+    assert.equal((await s.merge()).job.outcome?.reason, "closed");
+    const at = { host: s.h.deps.forges.get("main"), repo: s.pr.ref.repo };
+    assert.equal(await finishedAt(s.h.deps, at, s.key, s.pr.headSha), false, "closed");
+  });
+
+  describe("a branch that changes while its deletion is prepared", () => {
+    /** Merges, and runs `change` when consent is read before the deletion. */
+    async function mergeAndChange(change: (s: Scene) => void): Promise<Scene> {
+      const s: Scene = scene({}, (h) => ({
+        readConsent: async (pr) => {
+          const consent = await h.deps.readConsent(pr);
+          if (h.host.peekPr(pr).state === "merged") change(s);
+          return consent;
+        },
+      }));
+      s.h.host.addPr({ baseBranch: "main" });
+      assert.equal((await s.merge()).job.outcome?.reason, "merged");
+      return s;
+    }
+
+    it("is kept when another pull request is pointed at it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.editPr({ ...pr.ref, number: pr.ref.number + 1 }, { baseBranch: pr.headBranch });
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is kept when somebody pushes to it", async () => {
+      const s = await mergeAndChange(({ h, pr }) => {
+        h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+      });
+      assert.equal(s.sent("repo.deleteBranch"), 0);
+    });
+
+    it("is read last, its tip and who uses it together", async () => {
+      const s = await mergeAndChange(() => undefined);
+      assert.equal(s.sent("repo.deleteBranch"), 1);
+      const ops = s.h.host.calls.map(({ op }) => op);
+      const deletion = ops.indexOf("repo.deleteBranch");
+      const last = ["prs.get", "repo.branchHead", "repo.defaultBranch", "prs.list", "prs.list"];
+      assert.deepEqual(ops.slice(deletion - last.length, deletion), last);
+    });
   });
 
   it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
@@ -347,7 +488,7 @@ describe("run.merge handler: the merge executor", () => {
     }
   });
 
-  it("dry run: plans, logs, and records and sends nothing", async () => {
+  it("dry run: plans, logs, records no merge and sends nothing", async () => {
     const s = scene({ mode: "dry-run" });
     const { job, queued } = await s.merge();
     assert.equal(job.outcome?.reason, "merge-dry-run");
@@ -727,7 +868,10 @@ describe("run.merge handler: the merge executor", () => {
         Object.assign(s.h.stage.facts, {
           queueChecks: (_repo: unknown, commit: string) => {
             assert.equal(commit, BATCH, "the commit the queue tested, not the head");
-            return Promise.resolve([{ name: "unit", pipelineId: "77" }]);
+            return Promise.resolve({
+              failed: [{ name: "unit", pipelineId: "77" }],
+              running: false,
+            });
           },
           checkLog: () => ({ maxBytes: 32_768, locateSecrets: () => [] }),
         });
@@ -760,6 +904,29 @@ describe("run.merge handler: the merge executor", () => {
         assert.match(await told(noChecks), /because checks failed\. Which .* could not be read/u);
 
         assert.match(await told(await dropped(-1)), unread);
+      });
+
+      it("adds the place the check names, and does without when it cannot be read", async () => {
+        const withRemarks = async (): Promise<Scene> => {
+          const s = await dropped();
+          Object.assign(s.h.stage.facts, {
+            queueChecks: () =>
+              Promise.resolve({
+                failed: [{ name: "unit", pipelineId: "77", annotationsId: "5" }],
+                running: false,
+              }),
+          });
+          const path = "test/cart.test.ts";
+          s.h.host.setAnnotations(s.pr.ref.repo, "5", [
+            { path: ".github", line: 1, level: "failure", message: "exit code 1" },
+            { path, line: 9, level: "failure", title: "adds the total" },
+          ]);
+          return s;
+        };
+        assert.match(await told(await withRemarks()), /4` at `test\/cart\.test\.ts:9`\)/u);
+        const refused = await withRemarks();
+        refused.h.host.fail("checks.annotations", "forbidden");
+        assert.match(await told(refused), /`unit` \(`adds the total`: `[^`]+4`\)/u);
       });
 
       it("names the check alone when its log cannot be read", async () => {

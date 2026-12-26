@@ -1,0 +1,1 @@
+Fixed: `limits.max_elapsed` counts over the life of a pull request. Taking the opt-in back and giving it again no longer starts the 12 hours anew, and neither does the cleanup of a long-closed pull request; its conflict attempts stay counted as well.

@@ -132,22 +132,41 @@ Two limits: a budget for everything under the managed directories together, and 
 
 ## Database retention
 
-`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, decisions and commits of shadow mode, usage, patches of interrupted runs, accepted commands, audit rows (commands, runtime settings, pauses), worker generations, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
+`runRetention` (`src/core/retention.ts`) deletes finished rows older than a per-table limit, in bounded batches: deliveries, finished jobs, finished agent runs, effects, running times, conflict attempts, decisions and commits of shadow mode, usage, patches of interrupted runs, accepted commands, audit rows (commands, runtime settings, pauses), worker generations, what is known about closed pull requests, and released ledger rows. Rows that are not final (a queued or claimed job, a running agent run, a live resource) are never deleted, whatever their age. A table that does not exist in an installation is reported as skipped. A rule the database refuses, for example because a column does not exist, is reported as failed and does not stop the others. Both show in the report of `hail gc` and in the log event `retention.table`, with the database's error code.
 
-**An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, the time starts anew. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
+**An open pull request keeps its history, whatever its age.** These rows go only when they are old and the pull request has been closed for at least as long, as far as Hail has read from the code host (`thread.closed_at`). When it is open again, that waiting time starts anew; what the limits count for a pull request does not. `hail tick` finds a closing that Hail missed, by asking about open pull requests that were silent for a day.
 
 | Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | `shadow_patch`    | nothing that decides. For people who compare; see [below](#commits-of-shadow-mode)                                               | stays                                    |
 | `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
-| `work_log`        | the limit on running time                                                                                                        | stays                                    |
-| `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
+| `work_log`        | the limit on working time. The rows become one sum, which stays                                                                  | stays                                    |
+| `conflict_try`    | the limit on conflict attempts. The attempt still counts; its commits and files go                                               | stays                                    |
 | `shadow_decision` | the comparison of shadow mode with what people did. Only the newest row of a pull request; one about an earlier head goes by age | stays                                    |
 | `job` (finished)  | clearing a pause, which queues again what ended because of it; a notice about a failed job                                       | age decides                              |
 | `usage_ledger`    | the budgets                                                                                                                      | age decides                              |
 | `processed_event` | webhook and polling ingest, so that a comment is taken in once                                                                   | age decides                              |
 
 **An act whose outcome Hail does not know is never deleted.** Such an `effect` row says `attempted`: the request may have reached the code host, and without the row Hail could do the same thing a second time. `hail gc` says how many of them are past the limit.
+
+### Closed pull requests
+
+`retention.closed_pull_requests` (180 days) after Hail saw a pull request closed or merged, it forgets what it knows about it, all at once: the opt-in, the state of commands, holds that were lifted, pauses of this pull request, waits, verdicts, unused extensions, the kept commits, their patches and the decisions of shadow mode, and the records of what Hail already did, even when `retention.effects` is longer. Finished jobs, agent runs, usage, patches and audit rows go by their own settings.
+
+It is kept longer while a job for it waits, runs or ended within the last day, while an agent runs, or while a directory of it is still to be removed.
+
+Three things stay, because a pull request can be opened again after years:
+
+- **A hold in force.** Its row keeps who placed it and why, until somebody lifts it. It is also found when the repository was renamed meanwhile.
+- **An act whose outcome Hail does not know** (`effect` in state `attempted`), so that Hail never does it a second time.
+- **What the limits count over the life of a pull request:** the rounds of each step and the commits they ran at, the working time as a sum, the number of conflict attempts, the time of the first opt-in, and the extensions that were used, without the name of who gave them. So a pull request that is opened again after years is still the same one to the limits: it goes on with the rounds and the working time it had, and the notice about a reached limit counts them as well.
+
+**A pull request that is opened again after that needs an opt-in like a new one.** Hail reads it from the code host:
+
+- A label that is still on the pull request counts, as it does for one that is opened again earlier. Take it off when you do not want that.
+- With consent by command, nothing happens until somebody comments. Then all comments are read again, and an `on` that nobody took back counts.
+
+Reviews start anew: no verdict is left, and findings of earlier rounds are not recognised.
 
 Deleting old deliveries also forgets their ids. The comments in them are still known by `processed_event`. Keep the delivery limit at least as long as your code host may redeliver a webhook.
 
@@ -206,7 +225,7 @@ disk before: accepting agent jobs; free 51.2 GiB, used by managed roots 2.4 GiB
 
 ### A host that is gone
 
-The ledger names the host that made each directory. When a machine is gone, its rows are given up after a week. Until then Hail keeps what they name wherever it sees it, because a silent machine on a shared volume may still write there.
+The ledger names the host that made each directory. When a machine is gone, its rows are given up after a week, measured on the database's clock. Until then Hail keeps what they name wherever it sees it, because a silent machine on a shared volume may still write there.
 
 That is too long for **a container that comes back under another name on the same volume**: what the old container left takes up `workspace.max_disk`, and jobs that need a checkout may wait. So give such a container [a host name that stays](deployment.md#a-host-name-that-stays). When it has happened, the report says so (`silent-host`), and you can give the old name up yourself:
 
@@ -216,7 +235,7 @@ hail gc --host-gone <name>
 ```
 
 - **Say it only of a host that will never run again under that name.** Hail cannot check that. If the machine is only cut off, its agent may still be writing in a checkout that another host then deletes.
-- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
+- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The setting that counts is the one of the host on which you give the command, not that of the host that is gone, and the time is measured on the database's clock. The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
 - It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
 - The log says who was given up and how many rows went (`gc.host-forgotten`).
 
@@ -232,7 +251,7 @@ hail gc --host-gone <name>
 
 ## Patches of interrupted runs
 
-When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. Work the host refused is not stored. A patch goes when it is older than `retention.preserved_work` (30 days unless you set it), also while its pull request is open. To keep one longer, export it. **Nothing hands a stored patch to a later run.** An operator can look at one:
+When a fixer's run ends without a push, the worker stores its work as a patch in the database (`preserved_work`) and logs `fix.work-preserved`. That includes work that a check or the push policy refused. Work in which a secret was found is not stored. In shadow mode `hail decisions show` names the stored patches of a pull request. A patch goes when it is older than `retention.preserved_work` (30 days unless you set it), also while its pull request is open. To keep one longer, export it. **Nothing hands a stored patch to a later run.** An operator can look at one:
 
 ```bash
 hail patch list                        # newest first; --thread octo-org/widgets#7 for one pull request

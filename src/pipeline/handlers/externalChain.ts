@@ -10,6 +10,9 @@ import type { ChainVerdict, ExternalReviewer, PrActivity } from "../../reviewers
 import type { ReviewerPolicy, SummonReceipt, SummonRecord } from "../../reviewers/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 
+import { comparedBase } from "./baseFacts.js";
+import { answersSince } from "./baseSeen.js";
+import type { BaseChange } from "./baseSeen.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import {
@@ -112,18 +115,19 @@ async function reviewsWithTexts(host: CodeHost, pr: PrRef): Promise<PrActivity["
  * `listed` is the read of its comments when the caller has just made it.
  */
 export async function readActivity(
-  deps: Pick<StageDeps, "agentReviews">,
+  deps: Pick<StageDeps, "agentReviews" | "externalReview">,
   host: CodeHost,
   pr: PullRequest,
   threadKey: string,
   listed?: Promise<Comment[]>,
 ): Promise<PrActivity> {
   const head = pr.headSha;
+  const listedBases = deps.externalReview(pr.ref.repo)?.baseBranches ?? [];
   const [comments, reviews, threads, checks, agentReviews] = await Promise.all([
     listed ?? host.comments.list({ kind: "pr", ...pr.ref }),
     reviewsWithTexts(host, pr.ref),
     host.threads.list(pr.ref),
-    host.checks.atCommit(pr.ref.repo, head),
+    host.checks.atCommit(pr.ref.repo, head, comparedBase(pr.baseBranch, listedBases)),
     deps.agentReviews?.(threadKey, head),
   ]);
   return {
@@ -251,6 +255,8 @@ export interface ChainRun {
   readonly activity: PrActivity;
   /** When the head was first seen: silence of a reviewer that is never summoned starts here. */
   readonly headSince: Date;
+  /** The change of the base branch that an answer must be newer than, or null. */
+  readonly baseChange: BaseChange | null;
   /**
    * The job that may summon. Absent: read only (the gate), and nobody is asked.
    */
@@ -283,6 +289,8 @@ export interface ChainReading {
  *
  * Invariants:
  * - A verdict counts only for the head the activity was read for.
+ * - After a change of the base branch only newer answers count, and a
+ *   reviewer that was asked before it is asked again.
  * - A summon goes through `effect()`: ownership re-asked, keyed in the
  *   ledger, fenced by the lease. One whose outcome was never learned is run
  *   again only because the reviewer reads its own summon back before
@@ -300,7 +308,8 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
   // `activity.headPushedAt` stays unset, so no approval is bound by time alone: no code host
   // adapter reports when the pull request last came to this head, and `headSince` is the first
   // time only. After a push and a force-push back it would admit an approval of the other commit.
-  const { deps, target, setup, threadKey, activity, ctx } = run;
+  const { deps, target, setup, threadKey, baseChange, ctx } = run;
+  const activity = answersSince(run.activity, baseChange);
   const head = activity.head;
   const now = deps.clock.now();
   const members: MemberState[] = [];
@@ -326,6 +335,12 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
     const implicit: SummonReceipt = { head, attempt: 0, at: run.headSince.toISOString() };
     const newest = (): SummonReceipt | null =>
       receipts.at(-1) ?? (reviewer.policy.autoReviewsOnPush ? implicit : null);
+    // Asked about another base: nobody waits for that answer. The request counts as one without a
+    // verdict, so changing the base back and forth buys no requests beyond the limit.
+    const outdated = (): boolean => {
+      const last = receipts.at(-1);
+      return last !== undefined && baseChange !== null && last.at < baseChange.noted;
+    };
     const judge = (): Pick<MemberState, "verdict" | "silent"> & { reason: string | null } => {
       if (heldBack) {
         const said = reviewer.verdictAt(activity, head, null);
@@ -335,14 +350,17 @@ export async function readChain(run: ChainRun): Promise<ChainReading> {
       }
       const since = newest();
       const verdict = reviewer.verdictAt(activity, head, since);
-      const silent = since !== null && reviewer.isSilent(activity, since, now);
+      const silent = since !== null && (outdated() || reviewer.isSilent(activity, since, now));
       return { verdict, silent, reason: noVerdictReason(verdict) };
     };
 
     let state = judge();
     const last = receipts.at(-1);
     const refusal = state.verdict.kind === "declined" || state.verdict.kind === "unavailable";
-    if (last !== undefined && (refusal || state.silent)) {
+    // An answer that a change of the base overtook was counted as a round when it came.
+    const answered =
+      outdated() && last !== undefined && isAnswer(reviewer.verdictAt(run.activity, head, last));
+    if (last !== undefined && !answered && (refusal || state.silent)) {
       unanswered.push(summonKey(id, head, last.attempt));
     }
     const next =

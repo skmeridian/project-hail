@@ -5,6 +5,7 @@ import type {
   EffectRecord,
   HandlerContext,
   JsonObject,
+  ThreadFact,
 } from "../../core/types.js";
 import {
   LIVE_KEY_SUFFIX,
@@ -280,17 +281,37 @@ export async function recordFact(
   key: EffectKey,
   detail: JsonObject,
 ): Promise<void> {
-  const shadow = writeModeOf(target.host, target.repo) === "shadow";
-  const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
+  const fact = await factOf(deps, target, key, detail);
   // Reserved first so the row is bound to the head: a trusted retry can clear it (`clearHead`).
-  await deps.effects.reserve(key.threadKey, key.kind, effectKey, key.head);
-  await deps.effects.record(key.threadKey, key.kind, effectKey, stored);
+  await deps.effects.reserve(key.threadKey, fact.kind, fact.key, fact.head);
+  await deps.effects.record(key.threadKey, fact.kind, fact.key, fact.detail);
+}
+
+/**
+ * The row that {@link recordFact} would store, for a caller that stores it in
+ * a transaction of its own (`JobStore.enqueueIfIdle`). Stores nothing.
+ */
+export async function factOf(
+  deps: HandlerDeps,
+  target: ModeTarget,
+  key: EffectKey,
+  detail: JsonObject,
+): Promise<ThreadFact> {
+  const shadow = writeModeOf(target.host, target.repo) === "shadow";
+  return {
+    kind: key.kind,
+    ...(key.head === undefined ? {} : { head: key.head }),
+    key: shadow ? key.key : await liveKeyOf(deps, key),
+    detail: shadow ? { ...detail, [SHADOW_FLAG]: true } : detail,
+  };
 }
 
 /**
  * Puts `detail` on an effect that `effect()` just settled, under the key that
- * stands in the current mode, flagged in shadow mode.
+ * stands in the current mode.
+ *
+ * Invariant: the flag stays as `effect()` left it. In shadow mode that may
+ * have settled a write that was sent for real before the mode changed.
  */
 export async function describeEffect(
   deps: HandlerDeps,
@@ -300,6 +321,8 @@ export async function describeEffect(
 ): Promise<void> {
   const shadow = writeModeOf(target.host, target.repo) === "shadow";
   const effectKey = shadow ? key.key : await liveKeyOf(deps, key);
-  const stored = shadow ? { ...detail, [SHADOW_FLAG]: true } : detail;
+  const row = await deps.effects.get(key.threadKey, key.kind, effectKey);
+  const sent = !shadow || (row?.state === "confirmed" && !isShadowRow(row));
+  const stored = sent ? detail : { ...detail, [SHADOW_FLAG]: true };
   await deps.effects.confirm(key.threadKey, key.kind, effectKey, stored);
 }

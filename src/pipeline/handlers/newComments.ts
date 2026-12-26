@@ -3,14 +3,13 @@ import type { Job, NewJob } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey } from "../../forge/types.js";
 import type { Comment } from "../../forge/types.js";
 import { formatDedupeKey } from "../../util/threadKey.js";
-import { standingOff } from "../consent/index.js";
 
-import { commandFacts, commandsIn, editOf, judgeCommand } from "./commandRead.js";
-import type { CommandFacts, CommandName } from "./commandRead.js";
-import { accountOf } from "./common.js";
+import { commandFactsReader, commandsIn, judgeCommand } from "./commandRead.js";
+import type { CommandName } from "./commandRead.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
+import { unansweredOffs } from "./stops.js";
 
 /** Reason of the wait for comments that Hail has not handled yet. */
 export const NEW_COMMENTS = "new-comments";
@@ -60,7 +59,11 @@ export const commentWaitKey = (threadKey: string, head: string) => ({
 });
 
 /** The job that an event about `comment` makes, under the same key, so that a late event joins it. */
-function commentJob(scope: Pick<Scope, "repo">, threadKey: string, comment: Comment): NewJob {
+export function commentJob(
+  scope: Pick<Scope, "repo">,
+  threadKey: string,
+  comment: Pick<Comment, "author" | "id">,
+): NewJob {
   const { author, id } = comment;
   return {
     ...{ kind: "comment", threadKey, dedupeKey: formatDedupeKey(threadKey, "comment", id) },
@@ -84,17 +87,6 @@ function alreadyRead(job: Job, comments: ReadonlyMap<string, Comment>): boolean 
 }
 
 /**
- * Whose roles decide about a comment, as a key to read them once per account.
- * Null when the author or the editor has no id: nothing shows that two such
- * accounts are one, so what is known about them is never shared. Pure.
- */
-function accountsOf(comment: Comment): string | null {
-  const author = accountOf(comment.author).id;
-  const edit = editOf(comment);
-  if (edit.kind !== "edited") return author === "" ? null : JSON.stringify([author]);
-  return author === "" || edit.editor.id === "" ? null : JSON.stringify([author, edit.editor.id]);
-}
-
 /** A comment that says something Hail has not acted on. */
 interface Unhandled {
   readonly comment: Comment;
@@ -109,11 +101,13 @@ interface Unhandled {
  * Invariants:
  * - `judgeCommand` decides, as for the event of a comment. Text of somebody
  *   who may not give the command never counts.
- * - A role that cannot be read counts for `off` alone: the other commands
- *   allow more or ask for work, and the merge that is due does not need them.
+ * - An `off` counts by `unansweredOffs`, also when the role cannot be read or
+ *   the comment was edited into it. A role that cannot be read counts for no
+ *   other command: those allow more or ask for work, and the merge that is due
+ *   does not need them.
  * - A comment is handled once its command is on record, unless the job that
- *   recorded it is queued again. As for the event, a later edit makes no new
- *   command of it.
+ *   recorded it is queued again. As for the event, a later edit makes no
+ *   other new command of it.
  */
 async function unhandled(
   deps: HandlerDeps,
@@ -125,49 +119,35 @@ async function unhandled(
   const { settings, repo } = scope;
   const self = deps.self(repo.forgeId).accountIds;
   const byCommand = settings.consent.mode === "command";
-  // A hold is recorded by `holdsInForce`. With consent by command, `on` and `off` are the consent module's.
-  const others = (name: CommandName): boolean =>
-    name !== "hold" && !(byCommand && (name === "on" || name === "off"));
-  const roles = new Map<string, CommandFacts>();
+  // A hold is recorded by `holdsInForce`. With consent by command, `on` is the consent module's.
+  const others = (name: CommandName): boolean => name !== "hold" && !(byCommand && name === "on");
+  const factsOf = commandFactsReader(scope);
   let optIn: { readonly at: string } | null | undefined;
+  const offs = await unansweredOffs(deps, scope, threadKey, comments);
   const found: Unhandled[] = [];
   for (const comment of comments) {
     const { author } = comment;
     if (author.id !== undefined && self.includes(author.id)) continue;
-    const names = commandsIn(comment.body, settings).filter(others);
-    if (names.length === 0) continue;
+    const names = commandsIn(comment.body, settings, offs.length > 0).filter(others);
+    // A text that says `off` and more means off.
+    if (names.length === 0 || names.includes("off")) continue;
     const row = await deps.effects.get(
       threadKey,
       COMMAND_EFFECT_KIND,
       commandEffectKey(comment.id),
     );
     if (row !== null && !queued.some(({ id }) => id === row.detail?.["jobId"])) continue;
-    const who = accountsOf(comment);
-    const facts =
-      (who === null ? undefined : roles.get(who)) ?? (await commandFacts(scope, comment));
-    if (who !== null) roles.set(who, facts);
+    const facts = await factsOf(comment);
     optIn ??= await deps.optIns.get(threadKey);
-    const known = { ok: true, value: optIn ?? null } as const;
-    const judged = names.map((name) => {
+    const counts = names.some((name) => {
+      const known = { ok: true, value: optIn ?? null } as const;
       const decision = judgeCommand(name, comment, facts, known, settings);
-      return { name, denied: decision.allowed ? null : decision.reason };
+      // The job records an opt-in that is not on record yet. The role was enough.
+      return decision.allowed || decision.reason === "not-opted-in";
     });
-    // The job records an opt-in that is not on record yet. The role was enough.
-    const sure = judged.filter(({ denied }) => denied === null || denied === "not-opted-in");
-    const unread = judged.some(
-      ({ name, denied }) => name === "off" && denied === "role-unreadable",
-    );
-    if (sure.length === 0 && !unread) continue;
-    const off = unread || sure.some(({ name }) => name === "off");
-    found.push({ comment, off, unsure: sure.length === 0 });
+    if (counts) found.push({ comment, off: false, unsure: false });
   }
-  if (settings.consent.mode === "command") {
-    const { consent, consentContext, optInByRole } = settings;
-    const who = { ...consentContext, ...(optInByRole === undefined ? {} : { optInByRole }) };
-    const off = await standingOff(who, consent, scope.pr, threadKey, comments);
-    if (off !== null) found.push({ ...off, off: true });
-  }
-  return found;
+  return [...found, ...offs.map(({ comment, unsure }) => ({ comment, off: true, unsure }))];
 }
 
 /**

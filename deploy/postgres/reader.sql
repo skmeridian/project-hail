@@ -8,9 +8,9 @@
 -- It makes the role `hail_reader` and the schema `hail_read` with one view
 -- for each table that `hail status` reads. The views have the names of the
 -- tables and hold only what an answer may contain: names of repositories,
--- commits, times, counts, and codes from a closed list. The role may read the
--- views and nothing else, so no payload, error, patch, prompt, comment,
--- finding or name of a person can be read with it.
+-- commits, times, counts, and codes and names of tools from closed lists. The
+-- role may read the views and nothing else, so no payload, error, patch,
+-- prompt, comment, finding or name of a person can be read with it.
 --
 -- Then give each reader an account of their own, with a password that is used
 -- nowhere else:
@@ -189,6 +189,7 @@ fix-answered,
 fix-live-unsupported,
 fix-pushed,
 fix-shadowed,
+fix-test-not-seen,
 fix-too-large,
 fix-unusable-retry,
 forge-forbidden,
@@ -214,8 +215,10 @@ held-in-queue,
 held-not-left,
 hold,
 hold-failed,
+hold-lifted,
 hold-pending,
 hold-rate-limited,
+hold-reminder,
 hold-stale,
 hold-transient,
 hold-unreadable,
@@ -245,6 +248,7 @@ kill-switch-stale,
 kill-switch-transient,
 kill-switch-unreadable,
 kind-retired,
+known-failures-wait,
 last-pusher-unknown,
 lifted,
 limit-external-max-rounds-per-head,
@@ -307,6 +311,7 @@ no-conflict,
 no-consent,
 no-fixer,
 no-handler,
+no-hold,
 no-merge-executor,
 no-push,
 no-repository,
@@ -336,8 +341,16 @@ not-owned,
 not-published,
 not-text,
 not-visible-yet,
+nothing-follows,
 nothing-to-fix,
 nothing-to-scan,
+on-editor-not-trusted,
+on-editor-unknown,
+on-hidden,
+on-not-allowed,
+on-rate-limited,
+on-role-too-low,
+on-role-unread,
 only-minor-findings,
 open-failed,
 open-pending,
@@ -409,6 +422,7 @@ replan-build-failed,
 replan-not-built,
 repo-not-configured,
 repository-not-listed,
+request-gone,
 requeue-limit,
 required-stage-off,
 required-unbound,
@@ -679,7 +693,11 @@ CREATE OR REPLACE VIEW hail_read.thread AS
   SELECT thread_key, repo, pr, forge, hail_read.sha(head_sha) AS head_sha, closed_at, updated_at FROM thread;
 
 CREATE OR REPLACE VIEW hail_read.opt_in AS
-  SELECT thread_key, shadow, opted_in_at, created_at FROM opt_in;
+  SELECT thread_key, shadow, opted_in_at, created_at, at_stated FROM opt_in;
+
+-- Whether the newest consent command says off, and when. Not who wrote it.
+CREATE OR REPLACE VIEW hail_read.command_consent AS
+  SELECT thread_key, shadow, state, commented_at, updated_at FROM command_consent;
 
 CREATE OR REPLACE VIEW hail_read.job AS
   SELECT id, CASE WHEN kind IN ('run.cleanup-workspace', 'run.external-agent', 'run.external-review',
@@ -694,8 +712,21 @@ CREATE OR REPLACE VIEW hail_read.job AS
            'blockers', hail_read.blockers(outcome->'blockers')) END AS outcome
     FROM job;
 
+-- The tools of the agents that Hail knows. Written by `pnpm reader:write` from
+-- src/runners/process/toolNames.ts. Any other name becomes `other`.
+CREATE OR REPLACE FUNCTION hail_read.tool(value text) RETURNS text LANGUAGE sql IMMUTABLE AS
+$$ SELECT CASE WHEN value IS NULL OR value = ANY ('{
+Agent,Bash,BashOutput,Edit,Glob,Grep,KillShell,MultiEdit,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write,apply_edit,command_execution,exec,file_change,grep,list_dir,mcp_tool_call,read_file,run_command,run_terminal_cmd,run_terminal_command,search,search_replace,web_search,write
+  }'::text[]) THEN value ELSE 'other' END $$;
+
 CREATE OR REPLACE VIEW hail_read.agent_run AS
-  SELECT job_id, thread_key, started_at, last_activity_at, finished_at FROM agent_run;
+  SELECT job_id, thread_key, started_at, last_activity_at, finished_at,
+         hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
+
+-- The worker processes, without the names of their machines and their ids.
+CREATE OR REPLACE VIEW hail_read.worker_presence AS
+  SELECT ARRAY(SELECT need FROM unnest(capabilities) need WHERE need IN ('agent', 'workspace')) AS capabilities,
+         last_seen_at, ended_at FROM worker_presence;
 
 CREATE OR REPLACE VIEW hail_read.thread_wait AS
   SELECT thread_key, hail_read.code(reason) AS reason, created_at, expires_at FROM thread_wait;
@@ -704,8 +735,10 @@ CREATE OR REPLACE VIEW hail_read.effect AS
   SELECT thread_key, kind, state, hail_read.sha(head) AS head, updated_at,
          jsonb_build_object('shadow', detail->'shadow' = 'true',
                             'state', CASE WHEN detail->>'state' = 'merged' THEN 'merged' END,
-                            'reason', hail_read.code(detail->>'reason')) AS detail
-    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push');
+                            'reason', hail_read.code(detail->>'reason'),
+                            'retryLimit', hail_read.code(detail->>'retryLimit'),
+                            'retryAtCeiling', detail->'retryAtCeiling' = 'true') AS detail
+    FROM effect WHERE kind IN ('notice.terminal', 'merge', 'fix-push', 'command.on-refused');
 
 CREATE OR REPLACE VIEW hail_read.shadow_decision AS
   SELECT thread_key, head_sha, outcome, decided_at,
@@ -713,8 +746,14 @@ CREATE OR REPLACE VIEW hail_read.shadow_decision AS
                             'onlyIf', hail_read.reasons(detail->'onlyIf')) AS detail
     FROM shadow_decision;
 
+CREATE OR REPLACE VIEW hail_read.limit_grant AS
+  SELECT thread_key, shadow, hail_read.sha(head) AS head, granted_at FROM limit_grant;
+
 CREATE OR REPLACE VIEW hail_read.hold AS
-  SELECT thread_key, placed_at, lifted_at FROM hold;
+  SELECT thread_key, placed_at, lifted_at,
+         -- Whether it is a stop by `off`, and whether Hail knows who asked. Neither the id nor the account.
+         CASE WHEN starts_with(id, 'stop:') THEN 'stop:' ELSE '' END AS id, said_at,
+         CASE WHEN placed_by_id = '' THEN '' ELSE 'known' END AS placed_by_id FROM hold;
 
 -- The name of an external reviewer is the operator's own, so all of them are `external`.
 CREATE OR REPLACE VIEW hail_read.verdict AS

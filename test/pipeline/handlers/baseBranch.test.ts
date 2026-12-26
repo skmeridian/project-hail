@@ -4,8 +4,10 @@ import { describe, it } from "node:test";
 
 import type { PullRequest } from "../../../src/forge/types.js";
 import { baseBranch, evaluateGate } from "../../../src/pipeline/gate/index.js";
+import { readActivity } from "../../../src/pipeline/handlers/externalChain.js";
 import type { GateDeps } from "../../../src/pipeline/handlers/gateFacts.js";
 import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
+import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { context, passingSnapshot } from "../gate/fixtures.js";
 import { BOT } from "./harness.js";
 import type { RunReport } from "./harness.js";
@@ -59,6 +61,25 @@ describe("the base branch of a pull request", () => {
     assert.equal(merged(near), 0);
   });
 
+  it("is the one the gate compares workflow files with only when it is listed", async () => {
+    for (const [baseBranches, compared] of [
+      [[PARENT], [PARENT]],
+      [[], []],
+    ] as const) {
+      const s = stacked();
+      s.h.world.baseBranches = baseBranches;
+      await s.gate();
+      const read = () => s.h.host.callsTo("checks.atCommit").map(({ args }) => args.slice(2));
+      assert.deepEqual(read()[0], compared);
+      // The reviewers see the same checks as the gate.
+      const chain = { mode: "all", reviewers: [] } as const;
+      s.h.setup = { chain, reviewers: createReviewerRegistry([]), waitMs: 0, baseBranches };
+      s.h.host.clearCalls();
+      await readActivity(s.h.stage, s.h.host, s.pr, s.key);
+      assert.deepEqual(read(), [compared]);
+    }
+  });
+
   it("stacked: says once which base and which pull request, and waits as long as that one is open", async () => {
     const s = stacked();
     const first = await s.gate();
@@ -109,10 +130,8 @@ describe("the base branch of a pull request", () => {
     );
     const text = JSON.stringify(waiting);
     assert.doesNotMatch(text, /requires an approval/u);
-    assert.match(
-      text,
-      /unless it has posted another notice .* needs a retry\. It asks for approvals only after that/u,
-    );
+    assert.match(text, /goes on by itself\. It asks for approvals only after that/u);
+    assert.match(text, /early approval is welcome, but it will not count after the change/u);
 
     s.h.host.editPr(s.pr.ref, { baseBranch: "main" });
     const after = told(await s.gate());
@@ -134,7 +153,7 @@ describe("the base branch of a pull request", () => {
         ["base-not-allowed"],
       );
       const text = JSON.stringify(told(after)[0]);
-      assert.match(text, /does not go on by itself after that: it needs a retry or a new commit/u);
+      assert.doesNotMatch(text, /does not go on by itself/u);
       assert.match(text, /bot:retry/u);
       assert.deepEqual(await s.h.waits.list(s.key), []);
     }
@@ -148,10 +167,7 @@ describe("the base branch of a pull request", () => {
 
   it("is read again right before the write, twice", async () => {
     // Before the last facts are read, and after them: at the ownership read, which follows them.
-    for (const [moment, expected] of [
-      ["planned", "base-stacked"],
-      ["judged", "base-changed"],
-    ] as const) {
+    for (const moment of ["planned", "judged"] as const) {
       let planned = false;
       const retarget = (): unknown => s.h.host.editPr(s.pr.ref, { baseBranch: PARENT });
       const s: Scene = stacked("main", (h) => ({
@@ -170,10 +186,11 @@ describe("the base branch of a pull request", () => {
         return held;
       };
       const { job, queued } = await s.merge();
-      assert.equal(job.outcome?.reason, expected, moment);
+      assert.equal(job.outcome?.reason, "base-changed", moment);
       assert.equal(merged(s), 0, moment);
       const next = queued.map(({ kind }) => kind);
       assert.deepEqual(next, ["run.merge"], "the gate decides again");
+      assert.equal(reason(await s.gate()), "base-stacked", moment);
     }
   });
 

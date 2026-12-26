@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import { mergePayloadKeepingMissing } from "../../src/core/types.js";
+import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
-  ClaimedJob,
+  DueJobs,
+  ClaimLimits,
   ClaimOptions,
+  ClaimedJob,
+  EffectLedger,
   EnqueueResult,
   FailOptions,
   IngestAdmission,
@@ -24,12 +27,16 @@ import type {
   RequeueOptions,
   RequeueResult,
   SupersedeGuard,
+  ThreadFact,
 } from "../../src/core/types.js";
 
 type Row = { -readonly [K in keyof Job]: Job[K] } & {
   /** The token of the current claim; null while the row is not claimed. */
   token: string | null;
 };
+
+/** The thread key without its number, like the generated `job.repo_key` column. */
+const repoKey = (threadKey: string): string => threadKey.replace(/#[0-9]+/u, "");
 
 function strip(row: Row): Job {
   const job: Job & { token?: string | null } = { ...row };
@@ -51,10 +58,17 @@ export class MemoryJobStore implements JobStore {
   private rows: Row[] = [];
   private readonly deliveries = new Set<string>();
   private nextId = 1;
+  /** When each repository and lane was last given a claim. */
+  private readonly turns = new Map<string, { served: number; priority: boolean }>();
+  private lastTurn = 0;
+  /** Ids of the jobs that were put back because their agents are paused. */
+  private readonly agentsPaused = new Set<string>();
 
   constructor(
     private readonly clock: { now(): Date },
     private readonly mergers: PayloadMergers = {},
+    /** Where `enqueueIfIdle` stores its fact, now. Without it a call with a fact is rejected. */
+    private readonly effects?: () => Pick<EffectLedger, "reserve" | "confirm">,
   ) {}
 
   /** Runs `change` on the rows; when it throws, every row is as it was before. */
@@ -105,6 +119,29 @@ export class MemoryJobStore implements JobStore {
     return this.settle(() => this.insert(job));
   }
 
+  async enqueueIfIdle(job: NewJob, seen: readonly string[], fact?: ThreadFact): Promise<boolean> {
+    const effects = this.effects?.();
+    if (fact !== undefined && effects === undefined) {
+      throw new Error("this store has no effect ledger to store the fact in");
+    }
+    const stored = await this.settle(() => {
+      const moved = this.rows.some(
+        ({ id, state, threadKey }) =>
+          threadKey === job.threadKey &&
+          (state === "queued" || state === "claimed" || !seen.includes(id)),
+      );
+      if (!moved) this.insert(job);
+      return !moved;
+    });
+    if (stored && fact !== undefined && effects !== undefined) {
+      const at = [job.threadKey, fact.kind, fact.key] as const;
+      if ((await effects.reserve(...at, fact.head)).reserved) {
+        await effects.confirm(...at, fact.detail);
+      }
+    }
+    return stored;
+  }
+
   enqueueAt(job: NewJob, availableAt: Date): Promise<EnqueueResult> {
     return this.settle(() => this.insert({ ...job, availableAt }));
   }
@@ -121,15 +158,27 @@ export class MemoryJobStore implements JobStore {
         row.availableAt.getTime() <= now.getTime() &&
         !busy.has(row.threadKey) &&
         (options.includeKinds === undefined || options.includeKinds.includes(row.kind)) &&
-        !(options.excludeKinds ?? []).includes(row.kind),
+        !(options.excludeKinds ?? []).includes(row.kind) &&
+        !(options.excludeRepos ?? []).includes(repoKey(row.threadKey)) &&
+        this.belowLimits(row, options.limits),
     );
-    // Insertion order is first in, first out; a stable sort keeps it within each group.
-    candidates.sort(
-      (a, b) => Number(priority.has(b.threadKey)) - Number(priority.has(a.threadKey)),
-    );
+    // The repository and lane served longest ago, then priority (at most every
+    // other turn), then first in, first out (insertion order, which the stable sort keeps).
+    const turnOf = (row: Row): string => `${claimLane(row.kind)} ${repoKey(row.threadKey)}`;
+    const served = (row: Row): number => this.turns.get(turnOf(row))?.served ?? 0;
+    const urgent = (row: Row): number =>
+      Number(priority.has(row.threadKey) && this.turns.get(turnOf(row))?.priority !== true);
+    candidates.sort((a, b) => {
+      const [first, second] = [turnOf(a), turnOf(b)];
+      if (first === second) return urgent(b) - urgent(a);
+      return served(a) - served(b) || (first < second ? -1 : 1);
+    });
     const row = candidates[0];
     if (row === undefined) return Promise.resolve(null);
+    this.lastTurn += 1;
+    this.turns.set(turnOf(row), { served: this.lastTurn, priority: urgent(row) === 1 });
     row.state = "claimed";
+    this.agentsPaused.delete(row.id);
     row.attempts += 1;
     row.claimedBy = options.workerId;
     row.claimedAt = now;
@@ -145,6 +194,18 @@ export class MemoryJobStore implements JobStore {
         token: row.token,
       },
     });
+  }
+
+  private belowLimits(row: Row, limits: ClaimLimits | undefined): boolean {
+    const lane = claimLane(row.kind);
+    if (limits === undefined || lane === "short") return true;
+    const running = this.rows.filter(
+      (other) => other.state === "claimed" && claimLane(other.kind) === lane,
+    );
+    const repo = repoKey(row.threadKey);
+    const cap = (limits.perRepo[repo] ?? limits.defaultRepo)[lane];
+    if (running.filter((other) => repoKey(other.threadKey) === repo).length >= cap) return false;
+    return lane !== "heavy" || running.length < limits.heavyTotal;
   }
 
   heartbeat(lease: Lease, activityAt?: Date): Promise<boolean> {
@@ -197,6 +258,7 @@ export class MemoryJobStore implements JobStore {
     this.requeue(row, options.availableAt);
     if (options.uncounted === true) row.ageFrom = options.availableAt;
     row.attempts -= 1;
+    if (options.reason === "runners-paused") this.agentsPaused.add(row.id);
     return Promise.resolve(row.state === "queued" ? "requeued" : "superseded");
   }
 
@@ -251,6 +313,29 @@ export class MemoryJobStore implements JobStore {
         return hostWorkerIds.includes(holder) && !liveWorkerIds.includes(holder);
       }),
     );
+  }
+
+  dueJobs(kinds: readonly JobKind[]): Promise<readonly DueJobs[]> {
+    const now = this.clock.now().getTime();
+    const claimed = this.rows.filter((row) => row.state === "claimed");
+    const busy = new Set(claimed.map((row) => row.threadKey));
+    const queued = this.rows.filter((row) => row.state === "queued" && kinds.includes(row.kind));
+    const due = queued.filter((row) => row.availableAt.getTime() <= now);
+    const paused = queued.filter((row) => !due.includes(row) && this.agentsPaused.has(row.id));
+    const found = new Map<string, DueJobs>();
+    for (const { kind, threadKey } of [...due, ...paused, ...claimed]) {
+      const repo = repoKey(threadKey);
+      const same = (row: Row): boolean => row.kind === kind && repoKey(row.threadKey) === repo;
+      const mine = due.filter(same);
+      const free = mine.filter((row) => !busy.has(row.threadKey));
+      found.set(`${kind} ${repo}`, {
+        ...{ repo, kind, due: mine.length, busy: mine.length - free.length },
+        running: claimed.filter(same).length,
+        agentsPaused: paused.filter(same).length,
+        waitedSeconds: Math.max(0, ...free.map((row) => (now - row.availableAt.getTime()) / 1000)),
+      });
+    }
+    return Promise.resolve([...found.values()]);
   }
 
   stats(): Promise<QueueStats> {

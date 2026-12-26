@@ -1,3 +1,4 @@
+import type { OutputWatch } from "./closedPipe.js";
 import type { ConfigEnv, ConfigFiles } from "../config/load.js";
 import type { ConnectOptions, Db } from "../core/db.js";
 import type { Migration } from "../core/migrate.js";
@@ -47,6 +48,8 @@ export interface CliContext {
   readonly platform: NodeJS.Platform;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
+  /** The log's own output. Absent: every line arrives. */
+  readonly logOutput?: Pick<OutputWatch, "settled" | "logLost">;
   /** The version string to report. */
   readonly version: string;
 }

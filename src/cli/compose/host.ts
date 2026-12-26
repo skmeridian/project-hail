@@ -8,10 +8,12 @@ import type { MemoryGatePolicy } from "../../core/memoryGate.js";
 import type { RetentionDays } from "../../core/retention.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
 import type { RetryPolicy } from "../../core/retry.js";
+import type { ClaimLimits, RepoClaimLimits } from "../../core/types.js";
 import type { JobStoreOptions } from "../../core/storeTypes.js";
 import type { WorkerCaps } from "../../core/workerLoop.js";
 import type { SecretDeclaration } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
+import { foldRepoSlug } from "../../util/threadKey.js";
 
 const DAY_MS = 86_400_000;
 
@@ -63,6 +65,7 @@ export function toRetentionDays(config: HailConfig): RetentionDays {
     shadowPatch: days(retention.shadow_patches),
     usage: days(retention.usage),
     preservedWork: days(retention.preserved_work),
+    closedPullRequest: days(retention.closed_pull_requests),
   };
 }
 
@@ -86,8 +89,35 @@ export function toRetryPolicy(config: HailConfig): RetryPolicy {
 }
 
 /**
- * Maps `jobs` onto the worker's caps. `total` bounds agent and short jobs
- * together, so it is the sum: a full agent lane then still leaves every
+ * How a configured repository is named in the queue, which is the way thread
+ * keys name it: in the forge's canonical letter case, with the forge id
+ * unless it is the default forge.
+ */
+export function claimKeyOf(config: HailConfig, slug: string, forge: string): string {
+  const name = foldRepoSlug(slug, "insensitive");
+  return forge === config.default_forge ? name : `${name}@${forge}`;
+}
+
+/**
+ * Maps `jobs.max_heavy_jobs` and each repository's `queue` section onto the
+ * limits of a claim, by {@link claimKeyOf}.
+ */
+export function toClaimLimits(config: HailConfig): ClaimLimits {
+  const perRepo: Record<string, RepoClaimLimits> = {};
+  for (const [slug, { forge, queue }] of Object.entries(config.repos)) {
+    perRepo[claimKeyOf(config, slug, forge)] = { heavy: queue.max_working, sync: queue.max_sync };
+  }
+  // A job for a repository that is no longer configured ends at once in its handler.
+  return {
+    heavyTotal: config.jobs.max_heavy_jobs,
+    defaultRepo: { heavy: 1, sync: 1 },
+    perRepo,
+  };
+}
+
+/**
+ * Maps `jobs` onto the worker's caps. `total` bounds heavy and short jobs
+ * together, so it is the sum: a full heavy lane then still leaves every
  * short slot the configuration promises.
  */
 export function toWorkerCaps(config: HailConfig): WorkerCaps {

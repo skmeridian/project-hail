@@ -2,6 +2,7 @@ import type {
   Actor,
   ApprovalSummary,
   ChangedFile,
+  CheckAnnotation,
   CheckRun,
   Comment,
   ForgeIdentity,
@@ -16,6 +17,7 @@ import type {
   PrState,
 } from "./domain.js";
 import type {
+  PullCommit,
   PullRequest,
   RateBudget,
   RepoRef,
@@ -75,6 +77,12 @@ export interface PullRequests {
    * absent where the forge does not say.
    */
   unsignedCommits?(pull: PullRequest): Promise<readonly Sha[]>;
+  /**
+   * Every commit of the pull request, oldest first, up to exactly this head.
+   * An incomplete list throws. Optional: absent where the adapter does not
+   * read them. Messages are untrusted text.
+   */
+  commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;
@@ -272,14 +280,32 @@ export interface RequiredChecks {
 
 /** Check results. */
 export interface Checks {
-  /** The current result per check name at a commit; superseded attempts are the adapter's problem. */
-  atCommit(repo: RepoRef, sha: Sha): Promise<CheckRun[]>;
+  /**
+   * The current result per check name at a commit; superseded attempts are the adapter's problem.
+   *
+   * `baseBranch` names the branch whose workflow files say which results count
+   * (`CheckRun.otherWorkflow`), read as it is now. Without it that is the
+   * default branch. A caller gives only a branch the operator listed
+   * ({@link comparedBase}): anybody who may push can change another one.
+   * An adapter that compares no workflow files ignores it.
+   */
+  atCommit(
+    repo: RepoRef,
+    sha: Sha,
+    options?: { readonly baseBranch?: string },
+  ): Promise<CheckRun[]>;
   /**
    * The checks the host requires before a merge into `branch`, reported or
    * not. Optional: absent where `capabilities.requiredChecks` is false.
    * Throws `rate_limited` and `transient`; anything lasting is in `unread`.
    */
   requiredFor?(repo: RepoRef, branch: string): Promise<RequiredChecks>;
+  /**
+   * The first remarks of one result (`id` is `CheckRun.annotationsId`), as
+   * many as the adapter reads at once. Optional: absent where the host has
+   * none. An empty list says nothing about why the check failed.
+   */
+  annotations?(repo: RepoRef, id: string, signal?: AbortSignal): Promise<CheckAnnotation[]>;
 }
 
 /** Issues. Needed only by the planned issue-to-pull-request builder. */

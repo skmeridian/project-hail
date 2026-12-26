@@ -1,0 +1,1 @@
+Fixed: Commit ids of 64 digits (SHA-256) are recognised wherever Hail reads one, among them the reply "Fixed in <commit>", which did not answer its review thread, and the Bitbucket and Azure DevOps adapters. The examples for `commit_pattern` accept them too.

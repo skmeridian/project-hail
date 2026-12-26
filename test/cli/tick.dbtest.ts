@@ -13,7 +13,7 @@ import { memoryFetch, testContext } from "./support.js";
 
 // `hail tick` as a command, on the real queue and the real tables.
 
-const config = (polling: boolean, more = ""): string => `
+const config = (polling: boolean, reconcile: boolean, more = ""): string => `
 version: 1
 secrets:
   bot: env:HAIL_BOT_CREDENTIAL
@@ -33,6 +33,7 @@ defaults:
   roles: { review: { agents: [helper] }, fix: { agents: [helper] } }
 repos:
   octo-org/widgets: { mode: shadow }
+reconcile: { enabled: ${String(reconcile)} }
 cleanup: { batch_size: 10 }
 retention: { deliveries: 7d }
 ${more}`;
@@ -49,7 +50,7 @@ describe("hail tick against Postgres", () => {
     await scratch.db.query("TRUNCATE job, delivery, thread, effect CASCADE");
   });
 
-  const tick = async (polling = false, more = "") => {
+  const tick = async (polling = false, reconcile = false, more = "") => {
     const { fetch, seen } = memoryFetch();
     const { context, out, err } = testContext({
       env: {
@@ -57,7 +58,7 @@ describe("hail tick against Postgres", () => {
         HAIL_HOOK_VALUE: "invented-hook-value",
         HAIL_DATABASE_URL: testDatabaseUrl(),
       },
-      files: new FakeConfigFiles({ "hail.yaml": config(polling, more) }),
+      files: new FakeConfigFiles({ "hail.yaml": config(polling, reconcile, more) }),
       clock: systemClock,
       connectDb,
       readMigrations: () => readMigrations(),
@@ -105,7 +106,7 @@ describe("hail tick against Postgres", () => {
     const first = await tick();
 
     assert.equal(first.code, EXIT_OK);
-    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "retention"]);
+    assert.deepEqual(first.tasks, ["queue.reap", "threads.unseen", "holds.remind", "retention"]);
     assert.deepEqual(
       first.seen,
       [],
@@ -144,7 +145,7 @@ describe("hail tick against Postgres", () => {
     try {
       const { code, tasks, events } = await tick();
       assert.equal(code, EXIT_FAILURE);
-      assert.deepEqual(tasks, ["queue.reap", "threads.unseen"]);
+      assert.deepEqual(tasks, ["queue.reap", "threads.unseen", "holds.remind"]);
       const failed = events.find(({ event }) => event === "tick.failed");
       assert.match(String(failed?.["error"]), /retention failed for scan_result \(42703\)/u);
       assert.equal(await count("delivery"), 0);
@@ -153,12 +154,24 @@ describe("hail tick against Postgres", () => {
     }
   });
 
+  it("queues one look for lost work per repository, however many ticks run", async () => {
+    const [first] = await Promise.all([tick(false, true), tick(false, true), tick(false, true)]);
+    assert.deepEqual(first.tasks, [
+      ...["queue.reap", "threads.unseen", "reconcile.enqueue", "holds.remind", "retention"],
+    ]);
+    const jobs = await scratch.db.query("SELECT kind, thread_key, state FROM job");
+    assert.deepEqual(jobs.rows, [
+      { kind: "reconcile.repo", thread_key: "octo-org/widgets", state: "queued" },
+    ]);
+  });
+
   it("sends its metrics once before it ends, and a receiver that refuses does not fail it", async () => {
     await scratch.db.query(
       `INSERT INTO job (kind, dedupe_key, thread_key, state)
        VALUES ('comment', 'd', 'octo-org/widgets#1', 'queued')`,
     );
     const { code, seen, events } = await tick(
+      false,
       false,
       "observability: { metrics: { exporter: otlp, endpoint: 'https://collector.example.test' } }\n",
     );

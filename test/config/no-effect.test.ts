@@ -77,7 +77,7 @@ function settings(): ReadonlySet<string> {
  * name says nothing about them: each was read by hand when it was added.
  */
 const COMMON_NAMES = new Set([
-  ...["enabled", "webhook", "settle", "max_size", "level", "sinks", "exporter", "endpoint"],
+  ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
   // `sync` has both; the words that are read belong to `jobs` and to the size limits.
@@ -93,6 +93,18 @@ const COMMON_NAMES = new Set([
  * as code. A name that does appear proves nothing: the word may mean something
  * else, and a value that is read may still be ignored.
  */
+/** The one code host of {@link minimal}, as one whose commits Hail does not read. */
+const GITLAB = {
+  forges: {
+    main: {
+      kind: "gitlab",
+      auth: { type: "token", token: "${env:HAIL_GITLAB_TOKEN}" },
+      bot_id: "4000",
+      webhook: { secret: "${env:HAIL_WEBHOOK_SECRET}" },
+    },
+  },
+};
+
 describe("the list of settings without effect", () => {
   it("holds every setting whose name appears nowhere in the code that could act on it", () => {
     // Two fill `authz.roles` inside the loader. `tenant_id` belongs to a kind of forge the start refuses.
@@ -180,42 +192,49 @@ describe("hail config check, for a setting without effect", () => {
   });
 
   it("says that a promise of protection is not kept but refused", () => {
-    for (const settingsOf of [
-      { approval: { human_approvals: 1 } },
-      { gate: { on_unreadable: { "checks-green": "refuse" } } },
-    ]) {
-      const [first = "", ...others] = repo(settingsOf);
-      assert.deepEqual(others, []);
-      assert.match(first, /not built yet.*every merge is refused/u);
-    }
+    const [first = "", ...others] = repo({
+      gate: { on_unreadable: { "checks-green": "refuse" } },
+    });
+    assert.deepEqual(others, []);
+    assert.match(first, /not built yet.*every merge is refused/u);
+  });
+
+  it("is quiet about the rules that are checked, and about required approvals", () => {
+    const rules = { "conventional-title": "required", "linked-issue": { mode: "advisory" } };
+    assert.deepEqual(repo({ rules, approval: { human_approvals: 1 } }), []);
   });
 
   it("says that an advisory rule and a finding for a risky change report nothing", () => {
     const finding = { id: "ci-files", paths: ["ci/**"], action: "finding" };
-    const [rules = "", risky = "", ...others] = repo({
-      rules: { "conventional-title": "advisory", "linked-issue": { mode: "advisory" } },
+    const settings = {
+      rules: { "conventional-title": "advisory", "commit-signoff": { mode: "advisory" } },
       security: { risky_changes: [finding] },
-    });
+    };
+    const [risky = "", ...others] = repo(settings);
     assert.deepEqual(others, []);
-    assert.match(rules, /rules\.conventional-title is set, but .*reports nothing.*linked-issue$/u);
+    const [rules = "", ...rest] = warned({ ...GITLAB, repos: { "octo-org/widgets": settings } });
+    assert.equal(rest.length, 1);
+    assert.match(rules, /rules\.commit-signoff is set, but .*reports nothing$/u);
     assert.match(risky, /risky_changes\.ci-files is set, but .*raises no finding for it$/u);
-    assert.deepEqual(repo({ rules: { "conventional-title": "off" } }), []);
-    assert.deepEqual(repo({ mode: "off", rules: { "conventional-title": "advisory" } }), []);
+    const quiet = (one: Raw) => warned({ ...GITLAB, repos: { "octo-org/widgets": one } });
+    assert.deepEqual(quiet({ rules: { "commit-signoff": "off" } }), []);
+    assert.deepEqual(quiet({ mode: "off", rules: { "commit-signoff": "advisory" } }), []);
   });
 
-  it("says once that required rules and approvals for risky changes refuse every merge", () => {
+  it("says once that required rules it does not check refuse every merge, and nothing about a risky change that needs an approval", () => {
     const approval = { id: "ci-files", paths: ["ci/**"], action: "require-approval" };
     const settings = {
-      rules: { "conventional-title": "required", "linked-issue": { mode: "required" } },
+      rules: { "conventional-title": "required", "commit-signoff": { mode: "required" } },
       security: { risky_changes: [approval] },
     };
-    const [line = "", ...others] = repo(settings);
+    assert.deepEqual(repo(settings), [], "GitHub names the commits, so the rule is checked");
+    const [line = "", ...others] = warned({ ...GITLAB, repos: { "octo-org/widgets": settings } });
     assert.deepEqual(others, []);
-    assert.match(
-      line,
-      /conventional-title is set, but .*refuses every merge.*linked-issue, ci-files$/u,
-    );
-    const two = warned({ repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings } });
+    assert.match(line, /commit-signoff is set, but .*refuses every merge$/u);
+    const two = warned({
+      ...GITLAB,
+      repos: { "octo-org/widgets": settings, "octo-org/gadgets": settings },
+    });
     assert.equal(two.length, 1);
     assert.match(two[0] ?? "", /Set in 2 repositories$/u);
   });

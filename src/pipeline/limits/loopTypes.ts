@@ -192,7 +192,7 @@ export interface LoopState {
   };
   /** When a job of the thread was running. Only that time counts towards `max_elapsed`. */
   readonly work: readonly WorkSpan[];
-  /** When the loop started: opt-in, or the last command that restarted it. */
+  /** When the loop started: the first opt-in of the pull request in this mode. No later one moves it. */
   readonly loopStartedAt: Date;
   readonly now: Date;
   readonly grants: readonly ExtendGrant[];
@@ -213,6 +213,8 @@ export interface LoopNotice {
   readonly why: string;
   /** What a human can do. Never empty. */
   readonly actions: readonly string[];
+  /** Set when no `extend` lifts it: the limit is at its hard ceiling, or it is a check that no command skips. */
+  readonly atCeiling?: true;
 }
 
 /** The governor's answer. */

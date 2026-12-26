@@ -11,7 +11,7 @@ import { leaveQueueAfterStop, writeModeOf } from "../../forge/writeGuard.js";
 import type { QueueStop } from "../../forge/writeGuard.js";
 import { buildNotice } from "../notices.js";
 
-import { ownership, stopJob } from "./common.js";
+import { ownership, ownershipLost, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { liveKeyOf } from "./effect.js";
 import type { GateDeps } from "./gateFacts.js";
@@ -29,7 +29,8 @@ export const QUEUE_NOT_LEFT = "queue-not-left";
 
 const WHY: Readonly<Record<QueueStop, string>> = {
   "no-consent": "The pull request is no longer opted in",
-  shadow: "The repository was switched to shadow mode",
+  shadow:
+    "The repository was switched to shadow mode, switched off or taken out of Hail's configuration",
   "kill-switch": "An operator stopped all merging",
   unreadable: "Hail could not read whether it may still merge",
   lifted: "Hail had begun to take the pull request out of the merge queue",
@@ -197,7 +198,7 @@ async function remove(
 ): Promise<"asked" | "not-owned"> {
   const { host, pr, repo, epoch } = scope;
   const head = row.head ?? row.key;
-  let lost = false;
+  let lost: "for-good" | "for-now" | null = null;
   try {
     const done = await deps.effects.once(
       ctx.job.threadKey,
@@ -206,7 +207,7 @@ async function remove(
       async () => {
         const grant = await ownership(deps, repo);
         if (!grant.allowed || grant.epoch !== epoch) {
-          lost = true;
+          lost = !grant.allowed && grant.notNow === true ? "for-now" : "for-good";
           throw new EffectNotSentError("the repository's ownership changed before the write");
         }
         if ((await readOwner(deps, scope, row)) !== "hail") {
@@ -222,7 +223,9 @@ async function remove(
     );
     if (!done.ran && done.leaseLost === true) throw new LeaseLostError();
   } catch (error) {
-    if (lost) return "not-owned";
+    // Ended here, the entry would have nobody to take it out.
+    if (lost === "for-now") throw ownershipLost();
+    if (lost === "for-good") return "not-owned";
     if (isLeaseNotHeld(error) || isHostError(error, "rate_limited")) throw error;
     ctx.log.event("merge.queue_leave_failed", { head, stop });
   }

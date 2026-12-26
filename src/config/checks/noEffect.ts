@@ -23,7 +23,6 @@ export interface SettingWithoutEffect {
  * the list against the schema, the code and the table.
  */
 export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
-  { path: "repos.*.approval.human_approvals", normal: 0, blocks: true },
   { path: "repos.*.gate.on_unreadable", normal: {}, blocks: true },
   { path: "forges.*.auth.installation_id" },
   { path: "forges.*.polling.lookback", normal: "1h" },
@@ -31,10 +30,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "cleanup.delete_merged_branches", normal: false },
-  { path: "reconcile.enabled", normal: true },
-  { path: "reconcile.lookback", normal: "24h" },
-  { path: "reconcile.settle", normal: "2m" },
   { path: "notices.max_size", normal: "48KB" },
   { path: "notices.quote_limit", normal: "4KB" },
   { path: "notices.post_attempts", normal: 3 },
@@ -101,21 +96,34 @@ const served = (config: HailConfig): HailConfig => ({
 /** A setting in one repository, by its name and its place there. */
 type Setting = { readonly name: string; readonly at: readonly string[] };
 
+/**
+ * Rules whose facts this build does not read on the repository's code host:
+ * the commits of a pull request are read on GitHub only. While one is
+ * `required` the gate refuses every merge by its name, and an `advisory` one
+ * says nothing.
+ */
+export function unreadRules({ forge }: RepoConfig, { forges }: HailConfig): readonly string[] {
+  return forges[forge]?.kind === "github" ? [] : ["commit-signoff"];
+}
+
 /** What {@link uncheckedRules} warns about: which settings, and what becomes of them. */
 const UNCHECKED: readonly {
   readonly of: (repo: RepoConfig, config: HailConfig) => readonly Setting[];
   readonly says: string;
 }[] = [
   {
-    of: (repo) => [...rulesIn(repo, "required"), ...riskyChanges(repo, "require-approval")],
-    says: "this version does not check it, so `hail worker` refuses every merge",
+    of: (repo, config) => rulesIn(repo, config, "required"),
+    says: "this version does not check it on this code host, so `hail worker` refuses every merge",
   },
   {
-    of: (repo) => rulesIn(repo, "advisory"),
-    says: "it has no effect yet: `hail worker` does not check it and reports nothing",
+    of: (repo, config) => rulesIn(repo, config, "advisory"),
+    says: "it has no effect yet: `hail worker` does not check it on this code host and reports nothing",
   },
   {
-    of: (repo) => riskyChanges(repo, "finding"),
+    of: ({ security }) =>
+      security.risky_changes
+        .filter(({ action }) => action === "finding")
+        .map(({ id }) => ({ name: id, at: ["security", "risky_changes", id] })),
     says: "it has no effect yet: `hail worker` raises no finding for it",
   },
   {
@@ -129,16 +137,11 @@ const UNCHECKED: readonly {
   },
 ];
 
-function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[] {
-  return Object.entries(rules)
+function rulesIn(repo: RepoConfig, config: HailConfig, mode: "required" | "advisory"): Setting[] {
+  return Object.entries(repo.rules)
+    .filter(([id]) => unreadRules(repo, config).includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
     .map(([name]) => ({ name, at: ["rules", name] }));
-}
-
-function riskyChanges({ security }: RepoConfig, action: "require-approval" | "finding"): Setting[] {
-  return security.risky_changes
-    .filter((rule) => rule.action === action)
-    .map(({ id }) => ({ name: id, at: ["security", "risky_changes", id] }));
 }
 
 /**

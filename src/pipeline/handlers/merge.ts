@@ -12,12 +12,19 @@ import type { Blocker } from "../types.js";
 import { ignore, isOutcome, ownership, ownershipLost, scopeOf, stopJob } from "./common.js";
 import type { Scope } from "./common.js";
 import { SHADOW_FLAG, liveKeyOf } from "./effect.js";
+import { markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, QUEUED_BASE_EFFECT, countIn } from "./mergeIo.js";
+import {
+  MERGE_EFFECT,
+  MERGE_READ_EFFECT,
+  QUEUED_BASE_EFFECT,
+  READY_EFFECT,
+  countIn,
+} from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
 import { QUEUE_POLL_MS, RECHECK_MS, ended, followQueue, later, replan } from "./mergeRun.js";
@@ -27,6 +34,7 @@ import { postOnce } from "./post.js";
 import { claimUnanswered, entryIdentity, isFollowed } from "./queueEntry.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
 import { stepJob } from "./stages.js";
@@ -35,8 +43,6 @@ import type { StageOutcome } from "./stageKit.js";
 import { tellUncounted } from "./uncounted.js";
 
 const EVENT = "merge.skipped";
-/** Effect kind of the comment that marks a pull request ready for a person to merge: key = the head. */
-export const READY_EFFECT = "merge-ready";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
 
@@ -82,7 +88,7 @@ async function factsOrFollow(run: MergeJob): Promise<GateFacts | StageOutcome> {
  *   A mode that changed since the plan stops the job, which plans again.
  * - Shadow mode makes the same transitions with every record flagged and
  *   nothing sent, whatever the mode is by the time they are written; once the
- *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records nothing.
+ *   repository is live the merge is made for real under a key of its own. `dry-run` logs the plan and records only that the head is finished.
  * - In shadow mode the row of `recordDecision` says how the merge would have
  *   ended, for every ending but a return to the gate, which decides again.
  * - Every ending leaves one state: a queued job, one notice job, or the
@@ -149,6 +155,10 @@ async function mergeHead(
       if (state === "requested" && row?.detail?.["mode"] === "queue") {
         return trackQueue(run, () => settle(run, "queue", { kind: "unknown" }));
       }
+      const evicted = state === "evicted" ? row?.detail : undefined;
+      if (evicted?.["waitingSince"] !== undefined || evicted?.["why"] !== undefined) {
+        return resumeEviction(run, evicted, () => settle(run, "queue", { kind: "unknown" }));
+      }
       return ended("merge-already-done", "this head was already handled");
     }
     case "confirm-by-read":
@@ -169,6 +179,7 @@ async function mergeHead(
       ...reviewsUsed(fresh.snapshot),
       ...onlyIf("merge-mode", "dry-run"),
     });
+    await markFinished(deps, scope, threadKey, head);
     return ended("merge-dry-run", "dry run: the merge was planned and not sent");
   }
   if (plan.mode === "manual") {
@@ -282,10 +293,14 @@ async function leftOpen(
 async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
   const facts = await readGateFacts(deps, ctx, scope, earlier);
+  const baseOf = ({ snapshot: { pr } }: GateFacts) => (pr.ok ? pr.value.baseBranch : null);
+  const now = baseOf(facts);
+  // Pointed at another branch since the plan. The rules were composed for the files and scans of
+  // the change into the earlier one, so the gate has to judge this one from the start.
+  if (now !== null && now !== baseOf(earlier)) return replan(run, head, "base-changed");
   const plan = await decide(run, facts);
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
-  const plannedBase = facts.snapshot.pr.ok ? facts.snapshot.pr.value.baseBranch : null;
   const grant = await ownership(deps, scope.repo);
   if (!grant.allowed || grant.epoch !== scope.epoch) {
     // Nothing was sent. A row that is still `reserved` lets the owner's job plan again.
@@ -297,7 +312,7 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   // The comments too, once for both: a command that nobody handled yet must not be overtaken.
   const pull = await scope.host.prs.get(scope.pr);
   // Pointed at another branch since the gate looked: no merge into a branch nobody judged.
-  if (pull.baseBranch !== plannedBase) return replan(run, head, "base-changed");
+  if (pull.baseBranch !== now) return replan(run, head, "base-changed");
   const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
   const holds = await holdsInForce(deps, scope, threadKey, pull, Promise.resolve(comments));
   // The gate owns the notice of a hold, so the head goes back to it.
@@ -465,6 +480,10 @@ async function refused(
   const { reason, stop, notice, retryAt, predicate } = refusal;
   run.ctx.log.event("gate.blocked", { head: run.head, reason, stop, at: "merge" });
   if (reason === "already-queued") return followForeign(run, reason);
+  // Still open and somebody else requested the auto-merge. The other skips (closed, no consent) can be undone.
+  if (reason === "already-armed") {
+    await markFinished(run.deps, run.scope, run.threadKey, run.head);
+  }
   if (stop === "skip") return { kind: "ignored", reason, summary: "nothing to merge" };
   if (stop === "retry") {
     // Out of tries, the notice names the switch that could not be read.

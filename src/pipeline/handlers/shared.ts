@@ -4,9 +4,10 @@
  * loop governor is asked.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
+import type { BudgetStatus, HandlerContext, Logger, VerdictRecord } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { FailureVerdict } from "../../runners/types.js";
 import type { ConsentDecision } from "../consent/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { LIMIT_ACTION, buildNotice, usualActions } from "../notices.js";
@@ -22,6 +23,8 @@ import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
+import { countsOnBase } from "./reviewedBase.js";
+import type { PresentBase } from "./reviewedBase.js";
 import { firstStage, stageAfter } from "./stages.js";
 import type { FirstStep } from "./stages.js";
 
@@ -37,6 +40,14 @@ export const SIZE_CATEGORY = "size";
 /** True for a finding the fixer must never be asked to act on. */
 export function isSizeFinding(finding: { readonly category?: string }): boolean {
   return finding.category?.trim().toLowerCase() === SIZE_CATEGORY;
+}
+
+/** The category of the finding that the base branch already does what the change is for. */
+export const SUPERSEDED_CATEGORY = "superseded";
+
+/** True for a finding that only a person can settle. While one blocks, no fixer works on the change at all. */
+export function isSuperseded(finding: { readonly category?: string }): boolean {
+  return finding.category?.trim().toLowerCase() === SUPERSEDED_CATEGORY;
 }
 
 /**
@@ -64,6 +75,11 @@ export function stopWith(notice: Notice, summary: string): OutcomeWithFollowUps 
     blockers: [{ id: notice.reason, detail: notice.why }],
     followUps: [stopJob(notice)],
   };
+}
+
+/** The reason of a stop, and what the adapter says about the failed run. Never what its program printed. */
+export function withAdvice(why: string, failure: FailureVerdict): string {
+  return failure.advice === undefined ? why : `${why} ${failure.advice}`;
 }
 
 /** Builds a stop notice. What always helps for the kind follows the stop's own actions. */
@@ -270,14 +286,50 @@ export async function governRound(
   return { stopped: stopWith(notice, summary) };
 }
 
-/** The internal reviewer's records at one head, newest last. */
+/** The internal reviewer's records at one head that count on its base now, newest last. */
 export function internalAt(
   history: readonly VerdictRecord[],
   headSha: string,
+  present: PresentBase,
 ): readonly VerdictRecord[] {
   return history.filter(
-    (record) => record.source === INTERNAL_SOURCE && record.headSha === headSha,
+    (record) =>
+      record.source === INTERNAL_SOURCE &&
+      record.headSha === headSha &&
+      countsOnBase(record, present),
   );
+}
+
+/** Why a budget has no room for a run, and what a person can do. Names and numbers only. */
+function budgetRefusal({ limit, used, projected }: BudgetStatus): {
+  readonly why: string;
+  readonly actions: string[];
+} {
+  const budget = `${limit.scope} budget in ${limit.unit}`;
+  const number = (value: number): string => String(Number(value.toFixed(2)));
+  const [all, spent] = [number(limit.limit), number(used)];
+  if (used <= 0 && limit.window.kind !== "per_run") {
+    const why = `One run needs more than the whole ${budget} (${all}), so waiting does not help.`;
+    return { why, actions: ["Raise the budget."] };
+  }
+  const wait = "Raise the budget, or wait for its window to roll over.";
+  if (used >= limit.limit || projected === undefined) {
+    return { why: `The ${budget} is used up (${spent} of ${all}).`, actions: [wait] };
+  }
+  const shared = limit.scope !== "thread" && limit.scope !== "run";
+  return {
+    why:
+      `The ${budget} is not used up (${spent} of ${all}), but this run is expected to add ${number(projected - used)}, which is more than is left.` +
+      (shared ? " Only this pull request stops; smaller runs go on." : ""),
+    actions: [
+      wait,
+      ...(limit.unit === "tokens"
+        ? [
+            "Or lower `review.max_diff_size`: a run is expected to need as much as the largest diff it may get.",
+          ]
+        : []),
+    ],
+  };
 }
 
 /** The stop for a run that may not start: no usable runner, or a budget that would be exceeded. */
@@ -290,16 +342,9 @@ export function refusalStop(refusal: TicketRefusal, at: NoticeContext): OutcomeW
     });
     return stopWith(notice, "no configured runner can take the role");
   }
-  const limit = refusal.status.limit;
-  const notice = stopNotice(
-    "budget-exhausted",
-    at,
-    {
-      reason: "budget-exhausted",
-      what: "The step was not run: a budget would be exceeded.",
-      why: `The ${limit.scope} budget in ${limit.unit} is used up (${String(refusal.status.used)} of ${String(limit.limit)}).`,
-    },
-    ["Raise the budget, or wait for its window to roll over."],
-  );
+  const { why, actions } = budgetRefusal(refusal.status);
+  const what = "The step was not run: a budget would be exceeded.";
+  const said = { reason: "budget-exhausted", what, why };
+  const notice = stopNotice("budget-exhausted", at, said, actions);
   return stopWith(notice, "a budget would be exceeded; nothing was run");
 }

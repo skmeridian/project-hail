@@ -6,6 +6,7 @@ import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import type { VerdictRecord } from "../../core/types.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import type { StagePolicy } from "./deps.js";
 import type {
   AgentStepDeps,
@@ -16,6 +17,7 @@ import type {
 import type { Scene } from "./reviewPost.js";
 import { afterShadowReview, newestUnpushedAt, recordUnpushedScan } from "./shadowLoop.js";
 import { stopNotice, stopWith } from "./shared.js";
+import { isAnswered } from "./stillNeeded.js";
 import { firstStage, stepJob } from "./stages.js";
 
 /** The commit under review and where its material comes from. */
@@ -31,8 +33,6 @@ export interface ReviewSubject {
   /** Gives back what the subject holds. Idempotent. */
   close(): Promise<void>;
 }
-
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** What a job about a commit of shadow mode needs to know. Every step has it, with agent settings or without. */
 export type UnpushedScene = Pick<Scene, "ctx" | "scope" | "threadKey"> & {
@@ -73,7 +73,7 @@ export function unpushedCommitOf(
   const commit = payload["unpushedSha"];
   if (commit === undefined) return null;
   if (!stillUnpushed(scene, pull, payload["headSha"])) return leftBehind(scene, pull);
-  return typeof commit === "string" && FULL_SHA.test(commit) ? commit : "";
+  return typeof commit === "string" && isFullCommitId(commit) ? commit : "";
 }
 
 /**
@@ -122,7 +122,8 @@ export async function openUnpushed<C extends UnpushedCheckout>(
  *   the head that was just read; the payload is not trusted for it.
  * - A commit of shadow mode is opened only in shadow mode, while the head it
  *   was built on is still the pull request's head, and only when it has no
- *   review yet. With one, the loop goes on from that review.
+ *   review yet. With one, the loop goes on from that review, unless a person
+ *   has answered it (`isAnswered`).
  */
 export async function openSubject(
   deps: AgentStepDeps,
@@ -147,8 +148,10 @@ export async function openSubject(
     };
   }
   if (typeof commit === "object") return commit;
-  const known = newestUnpushedAt(history, commit);
-  if (known !== null) return afterShadowReview(scene, pull, known);
+  const known = newestUnpushedAt(history, commit, pull.baseBranch);
+  if (known !== null && !(await isAnswered(deps.kit, scope, threadKey, known))) {
+    return afterShadowReview(scene, pull, known);
+  }
   const opened = await openUnpushed(scene, pull, commit, "read-only", (request) =>
     deps.unpushedCheckouts.acquire(request),
   );

@@ -1,6 +1,6 @@
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
-import type { Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
+import type { CheckAnnotation, Checks, CiPipelines, CiReruns } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
 import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
@@ -106,6 +106,7 @@ export class FakeCodeHost implements CodeHost {
         },
         operator: { login: options.operatorLogin ?? "olivia-operator", isBot: false },
         webhookSecret: options.webhookSecret ?? "fake-webhook-secret",
+        mayApprove: options.mayApprove ?? [],
       },
       options.now,
     );
@@ -245,6 +246,14 @@ export class FakeCodeHost implements CodeHost {
     return copy(next);
   }
 
+  /** Deletes a comment as an account would on the forge. */
+  deleteComment(target: Target, commentId: string): void {
+    const list = this.world.commentsOf(target);
+    const index = list.findIndex((entry) => entry.id === commentId);
+    if (index < 0) throw new Error(`no comment ${commentId} to delete`);
+    list.splice(index, 1);
+  }
+
   /** Adds a submitted review. Without a `commit` it is bound to the current head. */
   addReview(
     pr: PrRef,
@@ -331,6 +340,11 @@ export class FakeCodeHost implements CodeHost {
     checks.set(sha, [...others, { headSha: sha, ...run }]);
   }
 
+  /** Sets the remarks of the check result with this `CheckRun.annotationsId`. */
+  setAnnotations(repo: RepoRef, id: string, annotations: readonly CheckAnnotation[]): void {
+    this.world.repo(repo).annotations.set(id, annotations);
+  }
+
   /** Sets what the forge answers when asked which checks a branch requires. */
   setRequiredChecks(repo: RepoRef, branch: string, required: RequiredChecks): void {
     this.world.repo(repo).requiredChecks.set(branch, required);
@@ -367,7 +381,14 @@ export class FakeCodeHost implements CodeHost {
     patch: Partial<
       Pick<
         PullRequest,
-        "title" | "body" | "state" | "draft" | "labels" | "baseBranch" | "requestedReviewers"
+        | "title"
+        | "body"
+        | "state"
+        | "draft"
+        | "labels"
+        | "baseBranch"
+        | "requestedReviewers"
+        | "autoMerge"
       >
     >,
     editor?: string | Actor,

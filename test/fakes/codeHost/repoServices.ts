@@ -116,9 +116,14 @@ export function fakeLabels(world: World): Labels {
  */
 export function fakeChecks(world: World): Checks {
   const checks: Checks = {
-    atCommit: (repo, sha) => {
-      world.enter("checks.atCommit", repo, sha);
+    atCommit: (repo, sha, options) => {
+      const { baseBranch } = options ?? {};
+      world.enter("checks.atCommit", repo, sha, ...(baseBranch === undefined ? [] : [baseBranch]));
       return Promise.resolve(copy(world.repo(repo).checks.get(sha) ?? []));
+    },
+    annotations: (repo, id) => {
+      world.enter("checks.annotations", repo, id);
+      return Promise.resolve([...copy(world.repo(repo).annotations.get(id) ?? [])]);
     },
   };
   if (!world.config.capabilities.requiredChecks) return settled(checks);

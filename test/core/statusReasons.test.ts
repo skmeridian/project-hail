@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { READER_SQL, withCodes } from "../../scripts/reader-codes.js";
-import { CONDITIONS, STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
+import { READER_SQL, withLists } from "../../scripts/reader-codes.js";
+import { CONDITIONS, explainReason } from "../../src/core/statusReasons.js";
 import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
 import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
 import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
@@ -24,7 +24,7 @@ const NOT_STORED = [
 
 /** Why a branch stays after the merge, whose repository it is or that the file dropped it, and why a check was not sent: log events only, which get them through a variable. */
 const LOGGED =
-  "dependents-unreadable dropped forbidden fork-branch has-dependent-pull-requests is-base-branch not-listed not-merged not-supported protected-branch safe".split(
+  "branch-use-unreadable dropped forbidden fork-branch has-dependent-pull-requests has-other-pull-requests is-base-branch is-default-branch listed-base-branch not-listed not-merged not-supported protected-branch safe".split(
     " ",
   );
 
@@ -57,8 +57,8 @@ describe("explainReason", () => {
   it("has the same list in the file of the reader account", () => {
     const sql = readFileSync(READER_SQL, "utf8");
     assert.ok(
-      sql === withCodes(sql, STATUS_CODES),
-      "deploy/postgres/reader.sql lacks a change of src/core/statusReasons.ts. Run: pnpm reader:write (it writes the list; do not edit it by hand), then commit the file.",
+      sql === withLists(sql),
+      "deploy/postgres/reader.sql lacks a change of src/core/statusReasons.ts or src/runners/process/toolNames.ts. Run: pnpm reader:write (it writes the lists; do not edit them by hand), then commit the file.",
     );
   });
 

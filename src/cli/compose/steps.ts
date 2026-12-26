@@ -1,5 +1,6 @@
 import type { HailConfig } from "../../config/types.js";
 import { createAdvisoryLock } from "../../core/advisoryLock.js";
+import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
@@ -11,6 +12,7 @@ import type { StateStores } from "../../pipeline/stores/index.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { commitIdentity, composeAgentStep } from "./agentStep.js";
+import type { AgentStepInput } from "./agentStep.js";
 import { composeLoopGovernor } from "./governor.js";
 import { RunnerConfigError } from "./runners.js";
 import { ComposeError } from "./runtime.js";
@@ -27,12 +29,15 @@ export interface StepsInput {
   readonly forges: ForgeRegistry;
   readonly db: Db;
   readonly log: Logger;
+  readonly metrics: AgentStepInput["metrics"];
   readonly protect: (value: string) => void;
   readonly secrets: Pick<SecretValueRegistry, "spans" | "scrub">;
   readonly state: StateStores;
   /** The handlers' effect ledger. */
   readonly effects: EffectLedger;
   readonly fence: WriteFence;
+  /** For a worker with a time limit: whether one more fix round still fits. */
+  readonly anotherFixRoundFits?: () => boolean;
 }
 
 /** What needs the loop's bounds and, on a worker that takes agent jobs, a workspace. */
@@ -61,7 +66,11 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
   const bounds = { ...{ config, forges, db, effects, clock, log }, stores: state };
   if (!input.capabilities.has("agent")) {
     return {
-      agentStep: unavailableAgentStep(hostname, state),
+      agentStep: unavailableAgentStep(
+        hostname,
+        state,
+        createBreakerStore(db, () => clock.now()),
+      ),
       loopGovernor: await composeLoopGovernor(bounds),
     };
   }
@@ -81,14 +90,17 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
     cache: { enabled: cache.enabled, maxAgeMs: 0, ttlMs: parseDuration(ttl) },
   };
   try {
+    const { anotherFixRoundFits } = input;
+    const agentStep = await composeAgentStep({
+      ...{ config, db, stores: state, workRoot, hostRoot, tracker, shared, forges },
+      ...{ configDir: input.configDir, files: runtime.files, fence: input.fence },
+      ...{ log, metrics: input.metrics, protect: input.protect, clock, hostname, env },
+      registry: input.secrets,
+      platform: runtime.platform,
+    });
     return {
-      agentStep: await composeAgentStep({
-        ...{ config, db, stores: state, workRoot, hostRoot, tracker, shared, forges },
-        ...{ configDir: input.configDir, files: runtime.files, fence: input.fence },
-        ...{ log, protect: input.protect, clock, hostname, env },
-        registry: input.secrets,
-        platform: runtime.platform,
-      }),
+      agentStep:
+        anotherFixRoundFits === undefined ? agentStep : { ...agentStep, anotherFixRoundFits },
       loopGovernor: await composeLoopGovernor({
         ...bounds,
         measuring: {

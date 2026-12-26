@@ -24,6 +24,12 @@ export interface HttpRequest {
    * not parsed as JSON and never enters the response cache.
    */
   readonly tailBytes?: number;
+  /**
+   * Set on a write that must not wait for the end of a pause of writes, because
+   * something goes wrong meanwhile. Only taking Hail's own entry out of a merge
+   * queue is one. A pause of everything and a spent limit hold it back too.
+   */
+  readonly pastWritePause?: true;
 }
 
 /** The response to an {@link HttpRequest}. Header names are lower-case. */

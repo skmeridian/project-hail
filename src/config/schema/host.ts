@@ -54,8 +54,6 @@ export const cleanup = z
         max_total_size: size.default("1GB"),
       })
       .prefault({}),
-    /** Delete branches the bot itself created once their pull request is merged. Never a branch an open pull request targets. */
-    delete_merged_branches: z.boolean().default(false),
     /** Rows or resources handled per pass, so one run stays short. */
     batch_size: positiveInt.default(500),
   })
@@ -76,19 +74,26 @@ export const retention = z
     usage: duration.default("400d"),
     /** Patches of interrupted agent runs. Paid work: take what you want to keep before it goes. */
     preserved_work: duration.default("30d"),
+    /** Counted from the closing. Then the pull request is forgotten, but not its limits or a hold in force. */
+    closed_pull_requests: duration.default("180d"),
   })
   .prefault({});
 
 /** Queue and worker settings. */
 export const jobs = z
   .strictObject({
-    /** Agent jobs one worker runs at a time. */
+    /** Heavy jobs one worker runs at a time: agent runs, security scans, measuring a change. */
     concurrency: positiveInt.default(2),
+    /**
+     * Heavy jobs all workers together run at a time, over all repositories.
+     * Counted in the database, so adding a worker does not raise it.
+     */
+    max_heavy_jobs: positiveInt.default(8),
     /** Short jobs (routing, gate, merge, notices) one worker runs at a time. */
     short_concurrency: positiveInt.default(4),
     /**
-     * Memory that must be free before a worker that already runs an agent
-     * starts another one. Short jobs are never held back by it.
+     * Memory that must be free before a worker that already runs a heavy
+     * job starts another one. Short jobs are never held back by it.
      */
     min_free_memory: size.default("2GB"),
     /** A claimed job with no heartbeat for this long is reaped. */
@@ -125,5 +130,7 @@ export const notices = z
     quote_limit: size.default("4KB"),
     /** Retries when a notice could not be posted. */
     post_attempts: count.default(3),
+    /** After how long people are reminded once of a hold by comment that still stands. `0`: never. */
+    stop_reminder: z.union([z.literal(0), z.literal("0"), duration]).default("3d"),
   })
   .prefault({});

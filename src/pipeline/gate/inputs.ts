@@ -87,16 +87,18 @@ export interface ChecksInput {
   /** With `required-unread`: which rules, and the read permission each needs. Host-written, for the notice. */
   readonly unread?: readonly UnreadRules[];
   /**
-   * With `checks-other-workflow`: the workflow files that ran in another
-   * version than the default branch has now, and why. `outdated`: only that
+   * With `checks-other-workflow`: the workflow files the branch holds in
+   * another version than the compared branch has now, and why. `outdated`: only that
    * branch changed them, and the pull request goes into it. `changed`: the
    * pull request changes one of them. `differs`: neither is known.
    */
   readonly otherWorkflow?: {
     /** Untrusted text. */
     readonly paths: readonly string[];
-    /** The default branch. */
+    /** The branch they were compared with. */
     readonly branch?: string;
+    /** Whether that is the branch the pull request goes into. If not, it is the default branch. */
+    readonly ownBase: boolean;
     readonly why: "outdated" | "changed" | "differs";
   };
   /** With `required-workflow` and `unknown-rule`: the rules. The names are untrusted text. */
@@ -219,9 +221,9 @@ export interface GateInputs {
      */
     readonly openRemarks?: readonly string[];
     /**
-     * The ids of the replies in review threads by a person who is not in
+     * The names (`replyName`) of the replies in review threads by a person who is not in
      * `trustedIds` but can write to the repository or holds a role, or whose
-     * access could not be read. After an answer of the bot's such a reply
+     * access could not be read, or whose author the code host no longer names. After an answer of the bot's such a reply
      * objects like a trusted person's. It never answers a thread. Absent: none.
      */
     readonly objections?: readonly string[];

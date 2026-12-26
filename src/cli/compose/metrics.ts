@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, SqlParam } from "../../core/db.js";
+import { countLongOff } from "../../core/statusRead.js";
 import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { METRIC_CATALOGUE, REJECTED_METRIC } from "../../observability/catalogue.js";
@@ -20,6 +21,7 @@ import { createStatsdExporter } from "../../observability/statsd.js";
 import type { Metrics, MetricsExporter, MetricsReader } from "../../observability/types.js";
 import { parseDuration } from "../../util/duration.js";
 import type { ComposedSecrets } from "./secrets.js";
+import { stopReminderMs } from "./stopReminder.js";
 
 /** The longest the end of a process waits for its metrics to leave. */
 export const FINAL_FLUSH_MS = 5_000;
@@ -35,6 +37,8 @@ const STATSD_EVERY_MS = 15_000;
 /** What a process needs to report its metrics. */
 export interface MetricsInput {
   readonly config: HailConfig;
+  /** The configuration as the process knows it now, where it reads the file again. Default: `config`. */
+  readonly configNow?: () => HailConfig;
   /** The command, such as `worker`: tells the processes of one installation apart. */
   readonly command: string;
   /** False for a process that ends by itself within a run: it opens no endpoint, because no scrape would find it. */
@@ -189,8 +193,8 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     ...{ definitions: METRIC_CATALOGUE, now, rejectedMetric: REJECTED_METRIC },
     ...(statsdExporter === null ? {} : { onSample: statsdExporter.onSample }),
   });
-  const modes = repositoriesByMode(config);
   const setModes = (): void => {
+    const modes = repositoriesByMode(input.configNow?.() ?? config);
     registry.replace("hail_repositories", [
       { labels: { write_mode: "live" }, value: modes.live },
       { labels: { write_mode: "shadow" }, value: modes.shadow },
@@ -202,7 +206,13 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
       ? { exporter: statsdExporter, everyMs: STATSD_EVERY_MS }
       : settings.exporter === "otlp"
         ? {
-            exporter: otlpExporter(input, settings, registry, modes, stop.signal),
+            exporter: otlpExporter(
+              input,
+              settings,
+              registry,
+              repositoriesByMode(config),
+              stop.signal,
+            ),
             everyMs: parseDuration(settings.interval),
           }
         : null;
@@ -226,6 +236,18 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     failed: "metrics.snapshot.failed",
     recovered: "metrics.snapshot.recovered",
   });
+  /** Sets the number of pull requests that are off for long. False when it could not be read: the last number stays. */
+  const setLongOff = async (db: Pick<Db, "query">): Promise<boolean> => {
+    const after = stopReminderMs(input.configNow?.() ?? config);
+    try {
+      const count = after === null ? null : await countLongOff(db, after / 1000);
+      const points = count === null ? [] : [{ labels: {}, value: count }];
+      registry.replace("hail_pull_requests_off_for_long", points);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   let reading: Promise<void> | null = null;
   let readAt = -Infinity;
   /** Copies the numbers that live in the database into the registry. One read at a time, whoever asks. */
@@ -237,11 +259,13 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
           (await db.query(text, values as readonly SqlParam[])).rows,
       };
       reading = readSnapshot({ runner, now })
-        .then((snapshot) => {
+        .then(async (snapshot) => {
+          const counted = await setLongOff(db);
           applySnapshot(registry, snapshot);
           readAt = now().getTime();
-          if (snapshot.unreadable.length === 0) snapshots.succeeded();
-          else snapshots.failed({ sections: [...snapshot.unreadable] });
+          const sections = [...snapshot.unreadable, ...(counted ? [] : ["off"])];
+          if (sections.length === 0) snapshots.succeeded();
+          else snapshots.failed({ sections });
         })
         .finally(() => {
           reading = null;
@@ -284,7 +308,10 @@ export function composeMetrics(input: MetricsInput): ProcessMetrics {
     const port = input.port ?? settings.port;
     const handler = createMetricsHandler({
       ...{ reader: registry, path, log },
-      refresh: () => refresh(db),
+      refresh: () => {
+        setModes();
+        return refresh(db);
+      },
     });
     const outage = outageLog(log, {
       failed: "metrics.listen.failed",

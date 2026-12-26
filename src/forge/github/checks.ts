@@ -1,9 +1,16 @@
 import { HostError, isHostError } from "../types.js";
-import type { Checks, PrRef, RepoRef, Sha } from "../types.js";
+import type { CheckAnnotation, Checks, PrRef, RepoRef, Sha } from "../types.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, optInt, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
-import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./map.js";
+import {
+  ACTOR_FIELDS,
+  mapAnnotation,
+  mapCheckRun,
+  mapCommitStatus,
+  mapRollupContext,
+} from "./map.js";
 import type { WorkflowOrigin } from "./map.js";
 import { pullNode, pullVariables } from "./pulls.js";
 import { createRequiredChecks } from "./requiredChecks.js";
@@ -11,19 +18,17 @@ import type { MayWriteContents } from "./requiredChecks.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /** The check read operations. */
-export interface GitHubChecks extends Required<Pick<Checks, "requiredFor">> {
+export interface GitHubChecks extends Required<Pick<Checks, "requiredFor" | "annotations">> {
   /**
-   * The checks at a commit. `baseSha` is the commit a workflow file is
-   * compared with (a pull request's base); without it the default branch's
-   * head is used.
+   * The checks at a commit. A workflow file is compared with the head of
+   * `baseBranch`; without it the default branch's head is used.
    */
   atCommit(
     repo: RepoRef,
     sha: Sha,
-    options?: { readonly baseSha?: Sha },
+    options?: { readonly baseBranch?: string },
   ): Promise<GitHubCheckRun[]>;
   /**
    * The checks at a pull request's current head, each marked with whether
@@ -101,6 +106,10 @@ const BLOBS_QUERY = `query($owner: String!, $name: String!, $head: String!, $bas
     head: object(expression: $head) { __typename oid }
     base: object(expression: $base) { __typename oid }
   }
+}`;
+
+const BRANCH_HEAD_QUERY = `query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } }
 }`;
 
 const DEFAULT_HEAD_QUERY = `query($owner: String!, $name: String!) {
@@ -196,12 +205,18 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   /**
    * Marks each workflow check with whether its workflow file at `head` is
    * identical to the one at the base commit, and withholds the `sourceId` of
-   * one that is not. A pull request run uses the pull request's copy of the
-   * workflow, so a workflow that the pull request added or edited proves
-   * nothing: its result must not satisfy a requirement bound to a source.
-   * Without a base the default branch's head is used. That is the rule on
-   * purpose, also for a pull request into another branch: everybody who may
-   * push can change a feature branch, and a workflow with it.
+   * one that is not. As far as GitHub documents it, a pull request run takes
+   * the workflow from the merge commit of head and base, and so with the pull
+   * request's edits: a workflow it added or edited proves nothing, and its
+   * result must not satisfy a requirement bound to a source. That has not been
+   * tried on a real repository. What is compared is the file at the head, so a
+   * difference says which version the branch holds, not which one ran.
+   * A base without a name is the default branch. That is the rule on purpose,
+   * also for a pull request into another branch: everybody who may push can
+   * change a feature branch, and a workflow with it. The caller names a branch
+   * only when the operator listed it as one to merge into. A named branch that
+   * is not there throws: falling back to the default branch would judge by
+   * another rule than the one that was asked for.
    * A workflow from another repository never matches.
    *
    * A result that is withheld says so (`otherWorkflow`), with the side that
@@ -211,13 +226,23 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   async function bindToBase(
     repo: RepoRef,
     head: Sha,
-    base: Sha | undefined,
+    base: Sha | { readonly branch: string | undefined },
     checks: readonly GitHubCheckRun[],
   ): Promise<GitHubCheckRun[]> {
     if (!checks.some((check) => check.workflowPath !== undefined)) return [...checks];
-    let against = base;
+    let against: Sha | undefined;
     let branch: string | undefined;
-    if (against === undefined) {
+    if (typeof base === "string") {
+      against = base;
+    } else if (base.branch !== undefined) {
+      branch = base.branch;
+      const variables = { ...ownerAndName(repo), ref: `refs/heads/${branch}` };
+      const data = await api.graphql(BRANCH_HEAD_QUERY, variables, { repo });
+      against = optSha(data, "repository.ref.target.oid", WHAT);
+      if (against === undefined) {
+        throw new HostError("not_found", "the branch to compare workflow files with is not there");
+      }
+    } else {
       const data = await api.graphql(DEFAULT_HEAD_QUERY, ownerAndName(repo), { repo });
       against = optSha(data, "repository.defaultBranchRef.target.oid", WHAT);
       branch = optString(data, "repository.defaultBranchRef.name", WHAT);
@@ -272,13 +297,26 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
   return {
     requiredFor: createRequiredChecks(api, mayWriteContents),
 
+    async annotations(repo, id, signal): Promise<CheckAnnotation[]> {
+      if (!/^\d+$/u.test(id)) throw new HostError("validation", "not a check run id");
+      const page = await api.json({
+        method: "GET",
+        path: `${repoPath(repo)}/check-runs/${id}/annotations`,
+        repo,
+        query: { per_page: "100" },
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!Array.isArray(page)) throw new HostError("transient", "GitHub listed no annotations");
+      return page.map(mapAnnotation);
+    },
+
     async atCommit(
       repo: RepoRef,
       sha: Sha,
-      options: { readonly baseSha?: Sha } = {},
+      options: { readonly baseBranch?: string } = {},
     ): Promise<GitHubCheckRun[]> {
       const commit = sha.toLowerCase();
-      if (!FULL_SHA.test(commit)) {
+      if (!isFullCommitId(commit)) {
         throw new HostError("validation", "checks are read at a full commit id");
       }
       const base = `${repoPath(repo)}/commits/${commit}`;
@@ -305,15 +343,11 @@ export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents
       const workflows = await workflowsAt(repo, commit);
       const workflowOf = (run: unknown): WorkflowOrigin | undefined =>
         workflows.get(optInt(run, "check_suite.id", WHAT) ?? -1);
-      const baseSha = options.baseSha?.toLowerCase();
-      if (baseSha !== undefined && !FULL_SHA.test(baseSha)) {
-        throw new HostError("validation", "the base is a full commit id");
-      }
       return [
         ...(await bindToBase(
           repo,
           commit,
-          baseSha,
+          { branch: options.baseBranch },
           latestCheckRuns(runs, workflowOf).map((run) => mapCheckRun(run, workflowOf(run))),
         )),
         ...current.map((status) => mapCommitStatus(status, commit)),

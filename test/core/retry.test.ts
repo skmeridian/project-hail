@@ -159,6 +159,19 @@ describe("decideAfterError", () => {
     assert.equal(last.action === "fail" && last.outcome.reason, "runners-paused-too-long");
   });
 
+  it("lets a job wait for a budget to open again, however old it is and however often it waited", () => {
+    const month = 31 * 24 * 3600 * 1000;
+    const opens = new Date(now.getTime() + 60_000);
+    const input = { attempt: 6, createdAt: new Date(now.getTime() - month), now, notNowCount: 500 };
+    const budget = new RunnersPausedError("used up", opens, { untilReset: true });
+    const decision = decideAfterError(budget, input);
+    assert.equal(decision.action, "requeue");
+    assert.equal(decision.action === "requeue" && decision.availableAt.getTime(), opens.getTime());
+    // Without a time at which it opens it is a pause like any other.
+    const endless = new RunnersPausedError("used up", undefined, { untilReset: true });
+    assert.equal(decideAfterError(endless, input).action, "fail");
+  });
+
   it("stops refunding once the scope used up its counted re-queues", () => {
     const max = DEFAULT_RETRY_POLICY.maxNotNowRequeues;
     const resetAt = new Date(now.getTime() + 60_000);

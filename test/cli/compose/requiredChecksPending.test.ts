@@ -140,15 +140,23 @@ describe("a result that ran with another version of the workflow file", () => {
       [{ changedBy: "head" }, "feature/one", "changed", /A person has to look/u],
       // Bringing in the base helps only where the base is the branch that moved on.
       [{ changedBy: "branch" }, "feature/one", "differs", /Compare the file/u],
+      // A listed base is compared with itself.
+      [{ changedBy: "branch", branch: "release/1" }, "release/1", "outdated", /merge the base/u],
       [{}, "main", "differs", /Compare the file/u],
     ] as const) {
       const found = decide([other(more)], checks, baseBranch);
       assert.deepEqual([found.reason, found.stop], [`checks-workflow-${reason}`, "refuse"]);
       assert.match(found.message, says);
-      assert.match(found.message, /than the default branch \(`main`\) has now: `\.github/u);
+      const [which, name] =
+        baseBranch === "feature/one" ? ["default", "main"] : ["base", baseBranch];
+      const compared = `than the ${which} branch (\`${name}\`) has now: \`.github`;
+      assert.ok(found.message.includes(compared), found.message);
       assert.equal(/running|not reported/u.test(found.message), false);
       const line = againstLine({ condition: "checks-green", reason: found.reason });
-      assert.match(line, /another version of its workflow file than the default branch has now/u);
+      assert.match(
+        line,
+        /the branch holds another version of a required check's workflow file than the branch Hail compares it with/iu,
+      );
     }
   });
 
@@ -189,9 +197,32 @@ describe("a result that ran with another version of the workflow file", () => {
     assert.equal(stale.reason, "checks-pending");
     const started = decide([run("build", { ...running, sourceId: source })]);
     assert.equal(started.reason, "checks-pending");
-    // The accepted result decides when both are there.
-    const counted = [other(), run("build", { sourceId: source })];
-    const repo = widgets(minimal({ repos: { "octo-org/widgets": { checks } } }));
-    assert.equal(requiredChecksOf(repo, HEAD, { ok: true, value: counted }).verdict, "green");
+  });
+
+  it("wins over a passing or running job of the same name in another workflow", () => {
+    // The host asks for the name, from the app that runs every workflow.
+    const host = {
+      ...{ ok: true as const, value: { checks: [{ name: "build", sourceId: CI }], unread: null } },
+    };
+    const repo = widgets(minimal({ repos: { "octo-org/widgets": { checks: {} } } }));
+    const judge = (...runs: CheckRun[]) => {
+      const { verdict, reason } = requiredChecksOf(repo, HEAD, { ok: true, value: runs }, host);
+      return [verdict, reason];
+    };
+    const twin = (patch: Partial<CheckRun> = {}) =>
+      run("build", { sourceId: `${CI}:workflow:.github/workflows/twin.yml`, ...patch });
+    assert.deepEqual(judge(twin()), ["green", "checks-green"], "alone it answers the rule");
+    for (const runs of [
+      [other(), twin()],
+      [twin(), other()],
+      [other(), twin(running)],
+      [other({}, running), twin()],
+    ]) {
+      assert.deepEqual(judge(...runs), ["missing", "checks-other-workflow"]);
+    }
+    const failed = judge(other(), twin({ conclusion: "failure" }));
+    assert.deepEqual(failed, ["red", "checks-failed"], "a failure that counts comes first");
+    const old = other({}, { headSha: "b".repeat(40) });
+    assert.deepEqual(judge(old, twin()), ["green", "checks-green"], "not for this commit");
   });
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { latestCheckRuns } from "../../../src/forge/github/checks.js";
-import { HostError } from "../../../src/forge/types.js";
+import { HostError, isHostError } from "../../../src/forge/types.js";
 import { setup } from "./hostSetup.js";
 import { BASE, HEAD, R, checkRunJson, page, pr, repo } from "./restFixtures.js";
 import { data } from "./stubTransport.js";
@@ -101,26 +101,39 @@ describe("GitHub checks: workflow identity at a commit", () => {
     ]);
   });
 
-  it("unbinds a check whose workflow file was edited since the given base", async () => {
-    const { transport, host } = setup();
-    const asked: unknown[] = [];
-    const other = "d".repeat(40);
-    transport
-      .on("GET", /check-runs/u, { json: runs([two[0]]) })
-      .on("GET", /statuses/u, { json: [] })
-      .on("GET", /actions\/runs/u, {
-        json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
-      })
-      .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
-      .onGraphql("object(expression", blobs([CI], [], asked));
-    const [check] = await host.checks.atCommit(repo, HEAD, { baseSha: other });
+  it("compares with the branch the caller names, as it is now, and never falls back", async () => {
+    const release = "d".repeat(40);
+    const read = async (tip: string | null, changed: string[]) => {
+      const { transport, host } = setup();
+      const asked: unknown[] = [];
+      const refs: unknown[] = [];
+      transport
+        .on("GET", /check-runs/u, { json: runs([two[0]]) })
+        .on("GET", /statuses/u, { json: [] })
+        .on("GET", /actions\/runs/u, {
+          json: workflowRuns([{ id: 900, check_suite_id: 500, run_attempt: 1, path: CI }]),
+        })
+        .on("GET", /\/compare\//u, new HostError("not_found", "no common history", 404))
+        .onGraphql("ref(qualifiedName", ({ ref }) => {
+          refs.push(ref);
+          return data({ repository: { ref: tip === null ? null : { target: { oid: tip } } } });
+        })
+        .onGraphql("object(expression", blobs(changed, [], asked));
+      const checks = await host.checks.atCommit(repo, HEAD, { baseBranch: "release/1" });
+      return { check: checks[0], asked, refs };
+    };
     const withheldSourceId = `app:15:workflow:${CI}`;
-    assert.deepEqual(check?.otherWorkflow, { withheldSourceId, path: CI }, "the side is not known");
-    // The file exists on the base, but the pull request's copy is what ran.
-    assert.equal(check?.workflowMatchesBase, false);
-    assert.equal(check?.sourceId, undefined);
-    assert.deepEqual(asked, [[`${HEAD}:${CI}`, `${other}:${CI}`]]);
-    await assert.rejects(host.checks.atCommit(repo, HEAD, { baseSha: "main" }), HostError);
+    const same = await read(release, []);
+    assert.equal(same.check?.sourceId, withheldSourceId);
+    assert.deepEqual(same.refs, ["refs/heads/release/1"]);
+    assert.deepEqual(same.asked, [[`${HEAD}:${CI}`, `${release}:${CI}`]]);
+
+    const { check } = await read(release, [CI]);
+    const other = { withheldSourceId, path: CI, branch: "release/1" };
+    assert.deepEqual(check?.otherWorkflow, other, "the side is not known");
+    assert.deepEqual([check?.workflowMatchesBase, check?.sourceId], [false, undefined]);
+
+    await assert.rejects(read(null, []), (err) => isHostError(err, "not_found"));
   });
 
   it("says which side changed a workflow file that is not the default branch's", async () => {
@@ -302,5 +315,31 @@ describe("GitHub checks: workflow identity at a pull request head", () => {
       checks.map((check) => check.status),
       ["queued"],
     );
+  });
+});
+
+describe("GitHub check run annotations", () => {
+  const url = `${R}/check-runs/7/annotations?per_page=100`;
+
+  it("reads path, line, level and text, and calls a new level unknown", async () => {
+    const { transport, host } = setup();
+    const raw = { path: "a.ts", start_line: 3, end_line: 3, title: null, message: "boom" };
+    transport.on("GET", url, {
+      json: [
+        { ...raw, annotation_level: "failure" },
+        { ...raw, annotation_level: "severe", title: "t" },
+      ],
+    });
+    assert.deepEqual(await host.checks.annotations(repo, "7"), [
+      { path: "a.ts", line: 3, level: "failure", message: "boom" },
+      { path: "a.ts", line: 3, level: "unknown", title: "t", message: "boom" },
+    ]);
+    assert.deepEqual(transport.writes, []);
+  });
+
+  it("refuses an id that is no number before a request is built", async () => {
+    const { transport, host } = setup();
+    await assert.rejects(host.checks.annotations(repo, "7/../8"));
+    assert.equal(transport.requests.length, 0);
   });
 });

@@ -1,5 +1,6 @@
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
+import { stopReminderMs } from "../compose/stopReminder.js";
 import type { Db } from "../../core/db.js";
 import { SILENT_WORKER_MS } from "../../core/status.js";
 import type { CommandWords } from "../../core/status.js";
@@ -10,6 +11,7 @@ import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
 import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
+import { ON_REFUSED_EFFECT } from "../../pipeline/handlers/refusedOn.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { safeJson } from "../untrustedText.js";
@@ -46,20 +48,35 @@ export function spanOf(from: Date, to: Date): string {
   return hours > 0 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(minutes)} min`;
 }
 
-/** Whether a worker is at work, from what the listed pull requests show. An idle worker leaves no trace. Pure. */
-export function workerOf({ entries, readAt }: StatusList) {
+/** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. Pure. */
+export function workerOf({ entries, readAt, workers }: StatusList) {
+  const { running, withAgent, stoppedCleanly } = workers;
   const signs = entries.flatMap(({ facts: { job } }) =>
-    job?.claimed === true ? [(job.lastSign ?? job.since).getTime()] : [],
+    job?.claimed === true ? [job.lastSign ?? job.since] : [],
   );
-  const last = signs.length === 0 ? null : new Date(Math.max(...signs));
-  const alive = last !== null && readAt.getTime() - last.getTime() <= SILENT_WORKER_MS;
-  return {
-    state: alive ? "at-work" : "unknown",
-    lastSign: last,
-    note: alive
-      ? "A worker is at work."
-      : "Unknown: no worker is at work on these pull requests, and an idle worker leaves no trace.",
-  };
+  const held = signs.filter((sign) => readAt.getTime() - sign.getTime() <= SILENT_WORKER_MS);
+  const lastSign = [
+    ...signs,
+    ...(workers.lastSign === null ? [] : [workers.lastSign]),
+  ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const say = (state: "running" | "stopped" | "lost" | "unknown", note: string) => ({
+    ...{ state, running, lastSign, note },
+  });
+  if (running > 0) {
+    const agents = withAgent ? "" : " None of them can run an AI agent, so reviews and fixes wait.";
+    return say("running", `${String(running)} worker(s) running.${agents}`);
+  }
+  if (held.length > 0) return say("running", "A worker is at work.");
+  if (workers.lastSign === null) {
+    return say("unknown", "Unknown: no worker has signed in. One of an older version does not.");
+  }
+  const ago = `${spanOf(workers.lastSign, readAt)} ago`;
+  return stoppedCleanly
+    ? say(
+        "stopped",
+        `No worker is running. The last one was stopped or was done ${ago}. That is normal when Hail runs on a schedule.`,
+      )
+    : say("lost", `No worker is running. The last one fell silent ${ago} without stopping.`);
 }
 
 /** One pull request for `--json`. Pure. The shape is a contract with scripts and assistants. */
@@ -79,6 +96,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
   if (status.state === "not-opted-in") return base;
   return {
     ...base,
+    doing: status.doing,
     next: status.next,
     command: status.command,
     ...(status.defaultWord ? { commandNote: COMMAND_NOTE } : {}),
@@ -93,6 +111,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
     /** Only what really happened. Empty in shadow mode. */
     doneByHail: facts.done,
     holds: facts.holds?.count ?? 0,
+    refusedOn: status.refusedOn,
     unknown: status.unknown,
   };
 }
@@ -110,6 +129,9 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   if (status.state === "not-opted-in") return `${lines[0] ?? ""}\n`;
   if (status.defaultWord) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
+  if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
+  const on = status.refusedOn;
+  if (on !== null) lines.push(`Since then ${time(on.at)}: ${on.sentence}`);
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;
   if (next !== null) lines.push(`Next: ${next.step}${at}`);
   if (gate !== null) {
@@ -132,8 +154,20 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   return `${lines.filter((line) => line !== "").join("\n")}\n`;
 }
 
-/** The list for people: how many in each state, then a line for each. Pure. */
-export function listOf(list: StatusList): string {
+/** How many of the entries have been switched off for longer than `after` allows. Pure. */
+export function longOff({ entries, readAt }: StatusList, after: number): number {
+  return entries.filter(
+    ({ facts: { off }, status }) =>
+      status.state === "off" && off !== null && readAt.getTime() - off.notedAt.getTime() > after,
+  ).length;
+}
+
+/**
+ * The list for people: how many in each state, then a line for each. Pure.
+ *
+ * @param offAfter `notices.stop_reminder` in milliseconds; null: never named.
+ */
+export function listOf(list: StatusList, offAfter: number | null): string {
   const { entries, readAt, total, counts } = list;
   const states = [...counts].map(([state, count]) => `${String(count)} ${state}`).join(", ");
   const rows = entries.slice(0, MAX_LINES).map(({ facts, status }) => {
@@ -143,8 +177,13 @@ export function listOf(list: StatusList): string {
     return `${facts.threadKey}${mode}  ${status.state}${since}: ${ACTS[status.who]}. ${looks}${status.cause}\n`;
   });
   const rest = total - rows.length;
+  const old = offAfter === null ? 0 : longOff(list, offAfter);
+  const forLong =
+    old === 0
+      ? ""
+      : ` Switched off for more than ${spanOf(new Date(0), new Date(offAfter ?? 0))}: ${String(old)}.`;
   return [
-    `${String(total)} open pull request(s)${states === "" ? "" : `: ${states}`}. Read ${time(readAt)}.\n`,
+    `${String(total)} open pull request(s)${states === "" ? "" : `: ${states}`}.${forLong} Read ${time(readAt)}.\n`,
     `${workerOf(list).note}\n`,
     ...rows,
     ...(rest > 0 ? [`${String(rest)} more not shown; use --repo to see fewer\n`] : []),
@@ -159,30 +198,39 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
   return number === undefined || typeof repo !== "string" ? undefined : `${repo}#${number}`;
 }
 
+/** What an answer takes from the configuration. */
+interface Told {
+  /** The command words of a repository; null when nobody can say. */
+  readonly words: (repo: string) => CommandWords | null;
+  /** After how many milliseconds an `off` counts as standing for long; null: never. */
+  readonly offAfter: number | null;
+}
+/** The default of `notices.stop_reminder`. */
+const NOTHING_TOLD: Told = { words: () => null, offAfter: 3 * 86_400_000 };
+
 /**
- * The command words of each repository, from the configuration when there is
- * one here. An assistant often has none; then nobody can say (null).
+ * The command words of each repository and `notices.stop_reminder`, from the
+ * configuration when there is one here. An assistant often has none; then
+ * the words are nobody's (null) and the time is the default.
  *
  * Invariant: these are the words Hail listens to, as `composeHandlerDeps`
  * hands them out.
  */
-async function wordsFrom(
-  { env, files, stderr }: CliContext,
-  path: string | undefined,
-): Promise<(repo: string) => CommandWords | null> {
+async function toldBy({ env, files, stderr }: CliContext, path: string | undefined): Promise<Told> {
   try {
     const { config } = await loadConfig({ env, files, ...(path === undefined ? {} : { path }) });
-    return (repo) => {
-      const own = configFor(config, repo)?.commands;
-      if (own === undefined) return null;
-      const { retry, extend, unhold, clear_review: clearReview } = own;
-      return { retry, extend, unhold, clearReview };
+    const words = (repo: string): CommandWords | null => {
+      const own = configFor(config, repo);
+      if (own === undefined || own === null) return null;
+      const { retry, extend, unhold, clear_review: clearReview } = own.commands;
+      return { retry, extend, unhold, clearReview, on: own.consent.on };
     };
+    return { words, offAfter: stopReminderMs(config) };
   } catch {
     // Without a word when nobody named a configuration: there need not be one.
     const named = [path, env[ENV_FILE], env[ENV_INLINE]].some((one) => (one ?? "") !== "");
     if (named) stderr(`hail: ${NO_CONFIG}\n`);
-    return () => null;
+    return NOTHING_TOLD;
   }
 }
 
@@ -225,7 +273,10 @@ export const statusCommand: Command = {
       context.stderr("hail: name the pull request as <owner>/<name>#<number>, or add --repo\n");
       return EXIT_USAGE;
     }
-    const words = await wordsFrom(context, typeof config === "string" ? config : undefined);
+    const { words, offAfter } = await toldBy(
+      context,
+      typeof config === "string" ? config : undefined,
+    );
     const url = context.env[ENV_READ_DATABASE_URL]?.trim() ?? "";
     const reader = url === "" ? undefined : { connectionString: url, schema: READER_SCHEMA };
     const work = async (db: Db): Promise<number> => {
@@ -239,7 +290,7 @@ export const statusCommand: Command = {
         },
         {
           ...{ terminal: TERMINAL_NOTICE_EFFECT, merge: MERGE_EFFECT, fixPush: FIX_PUSH_EFFECT },
-          shadowFlag: SHADOW_EFFECT_FLAG,
+          ...{ shadowFlag: SHADOW_EFFECT_FLAG, onRefused: ON_REFUSED_EFFECT },
         },
         words,
       );
@@ -250,15 +301,20 @@ export const statusCommand: Command = {
           ...{ schema: 1, readAt, total, shown: shown.length },
           access: reader === undefined ? "full" : "read-only",
           ...(threadKey === null
-            ? { counts: Object.fromEntries(list.counts), worker: workerOf(list) }
+            ? {
+                counts: Object.fromEntries(list.counts),
+                /** Of those that are `off`, how many for longer than `notices.stop_reminder`. */
+                offForLong: offAfter === null ? null : longOff(list, offAfter),
+              }
             : { asked: threadKey, found: shown.length > 0 }),
+          worker: workerOf(list),
           pullRequests: shown.map(jsonOf),
         };
         context.stdout(`${safeJson(answer)}\n`);
         return EXIT_OK;
       }
       const [one] = entries;
-      if (threadKey === null) context.stdout(safeLines(listOf(list)));
+      if (threadKey === null) context.stdout(safeLines(listOf(list, offAfter)));
       else if (one !== undefined) context.stdout(safeLines(textOf(one, readAt)));
       else context.stdout(`Hail has no record of ${plain(threadKey)}.\n`);
       return EXIT_OK;

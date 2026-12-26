@@ -15,11 +15,20 @@ function facts(over: Partial<StatusFacts> = {}): StatusFacts {
   return {
     ...{ threadKey: "octo-org/widgets#12", repo: "octo-org/widgets", number: 12, head: HEAD },
     ...{ closedAt: null, shadow: false, optedInAt: ago(600), job: null, agent: null, wait: null },
-    ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null },
-    ...{ reviews: [], done: [], polled: null },
+    ...{ stop: null, gate: null, decision: null, lastJob: null, holds: null, off: null },
+    ...{ reviews: [], done: [], polled: null, workerRunning: null },
     ...over,
   };
 }
+/** A stop as the notice of it is stored. */
+const stopAt = (
+  reason: string,
+  at: Date,
+  over: Partial<NonNullable<StatusFacts["stop"]>> = {},
+): NonNullable<StatusFacts["stop"]> => ({
+  ...{ reason, at, retryLimit: null, retryAtCeiling: false, extendedAt: null },
+  ...over,
+});
 const job = (over: Partial<NonNullable<StatusFacts["job"]>> = {}) => ({
   ...{ kind: "run.internal-review", claimed: true, since: ago(5), dueAt: ago(6) },
   ...{ lastSign: ago(0), waitReason: null },
@@ -45,8 +54,37 @@ const short = (over: Partial<StatusFacts>) => {
 };
 
 describe("statusOf", () => {
+  it("calls a pull request that a person switched off `off`, before everything but its end", () => {
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn: null };
+    const rest = { job: job(), holds: { count: 1, since: ago(7) }, stop: stopAt("hold", ago(5)) };
+    for (const shadow of [null, true, false]) {
+      assert.deepEqual(short({ off, shadow, ...rest }), ["off", "nobody", "fact", 90]);
+    }
+    assert.equal(short({ off, closedAt: ago(1) })[0], "closed");
+    const words = { retry: "", extend: "", unhold: "", clearReview: "", on: "/start" };
+    const own = statusOf(facts({ off }), NOW, words);
+    assert.equal(own.command, "comment on the pull request: /start");
+    assert.equal(statusOf(facts({ off }), NOW).command, "comment on the pull request: bot:on");
+  });
+
+  it("says why a later `on` did not count, and only while the pull request is off", () => {
+    const refusedOn = { reason: "on-hidden", at: ago(5) };
+    const off = { since: ago(90), notedAt: ago(80), byKnown: true, refusedOn };
+    const said = statusOf(facts({ off }), NOW).refusedOn;
+    assert.deepEqual([said?.code, said?.at], ["on-hidden", ago(5)]);
+    assert.match(said?.sentence ?? "", /hidden\. Write a new comment\.$/u);
+    assert.equal(statusOf(facts({ off, closedAt: ago(1) }), NOW).refusedOn, null);
+  });
+
+  it("says what is not known about an `off`, and lists it all the same", () => {
+    const off = { since: null, notedAt: ago(80), byKnown: false, refusedOn: null };
+    const { state, since, unknown } = statusOf(facts({ off }), NOW);
+    assert.deepEqual([state, since], ["off", null]);
+    assert.deepEqual(unknown.slice(0, 2), ["when it was switched off", "who switched it off"]);
+  });
+
   it("says who must act and since when, for each state", () => {
-    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const stop = stopAt("limit-pr-max-files", ago(90));
     const wait = { reason: "external-pending", since: ago(30), until: ago(-30) };
     assert.deepEqual(short({ stop }), ["needs-you", "maintainer", "fact", 90]);
     assert.deepEqual(short({ stop: { ...stop, reason: "kill-switch" } }).slice(0, 2), [
@@ -82,7 +120,7 @@ describe("statusOf", () => {
   });
 
   it("takes a stop as over once a step was asked for after it", () => {
-    const stop = { reason: "limit-pr-max-files", at: ago(90) };
+    const stop = stopAt("limit-pr-max-files", ago(90));
     const queued = (kind: string, since: Date) =>
       short({ stop, job: job({ kind, claimed: false, since, dueAt: ago(1) }) })[0];
     assert.equal(queued("run.fixer", ago(2)), "queued", "bot:fix leaves the stop standing");
@@ -121,14 +159,43 @@ describe("statusOf", () => {
       "assumption",
       3,
     ]);
-    const agent = { startedAt: ago(40), lastOutputAt: ago(IDLE + 1) };
+    const agent = {
+      ...{ startedAt: ago(40), lastOutputAt: ago(IDLE + 1), tool: null, idleLimitMs: null },
+    };
     assert.deepEqual(short({ job: job(), agent }), ["stuck", "operator", "assumption", IDLE + 1]);
     assert.equal(
       short({ job: job(), agent: { ...agent, lastOutputAt: ago(IDLE - 1) } })[0],
       "working",
     );
+    const own = { ...agent, idleLimitMs: (IDLE + 5) * 60_000 };
+    assert.equal(short({ job: job(), agent: own })[0], "working", "the limit of its own run");
     const late = short({ job: job({ claimed: false, dueAt: ago(14) }) });
     assert.deepEqual(late, ["queued", "operator", "assumption", 14]);
+    const why = (workerRunning: boolean | null) =>
+      statusOf(facts({ job: job({ claimed: false, dueAt: ago(14) }), workerRunning }), NOW).cause;
+    assert.match(why(null), /All are busy, or none is running\.$/u);
+    assert.match(why(false), /No worker is running now\.$/u);
+    assert.match(why(true), /A worker is running, so it is busy/u);
+  });
+
+  it("says what the agent does now, only while its worker gives signs, and no name that is not one word", () => {
+    const doing = (name: string, sign = 0) =>
+      statusOf(
+        facts({
+          job: job({ lastSign: ago(sign) }),
+          agent: {
+            ...{ startedAt: ago(12), lastOutputAt: ago(3), idleLimitMs: IDLE * 60_000 },
+            tool: { name, since: ago(4) },
+          },
+        }),
+        NOW,
+      ).doing;
+    assert.equal(
+      doing("Bash"),
+      `running Bash for 4 min; no sign for 3 min, is ended after ${String(IDLE)} min`,
+    );
+    assert.match(doing("rm -rf /srv/secret") ?? "", /^running other for 4 min/u);
+    assert.equal(doing("Bash", 3), null, "a lost worker's agent does nothing that is known");
   });
 
   it("says merged only with a source, and never from a job that ended", () => {
@@ -161,6 +228,9 @@ describe("statusOf", () => {
       short({ shadow: true, decision: value }).slice(0, 2);
     assert.deepEqual(at(decision("would-merge")), ["ready", "nobody"]);
     assert.deepEqual(at(decision("would-merge-if", "manual")), ["ready", "maintainer"]);
+    const unchecked = "unchecked-on-this-forge";
+    assert.deepEqual(at(decision("would-merge-if", "manual", unchecked)), ["ready", "maintainer"]);
+    assert.deepEqual(at(decision("would-merge-if", unchecked)), ["waiting", "maintainer"]);
     assert.deepEqual(at(decision("would-merge-if", "checks-pending", "manual")), [
       "waiting",
       "nobody",
@@ -173,16 +243,40 @@ describe("statusOf", () => {
 
   it("offers the command that moves it", () => {
     const command = (reason: string) =>
-      statusOf(facts({ stop: { reason, at: ago(1) } }), NOW).command;
+      statusOf(facts({ stop: stopAt(reason, ago(1)) }), NOW).command;
     assert.match(command("limit-pr-max-files") ?? "", /bot:extend$/u);
     assert.match(command("no-result") ?? "", /bot:retry$/u);
     assert.match(command("kill-switch") ?? "", /hail kill-switch off$/u);
     assert.equal(statusOf(facts({ job: job() }), NOW).command, null);
   });
 
+  it("names what lifts the limit that ruled a retry out, until an extension came after the notice", () => {
+    const command = (over: Partial<NonNullable<StatusFacts["stop"]>>, reason = "no-result") =>
+      statusOf(facts({ stop: stopAt(reason, ago(10), over) }), NOW).command ?? "";
+    const perHead = { retryLimit: "limit-fix-max-rounds-per-head" };
+    assert.match(command(perHead), /bot:extend$/u);
+    assert.match(command({ ...perHead, extendedAt: ago(20) }), /bot:extend$/u, "an older one");
+    assert.match(command({ ...perHead, extendedAt: ago(5) }), /bot:retry$/u);
+    const ceiling = (retryLimit: string) => command({ retryLimit, retryAtCeiling: true });
+    assert.match(ceiling("limit-fix-max-rounds-per-head"), /^push a new commit/u);
+    assert.match(ceiling("limit-pr-max-changed-lines"), /^make the change smaller/u);
+    assert.match(ceiling("limit-max-elapsed"), /^finish it by hand/u);
+    assert.match(
+      command(perHead, "kill-switch"),
+      /kill-switch off$/u,
+      "a retry was not its way out",
+    );
+  });
+
   it("names the repository's own words, and says when it has only the default ones", () => {
-    const words = { retry: "/again", extend: "/more", unhold: "/go", clearReview: "/clear" };
-    const stopped = (reason: string) => facts({ stop: { reason, at: ago(1) } });
+    const words = {
+      retry: "/again",
+      extend: "/more",
+      unhold: "/go",
+      clearReview: "/clear",
+      on: "/start",
+    };
+    const stopped = (reason: string) => facts({ stop: stopAt(reason, ago(1)) });
     const held = facts({ holds: { count: 1, since: ago(1) } });
     for (const [given, word] of [
       ...([[stopped("no-result"), "/again"] as const, [stopped("size-limit"), "/more"]] as const),

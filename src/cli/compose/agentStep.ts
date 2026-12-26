@@ -17,6 +17,7 @@ import { createUsageLedger, exclusiveLedger } from "../../core/usageStore.js";
 import type { BodyHistory, BodyRevision, CodeHost } from "../../forge/types.js";
 import type { ForgeRegistry, PullRequest, RepoRef } from "../../forge/types.js";
 import { prRefFromThreadKey, threadKeyFor } from "../../forge/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
@@ -41,13 +42,15 @@ import { GitRunner } from "../../workspace/git.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import type { CommitIdentity } from "../../workspace/types.js";
 import { toTrustPolicy } from "./access.js";
-import { toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import { smallestRunOf, toAgentRepoSettings, toFixSettings } from "./agentSettings.js";
+import type { BudgetedRole } from "./agentSettings.js";
 import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
+import type { OnExhaustionOptions } from "./exhaustion.js";
 import { bytes } from "./host.js";
 import { toBudgetRules, toExhaustionConfig } from "./loop.js";
 import { toLoopLimits } from "./limits.js";
@@ -85,6 +88,7 @@ export interface AgentStepInput {
   readonly tracker: TwoPhaseResourceTracker;
   readonly clock: Clock;
   readonly log: Logger;
+  readonly metrics: OnExhaustionOptions["metrics"];
   readonly hostname: string;
   /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
@@ -251,7 +255,8 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
   // Whoever lets the fixer run in live mode changes both in the same pull request.
   const assertShadow = (repo: RepoRef): void => {
-    if (routeRepo(config, repo.slug) !== "shadow") {
+    // The guard's own answer: a worker that started live may have been taken down to shadow.
+    if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
       throw new AgentPortUnavailableError(
         "the fix role for a repository that is not in shadow mode",
       );
@@ -269,7 +274,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     return settings;
   };
   // Settings that cannot be honoured stop the worker here, not the first fix job.
-  for (const repo of Object.values(config.repos)) fixSettingsOf(repo);
+  const budgetedRoles = Object.entries(config.repos).flatMap(([slug, repo]): BudgetedRole[] => {
+    const fix = fixSettingsOf(repo)?.fix ?? null;
+    if (routeRepo(config, slug) === "drop") return [];
+    const { review } = toAgentRepoSettings(config, repo, reviewer);
+    return [review, fix].flatMap((settings) =>
+      settings === null ? [] : [{ repo: slug, settings }],
+    );
+  });
   const assignmentOf = (repo: RepoRef, role: string): RoleAssignment | undefined => {
     const found = repoOf(repo);
     if (found === null) return undefined;
@@ -361,7 +373,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     fixUnsupported: (repo) => {
       const found = repoOf(repo);
       const wanted = found !== null && fixSettingsOf(found) !== null;
-      return wanted && routeRepo(config, repo.slug) !== "shadow";
+      return wanted && writeModeOf(forges.get(repo.forgeId), repo) !== "shadow";
     },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
@@ -384,8 +396,10 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     accountOf: (id) => runners.accountOf(id),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
-      ...{ breakers, clock, log, candidates },
+      ...{ breakers, clock, log, candidates, metrics: input.metrics },
       policy: toExhaustionConfig(config),
+      smallestRun: (limit) =>
+        smallestRunOf(budgetedRoles, limit, config.budgets.unpriced_reservation_usd),
     }),
     agents: {
       run: (runner, request) => {

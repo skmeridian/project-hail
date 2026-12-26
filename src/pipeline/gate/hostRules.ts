@@ -27,6 +27,8 @@ export interface ApprovalFacts {
   /** Every bot the installation lists, for bots the host does not flag. */
   readonly bots?: BotAccounts | undefined;
   readonly lastPusher: Actor;
+  /** Whether a change of the base branch voided an approval that the code host still counts. */
+  readonly voided?: boolean;
 }
 
 const known = (id: string | undefined): id is string => id !== undefined && id !== "";
@@ -329,6 +331,14 @@ function approvalBlocker(
         : "The code host still asks for a review.",
     );
   }
+  const asksHost = sources.some(
+    (source) =>
+      source.terms?.codeOwners === true || (isBound(source) && (source.terms?.approvals ?? 0) > 0),
+  );
+  if (facts.voided === true && asksHost) {
+    // The code host's own verdict still rests on it, and Hail cannot count in the host's place.
+    return missing("An approval that the code host counts is from before the base branch changed.");
+  }
   if (strict.length === 0) return null;
   if ("never" in pusher) return pusher.never;
   const { read } = pusher;
@@ -366,13 +376,15 @@ function approvalBlocker(
  *   itself. A rule it cannot prove refuses, and is named.
  * - Where the host says that the account is bound, its own verdict is proof.
  *   It is still asked for, because in shadow mode no merge is tried that the
- *   host could refuse.
+ *   host could refuse. The host would count an approval by Hail in it, so
+ *   Hail never approves; a test holds `src/` to that.
  * - Where Hail may bypass a rule, its own approval never counts for it.
  * - Resolved conversations are not looked at here: `threads-resolved` asks
  *   for more than any host rule does.
  * - Without facts it never passes: a read that failed waits, and rules the
  *   host did not show refuse. Only a host that cannot tell its rules at all
- *   passes, because there is nothing to ask for.
+ *   passes, because there is nothing to ask for. In shadow mode the answer
+ *   keeps that open (`RULES_UNCHECKED`).
  * - A commit that was never pushed has no approval. Those of the pushed head
  *   are not looked at, and whatever refuses still refuses.
  */
@@ -395,6 +407,7 @@ export const hostRules: Predicate = {
     const { selfIds, botId, bots } = context.inputs.replyAuthors;
     const facts = {
       approval: need(snapshot.approval),
+      voided: snapshot.voided !== undefined,
       pull,
       selfIds: selfIds ?? (botId === null ? [] : [botId]),
       bots,

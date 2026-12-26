@@ -13,9 +13,9 @@ import type { PushAuth } from "../../src/workspace/types.js";
 import { guardWrites } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
-import { WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
+import { agentConfig, WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
 import type { Origin, TempRoot } from "./support/harness.js";
-import { commitFiles, systemClock, TEST_IDENTITY } from "./support/harness.js";
+import { commitFiles, systemClock, TEST_FORMAT, TEST_IDENTITY } from "./support/harness.js";
 import type { PushRig } from "./support/pushRig.js";
 import { makePushRig } from "./support/pushRig.js";
 import type { HostRig } from "./support/rig.js";
@@ -61,6 +61,64 @@ describe("GitHost", () => {
       for (const arg of pushCalls[0]?.args ?? []) {
         assert.equal(arg.startsWith("--force") || arg === "-f" || arg.startsWith("+"), false, arg);
       }
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("judges a base merge by what it adds to git's own merge, and only the merge asked for", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "topic\n" });
+    const mergedBase = await origin.commit("main", { ".github/base.yml": "on: push\n" }, "base");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "merged");
+      const check = (base?: string) =>
+        rig.host.checkPush(ws, {
+          ...{ host: liveHost, remoteUrl: origin.url },
+          ...(base === undefined ? {} : { mergedBase: base }),
+        });
+      const rules = async (base?: string): Promise<string[]> => {
+        const outcome = await check(base);
+        return outcome.kind === "refused" ? outcome.violations.map(({ rule }) => rule) : [];
+      };
+      assert.equal((await check(mergedBase)).kind, "shadowed");
+      // Without the base the same commit is judged as a change of its own.
+      assert.deepEqual(await rules(), ["protected-path"]);
+      assert.deepEqual(await rules(topic.sha), ["history-rewritten"]);
+
+      const amend = async (file: string): Promise<void> => {
+        await commitFiles(root.git, ws.path, { [file]: "x\n" }, "more");
+        await root.git.run(["reset", "--soft", "HEAD~1"], { cwd: ws.path });
+        await root.git.run(["commit", "--quiet", "--amend", "--no-edit"], {
+          cwd: ws.path,
+          identity: TEST_IDENTITY,
+        });
+      };
+      // A protected path slipped into the merge commit itself is still found.
+      await amend(".github/extra.yml");
+      assert.deepEqual(await rules(mergedBase), ["protected-path"]);
+      // A commit on top of the merge is not the merge.
+      await commitFiles(root.git, ws.path, { "src/top.txt": "top\n" }, "on top");
+      assert.deepEqual(await rules(mergedBase), ["history-rewritten"]);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("compares a base merge with the merge the attributes of the base ask for", async () => {
+    const file = "test/names.list";
+    const start = { [file]: "first\n", ".gitattributes": "*.list merge=union\n" };
+    await origin.commit("main", start, "a list both sides add to");
+    const topic = await freshBranch({ [file]: "first\nours\n" });
+    const mergedBase = await origin.commit("main", { [file]: "first\ntheirs\n" }, "base");
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "merged");
+      const at = { host: liveHost, remoteUrl: origin.url, mergedBase };
+      const outcome = await rig.host.checkPush(ws, at);
+      assert.deepEqual([outcome.kind, "files" in outcome && outcome.files], ["shadowed", 0]);
     } finally {
       await lease.release();
     }
@@ -148,9 +206,8 @@ describe("GitHost", () => {
       await writeFile(
         path.join(agentGit, "config"),
         [
+          agentConfig(process.platform, TEST_FORMAT),
           "[core]",
-          "\trepositoryformatversion = 0",
-          "\tbare = false",
           `\thooksPath = ${slash(path.join(agentGit, "hooks"))}`,
           `\tsshCommand = "${command}"`,
           '[filter "evil"]',
@@ -586,7 +643,7 @@ describe("GitHost", () => {
       await commitFiles(root.git, ws.path, { "src/topic.txt": "topic\n" }, "remove");
       const diff = await rig.host.pendingDiff(ws);
       assert.match(diff, /^\+for a moment$/mu);
-      assert.equal(diff.match(/^commit [0-9a-f]{40}$/gmu)?.length, 2);
+      assert.equal(diff.match(/^commit [0-9a-f]{40,64}$/gmu)?.length, 2);
     } finally {
       await lease.release();
     }

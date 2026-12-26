@@ -14,12 +14,18 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { configFor } from "../../../src/config/resolve.js";
 import type { HailConfig, RepoConfig } from "../../../src/config/types.js";
 import type { Db } from "../../../src/core/db.js";
-import type { CheckRun, ForgeRegistry } from "../../../src/forge/types.js";
+import type { CheckRun, ForgeRegistry, PullRequests } from "../../../src/forge/types.js";
+import { FIX_AUTHOR_EFFECT } from "../../../src/pipeline/handlers/fixAuthor.js";
+import type { RuleCommit } from "../../../src/policy/index.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
+import { MemoryEffectLedger } from "../../fakes/handlerStores.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { capabilities, pull } from "../../pipeline/consent/support.js";
+import { passingInputs } from "../../pipeline/gate/fixtures.js";
+import { snapshot } from "../../policy/fixtures.js";
 
 const SLUG = "octo-org/widgets";
 const REPO = { forgeId: "main", slug: SLUG };
@@ -35,10 +41,14 @@ function repoOf(config: HailConfig): RepoConfig {
   return repo;
 }
 /** The composed ports over a host that has only capabilities and a database nobody may use. */
-function step(config: HailConfig) {
+function step(
+  config: HailConfig,
+  prs: Partial<PullRequests> = {},
+  effects = new MemoryEffectLedger(),
+) {
   const forges = {
     defaultForgeId: "main",
-    get: () => ({ capabilities: capabilities() }),
+    get: () => ({ capabilities: capabilities(), prs }),
   } as unknown as ForgeRegistry;
   const outcome = { head: HEAD, outcome: "blocked" } as const;
   const both = () => Promise.resolve({ secrets: outcome, vulnerabilities: outcome });
@@ -47,7 +57,7 @@ function step(config: HailConfig) {
   const registry = { spans: () => [] };
   return composeGateStep({
     ...{ config, forges, db: {} as Db, clock: new FakeClock(), log: new MemoryLogger() },
-    ...{ scans, runtimeConfig, registry },
+    ...{ scans, runtimeConfig, registry, effects },
   });
 }
 
@@ -74,15 +84,6 @@ describe("asksForApproval", () => {
 });
 
 describe("uncomposedConditions", () => {
-  it("names required approvals by people, which nothing counts yet", () => {
-    const missing = (human_approvals: number) => {
-      const config = configured({ approval: { human_approvals } });
-      return uncomposedConditions(config, repoOf(config));
-    };
-    assert.deepEqual(missing(1), ["approval.human_approvals"]);
-    assert.deepEqual(missing(0), []);
-  });
-
   it("names an unreadable input that must refuse at once, which Hail waits for instead", () => {
     const missing = (action: string) => {
       const config = configured({ gate: { on_unreadable: { "checks-green": action } } });
@@ -96,17 +97,19 @@ describe("uncomposedConditions", () => {
     assert.deepEqual(uncomposedConditions(configured(), repoOf(configured())), []);
     const config = configured(
       {
-        rules: { "linked-issue": "advisory", "description-not-empty": "required" },
+        rules: { "linked-issue": "required", "commit-signoff": "required" },
+        approval: { human_approvals: 1 },
         security: {
           risky_changes: [{ id: "ci", paths: [".github/**"], action: "require-approval" }],
         },
       },
       { policy: { plugins: ["./policy.js"] } },
     );
-    assert.deepEqual(uncomposedConditions(config, repoOf(config)), [
+    assert.deepEqual(uncomposedConditions(config, repoOf(config)), ["policy.plugins"]);
+    const main = { ...config.forges["main"], kind: "gitlab" } as HailConfig["forges"][string];
+    assert.deepEqual(uncomposedConditions({ ...config, forges: { main } }, repoOf(config)), [
       "policy.plugins",
-      "rules.description-not-empty",
-      "security.risky_changes",
+      "rules.commit-signoff",
     ]);
   });
 });
@@ -215,6 +218,42 @@ describe("composeGateStep", () => {
     const unlisted = { forgeId: "main", slug: "octo-org/other" };
     assert.throws(() => gateFor(unlisted, rules), GatePartUnavailableError);
     assert.throws(() => gateFor({ ...REPO, forgeId: "other" }, rules), GatePartUnavailableError);
+  });
+
+  it("puts the optional rules and the required approvals in the gate, after what is always on", () => {
+    const { gateFor, facts } = step(
+      configured({ rules: { "linked-issue": "required" }, approval: { human_approvals: 1 } }),
+    );
+    const unread = { ok: false, why: "unreadable" } as const;
+    const rules = { head: HEAD, files: unread, commits: unread, waivers: unread };
+    const setup = gateFor(REPO, rules);
+    const result = setup?.gate.evaluate(snapshot(), passingInputs());
+    assert.ok(result?.kind === "blocked");
+    const reasons = result.blockers.map(({ reason }) => reason);
+    assert.deepEqual(reasons.slice(-2), ["rule-linked-issue", "rule-human-approvals"]);
+    assert.ok(!reasons.includes("condition-not-composed"));
+    assert.equal(facts.rulesRead?.(REPO, "files"), false);
+    assert.equal(facts.rulesRead?.(REPO, "commits"), false);
+  });
+
+  it("gives the rules the commits, with Hail's own ones known by its record of the push", async () => {
+    const pull = new FakeCodeHost({ forgeId: "main" }).addPr({ slug: SLUG });
+    const [first, second] = ["1".repeat(40), "2".repeat(40)];
+    const commits = [
+      { sha: first, message: "Add a widget", parents: ["0".repeat(40)], emails: ["a"] },
+      { sha: second, message: "Fix the widget", parents: [first], emails: [] },
+    ];
+    const effects = new MemoryEffectLedger();
+    const { facts } = step(configured(), { commits: () => Promise.resolve(commits) }, effects);
+    const own = async () =>
+      (await facts.ruleCommits?.(pull, "thread"))?.map((one) => (one as RuleCommit).own);
+    assert.deepEqual(await own(), [false, false]);
+    const [one] = (await facts.ruleCommits?.(pull, "thread")) as readonly RuleCommit[];
+    assert.deepEqual(one?.emails, ["a"], "the rule compares them");
+    await effects.record("thread", FIX_AUTHOR_EFFECT, second, { startHead: first });
+    assert.deepEqual(await own(), [false, true]);
+    const without = step(configured()).facts.ruleCommits?.(pull, "thread");
+    await assert.rejects(without ?? Promise.resolve(), GatePartUnavailableError);
   });
 
   it("tells the gate which accounts are bots: Hail's own and the listed ones", () => {

@@ -1,8 +1,8 @@
 import type { DecisionFence } from "../../core/decisionFence.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { WaitStore } from "../../core/types.js";
+import { isThreadOf } from "../../forge/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey } from "../../forge/types.js";
 
 /** How many waits one sweep hands over; the rest follow at the next one. */
 const WAITS_PER_SWEEP = 100;
@@ -38,11 +38,9 @@ export async function bindHeldRepos(deps: HeldReposDeps): Promise<(threadKey: st
     const decision = await deps.decide(repo);
     const repoId = deps.leaseKeyOf(repo);
     if (!decision.allowed || repoId === null) continue;
-    const covers = (threadKey: string): boolean => {
-      const of = prRefFromThreadKey(threadKey, deps.defaultForgeId)?.repo;
-      return of?.slug === repo.slug && of.forgeId === repo.forgeId;
-    };
-    decisions.bind({ repoId, instanceId, epoch: decision.epoch }, covers);
+    const covers = (threadKey: string): boolean => isThreadOf(repo, threadKey, deps.defaultForgeId);
+    const { epoch, share } = decision;
+    decisions.bind({ repoId, instanceId, epoch, share }, covers);
     held.push(covers);
   }
   return (threadKey) => held.some((covers) => covers(threadKey));

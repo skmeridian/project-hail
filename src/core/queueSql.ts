@@ -2,7 +2,7 @@ import type { Queryable, SqlParam } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
 import { JOB_COLUMNS, asJsonObject } from "./jobRow.js";
 import { TransientError, mergePayloadKeepingMissing } from "./types.js";
-import type { EnqueueResult, JobKind, NewJob, PayloadMergers } from "./types.js";
+import type { EnqueueResult, NewJob, PayloadMergers, ThreadFact } from "./types.js";
 
 /** Name of the index that allows one queued row per dedupe key. */
 export const QUEUED_DEDUPE_INDEX = "job_queued_dedupe_key";
@@ -20,7 +20,7 @@ export const FENCE = `id = $1::bigint AND state = 'claimed' AND claimed_by = $2 
 export const CLAIM_COUNTER = "claim";
 
 /** The head a job's retry budget is scoped to: the `headSha` its payload names, else none. */
-const SCOPE_HEAD = `COALESCE(payload ->> 'headSha', '')`;
+export const SCOPE_HEAD = `COALESCE(payload ->> 'headSha', '')`;
 
 /**
  * Wraps a statement that takes a lease away from its holder by the holder's
@@ -60,6 +60,44 @@ const INSERT_JOB = `
   VALUES ($1, $2, $3, $4::jsonb, COALESCE($5::timestamptz, now()), $6, $7)
   ON CONFLICT (dedupe_key) WHERE state = 'queued' DO NOTHING
   RETURNING id::text AS id`;
+
+const MOVED_ON = `
+  SELECT 1 FROM job
+  WHERE thread_key = $1 AND id <> $2::bigint
+    AND (state IN ('queued', 'claimed') OR id <> ALL($3::bigint[]))
+  LIMIT 1`;
+
+const INSERT_FACT = `
+  INSERT INTO effect (thread_key, kind, key, state, head, detail)
+  VALUES ($1, $2, $3, 'confirmed', $4, $5::jsonb)
+  ON CONFLICT (thread_key, kind, key) DO NOTHING`;
+
+/**
+ * Inserts a job of a thread on which nothing happened but the jobs `seen`;
+ * see `JobStore.enqueueIfIdle`. Must run inside a transaction. The insert
+ * comes first, because it waits for one with the same key that is under way
+ * on another connection; the look at the thread then sees what that one did.
+ */
+export async function insertIfIdle(
+  tx: Queryable,
+  job: NewJob,
+  seen: readonly string[],
+  enqueueId: string,
+  fact?: ThreadFact,
+): Promise<EnqueueResult | null> {
+  const created = await insertJob(tx, job, undefined, enqueueId);
+  if (created === null) return null;
+  const moved = await tx.query(MOVED_ON, [job.threadKey, created.jobId, [...seen]]);
+  if (moved.rowCount === 0) {
+    if (fact !== undefined) {
+      const detail = JSON.stringify(fact.detail);
+      await tx.query(INSERT_FACT, [job.threadKey, fact.kind, fact.key, fact.head ?? null, detail]);
+    }
+    return created;
+  }
+  await tx.query("DELETE FROM job WHERE id = $1::bigint", [created.jobId]);
+  return null;
+}
 
 const LOCK_QUEUED = `
   SELECT id::text AS id, payload,
@@ -216,48 +254,6 @@ export function isEnqueueReplay(err: unknown): boolean {
   return isUniqueViolation(err, ENQUEUE_ID_INDEX);
 }
 
-/**
- * One claim attempt. Parameters: worker, include kinds, exclude kinds,
- * priority threads, lease token.
- *
- * The same statement spends one unit of the job's `(thread, head, step)`
- * claim budget and returns the new total as `claims`, so the spend cannot be
- * lost between the claim and a later write: a worker that dies right after
- * claiming has still spent it.
- */
-export const CLAIM_SQL = `
-  WITH candidate AS (
-    SELECT q.id AS candidate_id
-    FROM job q
-    WHERE q.state = 'queued'
-      AND q.available_at <= now()
-      AND q.kind = ANY($2::text[])
-      AND NOT (q.kind = ANY($3::text[]))
-      AND NOT EXISTS (
-        SELECT 1 FROM job c WHERE c.state = 'claimed' AND c.thread_key = q.thread_key
-      )
-    ORDER BY (q.thread_key = ANY($4::text[])) DESC, q.id ASC
-    LIMIT 1
-    FOR UPDATE OF q SKIP LOCKED
-  ),
-  claimed AS (
-    UPDATE job
-    SET state = 'claimed', claimed_by = $1, lease_token = $5, claimed_at = now(),
-        heartbeat_at = now(), last_activity_at = NULL, attempts = attempts + 1,
-        wait_reason = NULL, updated_at = now()
-    FROM candidate
-    WHERE job.id = candidate.candidate_id
-    RETURNING ${JOB_COLUMNS}
-  ),
-  spent AS (
-    INSERT INTO retry_budget (thread_key, head, step, counter, used)
-    SELECT thread_key, ${SCOPE_HEAD}, kind, '${CLAIM_COUNTER}', 1 FROM claimed
-    ON CONFLICT (thread_key, head, step, counter)
-    DO UPDATE SET used = retry_budget.used + 1, updated_at = now()
-    RETURNING used
-  )
-  SELECT claimed.*, (SELECT used FROM spent) AS claims FROM claimed`;
-
 /** Reads the row a claim call produced, by its token, with the current claim budget total. */
 export const CLAIM_BY_TOKEN_SQL = `
   SELECT ${JOB_COLUMNS},
@@ -266,8 +262,3 @@ export const CLAIM_BY_TOKEN_SQL = `
             AND b.step = job.kind AND b.counter = '${CLAIM_COUNTER}') AS claims
   FROM job
   WHERE lease_token = $1 AND state = 'claimed' AND claimed_by = $2`;
-
-/** Kinds as plain strings for an array parameter. */
-export function kindArray(kinds: readonly JobKind[] | undefined): string[] {
-  return kinds === undefined ? [] : [...kinds];
-}

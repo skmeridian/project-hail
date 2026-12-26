@@ -3,12 +3,16 @@ import { guardOutbound } from "./outboundGuard.js";
 import { defangTags } from "../util/tags.js";
 import type { Blocker, Notice, NoticeKind } from "./types.js";
 
+/** What a `run.notice` job names to ask for the reminder of a hold. It announces no stop, so it is no notice kind. */
+export const HOLD_REMINDER = "hold-reminder";
+
 /** Notice kinds that only inform. Every other kind is a stop and must say what a human can do. */
 export const INFORMATIONAL_NOTICES: readonly NoticeKind[] = [
   "budget-warning",
   "limit-warning",
   "merged",
   "resumed",
+  "work-lost",
   "step-waiting",
 ];
 
@@ -127,9 +131,11 @@ const HEADINGS: Readonly<Record<NoticeKind, string>> = {
   "limit-parked": "Parked at a limit",
   "runner-unavailable": "No agent runner available",
   "runner-paused": "Waiting: agent paused",
+  "approval-needed": "Waiting for an approval",
   "config-invalid": "Configuration invalid",
   "job-failed": "Job failed",
   "wait-expired": "Waiting ended without an answer",
+  "work-lost": "Work on this pull request was lost",
   merged: "Merged",
   resumed: "Work resumed",
   "step-waiting": "A step waits for a worker",
