@@ -145,7 +145,7 @@ Two notes on the agent worker:
 
 ### A step that no worker starts
 
-A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later.
+A step that needs an agent or a workspace waits in the queue until a worker takes it. When that takes too long, a running worker posts one message on the pull request, at most one per commit. The step stays queued and starts by itself later. When the message could not be posted, it is tried again after 6 hours, at most three times in all.
 
 | What Hail sees                                                                 | The message comes after                                                                |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
@@ -209,10 +209,12 @@ What to know when running it:
 
 - **A lost delivery stays lost.** GitHub does not send a failed delivery again by itself. Run at least two copies, or set `polling.enabled` for the same forge as well: a running worker then finds what was lost. A change that arrives both ways is queued once.
 - **A repository you add to the file needs no restart of `hail serve`.** It looks a repository it does not know up in the file as it is then. While the file cannot be read or is not valid, a delivery for such a repository is answered with 503 and shows as failed on GitHub, where you can send it again. Everything else (a new code host, a secret, `default_forge`) is read at start only, and a configuration in `HAIL_CONFIG` cannot change while a process runs.
-- **To stop Hail for a repository, take it out of the file or set it to `mode: off`.** No restart is needed. A running worker looks at the file before every job and before every write, and ends the jobs of that repository without doing anything.
+- **To stop Hail for a repository, take it out of the file or set it to `mode: off`.** No restart is needed. A running worker looks at the file before every job and before every write, and does nothing for that repository from then on.
+  - **Its jobs wait.** The worker looks at each of them again every five minutes. When the repository is back in the file, they go on by themselves. They end after two weeks, or when a worker starts without the repository.
   - **Entries in a merge queue come out first.** A running worker takes the entries Hail made out of the queue, within about a minute, and drops the repository then ([ADR 0012](decisions/0012-ending-what-hail-started-before-a-repository-is-dropped.md)). It logs `merge.queue_leaving` with the pull request numbers and `merge.queue_left` for each one that is out. When one does not come out, it posts one notice on that pull request. **Do not restart the worker before that.** A worker that starts with the repository switched off can only log `merge.queue_left_behind.warn`. So with workers that run once and exit (`--mode once` or `drain`), and when no worker runs, set `mode: shadow` first and switch the repository off when the entries are gone.
   - An agent that is running at that moment runs to its end, and nothing is done with its answer.
-  - `hail serve` may still take events of the repository in. The worker ends those jobs too.
+  - `hail serve` and polling may still take events of the repository in. Those jobs wait too.
+  - **Replace the file by renaming a finished one** (`mv hail.yaml.new hail.yaml`). A file that is read while it is being written can look valid and lack a repository. The jobs of that repository then wait for up to five minutes, and the answer of an agent that ended just then is lost; the agent runs again.
   - **The file has to stay valid.** While it cannot be read or used, a worker goes on with what it read before, so that a typing mistake does not stop every repository. A repository taken out, or set to `off` or `shadow`, in the same edit is then **still served as before**. The worker says so once on standard error and as `config.reread-failed.warn`; `hail config check` finds the mistake before that.
   - The worker keeps the repository's lease until it restarts. Restart it when another instance is to take the repository over.
   - To stop one pull request, take the opt-in label off. A configuration in `HAIL_CONFIG` cannot change while a process runs: stop the worker instead.

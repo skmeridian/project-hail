@@ -353,7 +353,7 @@ describe("hail worker with an agent, in shadow mode", () => {
     assertNothingWritten(text);
   });
 
-  it("a repository taken out of the file during its review is left alone from then on", async () => {
+  it("a repository taken out of the file during its review is left alone until it is back", async () => {
     const helper = path.join(root.dir, "helper.json");
     const [good, runner] = [await readFile(configFile, "utf8"), await readFile(helper, "utf8")];
     const without = path.join(root.dir, "without.yaml");
@@ -367,8 +367,8 @@ describe("hail worker with an agent, in shadow mode", () => {
       );
       const { text } = await hail("worker", "--mode", "drain", "--capabilities", "agent");
       assert.equal((await agentRuns()).length, 1, text);
-      // The review finds the repository gone before it posts, and gives the job back. The decision before
-      // a job (test/cli/compose/configNow.test.ts) ends it when it is taken again.
+      // The review finds the repository gone before it posts, and gives the job back. While the
+      // repository is gone it waits (test/cli/compose/ownedJobs.test.ts).
       assert.deepEqual(
         await jobs(),
         [
@@ -382,6 +382,13 @@ describe("hail worker with an agent, in shadow mode", () => {
       assert.deepEqual(effects.rows, [{ kind: "head-at" }, { kind: "size-measure" }]);
       assert.doesNotMatch(text, /"event":"effect\.would"/u);
       assertNothingWritten(text);
+
+      await writeFile(helper, runner);
+      await writeFile(configFile, good);
+      await scratch.db.query("UPDATE job SET available_at = now() WHERE state = 'queued'");
+      const back = await hail("worker", "--mode", "drain", "--capabilities", "agent");
+      assert.equal((await jobs())[1]?.reason, "review-changes", back.text);
+      assertNothingWritten(back.text);
     } finally {
       await writeFile(helper, runner);
       await writeFile(configFile, good);

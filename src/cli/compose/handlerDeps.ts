@@ -1,9 +1,11 @@
+import { consentWords } from "../../config/consentWords.js";
 import type { HailConfig } from "../../config/types.js";
 import { mayActOn, readOwnership } from "../../core/ownership.js";
 import type { OwnershipDecision } from "../../core/ownership.js";
 import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
+import { holdWords } from "../../util/holdTag.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
@@ -89,7 +91,8 @@ export function ownershipAtStart(input: OwnershipInput, repo: RepoRef): Promise<
  * here, so they can never disagree. A forge that is not composed, a throw
  * and an unreadable lease are all "not allowed". So is a repository that was
  * taken out of the configuration file, or switched off there, after this
- * process started: that is how a person stops Hail for it.
+ * process started (`dropped`): that is how a person stops Hail for it. Work
+ * for it waits, because it may come back; see `ownedOrNotNow`.
  */
 export async function ownershipOf(
   input: OwnershipInput,
@@ -99,15 +102,16 @@ export async function ownershipOf(
   if (settings === undefined || !input.forges.ids().includes(repo.forgeId)) {
     return { allowed: false, reason: "not-listed" };
   }
-  const now = input.configNow === undefined ? settings : listedRepo(await input.configNow(), repo);
-  if (now === undefined) return { allowed: false, reason: "not-listed" };
+  let { mode } = settings;
+  if (input.configNow !== undefined && settings.owned && mode !== "off") {
+    const now = listedRepo(await input.configNow(), repo);
+    if (now?.owned !== true || now.mode === "off") return { allowed: false, reason: "dropped" };
+    mode = stricterMode(mode, now.mode);
+  }
   const key = input.identities.leaseKeyOf(repo);
   return mayActOn(key, await readOwnership(input.ownership, key), {
     instanceId: input.instanceId,
-    repo: {
-      mode: stricterMode(settings.mode, now.mode),
-      owned: settings.owned && now.owned,
-    },
+    repo: { mode, owned: settings.owned },
   });
 }
 
@@ -181,9 +185,10 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       denialNotice: authz.denialNotice,
       tags: {
         // Every word by name, so that a new command without a key here does not compile.
-        hold: DEFAULT_COMMAND_TAG_SET.hold,
-        on: DEFAULT_COMMAND_TAG_SET.on,
-        off: DEFAULT_COMMAND_TAG_SET.off,
+        hold: settings.commands.default_hold_words
+          ? DEFAULT_COMMAND_TAG_SET.hold
+          : settings.commands.hold,
+        ...consentWords(settings.consent),
         review: settings.commands.review,
         fix: settings.commands.fix,
         retry: settings.commands.retry,
@@ -192,7 +197,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         clearReview: settings.commands.clear_review,
         approve: settings.commands.approve,
       },
-      holdMarker: settings.commands.hold,
+      holdMarkers: holdWords(settings.commands.hold, settings.commands.default_hold_words),
       holdEndsWithLine: settings.trust.body_trust !== "none",
       requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
