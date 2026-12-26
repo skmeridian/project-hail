@@ -1,6 +1,15 @@
 import { z } from "zod";
 import { DEFAULT_IDLE_TIMEOUT } from "../../util/idleTimeout.js";
-import { argv, count, duration, envName, httpUrl, positiveInt, text } from "./primitives.js";
+import {
+  argv,
+  count,
+  duration,
+  envName,
+  hostProgram,
+  httpUrl,
+  positiveInt,
+  text,
+} from "./primitives.js";
 
 /** How strongly a runner enforces a capability profile. Mirrors `Enforcement` in the runner contract. */
 export const ENFORCEMENT_LEVELS = ["sandboxed", "tool-policy", "prompt-only"] as const;
@@ -43,8 +52,8 @@ const cliAgent = z.strictObject({
   type: z.literal("cli"),
   /** The adapter: the id of a bundled adapter specification, or a path to one. */
   adapter: text,
-  /** The executable, when it is not the adapter's default. */
-  command: text.optional(),
+  /** The executable, when it is not the adapter's default: a name on `PATH`, or a full path. */
+  command: hostProgram.optional(),
   /** Extra arguments appended to the adapter's own. */
   extra_args: z.array(z.string()).default([]),
   /** A model id. Always configuration: no model name is built into Hail. */

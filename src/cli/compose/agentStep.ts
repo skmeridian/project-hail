@@ -82,7 +82,7 @@ export interface AgentStepInput {
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
-  /** The platform the commands that check a fix claim run on. */
+  /** The platform the agents and the commands that check a fix claim run on. */
   readonly platform: NodeJS.Platform;
   /** The host's environment. An agent sees only the names its own policy allows. */
   readonly env: ConfigEnv;
@@ -218,6 +218,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const runners = await composeRunners(config, {
     files: input.files,
     configDir: input.configDir,
+    platform: input.platform,
     processHost: host,
   });
   agentKeyValues(config, env, runners.tokenEnv).forEach(input.protect);
