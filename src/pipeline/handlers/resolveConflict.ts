@@ -153,8 +153,10 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
       const conflictFiles = await nameFiles(update, conflict);
       const other = otherSideText(conflictFiles);
       /** The reason, with who is on the other side: a person has to talk to somebody. */
-      const named = (left: Unsettled): Unsettled =>
-        other === null ? left : { ...left, why: `${left.why} ${other}` };
+      const named = (left: Unsettled) => ({
+        reason: left.reason,
+        why: other === null ? left.why : `${left.why} ${other}`,
+      });
       const impossible = beyondAnAgent(conflict, {
         isProtected: (path) => resolver.isProtected(path),
       });
