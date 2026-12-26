@@ -30,6 +30,12 @@ export interface ClassifiedError {
   /** For `paused`: a stable code for what the job waits for, when it is not a pause of its agents. */
   readonly waitReason?: string;
   /**
+   * Only with `paused` and `retryAt`: what is paused is a budget the operator
+   * set, and it opens again at `retryAt`. The job may wait for all of that
+   * time, so it uses up nothing that bounds other waiting.
+   */
+  readonly untilReset?: boolean;
+  /**
    * For `paused`: until then waiting costs the job nothing, neither its age nor
    * the number of its re-queues. For a wait that says nothing about the job.
    * After that the usual bounds hold again.
@@ -48,6 +54,7 @@ export type Classification =
       readonly retryClass: Exclude<RetryClass, "rate-limited">;
       readonly retryAt?: Date;
       readonly waitReason?: string;
+      readonly untilReset?: true;
       readonly uncountedUntil?: Date;
     };
 
@@ -87,9 +94,15 @@ export class RateLimitedError extends Error implements ClassifiedError {
 export class RunnersPausedError extends Error implements ClassifiedError {
   readonly retryClass = "paused" as const;
   readonly retryAt?: Date;
-  constructor(message: string, retryAt?: Date, options?: ErrorOptions) {
+  readonly untilReset: boolean;
+  constructor(
+    message: string,
+    retryAt?: Date,
+    options?: ErrorOptions & Pick<ClassifiedError, "untilReset">,
+  ) {
     super(message, options);
     this.name = "RunnersPausedError";
+    this.untilReset = options?.untilReset === true;
     if (retryAt !== undefined) this.retryAt = retryAt;
   }
 }
@@ -222,6 +235,9 @@ export function classifyError(err: unknown): Classification {
   return {
     retryClass: known,
     ...(retryAt instanceof Date ? { retryAt } : {}),
+    ...(known === "paused" && retryAt instanceof Date && candidate.untilReset === true
+      ? { untilReset: true }
+      : {}),
     ...(typeof waitReason === "string" && /^[a-z][a-z-]*$/u.test(waitReason) ? { waitReason } : {}),
     ...(known === "paused" && uncountedUntil instanceof Date ? { uncountedUntil } : {}),
   };

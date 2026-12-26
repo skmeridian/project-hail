@@ -46,12 +46,18 @@ export function fixTurn(
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
 function shownCheck(
-  { name, output, unstable }: FailedCheck,
+  { name, output, unstable, notItsFault }: FailedCheck,
   { checkLog, fix }: FixSettings,
 ): FailedCheck {
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
-  const text = failureLogText(output, { check: name, maxBytes, locate: checkLog.locateSecrets });
-  return { name, output: text ?? LOG_NOT_AVAILABLE, ...(unstable ? { unstable } : {}) };
+  const shown = (text: string): string | null =>
+    failureLogText(text, { check: name, maxBytes, locate: checkLog.locateSecrets });
+  const others = notItsFault?.names.flatMap((one) => shown(one) ?? []);
+  return {
+    ...{ name, output: shown(output) ?? LOG_NOT_AVAILABLE },
+    ...(unstable ? { unstable } : {}),
+    ...(notItsFault && others ? { notItsFault: { ...notItsFault, names: others } } : {}),
+  };
 }
 
 /** A round that finished, with the ids of the findings nobody answered. */
@@ -213,7 +219,7 @@ export async function runFixRound(
   }
   if (!("newHead" in ended)) return ended;
 
-  const { newHead, result, judged, mode, unstable = [] } = ended;
+  const { newHead, result, judged, mode, checks: { unstable = [], old = [] } = {} } = ended;
   const { unanswered } = dispositionCoverage(answerable(scene), result);
   log.event("fix.claims", {
     head: newHead,
@@ -236,6 +242,7 @@ export async function runFixRound(
   await markDone(deps.kit, scope, record, {
     claims,
     ...(unstable.length === 0 ? {} : { unstable: [...unstable] }),
+    ...(old.length === 0 ? {} : { old: old.map(({ command, count }) => ({ command, count })) }),
   });
   return { ...ended, unanswered };
 }
