@@ -365,6 +365,8 @@ const OPERATOR: Readonly<Record<string, string>> = {
   "provider-auth": "The sign-in of an AI agent does not work.",
   "provider-outdated": "The program of an AI agent is too old.",
   "provider-usage-exhausted": "The quota of an AI agent is used up.",
+  "push-permission-unknown":
+    "Hail cannot tell whether a rule of the code host lets it push to the base branch.",
   "rate-limited-too-long":
     "A step was put off for too long, because a service allowed no more requests.",
   "rebase-loses-signatures": "The merge method that is set would lose the signatures.",

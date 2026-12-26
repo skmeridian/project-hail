@@ -8,6 +8,7 @@ import { ACTOR_FIELDS, mapCheckRun, mapCommitStatus, mapRollupContext } from "./
 import type { WorkflowOrigin } from "./map.js";
 import { pullNode, pullVariables } from "./pulls.js";
 import { createRequiredChecks } from "./requiredChecks.js";
+import type { MayWriteContents } from "./requiredChecks.js";
 import type { GitHubCheckRun } from "./types.js";
 
 const WHAT = "GitHub response";
@@ -116,7 +117,7 @@ const DEFAULT_HEAD_QUERY = `query($owner: String!, $name: String!) {
  * for and, where GitHub names the producer, a stable `sourceId`. An empty list means "no checks reported"
  * and is for the caller's policy to judge; it is not success.
  */
-export function createChecks(api: GitHubApi): GitHubChecks {
+export function createChecks(api: GitHubApi, mayWriteContents?: MayWriteContents): GitHubChecks {
   /**
    * The workflow run behind each check suite at a commit. Without permission
    * to read workflow runs the map is empty, and an Actions check then has no
@@ -223,7 +224,7 @@ export function createChecks(api: GitHubApi): GitHubChecks {
   }
 
   return {
-    requiredFor: createRequiredChecks(api),
+    requiredFor: createRequiredChecks(api, mayWriteContents),
 
     async atCommit(
       repo: RepoRef,
