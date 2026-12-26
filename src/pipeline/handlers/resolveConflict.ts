@@ -143,7 +143,10 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
         });
       }
       const conflict = await checkout.openConflict();
-      const impossible = beyondAnAgent(conflict, { regenerates: checkout.regenerates, isProtected: (path) => resolver.isProtected(path) });
+      const impossible = beyondAnAgent(conflict, {
+        regenerates: checkout.regenerates,
+        isProtected: (path) => resolver.isProtected(path),
+      });
       if (impossible !== null) return unsettled(update, impossible);
       const conflictFiles = conflict.files.map(({ path }) => ({ path }));
       const asking = { ...question, conflict: true, conflictFiles };
