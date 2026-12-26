@@ -325,3 +325,46 @@ describe("PgRuntimeConfigStore: concurrent writers", () => {
     assert.deepEqual(await store.get("worker.cap"), trail.at(-1)?.newValue);
   });
 });
+
+it("PgEffectLedger: of a mark and a taking back at the same moment, exactly one wins", async () => {
+  const [thread, kind] = ["octo-org/widgets#1", "merge"];
+  const jobs = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+  const ledger = new PgEffectLedger(testDb.db, { fence });
+  for (const markFirst of [true, false]) {
+    await reset();
+    const dedupeKey = `${thread}:run.merge`;
+    await jobs.enqueue({ kind: "run.merge", threadKey: thread, dedupeKey, payload: {} });
+    const lease = (await jobs.claim({ workerId: "host-a:1" }))?.lease;
+    assert.ok(lease !== undefined);
+    await ledger.reserve(thread, kind, "k");
+    await ledger.markAttempted(thread, kind, "k", lease, true);
+    const steps = [
+      () => ledger.markLeaving(thread, kind, "k", lease),
+      () => ledger.takeBackNeverLeft(thread, kind, "k", lease),
+    ];
+    const waiting = async (count: number) => {
+      for (;;) {
+        const { rows } = await testDb.db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if ((rows[0]?.n ?? 0) >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    // Both wait for the row on connections of their own, in either order, and go when it is free.
+    const running = await testDb.db.transaction(async (tx) => {
+      await tx.query("SELECT 1 FROM effect FOR UPDATE");
+      const started: Promise<boolean>[] = [];
+      for (const step of markFirst ? steps : steps.toReversed()) {
+        started.push(step());
+        await waiting(started.length);
+      }
+      return { started };
+    });
+    const won = await Promise.all(running.started);
+    assert.deepEqual([...won].sort(), [false, true]);
+    const [marked] = markFirst ? won : won.toReversed();
+    assert.equal((await ledger.get(thread, kind, "k")) !== null, marked, "the row says who won");
+  }
+});

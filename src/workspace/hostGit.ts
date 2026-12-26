@@ -13,6 +13,7 @@ import {
 } from "../forge/writeGuard.js";
 import type { CodeHost, RepoRef } from "../forge/types.js";
 import { isCommitId } from "../util/commitId.js";
+import { conflictOrigins } from "./conflictOrigins.js";
 import type { AgentHead } from "./agentRepo.js";
 import {
   assertSealed,
@@ -58,6 +59,8 @@ import { PushOutcomeUnknownError } from "./types.js";
 /** Fetched commits land under this prefix in a ref that lives for one call. */
 const TEMP_REFS = "refs/hail/tmp";
 
+/** At most this many paths go into one log event; the count beside them is complete. */
+const MAX_LOGGED_PATHS = 20;
 /** The message of the merge commit after a conflict was settled. Fixed: no agent text in it. */
 const SETTLED_MESSAGE = "Merge the base branch and settle its conflicts";
 
@@ -497,7 +500,10 @@ export class GitHost implements HostGit {
       (file) => this.lockfileRule(file) !== undefined,
     );
     const merge: OpenMerge = { tree, ours, theirs, conflictedPaths, lockfiles };
-    const files = await readConflicts(git, local, merge);
+    const conflicts = await readConflicts(git, local, merge);
+    const paths = conflicts.map((file) => file.path);
+    const origins = await conflictOrigins(git, local, merge, paths);
+    const files = conflicts.map((file) => ({ ...file, ...origins.get(file.path) }));
     await this.rebuildIndex(workspace, ours, signal);
     // What is in the tree from here on is not the agent's work, and must not be taken for it.
     this.unfinished.add(workspace.gitDir);
@@ -920,10 +926,12 @@ export class GitHost implements HostGit {
     if (confirmed !== facts.newHead) return { kind: "head-moved", remoteHead: confirmed };
     log.event("workspace.pushed", { thread: workspace.threadKey, head: facts.newHead });
     // How often this happens says whether the check for lost base changes misses too much.
-    const { settledByHand } = facts.mergedBase;
+    const { settledByHand, goneFromBranch } = facts.mergedBase;
     if (settledByHand > 0) {
       log.event("workspace.pushed.settled-by-hand", {
         ...{ thread: workspace.threadKey, head: facts.newHead, files: settledByHand },
+        // A file that was moved and rewritten looks like a deleted one: only its name tells them apart.
+        ...{ gone: goneFromBranch.length, gone_paths: goneFromBranch.slice(0, MAX_LOGGED_PATHS) },
       });
     }
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };

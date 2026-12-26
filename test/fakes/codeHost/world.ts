@@ -37,7 +37,7 @@ import type {
 
 /** Every operation of the fake, named `<service>.<method>`. Failure injection and the call log use these names. */
 export type FakeOp =
-  | `prs.${"get" | "list" | "mergeability" | "behindBase" | "size" | "files" | "commits" | "diff" | "create" | "update" | "setDraft" | "merge"}`
+  | `prs.${"get" | "list" | "mergeability" | "behindBase" | "size" | "files" | "commits" | "mergedWith" | "diff" | "create" | "update" | "setDraft" | "merge"}`
   | `comments.${"post" | "list" | "get"}`
   | `labels.${"list" | "add" | "remove" | "ensure" | "find"}`
   | `reviews.${"list" | "texts" | "dismissals" | "approve" | "approvals" | "requestReview"}`

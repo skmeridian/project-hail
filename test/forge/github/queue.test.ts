@@ -138,6 +138,15 @@ describe("GitHub merge queue", () => {
     }
   });
 
+  it("does not take an error without a type for a refusal of the queue", async () => {
+    const { transport, host } = setup();
+    transport
+      .onGraphql("mergeQueueEntry { id state enqueuedAt", () => entryReply(HEAD, null))
+      .onGraphql("enqueuePullRequest", () => ({ json: { errors: [{ message: "invented" }] } }));
+    await assert.rejects(host.mergeQueue.enqueue(pr, HEAD), (err) => isHostError(err, "transient"));
+    assert.equal(transport.writes.length, 1, "it is not sent a second time");
+  });
+
   it("dequeues only what is queued", async () => {
     const { transport, host } = setup();
     transport
