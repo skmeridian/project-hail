@@ -1,5 +1,5 @@
 {
-  "item": "Check of agents that read outside their checkout (`reads_outside`), at the start and before each run",
+  "item": "Check of agents that read outside their checkout (`reads_outside`), at the start and before each job",
   "level": "unit",
   "wired": "yes",
   "date": "2026-12-26",

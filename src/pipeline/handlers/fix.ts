@@ -397,6 +397,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     const turn: TurnInput = {
       ...fixTurn(scoped, fix, fixRuns, consent.authorTrusted),
+      look: deps.readingLook(),
       ...waitNotices(kit, ctx, scope, at),
     };
     const ticket = await openTicket(deps, turn);

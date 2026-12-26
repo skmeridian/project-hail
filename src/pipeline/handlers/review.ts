@@ -403,6 +403,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       exclude: authors,
       excludeIsPreference: settings.distinctFromFixer === "prefer",
       ...waitNotices(kit, ctx, scope, at),
+      look: deps.readingLook(),
       now: clock.now(),
       queuedAt: job.createdAt,
       log,

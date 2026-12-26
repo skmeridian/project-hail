@@ -20,7 +20,7 @@ import type {
   RunResult,
   Runner,
 } from "../../runners/types.js";
-import type { AgentStepDeps, ReadingRefusal, RoleSettings } from "./ports.js";
+import type { AgentStepDeps, ReadingLook, ReadingRefusal, RoleSettings } from "./ports.js";
 import type { RunWatch, Watched } from "./runWatch.js";
 
 /** What a turn runs with. Everything is decided by the host before the model is called. */
@@ -48,6 +48,8 @@ export interface TurnInput {
   readonly onHeld?: (held: readonly BreakerRecord[]) => Promise<void>;
   /** Called before the job goes back to waiting for the cleanup of `count` checkouts. */
   readonly onCheckoutsLeft?: (count: number) => Promise<void>;
+  /** The job's look at what its agents may read, shared by all its turns. Absent: a look of this ticket's own. */
+  readonly look?: ReadingLook;
   /** When the job was made: the longer it waits for a free account, the less often it looks. */
   readonly queuedAt?: Date;
   readonly now: Date;
@@ -116,7 +118,7 @@ type TurnDeps = Pick<
   | "runnerAuth"
   | "accountOf"
   | "leftCheckouts"
-  | "readingRefusal"
+  | "readingLook"
   | "runs"
   | "budget"
   | "agents"
@@ -141,8 +143,9 @@ type TurnDeps = Pick<
  *   removed from this machine, no run starts: `onCheckoutsLeft` is called and
  *   the job waits (`CheckoutsLeftError`, no attempt spent).
  * - Whether an agent that may read outside its checkout may work here is asked
- *   again before every run: a private repository can become public. When it
- *   may not, no other agent is tried and the refusal is returned.
+ *   by every job, before anything is recorded, reserved or started: a private
+ *   repository can become public. When it may not, no other agent is tried
+ *   and the refusal is returned.
  * - The run's row is written before the reservation and before anything is
  *   started; a refused reservation ends the row again.
  * - Nothing is reserved when a budget would be exceeded. The exhaustion
@@ -154,7 +157,7 @@ export async function openTicket(
   deps: TurnDeps,
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
-  const { role, threadKey, repo } = input;
+  const { role, threadKey, repo, look = deps.readingLook() } = input;
   const left = await deps.leftCheckouts(threadKey);
   if (left >= MAX_LEFT_CHECKOUTS) {
     input.log.event("assignment.checkouts-left", { role, count: left });
@@ -178,7 +181,7 @@ export async function openTicket(
       };
     }
     const { profile } = input;
-    const refusal = await deps.readingRefusal({ threadKey, role, profile, runner: runner.id });
+    const refusal = await look({ threadKey, role, profile, runner: runner.id });
     if (refusal !== null) {
       input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
       return { kind: "reads-outside", refusal };

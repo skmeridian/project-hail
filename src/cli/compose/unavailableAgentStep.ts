@@ -42,7 +42,7 @@ export function unavailableAgentStep(
     runnerAuth: refuseNow("runner credentials"),
     accountOf: refuseNow("accounts"),
     leftCheckouts: refuse("checkouts"),
-    readingRefusal: refuse("agents"),
+    readingLook: refuseNow("agents"),
     onExhaustion: refuse("exhaustion"),
     runs: { start: refuse("runs"), startWithin: refuse("runs"), finish: refuse("runs") },
     agents: { run: refuse("agents") },

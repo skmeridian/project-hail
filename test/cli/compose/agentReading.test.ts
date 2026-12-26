@@ -198,7 +198,11 @@ describe("the look before each run", () => {
       runner === "claude"
         ? (["review", "read-only"] as const)
         : (["fix", "workspace-write"] as const);
-    return look({ threadKey: "octo-org/widgets#7", role, profile, runner });
+    const job = look();
+    const turn = () => job({ threadKey: "octo-org/widgets#7", role, profile, runner });
+    const answer = await turn();
+    assert.equal(await turn(), answer, "a repair turn gets the same answer");
+    return answer;
   };
   const no = (): Promise<boolean> => Promise.resolve(false);
   const yes = (): Promise<boolean> => Promise.resolve(true);
@@ -208,6 +212,18 @@ describe("the look before each run", () => {
     assert.equal(await ask(yes), "public");
     assert.equal(await ask(yes, { mode: "shadow" }), null);
     assert.equal(await ask(yes, { runner: "claude" }), null, "it stays inside its checkout");
+  });
+
+  it("asks the code host once for a job, and again for the next one", async () => {
+    let asked = 0;
+    const count = (): Promise<boolean> => {
+      asked += 1;
+      return no();
+    };
+    await ask(count);
+    assert.equal(asked, 1);
+    await ask(count);
+    assert.equal(asked, 2);
   });
 
   it("notices another version of the CLI, a role nobody accepted and a readable sign-in", async () => {

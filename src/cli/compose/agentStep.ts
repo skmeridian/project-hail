@@ -403,7 +403,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     runners: runners.registry,
     runnerAuth: (id) => runners.authOf(id),
     accountOf: (id) => runners.accountOf(id),
-    readingRefusal: createReadingLook({
+    readingLook: createReadingLook({
       ...{ config, registry: runners.registry, platform: input.platform, forges },
     }),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),

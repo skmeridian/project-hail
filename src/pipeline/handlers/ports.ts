@@ -107,6 +107,19 @@ export type HandlerHost = CodeHost;
  */
 export type ReadingRefusal = "public" | "not-accepted" | "sign-ins";
 
+/**
+ * Looks whether an agent may work on a pull request although it may read files
+ * outside its checkout. Null: it may. Otherwise why not. One look asks the
+ * code host and each CLI at most once, however many turns the job takes.
+ * Throws when the code host gave no answer, so the job comes back.
+ */
+export type ReadingLook = (run: {
+  readonly threadKey: string;
+  readonly role: string;
+  readonly profile: CapabilityProfile;
+  readonly runner: string;
+}) => Promise<ReadingRefusal | null>;
+
 /** A checkout request: one pull request at one exact commit, for one job. */
 export interface CheckoutRequest {
   readonly pull: PullRequest;
@@ -262,17 +275,8 @@ export interface AgentStepPorts {
   runnerAuth(runnerId: string): RunnerAuth;
   /** The account behind a runner's sign-in, or null for a runner that shares none (an API key). */
   accountOf(runnerId: string): AgentAccount | null;
-  /**
-   * Looks, now, whether this agent may work on the pull request although it
-   * may read files outside its checkout. Null: it may. Otherwise why not.
-   * Throws when the code host gave no answer, so the job comes back.
-   */
-  readingRefusal(run: {
-    readonly threadKey: string;
-    readonly role: string;
-    readonly profile: CapabilityProfile;
-    readonly runner: string;
-  }): Promise<ReadingRefusal | null>;
+  /** A fresh {@link ReadingLook}, one for each job that starts agents. */
+  readingLook(): ReadingLook;
   /** How many checkouts of a pull request are still on this machine although no job uses them. */
   leftCheckouts(threadKey: string): Promise<number>;
   /**
