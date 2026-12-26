@@ -145,10 +145,7 @@ describe("the base branch of a pull request", () => {
 
   it("is read again right before the write, twice", async () => {
     // Before the last facts are read, and after them: at the ownership read, which follows them.
-    for (const [moment, expected] of [
-      ["planned", "base-stacked"],
-      ["judged", "base-changed"],
-    ] as const) {
+    for (const moment of ["planned", "judged"] as const) {
       let planned = false;
       const retarget = (): unknown => s.h.host.editPr(s.pr.ref, { baseBranch: PARENT });
       const s: Scene = stacked("main", (h) => ({
@@ -167,10 +164,11 @@ describe("the base branch of a pull request", () => {
         return held;
       };
       const { job, queued } = await s.merge();
-      assert.equal(job.outcome?.reason, expected, moment);
+      assert.equal(job.outcome?.reason, "base-changed", moment);
       assert.equal(merged(s), 0, moment);
       const next = queued.map(({ kind }) => kind);
       assert.deepEqual(next, ["run.merge"], "the gate decides again");
+      assert.equal(reason(await s.gate()), "base-stacked", moment);
     }
   });
 
