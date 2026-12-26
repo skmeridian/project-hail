@@ -10,7 +10,7 @@ import { GitRunner } from "../../src/workspace/git.js";
 import { GitHost } from "../../src/workspace/hostGit.js";
 import { PushOutcomeUnknownError } from "../../src/workspace/types.js";
 import type { PushAuth } from "../../src/workspace/types.js";
-import { guardWrites } from "../../src/forge/writeGuard.js";
+import { WriteModeChangedError, guardWrites, pinWriteMode } from "../../src/forge/writeGuard.js";
 import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../fakes/logger.js";
 import { agentConfig, WorkspaceTamperedError } from "../../src/workspace/agentRepo.js";
@@ -493,6 +493,41 @@ describe("GitHost", () => {
           return true;
         },
       );
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("a mode that changes right before the push refuses it, and no outcome is looked up", async () => {
+    const real = new NodeExec();
+    const now = { mode: "live" as "live" | "shadow" };
+    const ran: string[] = [];
+    const exec: Exec = {
+      async run(spec) {
+        const name = ["push", "ls-remote"].find((command) => spec.args.includes(command));
+        if (name !== undefined) ran.push(name);
+        const result = await real.run(spec);
+        if (name === "ls-remote") now.mode = "shadow";
+        return result;
+      },
+    };
+    const git = new GitHost({
+      git: new GitRunner({ exec, hostEnv: process.env }),
+      log: new MemoryLogger(),
+      identity: TEST_IDENTITY,
+      lockfiles: TEST_LOCKFILES,
+      pushPolicy: TEST_POLICY,
+    });
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      const guarded = guardWrites(fakeHost, () => now.mode, { log: new MemoryLogger() });
+      const { host } = pinWriteMode(guarded, ws.repo);
+      await commitFiles(root.git, ws.path, { "src/topic.txt": "v2\n" }, "fix");
+      await assert.rejects(git.push(ws, { auth, host }), WriteModeChangedError);
+      assert.deepEqual(ran, ["ls-remote"], "nothing was pushed, so nothing is read back");
+      assert.equal(await remoteSha(topic.name), topic.sha);
     } finally {
       await lease.release();
     }

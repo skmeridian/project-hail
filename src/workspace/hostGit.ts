@@ -8,6 +8,7 @@ import {
   assertWritable,
   isIssuedPushCredential,
   sendWhenLive,
+  WriteModeChangedError,
   WriteRefusedError,
   writeModeOf,
 } from "../forge/writeGuard.js";
@@ -690,7 +691,8 @@ export class GitHost implements HostGit {
       }
     } catch (error) {
       // A refusal was thrown before anything was sent: there is no outcome to look up.
-      if (error instanceof WriteRefusedError || isLeaseNotHeld(error)) throw error;
+      const refused = error instanceof WriteRefusedError || error instanceof WriteModeChangedError;
+      if (refused || isLeaseNotHeld(error)) throw error;
       // A push that failed or was aborted after it was sent has an unknown
       // outcome. Read the remote, without the aborted signal; never guess.
       let after: string | null;
