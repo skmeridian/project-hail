@@ -74,7 +74,7 @@ HAIL_LIVE_CHECK_WRITE=yes pnpm exec tsx scripts/live-check/main.ts octo-org/widg
 
 The exit code is 0 when every step is as expected, 1 when a step is not or was not tried, and 2 when nothing was checked.
 
-A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The four `not tried` lines at the bottom of the table (`reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
+A step whose verdict is `not tried` makes the exit code 1. That is what the merge-queue steps do when `live-check-rules` has no merge queue, which is the case on a repository that is not a public repository of an organisation, or a repository of an organisation on GitHub Enterprise Cloud. The five `not tried` lines at the bottom of the table (`checks.publishOwn`, `reviews.requestReview`, `ciReruns.rerun`, `issues.create`, `issues.update`) are always printed and do not change the exit code.
 
 ## Read the result
 
