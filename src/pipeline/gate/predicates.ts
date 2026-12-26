@@ -304,6 +304,9 @@ export const externalReview: Predicate = {
   recheckAtMerge: true,
 };
 
+const AUTHOR_GONE =
+  "The author of this comment no longer exists. Resolve the thread if it is settled.";
+
 const OPENED_AGAIN =
   "Somebody commented after Hail's answer who is trusted, can write to the repository, or whose access Hail could not read, and Hail does not read whether a comment agrees. Resolve the thread to accept Hail's answer. Or leave it open, and the next fix round answers the comment. Only a maintainer named in Hail's configuration can settle it by resolving; when somebody else already resolved it, such a maintainer opens it and resolves it again.";
 
@@ -327,7 +330,7 @@ export const threadsResolved: Predicate = {
     const { internalReview: internal, externalReview: external } = context.config;
     const reviewed = internal === "required" || external === "required";
     const by = context.inputs.replyAuthors;
-    const { open, objected, silent } = blockingThreads(threads, by, reviewed);
+    const { open, objected, orphaned, silent } = blockingThreads(threads, by, reviewed);
     if (open.length > 0) {
       const how =
         "Read each one on the code host, then resolve it there; the author of this pull request or anyone with write access can. Hail leaves open what it may not resolve, such as a thread opened by an account it does not trust, or one with a comment by an account whose role it could not read.";
@@ -339,6 +342,7 @@ export const threadsResolved: Predicate = {
           `${String(open.length)} review thread(s) are unresolved: ${placesOf(open)}.`,
           ...(open.length > objected.length ? [how] : []),
           ...again,
+          ...(orphaned.length === 0 ? [] : [`About ${placesOf(orphaned)}: ${AUTHOR_GONE}`]),
         ].join(" "),
         "refuse",
       );
