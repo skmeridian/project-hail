@@ -27,7 +27,7 @@ describe("Transcript", () => {
     transcript.event({ kind: "init", model: "widget-large" });
     transcript.event({ kind: "text", text: "Looking at the diff.\nTwo files changed." });
     transcript.event({ kind: "tool", name: "read", input: { path: "src/a.ts" } });
-    transcript.event({ kind: "tool-result", ok: true, output: "42 lines" });
+    transcript.event({ kind: "tool-result", ok: true, exitCode: 0, output: "42 lines" });
     transcript.event({ kind: "usage", inputTokens: 10, outputTokens: 5, turns: 2 });
     transcript.event({ kind: "raw", stream: "stderr", line: "warning" });
     transcript.event({ kind: "final", text: "done" });
@@ -37,7 +37,7 @@ describe("Transcript", () => {
       "2026-01-01T00:00:02.000Z init        model=widget-large",
       "2026-01-01T00:00:03.000Z say         Looking at the diff.\\nTwo files changed.",
       '2026-01-01T00:00:04.000Z tool        read {"path":"src/a.ts"}',
-      "2026-01-01T00:00:05.000Z tool-result read after=1.0s ok=true 42 lines",
+      "2026-01-01T00:00:05.000Z tool-result read after=1.0s ok=true exit=0 bytes=8 42 lines",
       "2026-01-01T00:00:06.000Z usage       in=10 out=5 turns=2",
       "2026-01-01T00:00:07.000Z stderr      warning",
       "2026-01-01T00:00:08.000Z final       error=false done",
