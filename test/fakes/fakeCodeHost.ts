@@ -308,6 +308,16 @@ export class FakeCodeHost implements CodeHost {
     this.world.repo(repo).requiredChecks.set(branch, required);
   }
 
+  /** A label the repository offers, whether a pull request carries it or not. */
+  addLabel(repo: RepoRef, name: string): void {
+    this.world.repo(repo).labelDefs.set(name, { color: "ededed" });
+  }
+
+  /** An account the forge shows when asked for its id. */
+  addAccount(actor: Actor & { readonly id: string }): void {
+    this.world.accounts.set(actor.id, actor);
+  }
+
   /** Simulates a push to the pull request branch: the head moves and earlier verdicts no longer apply to it. */
   pushHead(pr: PrRef, sha?: Sha): Sha {
     const record = this.world.pr(pr);

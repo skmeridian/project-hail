@@ -1107,6 +1107,14 @@ test("shadow mode: every step runs as a recorded, held-back effect and the round
     rows.every((row) => row.detail?.["shadow"] === true),
     "every row is flagged",
   );
+  assert.deepEqual(
+    rows
+      .filter((row) => typeof row.detail?.["text"] === "string")
+      .map((row) => row.kind)
+      .sort(),
+    ["fix-post", "thread-reply"],
+    "what would have been posted is kept whole",
+  );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: before, step: "fix-run" }), 1);
   assert.equal(w.fixCheckouts.released, 1);
 
@@ -1341,4 +1349,20 @@ test("the registered handler runs through the real job runner and stores the nex
     report.queued.map((job) => [job.kind, job.payload["headSha"]]),
     [["run.internal-review", w.head()]],
   );
+});
+
+test("a repository where the fixer may not run yet stops with one notice of its own, before anything runs", async () => {
+  const w = await ready();
+  w.agent.fixUnsupported = true;
+  const outcome = await run(w);
+  assert.deepEqual([outcome.kind, outcome.reason], ["done", "fix-live-unsupported"]);
+  assert.deepEqual(
+    notices(outcome).map((payload) => [payload["notice"], payload["reason"]]),
+    [["config-invalid", "fix-live-unsupported"]],
+  );
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.equal(w.agents.calls.length, 0, "no agent");
+  assert.deepEqual(w.host.writes(), [], "no write");
+  w.host.editPr(w.pr, { state: "closed" });
+  assert.deepEqual(notices(await run(w)), [], "a closed pull request is told nothing");
 });

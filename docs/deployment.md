@@ -110,7 +110,7 @@ What it is not yet:
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal.
 - **GitHub only.** A served repository on another forge kind is refused at start.
 - **Few handlers.** The notice step (`run.notice`) is real. A job kind without a handler ends `ignored` (an event) or `failed` with a queued notice job (a `run.*` step).
-- **Reviews and fixes run in shadow mode only.** A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
+- **Reviews and fixes run in shadow mode only.** A fix job in a repository in another mode stops before any agent runs, with one notice (`fix-live-unsupported`). A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
 - **The object cache is cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry that each use extends (`workspace.ttl`). A cleaning pass removes one that has expired, or that must go for `workspace.cache.max_size` or `workspace.max_disk`, and never one in use. Set `workspace.cache.enabled: false` to keep none.
 - **No metrics export.** Metrics are recorded in memory.
 - **Cleaning needs no timer.** A worker removes what its own jobs made when they end. What a crashed worker left goes when a worker runs on that host again, or with `hail gc` there ([cleanup.md](cleanup.md#running-it)). In a container that means the same container or volume; the files of a container that is gone went with it.
@@ -148,6 +148,20 @@ Two notes on the agent worker:
 Hail knows a machine by its host name. A container gets a new one each time it is made, unless you set it. **When the workspace is on a volume that outlives the container, give the container a fixed host name**: `hostname:` in Compose, a StatefulSet in Kubernetes. Otherwise the new container takes what the old one left for the property of another machine, and keeps it for a week ([cleanup.md](cleanup.md#a-host-that-is-gone)). With an `emptyDir` or a `tmpfs` it does not matter, because the files go with the container.
 
 **Two workers that run at the same time on different machines must never have the same name.** A worker looks for the processes of its own name on its own machine, and takes them for ended when it does not find them. So do not scale a service with a fixed host name; give each copy its own.
+
+### When a worker does not start
+
+It says why on standard error, exits 1 and has claimed nothing. No message contains a credential, a host name or a user name; it names the setting.
+
+| Message                                                                     | What to do                                                                                              |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Hail needs Node ... or newer`                                              | Update Node.                                                                                            |
+| `the configuration does not allow it`, then one line for each setting       | `hail config check` shows the same list, without a database or a credential.                            |
+| `the workspace directories cannot be used:`, then one line for each problem | Create the directories, or correct `workspace.root` and `workspace.host_root`. Hail does not make them. |
+| `forges.main.auth.token cannot be read: ...`                                | The text after the colon names the variable, the file or the declared secret that is missing.           |
+| `the database refused the user or the password in HAIL_DATABASE_URL`        | Correct the variable. It is a URL: a special character in the password has to be percent-encoded.       |
+| `no database answers at the host and port in HAIL_DATABASE_URL`             | Start Postgres, or correct the variable. In a container `localhost` is the container itself.            |
+| `the database schema is not current`                                        | Run `hail migrate`, or the newer build that migrated it.                                                |
 
 ### Memory
 

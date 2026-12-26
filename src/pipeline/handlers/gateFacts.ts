@@ -350,6 +350,8 @@ export async function readGateFacts(
   const stages = deps.stages(repo);
   const chain = stages.external === "off" ? null : deps.externalReview(repo);
   const since = await headSince(deps, scope, threadKey, head);
+  // One read for the holds and for the reviewers.
+  const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
   const [approval, mergeability, checks, threads, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
@@ -359,7 +361,7 @@ export async function readGateFacts(
       attempt(async (): Promise<BodyTrust> => {
         const [body, holds] = await Promise.all([
           deps.facts.body(pull),
-          holdsInForce(deps, scope, threadKey, pull),
+          holdsInForce(deps, scope, threadKey, pull, listed),
         ]);
         return {
           ...body,
@@ -371,7 +373,7 @@ export async function readGateFacts(
         if (stages.internal === "off") return null;
         return reviewAtHead(deps.verdicts, threadKey, head, writeModeOf(host, repo) === "shadow");
       }),
-      attempt(() => readActivity(deps, host, pull, threadKey)),
+      attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);
   const externalVerdict = await attempt(async () => {
     if (chain === null) return null;

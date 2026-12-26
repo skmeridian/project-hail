@@ -52,7 +52,11 @@ describe("runJanitor: a process that was left in a checkout", () => {
       assert.equal(halves[0], halves[1]);
       return halves[0] === true;
     };
-    return { child, there };
+    /** What a worker does with a checkout it leaves behind: its time is up at once. */
+    const giveUp = async (): Promise<void> => {
+      for (const { id } of [agent, host]) await world.store.extend(id, world.now());
+    };
+    return { child, there, giveUp };
   };
 
   const pass = (world: World, control: ProcessControl): Promise<JanitorReport> =>
@@ -122,7 +126,8 @@ describe("runJanitor: a process that was left in a checkout", () => {
 
   it("ends the process at its row's expiry, also under a worker that still runs", async () => {
     const world = await makeWorld(temp);
-    const { child, there } = await checkout(world);
+    const { child, there, giveUp } = await checkout(world);
+    await giveUp();
     const { live, control } = processes(4242, WORKER);
     await child(4242, run("run-1"), new Date(Date.now() + 2 * HOUR));
     world.advance(HOUR);
@@ -133,9 +138,10 @@ describe("runJanitor: a process that was left in a checkout", () => {
     assert.deepEqual([live.has(4242), await there()], [false, false]);
     assert.ok(outcome(report).includes("done expired 4242"));
     const logged = world.events.filter(
-      ({ name, fields }) => name === "gc.release" && fields["reason"] === "expired",
+      ({ name, fields }) =>
+        name === "gc.release" && fields["reason"] === "expired" && fields["status"] === "done",
     );
-    assert.equal(logged.length, 1);
+    assert.equal(logged.length, 3, "the process, then both halves");
     await world.destroy();
   });
 });

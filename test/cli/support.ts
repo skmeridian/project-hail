@@ -67,6 +67,7 @@ export function testContext(overrides: Partial<CliContext> = {}): {
     connectDb: () => assert.fail("no database in this test"),
     readMigrations: () => Promise.resolve([]),
     fetch: () => assert.fail("no network in this test"),
+    probeClone: () => assert.fail("no git in this test"),
     clock: new FakeClock(),
     hostname: "host-a",
     pid: 1,

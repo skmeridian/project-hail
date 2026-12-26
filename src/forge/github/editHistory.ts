@@ -94,7 +94,7 @@ export function createEditHistory(api: GitHubApi): Required<EditHistory> {
       };
     },
 
-    bodyEditor: (pull) => readBodyEditor(api, pull),
+    bodyEditor: (pull, options) => readBodyEditor(api, pull, options),
 
     async labelAddedAt(target: Target, label: string): Promise<string | null> {
       return (await lastApplication(api, target, label))?.at ?? null;

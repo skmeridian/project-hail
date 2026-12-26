@@ -320,7 +320,10 @@ export async function answerThreads(
       deps.kit,
       ctx,
       scope,
-      { threadKey, kind: THREAD_REPLY_EFFECT, key: `${newHead}:${thread.id}`, head: newHead },
+      {
+        ...{ threadKey, kind: THREAD_REPLY_EFFECT, head: newHead, text },
+        key: `${newHead}:${thread.id}`,
+      },
       () => host.threads.reply(pr, thread.id, text),
       async () => ({ happened: (await readBack()) === true }),
     );

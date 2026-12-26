@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
-import { MAX_SHADOW_BUNDLE_BYTES } from "../../core/shadowCommits.js";
+import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
@@ -21,6 +21,7 @@ import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import { MirrorCache } from "../../workspace/cache.js";
 import { captureWork } from "../../workspace/capture.js";
 import { bundleCommit, BundleDamagedError, unbundleCommit } from "../../workspace/commitBundle.js";
+import { commitChange } from "../../workspace/commitChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
@@ -88,6 +89,7 @@ export interface CheckoutPortOptions {
   /** Where the commit of a shadow run is kept. */
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly clock: Clock;
+  readonly log: Logger;
   /** A larger patch is not stored. */
   readonly maxPatchBytes: number;
   /** Absent: claims are observed as `not-run`, so none is ever verified and no thread is resolved. */
@@ -264,7 +266,19 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         const limits = { maxBytes: MAX_SHADOW_BUNDLE_BYTES, signal };
         const bundled = await bundleCommit(git, workspace, commit, limits);
         if (bundled === "too-large") return bundled;
-        await options.shadowCommits.save(request.threadKey, bundled, clock.now());
+        // Only people read the patch, so the round goes on without one.
+        const change = await commitChange(
+          git,
+          workspace,
+          { from: remoteSha, to: accepted },
+          { maxBytes: MAX_SHADOW_PATCH_BYTES, signal },
+        ).catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          const reason = error instanceof Error ? error.name : "unknown";
+          options.log.event("fix.shadow-patch-missing", { head: bundled.headSha, reason });
+          return null;
+        });
+        await options.shadowCommits.save(request.threadKey, bundled, change, clock.now());
         return "kept";
       },
       preserve: (reason) =>
@@ -457,14 +471,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     input.claimTests === undefined
       ? input.runClaimedTest
       : createClaimTestRunner({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.claimTests,
         });
   const runFixChecks =
     input.fixChecks === undefined
       ? undefined
       : createFixChecks({
-          ...{ git, layout, log, hostname, hostEnv, identity },
+          ...{ git, layout, clock, log, hostname, hostEnv, identity },
           ...input.fixChecks,
         });
   return createCheckoutPorts({
@@ -480,7 +494,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
-    ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
+    ...{ git, clock, log, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
     ...(runFixChecks === undefined ? {} : { runFixChecks }),
   });
