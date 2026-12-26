@@ -281,7 +281,7 @@ The merge is idempotent and verified.
 | rejected: other             | open                           | A person is told.                                                                                                                                                         |
 | rate limited                | any                            | Retry later without spending an attempt.                                                                                                                                  |
 
-A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head.
+A call that errored after the request was sent has an **unknown** outcome, not a failed one. It is settled by reading. A job that finds the effect in the attempted state (after a crash, a retry or a duplicate) confirms by reading and never sends a second call for the same head. When a job learns after recording the attempt, but before the request left, that it may not send any more, it takes the attempt back while the job is still its own.
 
 For `auto-merge` and `queue`, the re-read looks for the armed flag or the queue entry instead of a merged state.
 

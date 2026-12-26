@@ -264,19 +264,21 @@ describe("GitHub comments, labels and reviews: writes", () => {
   });
 
   it("deletes a branch only at the expected commit, idempotently, and reports a refusal", async () => {
-    const tipIs = (sha: string | null) => {
+    const tipIs = (tip: string | null | HostError, error: object = { type: "UNPROCESSABLE" }) => {
       const made = setup();
       made.transport
         .onGraphql("repository(owner", () => ({ json: { data: { repository: { id: "R_1" } } } }))
         .onGraphql("updateRefs", () => ({
-          json: { data: null, errors: [{ type: "UNPROCESSABLE" }] },
+          json: { data: null, errors: [error] },
         }))
         .on(
           "GET",
           `${R}/git/ref/heads/feature/widget`,
-          sha === null
+          tip === null
             ? new HostError("not_found", "no ref", 404)
-            : { json: { ref: "refs/heads/feature/widget", object: { sha } } },
+            : tip instanceof HostError
+              ? tip
+              : { json: { ref: "refs/heads/feature/widget", object: { sha: tip } } },
         );
       return made;
     };
@@ -299,6 +301,19 @@ describe("GitHub comments, labels and reviews: writes", () => {
         return true;
       },
     );
+    // Without a type nobody knows whether the branch was deleted: its tip says so, or it stays unknown.
+    const untyped = { message: "was not at the expected commit" };
+    await tipIs(null, untyped).host.repo.deleteBranch(repo, "feature/widget", HEAD);
+    for (const [tip, kind] of [
+      [BASE, "head_moved"],
+      [HEAD, "transient"],
+      [new HostError("forbidden", "no", 403), "transient"],
+    ] as const) {
+      const { host } = tipIs(tip, untyped);
+      await assert.rejects(host.repo.deleteBranch(repo, "feature/widget", HEAD), (err) =>
+        isHostError(err, kind),
+      );
+    }
     const short = setup();
     await assert.rejects(short.host.repo.deleteBranch(repo, "feature/widget", "abc"), (err) =>
       isHostError(err, "validation"),

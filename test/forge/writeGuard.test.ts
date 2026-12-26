@@ -284,6 +284,36 @@ describe("onceWhenLive", () => {
     assert.equal((await effects.get(other.threadKey, other.kind, other.key))?.state, "confirmed");
   });
 
+  it("takes back an attempt that a check stopped before anything left, while the job is ours", async () => {
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    for (const [requests, held, state] of [
+      [0, true, undefined],
+      [0, false, "attempted"],
+      [1, true, "attempted"],
+    ] as const) {
+      const { host, world } = setup(() => "live");
+      const clock = { now: () => new Date("2026-03-01T00:00:00Z") };
+      let holds = true;
+      const effects = new MemoryEffectLedger(clock, () => holds);
+      let asked = 0;
+      const check = (leaving: boolean): Promise<void> => {
+        if (!leaving || (asked += 1) <= requests) return Promise.resolve();
+        holds = held;
+        return Promise.reject(new LeaseLostError());
+      };
+      const write = async (): Promise<void> => {
+        for (let n = 0; n < 2; n += 1) await host.comments.post({ kind: "pr", ...world.pr }, "x");
+      };
+      const target = { host, repo: world.repo, effects };
+      await assert.rejects(
+        withSendCheck(check, () => onceWhenLive(target, effect, write, { lease })),
+        LeaseLostError,
+      );
+      const row = await effects.get(effect.threadKey, effect.kind, effect.key);
+      assert.equal(row?.state, state);
+    }
+  });
+
   it("a live attempt of unknown outcome found in shadow is settled by a read, never made a shadow row", async () => {
     let mode: WriteMode = "live";
     const { fake, host, world } = setup(() => mode);

@@ -150,8 +150,9 @@ const DELETE_REF = `mutation($repo: ID!, $name: GitRefname!, $expected: GitObjec
  * deletes it. The REST deletion takes whatever is there.
  *
  * Deleting is idempotent: a branch that is already gone is success. A refusal
- * is settled by reading: another commit is `head_moved`, the same one is
- * {@link ProtectedBranchRefused}. The caller has already checked that no open
+ * and an unknown outcome are settled by reading: another commit is
+ * `head_moved`. At the same commit a refusal is {@link ProtectedBranchRefused},
+ * and an unknown outcome stays unknown, also when that read fails. The caller has already checked that no open
  * pull request targets the branch; this function does not re-check.
  */
 export function createDeleteBranch(
@@ -175,10 +176,15 @@ export function createDeleteBranch(
     try {
       await pacer.run(undefined, () => api.graphql(DELETE_REF, variables, { repo }));
     } catch (err) {
-      if (!isHostError(err) || (err.kind !== "validation" && err.kind !== "not_found")) throw err;
-      const tip = await reads.branchHead(repo, branch);
+      if (!isHostError(err)) throw err;
+      const unknown = err.kind === "transient";
+      if (!unknown && err.kind !== "validation" && err.kind !== "not_found") throw err;
+      const tip = await reads.branchHead(repo, branch).catch((failed: unknown) => {
+        throw unknown ? err : failed;
+      });
       if (tip === null) return;
       if (tip !== expected) throw branchMoved({ cause: err });
+      if (unknown) throw err;
       throw new ProtectedBranchRefused("GitHub refused to delete the branch", err.status, {
         cause: err,
         kind: "protected_branch",

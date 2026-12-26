@@ -114,7 +114,9 @@ export class MemoryEffectLedger implements EffectLedger {
     kind: string,
     key: string,
     provenAbsent?: boolean,
+    lease?: Lease,
   ): Promise<boolean> {
+    if (lease !== undefined && this.leaseLost) return false;
     const row = await this.get(threadKey, kind, key);
     const allowed =
       row?.state === "reserved" || (row?.state === "attempted" && provenAbsent === true);

@@ -1,10 +1,11 @@
-import { EffectNotSentError, TransientError } from "../core/types.js";
+import { EffectNotSentError, TransientError, isLeaseNotHeld } from "../core/types.js";
 import type {
   ClassifiedError,
   Clock,
   EffectLedger,
   EffectRecord,
   EffectStore,
+  Lease,
   Logger,
 } from "../core/types.js";
 import type { JsonValue, OnceOptions, OnceResult } from "../core/types.js";
@@ -289,6 +290,23 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
 }
 
 /**
+ * Takes back an attempt that a check stopped before anything left the host,
+ * while `lease` still holds. Never throws: when it cannot be done the row
+ * stays `attempted`, which is settled by reading.
+ */
+export async function releaseUnsent(
+  ledger: Pick<EffectLedger, "release">,
+  {
+    threadKey,
+    kind,
+    key,
+  }: { readonly threadKey: string; readonly kind: string; readonly key: string },
+  lease: Lease,
+): Promise<void> {
+  await ledger.release(threadKey, kind, key, true, lease).catch(() => false);
+}
+
+/**
  * `EffectStore.once` for a write through a guarded host, and the ONE rule
  * for what shadow mode does to the effect ledger: shadow makes the same
  * state transition as live and withholds only the outward write.
@@ -313,6 +331,10 @@ function ledgerOf(effects: Effects): LedgerSteps | null {
  * and, without a probe, is answered as `attempted` and left alone. That
  * includes one under `<key>:live`, whose plain key holds a shadow row. So a
  * flip in the middle of a write neither loses it nor sends it twice.
+ *
+ * When a check stopped the write before its first request left, the attempt
+ * is taken back under `options.lease`. Is the lease gone, the row stays
+ * `attempted` for the next holder to settle.
  *
  * Telling a shadow row from a real one needs the ledger's `get`. With a
  * store that has only `once`/`has`/`record`, shadow records NOTHING: a row
@@ -347,15 +369,24 @@ export async function onceWhenLive<T>(
   }
 
   let heldBack = false;
+  let left = false;
   const send = async (): Promise<T> => {
     const before = modeNow();
     const inShadow = (): boolean => before === "shadow" && modeNow() === "shadow";
     let value: T;
     try {
-      value = await fn();
+      value = await withFurtherSendCheck(
+        () => Promise.resolve(),
+        fn,
+        () => {
+          left = true;
+        },
+      );
     } catch (error) {
       // Nothing can have been sent, so the failed attempt does not have to be settled.
       if (inShadow()) await ledger?.release(threadKey, kind, usedKey, true);
+      else if (!left && isLeaseNotHeld(error) && options?.lease !== undefined && ledger !== null)
+        await releaseUnsent(ledger, { threadKey, kind, key: usedKey }, options.lease);
       throw error;
     }
     if (isShadowed(value) || inShadow()) {

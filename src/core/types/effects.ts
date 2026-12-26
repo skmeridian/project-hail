@@ -161,8 +161,16 @@ export interface EffectLedger extends EffectStore {
    * Removes a reservation so the effect can run again. Allowed from
    * `reserved`, and from `attempted` only when `provenAbsent` is true (a read
    * showed the write did not happen). @returns false when nothing was removed.
+   * With a `lease` it applies only while the lease still matches: a caller that knows it sent
+   * nothing may say so for its own attempt, never for that of the next holder.
    */
-  release(threadKey: string, kind: string, key: string, provenAbsent?: boolean): Promise<boolean>;
+  release(
+    threadKey: string,
+    kind: string,
+    key: string,
+    provenAbsent?: boolean,
+    lease?: Lease,
+  ): Promise<boolean>;
   /**
    * Removes the effects of one kind bound to `head`, so they can happen again.
    * Used when a trusted human `retry` command asks for another attempt at the

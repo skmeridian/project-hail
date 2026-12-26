@@ -269,13 +269,19 @@ export class PgEffectLedger implements EffectLedger {
     kind: string,
     key: string,
     provenAbsent = false,
+    lease?: Lease,
   ): Promise<boolean> {
+    const fence = lease === undefined ? [] : fenceParams(lease);
+    if (fence === null) return false;
+    const at = fence.length;
+    const held = lease === undefined ? "" : `AND EXISTS (SELECT 1 FROM job WHERE ${FENCE})`;
     const result = await this.write(threadKey, "replay-safe", (tx) =>
       tx.query(
         `DELETE FROM effect
-         WHERE thread_key = $1 AND kind = $2 AND key = $3
-           AND (state = 'reserved' OR ($4::boolean AND state = 'attempted'))`,
-        [threadKey, kind, key, provenAbsent],
+         WHERE thread_key = $${String(at + 1)} AND kind = $${String(at + 2)} AND key = $${String(at + 3)}
+           AND (state = 'reserved' OR ($${String(at + 4)}::boolean AND state = 'attempted'))
+           ${held}`,
+        [...fence, threadKey, kind, key, provenAbsent],
       ),
     );
     return result.rowCount > 0;

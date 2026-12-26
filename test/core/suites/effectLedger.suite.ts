@@ -262,6 +262,23 @@ export function effectLedgerSuite(
       assert.equal((await ledger.get(T1, KIND, "b"))?.state, "reserved");
     });
 
+    it("takes back an attempt under a lease only while that lease still holds", async () => {
+      const { ledger, jobs } = await make();
+      const lease = await claimLease(jobs);
+      for (const key of ["a", "b"]) {
+        await ledger.reserve(T1, KIND, key);
+        assert.equal(await ledger.markAttempted(T1, KIND, key, lease), true);
+      }
+      const forged = { ...lease, token: "forged" };
+      assert.equal(await ledger.release(T1, KIND, "a", true, forged), false);
+      assert.equal(await ledger.release(T1, KIND, "a", false, lease), false);
+      assert.equal(await ledger.release(T1, KIND, "a", true, lease), true);
+      assert.equal(await ledger.get(T1, KIND, "a"), null);
+      assert.equal(await jobs.finish(lease, { kind: "done", summary: "ok" }), true);
+      assert.equal(await ledger.release(T1, KIND, "b", true, lease), false);
+      assert.equal((await ledger.get(T1, KIND, "b"))?.state, "attempted");
+    });
+
     it("takes over a reservation abandoned before anything was sent, never an attempted one", async () => {
       const { ledger, age } = await make();
       await ledger.reserve(T1, KIND, "dead", "aaa");

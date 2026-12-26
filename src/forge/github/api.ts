@@ -253,7 +253,7 @@ export class GitHubApi {
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");
     if (Array.isArray(body["errors"]) && body["errors"].length > 0) {
-      throw this.graphqlError(body["errors"] as readonly unknown[], response);
+      throw this.graphqlError(body["errors"] as readonly unknown[], response, reads);
     }
     return reqRecord(body, "data", "GraphQL response");
   }
@@ -288,12 +288,23 @@ export class GitHubApi {
     }
   }
 
-  private graphqlError(errors: readonly unknown[], response: HttpResponse): HostError {
+  /**
+   * The error of an answer that lists errors. An error without a `type` says
+   * nothing about a mutation: it may come after the change was made. So its
+   * outcome is unknown (`transient`), whatever else the list holds; for a
+   * query it is `validation`.
+   */
+  private graphqlError(
+    errors: readonly unknown[],
+    response: HttpResponse,
+    reads: boolean,
+  ): HostError {
     // Only the documented `type` codes are reported. Messages can quote
     // user-controlled text, so they stay out of errors and logs.
     const types = errors.map((error) =>
       isRecord(error) && typeof error["type"] === "string" ? error["type"] : "UNKNOWN",
     );
+    const unknown = !reads && types.includes("UNKNOWN");
     const summary = `GitHub GraphQL error: ${[...new Set(types)].join(", ")}`;
     // A GraphQL rate limit arrives as status 200 with an error list; the
     // headers say which limit it was and when to come back.
@@ -302,7 +313,9 @@ export class GitHubApi {
       const resetAt = pauseEnd(this.now().getTime() + retryAfter * 1000, this.now());
       return new RateLimited(summary, "secondary", resetAt);
     }
-    if (types.includes("RATE_LIMITED") || response.headers["x-ratelimit-remaining"] === "0") {
+    // That none are left is no proof that this request was refused: it may have been the last one.
+    const spent = !unknown && response.headers["x-ratelimit-remaining"] === "0";
+    if (types.includes("RATE_LIMITED") || spent) {
       const reset = Number(response.headers["x-ratelimit-reset"]);
       const resetAt =
         Number.isFinite(reset) && reset > 0
@@ -310,6 +323,7 @@ export class GitHubApi {
           : new Date(this.now().getTime() + 60_000);
       return new RateLimited(summary, "primary", resetAt);
     }
+    if (unknown) return new HostError("transient", summary);
     if (types.includes("NOT_FOUND")) return new HostError("not_found", summary);
     if (types.includes("FORBIDDEN") || types.includes("INSUFFICIENT_SCOPES")) {
       return new HostError("forbidden", summary);

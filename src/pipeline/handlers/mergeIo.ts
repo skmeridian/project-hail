@@ -166,14 +166,15 @@ export function readMergeFacts(
  * time), or, when it is certain that nothing was sent, `held-back` (shadow
  * mode, as planned), `mode-changed` (the write mode is no longer the
  * planned one), `waited` (its turn came too late after the last look),
- * `stopped` (the last look, repeated when its turn came, ends the job) or
- * `unread` (that look failed).
+ * `stopped` (the last look, repeated when its turn came, ends the job),
+ * `unread` (that look failed) or `not-held` (the job may not send any more).
  */
 export type Sent =
   | Exclude<MergeCallOutcome, { kind: "rate-limited" }>
   | { readonly kind: "rate-limited"; readonly retryAt?: Date }
   | { readonly kind: "held-back" }
   | { readonly kind: "mode-changed" }
+  | { readonly kind: "not-held"; readonly error: unknown }
   | NotWanted;
 
 type NotWanted =
@@ -301,8 +302,11 @@ export async function sendMerge(
   } catch (error) {
     // Asked again only after a request that was refused for its credential, which did nothing.
     if (error instanceof NotWantedError) return error.why;
-    // Another worker may have the job: the attempt is settled by reading, and nothing is judged here.
-    if (isLeaseNotHeld(error)) throw error;
+    if (isLeaseNotHeld(error)) {
+      if (!left) return { kind: "not-held", error };
+      // Another worker may have the job: the attempt is settled by reading, and nothing is judged here.
+      throw error;
+    }
     return refusedBy(error);
   }
 }

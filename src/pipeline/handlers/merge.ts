@@ -1,7 +1,7 @@
 import { LeaseLostError, RateLimitedError, TransientError } from "../../core/types.js";
 import { KILL_SWITCH_REASON, KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
 import type { Handler, HandlerContext } from "../../core/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
+import { releaseUnsent, writeModeOf } from "../../forge/writeGuard.js";
 import { openPush } from "../gate/hostRules.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
@@ -389,6 +389,11 @@ async function settle(run: MergeRun, planned: MergeMode, call: Answer): Promise<
     await deps.effects.release(threadKey, MERGE_EFFECT, rowKey, true);
     await deps.effects.clearHead(threadKey, MERGE_READ_EFFECT, head);
   };
+  if (call.kind === "not-held") {
+    // Nothing was sent. The next holder reads the row, so it goes only while the job is still ours.
+    await releaseUnsent(deps.effects, { threadKey, kind: MERGE_EFFECT, key: rowKey }, ctx.lease);
+    throw call.error;
+  }
   if (call.kind === "mode-changed") {
     // Nothing was sent: plan again in the mode that holds now.
     await release();

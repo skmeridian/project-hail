@@ -134,6 +134,31 @@ describe("GitHubApi: GraphQL", () => {
     }
   });
 
+  it("does not know what a mutation did when an error has no type", async () => {
+    const spent = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1767230000" };
+    for (const [errors, headers, kind] of [
+      [[{ message: "secret text" }], {}, "transient"],
+      [[{ message: "secret text" }], spent, "transient"],
+      [[{ type: "NOT_FOUND" }, {}], {}, "transient"],
+      [[{ type: "NOT_FOUND" }], {}, "not_found"],
+      [[{ type: "UNPROCESSABLE" }], {}, "validation"],
+      [[{ type: "RATE_LIMITED" }], spent, "rate_limited"],
+    ] as const) {
+      const { api, transport } = setup();
+      transport.onGraphql("addStar", () => ({ json: { data: null, errors }, headers }));
+      await assert.rejects(
+        api.graphql("mutation { addStar { id } }", {}),
+        (err) => isHostError(err, kind) && !err.message.includes("secret text"),
+        kind,
+      );
+    }
+    const { api, transport } = setup();
+    transport.onGraphql("viewer", () => ({ json: { errors: [{ message: "no" }] } }));
+    await assert.rejects(api.graphql("query { viewer { login } }", {}), (err) =>
+      isHostError(err, "validation"),
+    );
+  });
+
   it("reports a primary rate limit with the reset time from the headers", async () => {
     const { api, transport } = setup();
     transport.onGraphql("viewer", () => ({

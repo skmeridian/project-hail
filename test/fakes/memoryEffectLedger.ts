@@ -103,13 +103,18 @@ export class MemoryEffectLedger implements EffectLedger {
     return Promise.resolve();
   }
 
-  release(threadKey: string, kind: string, key: string, provenAbsent = false): Promise<boolean> {
+  async release(
+    threadKey: string,
+    kind: string,
+    key: string,
+    provenAbsent = false,
+    lease?: Lease,
+  ): Promise<boolean> {
+    if (lease !== undefined && !(await this.leaseHolds(lease))) return false;
     const existing = this.rows.get(id(threadKey, kind, key));
     const allowed =
       existing?.state === "reserved" || (provenAbsent && existing?.state === "attempted");
-    if (!allowed) return Promise.resolve(false);
-    this.rows.delete(id(threadKey, kind, key));
-    return Promise.resolve(true);
+    return allowed && this.rows.delete(id(threadKey, kind, key));
   }
 
   clearHead(threadKey: string, kind: string, head: string): Promise<number> {
