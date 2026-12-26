@@ -1,5 +1,6 @@
 import type { Clock } from "../core/types.js";
 import { redact } from "../util/redact.js";
+import { assertMayLeave, isSendRefusal } from "../util/sendCheck.js";
 import { etagCacheKey } from "./etagCache.js";
 import type { EtagCache } from "./etagCache.js";
 import { DEFAULT_BUCKET, headerRatePolicy } from "./rateBudget.js";
@@ -68,9 +69,29 @@ export interface FetchTransportOptions {
   /** When set, `GET`s without an explicit `etag` are made conditional transparently. */
   readonly etagCache?: EtagCache;
   readonly retry?: Partial<RetryOptions>;
-  /** Per-try time limit. A try that exceeds it fails as `transient`. */
+  /**
+   * Per-try time limit, the answer's body included. Defaults to
+   * {@link REQUEST_TIMEOUT_MS}, and for a request that keeps only the end of a
+   * long body (`tailBytes`) to {@link DOWNLOAD_TIMEOUT_MS}. A read that exceeds
+   * it fails as `transient`; the outcome of a write is then unknown.
+   */
   readonly timeoutMs?: number;
+  /**
+   * True for a transport that only signs in: its requests change nothing on
+   * the forge, and one answer can serve several jobs, so no job's send check
+   * is asked for them.
+   */
+  readonly signsIn?: boolean;
 }
+
+/**
+ * How long an answer may take. GitHub ends a request itself after 10 seconds
+ * of work; three times that leaves room for the way there and back. Without a
+ * limit one request that hangs would hold every later write of the process.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** The same for the end of a long log, which is read as a whole while it downloads. */
+export const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 const DEFAULT_RETRY: RetryOptions = { attempts: 3, baseDelayMs: 500, maxDelayMs: 8_000 };
 const MESSAGE_LIMIT = 300;
@@ -186,6 +207,9 @@ function describeBody(text: string): string {
  * - Only `GET` is retried, and only for failures expected to pass. A write
  *   is sent at most once, because replaying it could apply it twice; when
  *   its outcome cannot be known it throws {@link WriteOutcomeUnknown}.
+ * - Directly before a write leaves, and before it is sent again with a fresh
+ *   credential, the send check of the job that made it is asked
+ *   (`assertMayLeave`). It may have waited in line since it was asked first.
  * - A rejected credential (401) is dropped and the request is tried once
  *   more with a fresh one.
  */
@@ -258,7 +282,8 @@ export class FetchTransport implements HttpTransport {
         return await this.once(request, url, token);
       } catch (err) {
         // Everything transient that `once` throws happened at or after the send.
-        if (err instanceof WriteOutcomeUnknown) throw err;
+        // A refusal of the send check is the exception: it comes right before.
+        if (err instanceof WriteOutcomeUnknown || isSendRefusal(err)) throw err;
         if (request.method !== "GET" && err instanceof HostError && err.kind === "transient") {
           throw new WriteOutcomeUnknown(err.message, err.status, { cause: err });
         }
@@ -312,6 +337,7 @@ export class FetchTransport implements HttpTransport {
     const validator = request.etag ?? cached?.etag;
     if (validator !== undefined) headers["if-none-match"] = validator;
 
+    if (effect === "write" && this.options.signsIn !== true) await assertMayLeave();
     const raw = await this.send(request, url, headers, body);
     budget?.observe(this.policy.budgetOf(raw.headers, clock.now()));
 
@@ -367,12 +393,10 @@ export class FetchTransport implements HttpTransport {
     truncated?: boolean;
   }> {
     const timeout = new AbortController();
-    const timer =
-      this.options.timeoutMs === undefined
-        ? undefined
-        : this.options.clock.setTimer(() => {
-            timeout.abort();
-          }, this.options.timeoutMs);
+    const usual = request.tailBytes === undefined ? REQUEST_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS;
+    const timer = this.options.clock.setTimer(() => {
+      timeout.abort();
+    }, this.options.timeoutMs ?? usual);
     const signal =
       request.signal === undefined
         ? timeout.signal
@@ -381,7 +405,7 @@ export class FetchTransport implements HttpTransport {
       // Aborted before anything left the host: nothing was sent, so the caller's reason stands.
       request.signal?.throwIfAborted();
     } catch (reason) {
-      timer?.cancel();
+      timer.cancel();
       throw reason;
     }
     try {
@@ -417,7 +441,7 @@ export class FetchTransport implements HttpTransport {
         cause,
       });
     } finally {
-      timer?.cancel();
+      timer.cancel();
     }
   }
 }

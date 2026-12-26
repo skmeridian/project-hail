@@ -12,7 +12,8 @@ import { QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { readNewComments } from "./newComments.js";
 import { QUEUE_POLL_MS, ended, later, replan, storeMergeState, tell } from "./mergeRun.js";
 import type { MergeRun } from "./mergeRun.js";
-import { readConsentOrRetry } from "./post.js";
+import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
+import { requireAbsent } from "./postAbsent.js";
 import { DETAIL_CHARS_WITH_RERUN, evictionText, readEviction } from "./queueEviction.js";
 import type { StageOutcome } from "./stageKit.js";
 import { ownershipLost } from "./shared.js";
@@ -122,7 +123,8 @@ async function withheld(run: MergeRun): Promise<HeldBack | null> {
  * ownership are read right before each request, in that order; a request whose
  * outcome is unknown is settled by reading the run, not by sending it again: it
  * was taken when the run is going or has more attempts than the round recorded,
- * so one that finished in the meantime is not started twice; in shadow mode
+ * so one that finished in the meantime is not started twice, and only two
+ * spaced reads prove that it was not ({@link requireAbsent}); in shadow mode
  * nothing is sent and each request is recorded as held back.
  *
  * @returns null when the runs were started, now or before.
@@ -145,6 +147,8 @@ async function send(run: MergeRun, round: Round): Promise<HeldBack | null> {
       const [before, after] = [round.attempts[id], attemptsOf(runs, id)];
       const more = before !== undefined && after !== undefined && after > before;
       const running = runs.some((one) => one.id === id && one.status !== "completed");
+      // One read may be behind: that the request never arrived takes two, as for a comment.
+      if (!more && !running) await requireAbsent(deps, key);
       return { happened: more || running };
     };
     try {
@@ -152,11 +156,13 @@ async function send(run: MergeRun, round: Round): Promise<HeldBack | null> {
         ...([deps, ctx, scope, key] as const),
         () => reruns.rerun(repo, id, { failedOnly: true }),
         going,
+        () => requireConsent(deps, scope.pr),
       );
       if (status === "not-owned") throw ownershipLost();
       ctx.log.event("merge.queue-rerun", { head, round: round.n, status });
       if (status === "shadowed") shadowed = true;
     } catch (error) {
+      if (error instanceof ConsentWithdrawnError) return NO_JOBS;
       // The code host said no, for example because the permission is missing. Asking again is useless.
       if (!isHostError(error) || error.retryClass !== "fatal") throw error;
       ctx.log.event("merge.queue-rerun", { head, round: round.n, status: error.kind });

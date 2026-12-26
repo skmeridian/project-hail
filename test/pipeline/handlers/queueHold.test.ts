@@ -265,7 +265,10 @@ describe("a hold on a pull request in the merge queue", () => {
       s.h.host.fail("comments.post", "transient", { times: 1 });
       await s.merge();
       assert.equal(s.sent("mergeQueue.dequeue"), 0, "a comment that fails changes nothing");
-      for (let look = 0; look < 3; look += 1) await s.merge();
+      for (let look = 0; look < 3; look += 1) {
+        s.h.clock.advance(45_000);
+        await s.merge();
+      }
       assert.notEqual(await s.queue(), null);
       const said = s.h.host.peekComments({ kind: "pr", ...s.pr.ref });
       assert.equal(said.filter(({ body }) => body.includes("does NOT block")).length, 1);
@@ -421,8 +424,10 @@ describe("a hold on a pull request in the merge queue", () => {
         if (kind !== MERGE_EFFECT) return marked;
         // The request arrives, its answer gets lost, and so does the read after it.
         await s.h.host.need("mergeQueue").enqueue(s.pr.ref, s.pr.headSha);
-        s.h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
-        s.h.host.fail("prs.get", "transient", { times: 1 });
+        s.h.host.whenSent("mergeQueue.enqueue", () => {
+          s.h.host.fail("mergeQueue.enqueue", "transient", { times: 1 });
+          s.h.host.fail("prs.get", "transient", { times: 1 });
+        });
         return marked;
       };
       await s.merge();

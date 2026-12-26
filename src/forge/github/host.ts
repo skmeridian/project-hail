@@ -184,13 +184,14 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     forgeId: options.forgeId,
     instance: webUrl,
     capabilities: githubCapabilities(botAccount),
+    writeSpacing: () => pacer.spacing(undefined),
     prs: {
       ...pullReads,
       lastPusher: createLastPusher(api),
       unsignedCommits: createUnsignedCommits(api),
       commits: createPullCommits(api),
       behindBase: createBehindBase(api),
-      ...createPullRequestWrites({ api, reads: pullReads, pacer, deleteBranch }),
+      ...createPullRequestWrites({ api, reads: pullReads, pacer }),
     },
     comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
     reviews: {

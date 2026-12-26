@@ -10,10 +10,13 @@ import type {
 
 /**
  * The members of a `CodeHost` that are services (objects with methods). The
- * four scalar members are named here, so a new member of `CodeHost` is a
- * service until someone says otherwise and must be classified below.
+ * other members are named here, so a new member of `CodeHost` is a service
+ * until someone says otherwise and must be classified below.
  */
-export type ServiceKey = Exclude<keyof CodeHost, "kind" | "forgeId" | "instance" | "capabilities">;
+export type ServiceKey = Exclude<
+  keyof CodeHost,
+  "kind" | "forgeId" | "instance" | "capabilities" | "writeSpacing"
+>;
 
 /** A service of a `CodeHost` with its optional members made visible. */
 type ServiceOf<S extends ServiceKey> = Required<NonNullable<CodeHost[S]>>;

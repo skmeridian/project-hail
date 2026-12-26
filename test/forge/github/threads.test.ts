@@ -162,6 +162,7 @@ describe("GitHub review threads", () => {
   it("replies and confirms the reply is published", async () => {
     const { transport, host } = setup();
     transport
+      .onGraphql("viewerDidAuthor", () => data({ node: { comments: page([]) } }))
       .onGraphql("addPullRequestReviewThreadReply", (variables) => {
         assert.deepEqual(variables, { thread: "T1", body: "Renamed." });
         return data({ addPullRequestReviewThreadReply: { comment: { id: "C1" } } });
@@ -178,6 +179,7 @@ describe("GitHub review threads", () => {
   it("submits a pending review that swallowed the reply, then confirms", async () => {
     const { transport, host } = setup();
     transport
+      .onGraphql("viewerDidAuthor", () => data({ node: { comments: page([]) } }))
       .onGraphql("addPullRequestReviewThreadReply", () =>
         data({ addPullRequestReviewThreadReply: { comment: { id: "C1" } } }),
       )
@@ -197,9 +199,37 @@ describe("GitHub review threads", () => {
     assert.equal(transport.writes.length, 2);
   });
 
+  it("publishes the reply that an earlier call left pending, and writes no second one", async () => {
+    const { transport, host } = setup();
+    const own = (id: string, body: string, state = "PENDING", viewerDidAuthor = true) => ({
+      ...{ id, body, state, viewerDidAuthor },
+    });
+    transport
+      .onGraphql("viewerDidAuthor", (variables) => {
+        assert.deepEqual(variables, { id: "T1" });
+        const others = [
+          own("C1", "Renamed.\n\nTwice.", "SUBMITTED"),
+          own("C2", "Something else."),
+          own("C3", "Renamed.\n\nTwice.", "PENDING", false),
+        ];
+        return data({ node: { comments: page([...others, own("C4", "Renamed.\r\n\r\nTwice.")]) } });
+      })
+      .onGraphql("on PullRequestReviewComment", (variables, call) => {
+        assert.deepEqual(variables, { id: "C4" });
+        const state = call === 1 ? "PENDING" : "SUBMITTED";
+        return data({ node: { state, pullRequestReview: { id: "RV1", state } } });
+      })
+      .onGraphql("submitPullRequestReview", () =>
+        data({ submitPullRequestReview: { pullRequestReview: { state: "COMMENTED" } } }),
+      );
+    await host.threads.reply(pr, "T1", "Renamed.\n\nTwice.\n");
+    assert.equal(transport.writes.length, 1, "only the review is submitted");
+  });
+
   it("fails when the reply stays invisible, so the thread is never resolved on it", async () => {
     const { transport, host } = setup();
     transport
+      .onGraphql("viewerDidAuthor", () => data({ node: { comments: page([]) } }))
       .onGraphql("addPullRequestReviewThreadReply", () =>
         data({ addPullRequestReviewThreadReply: { comment: { id: "C1" } } }),
       )

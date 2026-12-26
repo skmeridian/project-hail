@@ -25,6 +25,7 @@ import { comparedBase, readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { readMergeability } from "./baseDrift.js";
+import { seated } from "./externalSeat.js";
 import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
 import { requestsThatStart } from "./requestStart.js";
@@ -431,7 +432,7 @@ export async function readGateFacts(
     const reading = await readChain({
       deps,
       target: scope,
-      setup: chain,
+      setup: await seated(deps, scope, chain, { threadKey, head, claim: false }),
       threadKey,
       activity: activity.value,
       headSince: since,

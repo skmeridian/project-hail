@@ -22,12 +22,13 @@ const claude = (more: Raw = {}): Raw => ({
   ...{ type: "cli", adapter: "claude-code", auth: { mode: "subscription" }, ...more },
 });
 
-function look(agents: Raw, machine: Machine = {}): Promise<MachineFindings> {
+function look(agents: Raw, machine: Machine = {}, more: Raw = {}): Promise<MachineFindings> {
   const { mode = "shadow" } = machine;
   const config = parseConfig(
     minimal({
       ...{ agents, repos: { "octo-org/widgets": { mode } } },
       workspace: { root: "/w", host_root: "/h", accept_detection_only: true },
+      ...more,
     }),
   );
   const { env = READY, programs = ["/tools/claude"], missingDirs = false } = machine;
@@ -97,6 +98,21 @@ describe("what hail config check --here says about this machine", () => {
   it("asks nothing about an agent that no role names", async () => {
     const spare = claude({ command: "nowhere" });
     assert.deepEqual((await look({ helper: claude(), spare })).problems, []);
+  });
+
+  it("asks about an agent that only an external reviewer in use names", async () => {
+    const base = minimal();
+    const agents = { helper: claude(), spare: claude({ command: "nowhere" }) };
+    const missing = async (external: string): Promise<string> => {
+      const defaults = {
+        ...(base["defaults"] as Raw),
+        ...{ external_review: { reviewers: ["second"] }, review: { external } },
+      };
+      const reviewers = { second: { type: "agent", agents: ["spare"] } };
+      return texts((await look(agents, {}, { reviewers, defaults })).problems);
+    };
+    assert.match(await missing("required"), /agents\.spare: its program "nowhere"/u);
+    assert.equal(await missing("off"), "");
   });
 
   it("warns when no variable says where the sign-in is, and prints no value", async () => {

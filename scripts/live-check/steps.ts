@@ -17,6 +17,8 @@ export type WriteOp = { [S in ServiceKey]: `${S}.${WriteMethod<S> & string}` }[S
 export interface Bench {
   /** Makes a branch with one commit of its own, on `from` or on the default branch. */
   makeBranch(name: string, from: Sha | null): Promise<Sha>;
+  /** Puts one more commit on a branch of the run. */
+  addCommit(branch: string): Promise<Sha>;
   /** Opens a review thread on the pull request's change. */
   openThread(pr: PrRef, head: Sha): Promise<void>;
 }
@@ -30,8 +32,12 @@ export interface RunContext {
   readonly selfId: string;
   /** Names the run; part of every branch and label it makes. */
   readonly run: string;
+  /** Waits a moment before the code host is asked again. */
+  readonly pause: () => Promise<void>;
   baseSha?: Sha;
   headSha?: Sha;
+  /** The commit that came onto the head branch after the merge. */
+  movedSha?: Sha;
   pr?: PrRef;
   threadId?: string;
 }
@@ -50,7 +56,7 @@ export interface Step {
 /** Thrown by a step that cannot be tried because an earlier one did not work. */
 export class NotTriedError extends Error {}
 
-function need<T>(value: T | undefined | null): T {
+export function need<T>(value: T | undefined | null): T {
   if (value === undefined || value === null) throw new NotTriedError("an earlier step is missing");
   return value;
 }
@@ -70,7 +76,7 @@ const NEW_BODY = "A second text.\n\nIt replaces the first one.";
 const COMMENT = "An invented comment of the live check.";
 const REPLY = "An invented answer of the live check.";
 
-const yes = (holds: boolean, words: string): string => (holds ? words : `NOT ${words}`);
+export const yes = (holds: boolean, words: string): string => (holds ? words : `NOT ${words}`);
 
 /** The thread the run opened, as it is now. */
 async function thread({ host, pr, threadId }: RunContext) {
@@ -78,7 +84,7 @@ async function thread({ host, pr, threadId }: RunContext) {
   return need(threads.find(({ id }) => threadId === undefined || id === threadId));
 }
 
-const draftStep = (draft: boolean): Step => ({
+export const draftStep = (draft: boolean): Step => ({
   op: "prs.setDraft",
   what: draft ? "make it a draft again" : "mark it ready",
   expected: "ok",
@@ -136,8 +142,8 @@ const approveStep = (
   },
 });
 
-/** The steps, in order. */
-export const STEPS: readonly Step[] = [
+/** The first steps, in order: everything but moving commits. */
+export const FIRST_STEPS: readonly Step[] = [
   {
     op: "set-up",
     what: "two branches",
@@ -235,12 +241,9 @@ export const STEPS: readonly Step[] = [
 
 const LATER = "no step for it yet";
 const NO_ISSUES = "the GitHub adapter has no issues";
-/** The writes no step tries, each with the reason. A test holds this list and {@link STEPS} to the contract. */
+/** The writes no step tries, each with the reason. A test holds this list and the steps to the contract. */
 export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
-  "prs.merge": LATER,
-  "repo.deleteBranch": LATER,
   "identity.pushCredentials": LATER,
-  "branchSync.updateFromBase": LATER,
   "mergeQueue.enqueue": LATER,
   "mergeQueue.dequeue": LATER,
   "reviews.requestReview": "an App cannot be asked for a review; only a user account can",

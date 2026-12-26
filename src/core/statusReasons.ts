@@ -84,6 +84,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-shadowed": "Hail would have merged it. In shadow mode it did not.",
   "merge-turn": "Another pull request for the same base branch was ready first and goes first.",
   "mergeability-unknown": "The code host is still computing whether it can be merged.",
+  "merge-waited": "The merge had to wait behind other requests, so Hail checks everything again.",
+  "merge-waited-often": "The merge had to wait too long behind other requests each time.",
   merged: "It was merged.",
   "new-comments": "New comments came, and Hail reads them before it goes on.",
   "no-change": "The fixer changed nothing.",
@@ -143,6 +145,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "vulns-within-policy-pending": "Hail waits for the search for known security problems.",
   "work-was-lost": "Hail found a pull request without any work and planned it again.",
   "worker-shutdown": "The worker was stopped. The work goes back into the queue.",
+  "write-not-visible-yet":
+    "Hail does not know whether something it sent to the code host, such as a comment, arrived. It looks again before it sends it once more.",
   "wrong-start-head": "A new commit arrived during the fix, so it was not used.",
 };
 
