@@ -9,6 +9,18 @@ interface AuditRow {
   readonly new_value: JsonValue | null;
 }
 
+/** What the keys of {@link REPO_AGREEMENT_PREFIX} start with: which repository a configured name stands for. */
+export const REPO_AGREEMENT_PREFIX = "repository.id:";
+
+/** Refuses a key that has rules of its own, which a plain write would go around. */
+function assertPlainKey(key: string): void {
+  if (key.startsWith(REPO_AGREEMENT_PREFIX)) {
+    throw new Error(
+      `${REPO_AGREEMENT_PREFIX}* keys are not settings: only "hail repo confirm" changes which repository a name stands for`,
+    );
+  }
+}
+
 /**
  * Reads a key for changing it in the transaction `tx`; null when it is
  * unset. Writers of one key take turns until their transaction ends, so the
@@ -60,6 +72,10 @@ export async function writeRuntimeKey(
  *
  * A key is "unset" when it has no row. Setting a key to JSON `null` is
  * therefore the same as clearing it, and is stored that way.
+ *
+ * `set` and `clear` refuse the keys of {@link REPO_AGREEMENT_PREFIX}: which
+ * repository a name stands for is an operator's agreement, and
+ * `src/core/repoAgreements.ts` is the only place that changes it.
  */
 export class PgRuntimeConfigStore implements RuntimeConfigStore {
   constructor(private readonly db: Db) {}
@@ -84,10 +100,12 @@ export class PgRuntimeConfigStore implements RuntimeConfigStore {
 
   async set(key: string, value: JsonValue, actor: string): Promise<void> {
     if (key === "") throw new Error("a runtime configuration key must not be empty");
+    assertPlainKey(key);
     await this.change(key, value, actor);
   }
 
   async clear(key: string, actor: string): Promise<boolean> {
+    assertPlainKey(key);
     return (await this.change(key, null, actor)) !== null;
   }
 

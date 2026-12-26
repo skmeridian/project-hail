@@ -8,12 +8,13 @@ import type { PullRequest } from "../../../src/forge/types.js";
 import type { AnyPredicate } from "../../../src/pipeline/gate/evaluate.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
+import { MERGE_EFFECT } from "../../../src/pipeline/handlers/mergeIo.js";
 import { judge, STOP_OUTCOME } from "../../../src/pipeline/handlers/shadowDecision.js";
 import { INFORMATIONAL_NOTICES } from "../../../src/pipeline/notices.js";
 import type { NoticeKind } from "../../../src/pipeline/types.js";
 import { BOT } from "./harness.js";
 import type { StageHarness } from "./stageHarness.js";
-import { createStageHarness } from "./stageHarness.js";
+import { createStageHarness, PUSH_LEFT_OPEN } from "./stageHarness.js";
 
 interface Scene {
   readonly h: StageHarness;
@@ -164,19 +165,48 @@ describe("the record of a shadow decision", () => {
     assert.equal(row.notice?.reason, "limit-review");
   });
 
-  it("a limit that parks the loop has its row, which names the limit and what is missing", async () => {
-    const s = scene((h) => {
-      h.stages = { internal: "required", external: "off" };
-      h.gateConfig = { ...h.gateConfig, internalReview: "required" };
-      const until = new Date(h.clock.now().getTime() + 60_000);
-      h.governor = () => ({ action: "park", reason: "limit-review", detail: "Enough.", until });
-    });
-    await s.run();
-    const row = await s.row();
-    assert.equal(row?.outcome, "would-not-merge");
-    assert.deepEqual(row.because, [{ condition: "approval-at-head", reason: "no-review-at-head" }]);
-    assert.deepEqual(row.onlyIf, [{ condition: "stop", reason: "limit-review" }]);
-    assert.equal(row.notice, null, "a live run waits here and says nothing");
+  it("a limit has one row with the limit and its notice, whether the loop waits there or stops", async () => {
+    for (const action of ["park", "stop"] as const) {
+      const s = scene((h) => {
+        h.stages = { internal: "required", external: "off" };
+        h.gateConfig = { ...h.gateConfig, internalReview: "required" };
+        const until = new Date(h.clock.now().getTime() + 60_000);
+        const limit = { reason: "limit-review", detail: "Enough." };
+        h.governor = () => (action === "park" ? { action, until, ...limit } : { action, ...limit });
+      });
+      const key = s.h.threadKey(s.pr.ref);
+      /** Runs the one notice job that is queued and says how it ended. */
+      const tell = async (): Promise<string | undefined> => {
+        const [queued, ...more] = await s.h.store.list({ states: ["queued"] });
+        assert.deepEqual([queued?.kind, more.length], ["run.notice", 0]);
+        assert.ok(queued);
+        const { kind, dedupeKey, payload } = queued;
+        const told = await s.h.run({ kind, threadKey: key, dedupeKey, payload });
+        return told.job.outcome?.reason;
+      };
+      await s.run();
+      const row = await s.row();
+      assert.equal(row?.outcome, "would-not-merge");
+      assert.deepEqual(row.because, [
+        { condition: "approval-at-head", reason: "no-review-at-head" },
+        { condition: "stop", reason: "limit-review" },
+      ]);
+      assert.deepEqual(row.onlyIf, [], "the limit is named once, and no wait ends it");
+      const kind = action === "park" ? "limit-parked" : "limit-reached";
+      assert.deepEqual([row.notice?.kind, row.notice?.reason], [kind, "limit-review"]);
+      assert.match(row.notice?.why ?? "", /Enough\./u);
+      assert.equal(await tell(), "shadowed");
+
+      s.h.clock.advance(61_000);
+      const expired = await s.h.waits.takeExpired(s.h.clock.now(), 10);
+      assert.equal(expired.length, action === "park" ? 1 : 0);
+      if (action === "park")
+        assert.equal(await tell(), "already", "the end of the wait is no news");
+      assert.deepEqual(await s.row(), row, "neither the notice nor the expiry replaces the row");
+      assert.equal(s.logged().length, 1);
+      assert.equal(s.h.events().filter((name) => name === "notice.shadowed").length, 1);
+      assert.deepEqual(s.h.host.writes(), []);
+    }
   });
 
   it("an older answer does not stand when the gate sends the pull request back to a step", async () => {
@@ -283,6 +313,51 @@ describe("the record of a shadow decision", () => {
       assert.equal(handed?.outcome, "would-merge-if");
       assert.deepEqual(handed.onlyIf, [{ condition: "merge-mode", reason: mode }]);
     }
+  });
+
+  it("a right to push that nobody can know is an if, never a yes, and nothing is on record as merged", async () => {
+    const push = { condition: "host-rules", reason: "push-permission-unknown" };
+    const left = PUSH_LEFT_OPEN;
+    for (const mode of ["direct", "manual"] as const) {
+      const s = scene((h) => {
+        h.world.hostRules = left;
+        h.mergeConfig = { ...h.mergeConfig, mode };
+      });
+      for (let time = 0; time < 2; time += 1) {
+        assert.equal(await s.run(), push.reason);
+        const row = await s.row();
+        assert.equal(row?.outcome, "would-merge-if");
+        const byHand = mode === "manual" ? [{ condition: "merge-mode", reason: mode }] : [];
+        assert.deepEqual([row.because, row.onlyIf, row.notice], [[], [push, ...byHand], null]);
+      }
+      assert.equal(s.logged().length, 1);
+      const key = s.h.threadKey(s.pr.ref);
+      assert.equal(await s.h.effects.get(key, MERGE_EFFECT, s.pr.headSha), null);
+      assert.deepEqual(s.h.host.writes(), []);
+      assert.deepEqual(await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] }), []);
+    }
+
+    // A yes from before does not stand once it is open.
+    const s = scene();
+    assert.equal(await s.run(), "merge-shadowed");
+    s.h.world.hostRules = left;
+    await s.run();
+    assert.deepEqual((await s.row())?.onlyIf, [push]);
+  });
+
+  it("facts read in shadow mode never merge once the repository is live", async () => {
+    const s = scene((h) => {
+      h.mode = "live";
+      h.world.hostRules = PUSH_LEFT_OPEN;
+    });
+    await s.run();
+    assert.deepEqual(
+      s.h.host.writes().filter(({ op }) => op === "prs.merge"),
+      [],
+    );
+    const again = await s.h.store.list({ states: ["queued"], kinds: ["run.merge"] });
+    assert.equal(again.length, 1, "the gate looks again");
+    assert.equal(again[0]?.payload["execute"], undefined);
   });
 
   it("a fact that cannot be read leaves an undecided row at once, and a later try replaces it", async () => {

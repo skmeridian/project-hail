@@ -89,7 +89,7 @@ async function passing(): Promise<Scene> {
   h.composeRules = (facts) => {
     const { required } = toRulePredicates({ "human-approvals": "required" }, {
       ...facts,
-      botLogins: [BOT.login],
+      bots: { ids: [BOT.id ?? ""], logins: [BOT.login] },
     } as RuleFacts);
     const invariantIds = UNIVERSAL_PREDICATES.map((predicate) => predicate.id);
     return {
@@ -125,10 +125,14 @@ const CHANGES: Readonly<Record<string, (s: Scene) => unknown>> = {
   "a thread was opened": (s) => s.h.host.addThread(s.pr.ref, { author: BOB, body: "please look" }),
   "a person's approval was withdrawn": (s) =>
     s.h.host.addReview(s.pr.ref, { author: MONA, state: "dismissed" }),
-  "a person asked for changes": (s) =>
-    s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" }),
+  "a person asked for changes": (s) => {
+    s.h.permissions.setPermission("u-bob", "write");
+    s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" });
+  },
   "a hold was written into the description": (s) =>
     s.h.host.editPr(s.pr.ref, { body: "Adds a widget.\n\nbot:hold-merge until Friday" }),
+  "a hold was written in a comment that no job has handled": (s) =>
+    s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:hold"),
   "the external verdict changed": (s) => {
     s.h.clock.advance(MINUTE);
     const finding = { source: "review", id: "f-1", body: "Off by one" } as const;
@@ -170,6 +174,7 @@ describe("merge executor: the last look at the pull request", () => {
       "threads.list",
       "reviews.approvals",
       "reviews.list",
+      "comments.list",
     ] as const;
     for (const read of reads) {
       for (const failure of ["transient", "forbidden"] as const) {
@@ -181,6 +186,28 @@ describe("merge executor: the last look at the pull request", () => {
         assert.ok(again, `${read} ${failure}: ${job.outcome?.reason ?? job.state}`);
       }
     }
+  });
+
+  it("tells people about a request that does not block and came after planning, before it merges", async () => {
+    const said = (s: Scene): string[] =>
+      s.h.host
+        .peekComments({ kind: "pr", ...s.pr.ref })
+        .map(({ body }) => body)
+        .filter((body) => body.includes("does NOT block"));
+    const ask = (s: Scene) =>
+      s.h.host.addReview(s.pr.ref, { author: BOB, state: "changes_requested" });
+    const s = await passing();
+    betweenPlanAndCall(s, () => ask(s));
+    await s.merge();
+    assert.deepEqual([sent(s), said(s).length], [1, 1]);
+
+    const silent = await passing();
+    betweenPlanAndCall(silent, () => {
+      ask(silent);
+      silent.h.host.fail("comments.post", "transient");
+    });
+    await silent.merge();
+    assert.deepEqual([sent(silent), said(silent).length], [0, 0], "untold is not merged");
   });
 
   it("scans nothing itself", async () => {

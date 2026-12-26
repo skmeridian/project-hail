@@ -1,8 +1,9 @@
 import type { Queryable, SqlParam } from "./db.js";
 import { isUniqueViolation } from "./dbErrors.js";
-import { twinOutcome } from "./jobRow.js";
+import { retiredOutcome, twinOutcome } from "./jobRow.js";
 import { QUEUED_DEDUPE_INDEX } from "./queueSql.js";
-import type { ReapResult } from "./types.js";
+import { RETIRED_JOB_KINDS } from "./types.js";
+import type { ReapResult, RetiredJob } from "./types.js";
 
 /**
  * Which claimed rows count as abandoned. `where(first)` is a SQL condition
@@ -117,4 +118,20 @@ export async function recoverAbandoned(db: Queryable, rule: Abandoned): Promise<
     }
   }
   return { requeued, superseded };
+}
+
+/**
+ * Ends every waiting job of a retired kind as failed. A claimed one belongs to
+ * an older worker that still runs; when that worker dies, its lease is taken
+ * back first and the job ends here after it.
+ */
+export async function endRetired(db: Queryable): Promise<RetiredJob[]> {
+  const ended = await db.query<{ id: string; kind: string }>(
+    `UPDATE job
+     SET state = 'failed', outcome = $2::jsonb, finished_at = now(), updated_at = now()
+     WHERE state = 'queued' AND kind = ANY($1::text[])
+     RETURNING id::text AS id, kind`,
+    [[...RETIRED_JOB_KINDS], JSON.stringify(retiredOutcome())],
+  );
+  return ended.rows.map(({ id, kind }) => ({ jobId: id, kind }));
 }

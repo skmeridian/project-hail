@@ -20,11 +20,13 @@ export interface AccountMember {
  *   agents that use the same sign-in directory share one on their own host.
  * - The operator's `max_runs` wins. Without it an account is limited to one
  *   run as soon as the CLI of one of its agents renews its sign-in file.
+ * - A run whose worker died frees its place after `leaseMs` (`jobs.lease`).
  * - The account's text holds names from the configuration, never a path.
  */
 export function agentAccounts(
   accounts: HailConfig["accounts"],
   members: readonly AccountMember[],
+  leaseMs: number,
 ): ReadonlyMap<string, AgentAccount> {
   const keyOf = (member: AccountMember): string =>
     member.named === undefined ? `dir:${member.signIn}` : `name:${member.named}`;
@@ -39,6 +41,7 @@ export function agentAccounts(
           account,
           maxRuns: settings?.max_runs ?? (renewing.has(account) ? 1 : null),
           everyHost: member.named !== undefined,
+          leaseMs,
           whenBusy: settings?.when_busy ?? "wait",
         },
       ];

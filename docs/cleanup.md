@@ -22,7 +22,7 @@ One row per resource, in `resource` (migration `100_resource.sql`):
 | `host`                       | The machine that created it. Local kinds are only removed there                                                                                                                                                                                         |
 | `owner`                      | Who answers for it: a `job` or `run` (these hold a lease), or a `thread` or `host` (these do not). A job owner carries its attempt number, so a retry is a different owner                                                                              |
 | `holder`                     | Who is using it right now, when that is not the owner (a job working in a checkout kept for its pull request)                                                                                                                                           |
-| `depends_on`                 | Another resource this one needs (a checkout needs the object cache it borrows from)                                                                                                                                                                     |
+| `depends_on`                 | Another resource this one needs (a checkout needs the object cache it borrows from, a process the checkout it runs in)                                                                                                                                  |
 | `expires_at`                 | Hard ceiling. Never null: a creator that names no expiry gets a per-kind default                                                                                                                                                                        |
 | `state`                      | `active`, `releasing` (removal in progress or failed and waiting for a retry), `released`                                                                                                                                                               |
 | `version`                    | Incremented by every change, so a decision is only carried out on the row it was made for                                                                                                                                                               |
@@ -42,7 +42,9 @@ Code never calls `mkdir` or spawns a process for a durable resource directly. It
 
 By default a checkout lives for one job. Keeping one per pull request is an explicit choice: the row is then owned by the thread, has an expiry, and each job that uses it records itself as the holder.
 
-`CappedFile` (`src/core/cappedFile.ts`) is the writer for transcripts and logs: a transcript is cut at its cap with one marker line and the rest is dropped; a log rotates through a fixed number of generations. Neither can grow without bound.
+`CappedFile` (`src/core/cappedFile.ts`) is a writer for logs that rotate through a fixed number of generations. The log of an agent run is cut at its cap with one marker line; only how the run ended is written after that. Neither can grow without bound.
+
+The [log of an agent run](observability.md#the-log-of-an-agent-run) is the one resource that is kept after its owner has ended, also when the worker was killed: it is what explains the end. Its ledger row stays until `cleanup.transcripts` removes the file. The newest log of each open pull request does not go for its age, because it says why that pull request is stuck.
 
 ## What the janitor removes
 
@@ -63,9 +65,28 @@ The decision is one pure function, `planJanitor` in `src/core/janitor.ts`. Given
 
 Processes and containers are always stopped before any file is removed, whatever the dependencies between rows say; credential files are removed next, then everything else. A path is not removed at all while a process or container that could be writing to it (same owner, the owner holding the path, or linked by a dependency, on the same host) has not been confirmed stopped: if the janitor is not stopping that process in this run, or tried and failed, the path waits for a later run and the plan carries a `writer-alive` warning. A process kind therefore needs a working remover; without one its paths are never deleted.
 
+## An agent that outlives its worker
+
+An agent is a process of its own. When its worker is killed hard, it runs on: it spends tokens for an answer nobody reads, and it can still write into its checkout. Workers with the `workspace` capability therefore look for such processes when they start (loop mode, `cleanup.on_worker_start`) and then about once a minute, apart from the slower cleaning of the disk (`src/core/orphanProcesses.ts`). A run-once or drain worker looks after its last job.
+
+A process is ended only when both of these are proven:
+
+1. **It is Hail's.** Its row in the ledger was written on this host, and the live process with that id has the start time that was recorded, or carries the random marker it was started with. A process that was given the same id later has another start time and is left alone.
+2. **Nobody waits for it.** Its run or job is over by the database's rules: the claim and the run were silent for `jobs.lease` (5 minutes by default), or the job was taken back. The worker that started the process must not be seen running here any more, either (see below). Or, sooner, its worker is gone: the worker id of the claim names this host and a process id that no process has, while the agent itself was found here with its recorded start time.
+
+The second way ends the agent as soon as a worker starts again. It is not used when anything is in doubt; then the lease decides. In doubt is a worker that is process 1 of a container, a process id that another program has by now, and a process list that cannot be read. After a restart in a container the agents are usually gone with the old container anyway.
+
+A worker that runs keeps its agent, even when its claim ran out, for example because the database did not answer for some minutes. It learns that at its next heartbeat and stops the agent itself. The ledger row names that worker by process id and start time, and the cleaning pass keeps to the same rule: it leaves the process, and the files of ended jobs wait for the next pass. The protection ends with the expiry of the row, so a worker that hangs does not keep an agent for ever.
+
+The run is recorded as `lost` (`host-gone`), and its job is taken back when its lease is over. The log line is `process.orphan`, with the reason `worker-gone`, `owner-gone` or `expired`. `expired` is no crash: the worker still runs, but the time limit of the row has passed, for example because the worker hangs or the machine slept. The cleaning pass uses the same word for every row past its time limit. A process that would not end stays in the ledger and is tried again by the cleaning pass.
+
+The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
+
 ## What the janitor never does
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
+- **It never removes a checkout before the last process in it is gone.** The row of each agent process depends on the row of its checkout. That the run ended, or counts as lost, is not enough: the process itself is looked up by its id and start time, and a process list that cannot be read counts as alive. When the row of the process expires, the process is ended even if its worker still runs, and the checkout follows. A process that survives that too is tried again on later passes (`gc.failed`), and its checkout stays.
+- **It does not let one pull request fill the disk.** Every checkout that stays, because a process in it could not be ended or its files could not be removed, is counted in the ledger. A kept checkout that is only idle is not counted. While a pull request has three of them on a machine, no agent run starts for it there: its review or fix waits (`checkouts-left`), looks again after 30 seconds and then less often, up to every 10 minutes, and one notice says why and what to do. Work resumes by itself once the cleanup has removed one. The gate and the other short jobs go on. The wait counts against `jobs.max_deferrals`.
 - **It never deletes outside a managed directory.** Removal is confined to the configured roots; a ledger row that points elsewhere is refused and reported, not followed.
 - **It never mistakes a reused path or process id for its own.** A directory is removed only if its `.hail-resource` file still holds the registered generation, a file only if it is the same file, a process only if its start time matches. A process id with nothing to verify it by is never killed. When the check fails the thing is left alone and the row is closed with a note.
 - **It never follows a link.** A symbolic link or junction is unlinked and its destination is left alone, so a link from a checkout into a shared store cannot wipe the store. A path that reaches outside a root through a link is refused.
@@ -76,6 +97,32 @@ Processes and containers are always stopped before any file is removed, whatever
 - **It never touches another installation's directory.** An installation is one database (`installation`, migration `180`). A worker refuses to start on a directory whose marker names another one, and the janitor neither lists nor deletes anything there, not even what its own ledger names (`root-foreign`). A restored copy of a database has the id of the original: give a copy directories of its own.
 - **It never acts on stale facts.** The ledger is read before the leases. A release is skipped if the row changed since the plan was made. An untracked path is re-checked against the ledger and for new writes immediately before it is deleted.
 - **It never hides a failure.** A removal that fails stays in the ledger as `releasing` with its error and attempt count, is logged as `gc.failed`, and is retried.
+
+### A new database with old directories
+
+An installation is its database, so a new database is a new installation. When the directories still carry the marker of the old one, a worker refuses to start: "belongs to another Hail installation". Hail cannot tell whether the old installation is gone or still works there, so it never takes the directories over by itself. If you made the database anew:
+
+1. Stop every worker that uses these directories, on every host that shares them, and check that no agent process of theirs is still running.
+2. Make sure that no other installation has the same `workspace.root` or `workspace.host_root` in its configuration. If one does, give this one directories of its own and leave the old ones alone.
+3. Empty both directories, with the hidden `.hail-root` files in their subdirectories, or name two new empty ones in the configuration.
+4. Start the workers. They make the directories they need and mark them as theirs.
+
+What you delete there is checkouts, caches, transcripts and scratch files. The decisions of the old installation were in its database, and no file can bring them back. Do not edit a marker by hand: the files under it are in no ledger of the new database, so an agent that is still running there would lose its checkout.
+
+If you have a backup of the old database, restore that instead: it has the same id, and the directories fit again.
+
+### A lost installation id
+
+There is no way back from migration `180`, and no migration has one ([migrations](../migrations/README.md#rules)). Whoever drops the table `installation` by hand drops the id. Running the migration again makes a new one, and then every directory reads as another installation's, although the database is the same.
+
+The old id is still in the marker files. Because the database is the same, its ledger still knows what lies in the directories, so put the id back instead of emptying them:
+
+1. Stop every worker.
+2. Read the line `installation: <id>` in one of the `.hail-root` files, for example `<workspace.root>/jobs/.hail-root`. Check that the other markers name the same id.
+3. If the table is missing, run the file `migrations/180_installation.sql` on the database by hand: `hail migrate` skips it while its name is still in `schema_migration`. Then run `UPDATE installation SET id = '<id>';`.
+4. Start the workers.
+
+Never do this with a new or a copied database: two databases with one id would each take the other's files for leftovers and delete them.
 
 Deletion itself (`src/util/fsRemove.ts`, with the confinement checks in `src/util/fsConfine.ts`) retries `EPERM`, `EBUSY` and `ENOTEMPTY` with bounded backoff, clears read-only bits before retrying, and works on paths longer than 260 characters on Windows.
 
@@ -91,6 +138,7 @@ Two limits: a budget for everything under the managed directories together, and 
 
 | Table             | Read by                                                                                                                          | For a pull request Hail has no thread of |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `shadow_patch`    | nothing that decides. For people who compare; see [below](#commits-of-shadow-mode)                                               | stays                                    |
 | `effect`          | every "did I do this already" check: notices, merges, pushes, fix claims                                                         | stays                                    |
 | `work_log`        | the limit on running time                                                                                                        | stays                                    |
 | `conflict_try`    | the limit on conflict attempts                                                                                                   | stays                                    |
@@ -107,9 +155,18 @@ In shadow mode a fix is not pushed. The commit it would have pushed is kept in P
 - Only a commit that passed the secret scan and the push policy is stored, and only while the repository is in shadow mode. Once the repository is live, no stored commit is read.
 - A row holds a git bundle of what the code host does not have, at most 5 MiB. A larger fix is not stored, and the round ends in one notice.
 - The internal review and the next fix read the stored commit, see [coexistence.md](coexistence.md#the-loop-after-a-fix-in-shadow-mode). When the commit is gone or damaged, the review ends in one notice and the fix is not repeated.
-- **All rows of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
+- **All commits of a pull request go when Hail sees it closed or merged.** Before that, a pull request keeps the newest three. A row also goes when a newer fix builds on another head of the pull request, and after `retention.shadow_commits` (7 days unless you set it). `hail tick` removes by age.
 - A commit that a waiting or running job names is kept, whatever its age, until that job has ended or the pull request is closed.
 - When a commit is read, its checksum, its id, its parent and all its objects are checked. A damaged one is not used.
+
+**What such a commit changes is kept longer, for people**, in the table `shadow_patch`: which files, and the whole patch from the head of the pull request to the commit. In a trial people merge by hand and compare afterwards, so this row does not go with the commit.
+
+- A pull request keeps the newest three patches. They go when the pull request has been closed for `retention.shadow_patches` (14 days unless you set it). As long as it is open they stay.
+- A patch over 5 MiB is not stored and never cut. The row then names the files only, the first 500 of them. When git cannot make a patch, the fix is stored without one, and the log has one line `fix.shadow-patch-missing`.
+- No step of the loop reads this table.
+- **What it can cost:** at most 15 MiB for one pull request, and only when three fixes reach the limit. An ordinary fix is a few KB.
+
+The text of a comment that shadow mode held back is kept whole as well. It stands in the row of `effect` that is written for the comment anyway, so it adds no row, and it goes when that row goes. From the second round on, a fix has one row more, with what the fixer said: a comment about a commit that nobody can see is not even held back. `bot:retry` clears the notice of a stop, and its text goes with it.
 
 ## Running it
 
@@ -119,6 +176,8 @@ The janitor is idempotent and safe to run late, twice, or on several machines at
 
 - In loop mode when it starts (`cleanup.on_worker_start`, on by default) and every 15 minutes after that, beside its jobs.
 - In run-once and drain mode after its last job, when 15 minutes have passed since the last pass on this host, and for at most a minute. What is left waits for the next pass.
+
+**A closed pull request needs no job of its own.** Every job removes its checkout and its directories when it ends, so a normal close leaves nothing on a disk. Only a worker that was killed leaves something, and only a worker on the same host can reach it. A job in the queue goes to any host, so it could not do this; the cleaning pass runs on each host, whether or not the pull request is closed. The shared object cache stays until it expires, because it belongs to the repository and not to one pull request.
 
 The time of the last pass stands in the database for each host name (`scheduled_task`), so several workers on one host share one pass. With `cleanup.on_worker_start: false` a starting worker cleans only when that is due. Database retention has its own schedule and does not wait for the disk.
 
@@ -154,13 +213,13 @@ hail gc --host-gone <name>
 ```
 
 - **Say it only of a host that will never run again under that name.** Hail cannot check that. If the machine is only cut off, its agent may still be writing in a checkout that another host then deletes.
-- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within 30 minutes. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
+- It refuses the host it runs on, and a host that still holds a claimed job, has an agent run that has not ended, or gave a sign of life within `cleanup.orphan_grace` and half an hour more (90 minutes by default). The half hour is there because the last thing the database heard may be older than the last thing the host did. A worker, or `hail tick`, takes back the jobs of a dead host, and a cleaning pass ends its runs.
 - It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
 - The log says who was given up and how many rows went (`gc.host-forgotten`).
 
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `process.orphan`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 
