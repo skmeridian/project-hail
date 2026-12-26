@@ -30,7 +30,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "exhaustion.preserve_work", normal: true },
   { path: "exhaustion.notify.pr_notice", normal: true },
   { path: "exhaustion.notify.webhook" },
-  { path: "cleanup.delete_merged_branches", normal: false },
   { path: "reconcile.enabled", normal: true },
   { path: "reconcile.lookback", normal: "24h" },
   { path: "reconcile.settle", normal: "2m" },
@@ -112,7 +111,7 @@ const UNCHECKED: readonly {
   readonly says: string;
 }[] = [
   {
-    of: (repo) => [...rulesIn(repo, "required"), ...riskyChanges(repo, "require-approval")],
+    of: (repo) => rulesIn(repo, "required"),
     says: "this version does not check it, so `hail worker` refuses every merge",
   },
   {
@@ -120,7 +119,10 @@ const UNCHECKED: readonly {
     says: "it has no effect yet: `hail worker` does not check it and reports nothing",
   },
   {
-    of: (repo) => riskyChanges(repo, "finding"),
+    of: ({ security }) =>
+      security.risky_changes
+        .filter(({ action }) => action === "finding")
+        .map(({ id }) => ({ name: id, at: ["security", "risky_changes", id] })),
     says: "it has no effect yet: `hail worker` raises no finding for it",
   },
   {
@@ -139,12 +141,6 @@ function rulesIn({ rules }: RepoConfig, mode: "required" | "advisory"): Setting[
     .filter(([id]) => UNREAD_RULES.includes(id))
     .filter(([, rule]) => (typeof rule === "string" ? rule : rule?.mode) === mode)
     .map(([name]) => ({ name, at: ["rules", name] }));
-}
-
-function riskyChanges({ security }: RepoConfig, action: "require-approval" | "finding"): Setting[] {
-  return security.risky_changes
-    .filter((rule) => rule.action === action)
-    .map(({ id }) => ({ name: id, at: ["security", "risky_changes", id] }));
 }
 
 /**
