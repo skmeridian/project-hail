@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -158,6 +158,58 @@ describe("a merge without the working tree", () => {
       assert.equal(await rig.host.head(ws), head);
       assert.equal(await read(ws, "deps.lock"), "topic\n");
       assert.equal(await status(ws), "");
+    });
+  });
+
+  it("puts the working tree back when the rebuild throws or is aborted", async () => {
+    await origin.commit("main", { "deps.lock": "00\n" }, "a lockfile");
+    const { head } = await diverge(
+      "thrown",
+      { "deps.lock": "topic\n" },
+      { "deps.lock": "base 2\n", "new2.txt": "new\n" },
+    );
+    await inWorkspace("thrown", head, async (ws) => {
+      for (const aborted of [false, true]) {
+        const controller = new AbortController();
+        const merge = rig.host.mergeBase(ws, "main", auth, {
+          signal: controller.signal,
+          regenerate: async ({ lockfile }) => {
+            await writeFile(path.join(ws.path, lockfile), "half written\n", "utf8");
+            if (aborted) controller.abort(new Error("out of time"));
+            throw new Error("out of time");
+          },
+        });
+        await assert.rejects(merge, /out of time/u);
+        assert.equal(await read(ws, "deps.lock"), "topic\n");
+        assert.equal(await status(ws), "");
+        assert.equal(await rig.host.commitLeftovers(ws, "leftovers"), false);
+        assert.equal(await rig.host.head(ws), head);
+      }
+    });
+  });
+
+  it("takes nothing from a working tree that could not be put back", async () => {
+    await origin.commit("main", { "deps.lock": "000\n" }, "a lockfile");
+    const { head } = await diverge(
+      "stuck",
+      { "deps.lock": "topic\n" },
+      { "deps.lock": "base 3\n", "new3.txt": "new\n" },
+    );
+    await inWorkspace("stuck", head, async (ws) => {
+      const merge = rig.host.mergeBase(ws, "main", auth, {
+        regenerate: async () => {
+          // Another program holds the index.
+          await writeFile(path.join(ws.gitDir, "index.lock"), "", "utf8");
+          throw new Error("out of time");
+        },
+      });
+      await assert.rejects(merge, /out of time/u);
+      await rm(path.join(ws.gitDir, "index.lock"));
+      await assert.rejects(
+        rig.host.commitLeftovers(ws, "leftovers"),
+        /neither finished nor put back/u,
+      );
+      await assert.rejects(rig.host.adopt(ws), /neither finished nor put back/u);
     });
   });
 });

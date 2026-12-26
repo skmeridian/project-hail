@@ -44,6 +44,7 @@ import { composeHandlerDeps, ownershipOf } from "./handlerDeps.js";
 import { toMemoryGate, toQueueLimits, toRetryPolicy, toWorkerCaps } from "./host.js";
 import { ownedOrNotNow } from "./ownedJobs.js";
 import { followStops } from "./configNow.js";
+import { checkReadTokens } from "./readTokens.js";
 import { repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
@@ -168,7 +169,7 @@ export async function composeWorker(
   warnUncheckedFixes(config, options);
 
   const { configOrigin: origin, warn } = options;
-  const { log, forges, modes, db, protect, secrets } = await composeBase(
+  const base = await composeBase(
     config,
     runtime,
     options,
@@ -176,6 +177,7 @@ export async function composeWorker(
       ? undefined
       : (logger) => followStops(config, { origin, files: runtime.files }, { log: logger, warn }),
   );
+  const { log, forges, modes, db, protect, secrets } = base;
   const metrics = new MetricRegistry({
     definitions: METRIC_CATALOGUE,
     now,
@@ -230,7 +232,8 @@ export async function composeWorker(
   const { root: workRoot, host_root: hostRoot } = config.workspace;
   const scans = await composeScans({
     ...{ config, db, fence, forges, clock, log },
-    ...{ hostname: runtime.hostname, env: runtime.env, identity: commitIdentity(config) },
+    ...{ hostname: runtime.hostname, env: runtime.env, platform: runtime.platform },
+    identity: commitIdentity(config),
     tracker: new PgResourceStore({
       query: (text, values) => db.query(text, values as readonly SqlParam[]),
     }),
@@ -303,6 +306,7 @@ export async function composeWorker(
       let released = false;
       let renewing: Promise<unknown> = Promise.resolve();
       try {
+        await checkReadTokens(config, base.forgeDeps, options);
         // An unreadable lease is not "nothing to do": the worker does not start, and says why.
         await identities.start();
         const first = await holdOwnership(ownership, identities.leaseKeys(), lease, log);

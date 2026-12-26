@@ -1,0 +1,1 @@
+Security: The host stages an agent's uncommitted work file by file. Repositories inside the working tree are left out, no command of the host's git enters one, and a changed submodule entry is always shown to the push policy. `workspace.leftovers.skipped` reports how many repositories, and files hidden by new ignore rules, were left behind.

@@ -7,6 +7,7 @@ import type { SecretValueRegistry } from "../../secrets/index.js";
 import { fixedConfig } from "./configNow.js";
 import type { ConfigNow } from "./configNow.js";
 import { composeForges } from "./forges.js";
+import type { ForgeDeps } from "./forges.js";
 import { JobModes } from "./jobModes.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
@@ -24,6 +25,8 @@ export interface ProcessBase {
   readonly forges: ForgeRegistry;
   /** Where the guard of `forges` gets the write mode of a repository. */
   readonly modes: JobModes;
+  /** What the code hosts were built from, for a check before the first claim. */
+  readonly forgeDeps: ForgeDeps;
   /** Checked: its schema is exactly the one this build ships. The caller closes it. */
   readonly db: Db;
   /** Registers one more value for redaction. */
@@ -132,14 +135,11 @@ export async function composeBase(
   const logging = composeLogging(config, runtime, options);
   const { log, secrets } = logging;
   const modes = new JobModes(config, follow(log), log);
-  const forges = await composeForges(
-    config,
-    { secrets, log, fetch: runtime.fetch, clock: runtime.clock },
-    modes.of,
-  );
+  const forgeDeps = { secrets, log, fetch: runtime.fetch, clock: runtime.clock };
+  const forges = await composeForges(config, forgeDeps, modes.of);
   const db = await logging.openDb();
   return {
-    ...{ log, forges, modes, db },
+    ...{ log, forges, forgeDeps, modes, db },
     secrets: secrets.registry,
     protect: (value) => {
       secrets.protect(value);
