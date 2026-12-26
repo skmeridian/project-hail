@@ -1,3 +1,4 @@
+import type { Independence } from "../../runners/types.js";
 import type { HandlerContext, NewJob, Outcome, VerdictLog } from "../../core/types.js";
 import type { PrRef, PullRequest, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -24,6 +25,12 @@ export interface ExternalReviewSetup {
    */
   readonly waitMs: number;
   /**
+   * Above 0 the chain's reviewers take turns: one of them reviews a commit,
+   * and the next takes over after this many reviewed commits. Omitted or 0:
+   * all of them are asked. See `externalSeat.ts`.
+   */
+  readonly rotateEveryRounds?: number;
+  /**
    * Reviewers whose answer no event reports here, such as a check in a
    * repository without webhooks. While one of them is awaited the step looks
    * again by itself. Absent: every answer arrives as an event.
@@ -35,17 +42,14 @@ export interface ExternalReviewSetup {
   readonly baseBranches?: readonly string[];
 }
 
-/** Whether an agent may take a seat next to one it should differ from: never, only when no other can run, or freely. */
-export type DistinctRule = "require" | "prefer" | "off";
-
 /** How Hail runs a local agent on behalf of one external reviewer. */
 export interface ExternalAgentSettings {
   /** The agents, their rotation and failover, the prompt and the limits: like any role. */
   readonly role: RoleSettings;
   /** Differ from the agents whose fix is the reviewed commit. */
-  readonly notFixer: DistinctRule;
+  readonly notFixer: Independence;
   /** Differ from the agent that did the internal review of the same commit. */
-  readonly notReviewer: DistinctRule;
+  readonly notReviewer: Independence;
 }
 
 /**
