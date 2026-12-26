@@ -64,12 +64,6 @@ export interface StageDeps extends HandlerDeps {
   externalReview(repo: RepoRef): ExternalReviewSetup | null;
   /** Results the host recorded for `agent` reviewers at this head. Absent: no agent reviewer is configured. */
   agentReviews?(threadKey: string, head: string): Promise<readonly AgentReviewRecord[]>;
-  /**
-   * True only with evidence that a person's own account pushed exactly this
-   * commit. A commit's author and committer names are not evidence: whoever
-   * makes the commit chooses them. Absent, or false: not established.
-   */
-  pushedByPerson?(threadKey: string, head: string): Promise<boolean>;
 }
 
 /** An outcome together with the jobs stored with it in one write. */

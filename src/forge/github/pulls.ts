@@ -1,5 +1,6 @@
 import { HostError, isHostError } from "../types.js";
-import type { ChangedFile, PrFilter, PrRef, PrSize, PullRequests, RepoRef } from "../types.js";
+import type { ChangedFile, PrFilter, PrRef, PrSize } from "../types.js";
+import type { PullRequests, RepoRef } from "../types.js";
 import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString, reqBool, reqInt, reqSha, reqString } from "./json.js";
