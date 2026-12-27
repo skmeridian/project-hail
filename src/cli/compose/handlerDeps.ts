@@ -5,8 +5,14 @@ import type { Clock, Logger, RepoOwnershipStore } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { holdWords } from "../../util/holdTag.js";
+import type { PushRecord } from "../../pipeline/consent/botPush.js";
 import { createConsentReader } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
+import {
+  FIX_AUTHOR_EFFECT,
+  RESOLVE_PUSH_EFFECT,
+  UPDATE_PUSH_EFFECT,
+} from "../../pipeline/handlers/fixAuthor.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { parseDuration } from "../../util/duration.js";
 import { activeStops } from "../../pipeline/handlers/stops.js";
@@ -260,6 +266,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       const labelAppliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
       const reviewRequestedBy = host.editHistory?.reviewRequestedBy?.bind(host.editHistory);
       const commitsOf = host.prs.commits?.bind(host.prs);
+      const branchChanges = host.prs.branchChanges?.bind(host.prs);
       return createConsentReader({
         ...settings.consentContext,
         ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
@@ -271,6 +278,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(labelAppliedBy === undefined ? {} : { labelAppliedBy }),
         ...(reviewRequestedBy === undefined ? {} : { reviewRequestedBy }),
         ...(commitsOf === undefined ? {} : { commitsOf }),
+        ...(branchChanges === undefined ? {} : { branchChanges }),
+        ownPushes: (threadKey) => readOwnPushes(stores.effects, threadKey),
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),
@@ -290,4 +299,16 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     log,
     metrics: input.metrics,
   };
+}
+
+/** The kinds of record that name a commit before Hail pushes it. */
+const PUSH_KINDS = [FIX_AUTHOR_EFFECT, UPDATE_PUSH_EFFECT, RESOLVE_PUSH_EFFECT] as const;
+
+/** Hail's records of its pushes to one pull request. */
+async function readOwnPushes(
+  effects: HandlerStores["effects"],
+  threadKey: string,
+): Promise<PushRecord[]> {
+  const lists = await Promise.all(PUSH_KINDS.map((kind) => effects.list(kind, { threadKey })));
+  return lists.flat();
 }

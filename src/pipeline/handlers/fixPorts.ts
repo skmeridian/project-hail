@@ -212,6 +212,12 @@ export interface FixCheckout extends Checkout {
   /** The local head: the commit id a push would send. The starting head when nothing was committed. */
   head(): Promise<string>;
   /**
+   * Every commit a push of `head` brings that `start` does not already have,
+   * `start` itself excluded, newest first. Read before the push so the record
+   * of the push can name each of them.
+   */
+  broughtCommits(start: string, head: string): Promise<readonly string[]>;
+  /**
    * Measures `commit`, without what the size limits leave out (lockfiles,
    * excluded paths, files the base branch marks generated).
    */

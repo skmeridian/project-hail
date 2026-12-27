@@ -431,6 +431,12 @@ export interface HostGit {
    * first. Commits that only arrived through a merged-in base are not listed.
    */
   unpushedCommits(workspace: Workspace, signal?: AbortSignal): Promise<Sha[]>;
+  /**
+   * Every commit reachable from `to` and not from `from`, `from` itself
+   * excluded, newest first. Not only the first parent: a push of `to` brings
+   * all of them. Both ids must be full commit ids.
+   */
+  commitsBrought(workspace: Workspace, from: Sha, to: Sha, signal?: AbortSignal): Promise<Sha[]>;
   /** The remote's current head of the workspace branch, or null when the branch is gone. */
   remoteHead(workspace: Workspace, auth: GitAuth, signal?: AbortSignal): Promise<Sha | null>;
   /**

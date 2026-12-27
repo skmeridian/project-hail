@@ -26,6 +26,20 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-26: Hail's commits on a listed bot's pull request
+
+### Current state
+
+- In shadow mode, a commit on a pull request by a listed bot counts as Hail's only when its exact id is in Hail's record of a push to that same pull request. Who pushed each change of the branch is read as well, on GitHub. See [ADR 0016](../decisions/0016-pull-requests-by-a-listed-bot.md).
+- Live mode for a listed bot stays closed. A worker does not start while a repository in live mode lists one. Recognising those commits does not open it.
+
+### Next steps
+
+- A code host other than GitHub still cannot say who changed a branch, so a listed bot's pull request there stays unreadable once an opt-in is present.
+- Whatever else live mode needs is still closed.
+
+---
+
 ## 2026-12-25: Any mix of stages per repository
 
 ### Current state

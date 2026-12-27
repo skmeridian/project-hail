@@ -17,6 +17,7 @@ import type {
   PrState,
 } from "./domain.js";
 import type {
+  BranchHistory,
   PullCommit,
   PullRequest,
   RateBudget,
@@ -87,6 +88,11 @@ export interface PullRequests {
    * read them. Messages are untrusted text.
    */
   commits?(pull: PullRequest): Promise<readonly PullCommit[]>;
+  /**
+   * Who changed the head branch, newest first. Optional: absent where the
+   * host does not record it. Absence is not an empty list. A read only.
+   */
+  branchChanges?(pull: PullRequest): Promise<BranchHistory>;
   /**
    * Whether the base branch has, now, commits that exactly this head lacks.
    * For a forge whose {@link mergeability} does not always say. Optional:

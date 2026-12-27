@@ -46,6 +46,12 @@ describe("GitHost: merging the base", () => {
       // Merge, never rebase: the old head is the first parent and is untouched.
       assert.deepEqual(parents.split(" ").slice(1), [topic.sha, baseSha]);
       assert.deepEqual(await rig.host.unpushedCommits(ws), [parents.split(" ")[0]]);
+      // A push of the merge brings the commits of both sides that the old head lacks.
+      const [head = ""] = parents.split(" ");
+      const brought = await rig.host.commitsBrought(ws, topic.sha, head);
+      assert.deepEqual([...brought].sort(), [head, baseSha].sort());
+      assert.deepEqual(await rig.host.commitsBrought(ws, head, head), []);
+      await assert.rejects(rig.host.commitsBrought(ws, "--all", head), TypeError);
       assert.equal((await rig.host.mergeBase(ws, "main", auth)).kind, "up-to-date");
       await assert.rejects(rig.host.mergeBase(ws, "--exec=x", auth), TypeError);
     } finally {

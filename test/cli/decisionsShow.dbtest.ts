@@ -432,7 +432,7 @@ describe("hail decisions show against Postgres and real files", () => {
     await blockers("foreign-commit");
     const foreign = await hail("10");
     assert.match(foreign.out, /by a listed bot/u);
-    assert.match(foreign.out, /Take that commit out, or go on without Hail/u);
+    assert.match(foreign.out, /Take that commit out, let the bot open a new pull request/u);
     assert.doesNotMatch(foreign.out, /opt-in label again/u);
     const shown = JSON.parse((await hail("10", "--json")).out) as { due: unknown };
     assert.deepEqual(shown.due, {

@@ -4,6 +4,7 @@
  * refresh). See `docs/consent.md`.
  */
 export * from "./types.js";
+export * from "./botPush.js";
 export * from "./branchPattern.js";
 export * from "./command.js";
 export * from "./evaluate.js";
