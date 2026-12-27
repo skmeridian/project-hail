@@ -82,6 +82,20 @@ The run is recorded as `lost` (`host-gone`), and its job is taken back when its 
 
 The time limits of an agent (`timeout`, `idle_timeout`) are kept by its worker. **On a host where no worker starts again, nobody ends a left-over agent.** Run `hail gc` there once the lease is over.
 
+### A process that gets away
+
+On Linux and macOS, two kinds of process can outlive their job without Hail finding them, once the process that started them is gone:
+
+- one that moved to a directory outside the job's folders before anybody looked;
+- one that hides itself, so that not even its own account may read its working directory or environment.
+
+Test runners, development servers and file watchers that are merely forgotten do neither, and are found. Hail does not end a process it cannot place: it could as well be a sign-in agent of yours or belong to another job.
+
+**Such a process still runs as the worker's account.** Hail gave it no code-host credential, but it can read every file that this account can read, and write to the folders of later jobs. There are two cures:
+
+1. **Give the worker an account of the operating system that nobody else uses and that holds no other sign-ins.** Do this before any repository goes `live`.
+2. **Run the worker's agents where one job cannot reach another:** in a container for each job, or under a separate account. Hail does not set this up yet. Until you have it, do not let Hail work on pull requests of people you do not trust.
+
 ## What the janitor never does
 
 - **It never removes something a live lease protects**, even past its expiry, and never removes anything a protected resource depends on. A job also counts as alive while an agent run it started has not ended: the checkout belongs to the job, and the process that writes in it to the run. If leases cannot be read, every leased owner counts as alive.
