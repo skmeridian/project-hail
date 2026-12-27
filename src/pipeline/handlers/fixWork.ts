@@ -370,7 +370,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       const body =
         removal === undefined
           ? `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`
-          : `${title} on the commit of the merge queue. That commit had a newer base branch than this one. Run the failing test first. When it passes in the working copy, change nothing and defer this finding, and give that as the reason.${where}`;
+          : `${title} on the commit of the merge queue, which had the base branch merged in. Find the test that failed: run the tests, or read them where you may run none, also those that run only in the merge queue. When it passes in the working copy, change nothing and defer this finding, and give that as the reason.${where}`;
       findings.push({
         id,
         severity: EXTERNAL_SEVERITY,
