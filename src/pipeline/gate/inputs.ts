@@ -228,7 +228,10 @@ export interface GateInputs {
    * Acceptances of a plain loss, or of a merge that could not be compared,
    * while that merge is still in the pull request. Absent: none were read.
    */
-  readonly acceptedBaseLoss?: readonly { readonly merge: string; readonly paths: readonly string[] }[];
+  readonly acceptedBaseLoss?: readonly {
+    readonly merge: string;
+    readonly paths: readonly string[];
+  }[];
   readonly budget: BudgetInput;
   /** Whether Hail merges into the branch the pull request points at. */
   readonly base: Readable<BaseInput>;

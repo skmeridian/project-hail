@@ -367,10 +367,11 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
             lostBaseChanges: repo.merge.lost_base_changes,
           },
           [
-          ...UNIVERSAL_PREDICATES,
-          allConditionsComposed(uncomposedConditions(config, repo)),
-          ...required,
-        ]),
+            ...UNIVERSAL_PREDICATES,
+            allConditionsComposed(uncomposedConditions(config, repo)),
+            ...required,
+          ],
+        ),
       };
     },
   };

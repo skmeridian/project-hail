@@ -704,7 +704,12 @@ export const lostBaseChanges: Predicate = {
           "refuse",
         );
       case "lost":
-        return block(LOST_BASE_CHANGES, `base-changes-lost-${verdict.hash}`, LOST_MESSAGE, "refuse");
+        return block(
+          LOST_BASE_CHANGES,
+          `base-changes-lost-${verdict.hash}`,
+          LOST_MESSAGE,
+          "refuse",
+        );
       case "uncompared":
         return block(
           LOST_BASE_CHANGES,
