@@ -9,6 +9,7 @@ import type { GateDeps } from "./gateFacts.js";
 import { showAtQueue } from "./queueCheck.js";
 import { plannedLook } from "./queueHold.js";
 import { lookForLateAnswer } from "./advisoryFix.js";
+import { conflictWhileClear } from "./clearConflict.js";
 import { factsOrTakeBack, showClear } from "./clearCheck.js";
 import { FIRST_ANSWER, showReviews, standingState } from "./reviewCheck.js";
 
@@ -70,8 +71,9 @@ export async function lookAtReviewCheck(
  * reviews of the same commit no longer say so.
  *
  * Invariants:
- * - It only corrects the check. It plans no step, ends no wait and starts no
- *   review, so it never counts as something that carries the thread.
+ * - It only corrects the check. It ends no wait and starts no review, so it
+ *   never counts as something that carries the thread. The one step it plans
+ *   settles a conflict ({@link conflictWhileClear}).
  * - It reads no more than the check itself until Hail has published one at the
  *   head: before that the gate has not looked, and it publishes when it does.
  *   Only a look that a passed review asked for (`showPassNow`) may be the first.
@@ -104,8 +106,10 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const facts = await factsOrTakeBack(deps, ctx, scope, ctx.job.threadKey, head);
     const shown = await showReviews(deps, ctx, scope, facts);
     const cleared = await showClear(deps, ctx, scope, ctx.job.threadKey, head, facts);
+    // Another merger goes on with this answer. The gate may have parked, so it does not see the conflict.
+    const told: NewJob[] =
+      cleared === "clear" ? await conflictWhileClear(deps, ctx, scope, pull, facts) : [];
     // The queue may merge on the commit it built before the entry is looked at again.
-    const told: NewJob[] = [];
     if (pull.inMergeQueue !== false) {
       const { threadKey } = ctx.job;
       const atQueue = await showAtQueue({ deps, ctx, scope, threadKey }, facts);

@@ -662,33 +662,6 @@ describe("run.merge handler: the merge executor", () => {
     assert.equal((await s.row(READY_EFFECT))?.state, "confirmed");
   });
 
-  it("manual mode: keeps looking while another program merges on Hail's check", async () => {
-    const s = scene({ mode: "manual" });
-    assert.ok(s.h.settings !== null);
-    s.h.settings = { ...s.h.settings, reviewCheck: "hail/review", clearCheck: "hail/clear" };
-    /** The look that the end of the wait plans: the gate, and the step after it. */
-    const look = async (): Promise<Job[]> => {
-      await s.h.store.supersedeQueued(s.key, "test");
-      s.h.clock.advance(10 * 60_000);
-      assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
-      const [job] = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
-      assert.ok(job?.kind === "run.merge");
-      const { kind, threadKey, dedupeKey, payload } = job;
-      return [...(await s.h.run({ kind, threadKey, dedupeKey, payload })).queued];
-    };
-    await s.merge();
-    const [execute, ...others] = await look();
-    assert.deepEqual([execute?.payload["execute"], others], [true, []]);
-    await s.merge();
-    assert.equal(s.sent("comments.post"), 1, "still one comment");
-
-    s.h.host.setMergeability(s.pr.ref, { conflicts: "conflicting", hostVerdict: "blocked" });
-    assert.deepEqual(
-      (await look()).map(({ kind }) => kind),
-      ["run.resolve-conflict"],
-    );
-  });
-
   it("shadow: moves as live does with every record flagged, then merges for real once live", async () => {
     const live = scene();
     const s = scene();

@@ -110,7 +110,7 @@ export async function showClear(
   threadKey: string,
   head: string,
   facts: GateFacts | null,
-): Promise<ReviewCheckResult | "unread"> {
+): Promise<ReviewCheckResult | "unread" | "clear"> {
   const { clearCheck } = scope.settings;
   if (clearCheck === undefined) return "off";
   const stages = deps.stages(scope.repo);
@@ -139,7 +139,8 @@ export async function showClear(
     clear: { name: clearCheck, reason, title: clearTitle(reason), takesBack: stops },
   });
   // Said, and not settled: a caller that can come back does.
-  return reason === "unreadable" ? "unread" : shown;
+  if (reason === "unreadable") return "unread";
+  return shown === "stands" && state === "success" ? "clear" : shown;
 }
 
 const isRateLimit = (error: unknown): boolean =>
