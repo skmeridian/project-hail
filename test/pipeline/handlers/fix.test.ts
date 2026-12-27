@@ -617,6 +617,15 @@ test("rules decide before the model is called", async (t) => {
     });
     assert.equal((await run(later)).reason, "shared-branch");
     assert.ok(!later.fixCheckouts.calls.some((call) => call.startsWith("push")));
+    // And once more when the commits, already inspected, are about to leave.
+    const last = await ready();
+    last.agents.script(fixed());
+    last.fixCheckouts.duringInspect = () => {
+      last.host.editPr(last.pr, { baseBranch: last.pull().headBranch });
+    };
+    const before = last.head();
+    assert.equal((await run(last)).reason, "shared-branch");
+    assert.equal(last.head(), before);
     const { host, pr, harness } = await ready();
     assert.ok(harness.settings !== null);
     const scope = { host, repo: pr.repo, settings: harness.settings };

@@ -379,13 +379,13 @@ describe("a comment that nobody handled yet, right before the merge", () => {
   });
 
   it("lists the comments once per look", async () => {
-    const s = scene();
+    const s = scene({}, { deleteBranch: false });
     await s.run(true);
     assert.equal(merged(s), 1);
     assert.equal(
       s.h.host.callsTo("comments.list").length,
-      4,
-      "plan, facts again, last look, its turn",
+      5,
+      "plan, facts again, last look, and at its turn the last look beside the facts",
     );
   });
 

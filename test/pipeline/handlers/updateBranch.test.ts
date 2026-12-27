@@ -332,6 +332,16 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
     };
     await like(hold, hold);
   });
+  await t.test("another pull request is based on the branch during the inspection", async () => {
+    const stack = (w: World): void => void w.host.addPr({ baseBranch: w.pull().headBranch });
+    await like(stack, stack);
+  });
+  await t.test("the branch becomes the default branch during the inspection", async () => {
+    const share = (w: World): void => {
+      w.host.addRepo(w.pr.repo.slug, { defaultBranch: w.pull().headBranch });
+    };
+    await like(share, share);
+  });
   await t.test("a read that fails during the inspection", async () => {
     const fail = (w: World): void => w.host.fail("comments.list", "transient");
     const early = behind();

@@ -388,11 +388,14 @@ export async function finishInCheckout(
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
   if (held !== null) return held;
   // The default branch and the base branch may have changed since the start.
-  const shared = await sharedHead(scope, now);
-  if (shared !== null) {
+  const sharedStop = async (pull: PullRequest): Promise<OutcomeWithFollowUps | null> => {
+    const shared = await sharedHead(scope, pull);
+    if (shared === null) return null;
     const notice = fixRejectedNotice(at, SHARED_BRANCH, shared);
     return stopWith(notice, "the head is a branch others work from; nothing was pushed");
-  }
+  };
+  const shared = await sharedStop(now);
+  if (shared !== null) return shared;
   const gone = await requestGone();
   if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
@@ -417,14 +420,16 @@ export async function finishInCheckout(
     }
   }
   // An unhandled off, then consent, then a hold. The off is first, so one that also
-  // took consent away ends the job by the off and not as absent consent. Whatever
+  // took consent away ends the job by the off and not as absent consent. Last, whether
+  // others work from the branch by now. Whatever
   // cannot be read throws, so nothing is sent.
   const leavingLook = async (): Promise<OutcomeWithFollowUps | null> => {
     await endOnOff(deps.kit, ctx, scope, threadKey);
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
     const now = await host.prs.get(pr);
-    return heldStop(deps.kit, scope, at, ctx.log, "push", now);
+    const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
+    return held ?? sharedStop(now);
   };
   // Ownership is asked again inside the send. Right before the commits leave, those reads
   // run once more, and only while this push is live.

@@ -22,6 +22,7 @@ import { readConsentOrRetry } from "./post.js";
 import { UNREADABLE_CLOCK, clockOf, isGone, readOwner, stopClock } from "./queueEntry.js";
 import { followEviction } from "./queueRerun.js";
 import type { StageOutcome } from "./stageKit.js";
+import { unansweredOffs } from "./stops.js";
 
 /** Effect kind of the head branch's deletion after a merge: key = the merged head. */
 export const BRANCH_DELETE_EFFECT = "merge-branch-delete";
@@ -40,29 +41,43 @@ const REFUSED: ReadonlySet<HostErrorKind> = new Set<HostErrorKind>([
   ...(["not_found", "unsupported"] as const),
 ]);
 
-/** Deletes the head branch when the last reads before the call say that it is safe. */
-async function deleteHeadBranch(run: MergeRun): Promise<void> {
-  const { deps, ctx, scope, setup, threadKey, head } = run;
-  const { host, repo } = scope;
-  const { granted } = await readConsentOrRetry(deps, scope.pr);
+/** Whether consent stands and no comment says `off`, also one that nobody acted on or cannot be judged. */
+async function stillConsents({ deps, scope, threadKey }: MergeRun): Promise<boolean> {
+  const comments = await scope.host.comments.list({ kind: "pr", ...scope.pr });
+  const offs = await unansweredOffs(deps, scope, threadKey, comments);
+  return offs.length === 0 && (await readConsentOrRetry(deps, scope.pr)).granted;
+}
+
+/** Why the head branch may not be deleted, read now, or null when it may. */
+async function keptBecause(run: MergeRun): Promise<{ branch: string; kept: string | null }> {
+  const { scope, setup, head } = run;
+  const { host } = scope;
   // That the pull request IS merged. A record of a merge is no proof of one.
   const now = await attempt(() => host.prs.get(scope.pr));
-  if (!now.ok) {
-    ctx.log.event("merge.branch", { head, delete: false, reason: "pull-request-unreadable" });
-    return;
-  }
+  if (!now.ok) return { branch: "", kept: "pull-request-unreadable" };
   const branch = now.value.headBranch;
-  // Last, because both can change at any time: that nobody pushed to the branch, and that nothing
-  // else uses it. The deletion names the commit too, but not every code host compares it itself.
-  const [still, use] = await Promise.all([
+  // Last, because all of it can change at any time: that nobody pushed to the branch, that nothing
+  // else uses it, and that nobody withdrew consent.
+  const [still, use, granted] = await Promise.all([
     unmoved(run, branch),
     attempt(() => readBranchUse(host, now.value)),
+    stillConsents(run),
   ]);
   const decided = decideBranchDeletion(readable(prFacts(now.value)), head, use, setup.merge);
-  const remove = decided.delete && still && granted;
-  const kept = !decided.delete ? decided.reason : still ? "no-consent" : "branch-moved";
-  ctx.log.event("merge.branch", { head, delete: remove, reason: remove ? "safe" : kept });
-  if (!remove) return;
+  if (!decided.delete) return { branch, kept: decided.reason };
+  return { branch, kept: !still ? "branch-moved" : granted ? null : "no-consent" };
+}
+
+/**
+ * Deletes the head branch when the last reads say that it is safe. They are
+ * made once before the deletion is recorded and again when its turn comes.
+ */
+async function deleteHeadBranch(run: MergeRun): Promise<void> {
+  const { deps, ctx, scope, threadKey, head } = run;
+  const { host, repo } = scope;
+  const { branch, kept } = await keptBecause(run);
+  ctx.log.event("merge.branch", { head, delete: kept === null, reason: kept ?? "safe" });
+  if (kept !== null) return;
   let reason = "branch-moved";
   try {
     await effect(
@@ -81,6 +96,12 @@ async function deleteHeadBranch(run: MergeRun): Promise<void> {
           throw new EffectNotSentError("the code host refused the deletion");
         }),
       async () => ({ happened: (await host.repo.branchHead(repo, branch)) === null }),
+      async () => {
+        const now = await keptBecause(run);
+        if (now.kept === null && now.branch === branch) return;
+        reason = now.kept ?? "branch-moved";
+        throw new EffectNotSentError("the branch may not be deleted any more");
+      },
     );
   } catch (error) {
     if (!(error instanceof EffectNotSentError)) throw error;
@@ -118,7 +139,9 @@ async function tidyBranch(run: MergeRun): Promise<void> {
  *   as used; all of it is read after the merge, right before the deletion.
  * - Only a branch that still points at the merged head is deleted, so a
  *   commit pushed after the merge is not lost.
- * - Consent is read again before the deletion.
+ * - Consent is read again before the deletion, and a comment that says `off`
+ *   keeps the branch, also one that no job handled yet. All of these reads are
+ *   made again when the request's turn comes.
  * - The merge is told as done before the branch is touched, and a deletion
  *   that goes wrong is not tried again: it never makes a finished merge a
  *   failed job, however many attempts earlier jobs spent at this head.

@@ -19,7 +19,8 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, readNewComments } from "./newComments.js";
 import { entryUnknown, finishMerged, finishShadowed, trackQueue } from "./mergeAfter.js";
-import { MERGE_EFFECT, MERGE_READ_EFFECT, MERGE_WAITED_EFFECT } from "./mergeIo.js";
+import { MERGE_CHANGED_EFFECT, MERGE_WAITED_EFFECT } from "./mergeIo.js";
+import { MERGE_EFFECT, MERGE_READ_EFFECT } from "./mergeIo.js";
 import { QUEUED_BASE_EFFECT, READY_EFFECT, countIn } from "./mergeIo.js";
 import { readAfter, readMergeFacts, sendMerge } from "./mergeIo.js";
 import type { Sent } from "./mergeIo.js";
@@ -45,6 +46,10 @@ import { passedOver, tellUncounted } from "./uncounted.js";
 const EVENT = "merge.skipped";
 /** Confirmation reads allowed before an unconfirmed merge is handed to a person. */
 const MAX_READS = 3;
+/** A condition of the gate that held when the merge was planned no longer does when its turn comes. */
+const FACTS_CHANGED = "facts-changed";
+/** Merges of one head that a changed fact may stop before a person is told. */
+const MAX_CHANGES = 5;
 /** Merges of one head that may wait too long for their turn before a person is told. */
 const MAX_WAITS = 5;
 
@@ -271,7 +276,7 @@ async function mergeHead(
       ...reviewsUsed(fresh.snapshot),
       ...onlyIf("merge-mode", "manual"),
     });
-    return markReady(run);
+    return markReady(run, last, fresh);
   }
 
   // In shadow mode too: until the answer is in, nobody knows that the call was not a real one.
@@ -293,14 +298,9 @@ async function mergeHead(
   if (!(await deps.effects.markAttempted(threadKey, MERGE_EFFECT, rowKey, ctx.lease, true))) {
     throw new LeaseLostError();
   }
-  const lookAgain = async (): Promise<StageOutcome | null> => {
-    const stop = await finalReads(run, last.baseBranch);
-    // Again after those reads, which may take long.
-    if (stop === null) await stillOwned(run);
-    return stop;
-  };
-  const sent = await sendMerge(deps, scope, last, writes, lookAgain, () =>
-    deps.effects.markLeaving(threadKey, MERGE_EFFECT, rowKey, ctx.lease),
+  const sent = await sendMerge(
+    ...([deps, scope, last, writes, () => lookAgain(run, last, fresh)] as const),
+    () => deps.effects.markLeaving(threadKey, MERGE_EFFECT, rowKey, ctx.lease),
   );
   if (sent.kind !== "held-back") return settle(run, last.mode, sent);
   return shadowMerged(run, last, fresh);
@@ -372,8 +372,8 @@ async function leftOpen(
  * still owns the repository under the epoch the job started with; then, last
  * of all, consent and the holds in force, by command and in a description
  * read once more. This covers every mode: a merge, a place in the queue and
- * the comment that hands the pull request to a person. From the ownership on
- * it is asked once more when the merge's turn to leave comes (`finalReads`).
+ * the comment that hands the pull request to a person. All of it is asked
+ * once more when the turn of the write comes (`lookAgain`).
  *
  * Invariant: fails closed. What cannot be read is refused or waited for as
  * the gate would, or throws and the job is retried; nothing is sent. The
@@ -391,6 +391,86 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
   if (plan.kind !== "plan") return plan;
   await tellPassedOver(run, facts);
   return (await finalReads(run, now)) ?? plan;
+}
+
+/**
+ * The same questions once more when the write's turn comes, because it may
+ * have waited behind others: the final reads, and beside them every fact of
+ * the gate. Answers null when the write may go. A condition that no longer
+ * holds sends the head back to the gate, which owns what is said about it.
+ */
+async function lookAgain(
+  run: MergeRun,
+  plan: MergePlan,
+  earlier: GateFacts,
+): Promise<StageOutcome | null> {
+  await stillOwned(run);
+  const [stop, change] = await Promise.all([
+    finalReads(run, plan.baseBranch),
+    changedSince(run, plan, earlier),
+  ]);
+  if (stop !== null) return stop;
+  if (change !== null) return changedAtTurn(run, change);
+  // Again after those reads, which may take long.
+  await stillOwned(run);
+  return null;
+}
+
+/** What speaks against the merge now that did not when it was planned. */
+interface Change {
+  /** The stable code of the condition. */
+  readonly reason: string;
+  /** Nothing says no; something is not known yet, such as a check that runs again. */
+  readonly pending: boolean;
+}
+
+/**
+ * Judges the facts, read now, as the plan was judged. Null when they still give
+ * the same plan. The decisions are compared and not the facts, so what Hail
+ * wrote itself, or a comment that decides nothing, is no change.
+ */
+async function changedSince(
+  run: MergeRun,
+  plan: MergePlan,
+  earlier: GateFacts,
+): Promise<Change | null> {
+  const { deps, ctx, scope, setup, threadKey, head } = run;
+  const now = await readGateFacts(deps, ctx, scope, earlier);
+  const facts = await readMergeFacts(deps, scope, setup, threadKey, head, now);
+  const again = planMerge(facts, setup.merge, setup.capabilities, deps.clock.now());
+  if (again.kind !== "plan") return { reason: again.reason, pending: again.stop === "wait" };
+  if (again.mode !== plan.mode) return { reason: "merge-mode", pending: false };
+  const open = openPush(now.inputs.checks.hostRules);
+  return open === null ? null : { reason: open.reason, pending: false };
+}
+
+/**
+ * Sends the head back to the gate because of `change`. The first time at once,
+ * then a minute later each time, and what is only pending waits a minute more.
+ * Out of tries, the one notice names what kept changing, and only a person's
+ * `retry` or a new commit starts the count again.
+ */
+async function changedAtTurn(run: MergeRun, change: Change): Promise<StageOutcome> {
+  const { deps, ctx, threadKey, head } = run;
+  const { reason, pending } = change;
+  const kind = MERGE_CHANGED_EFFECT;
+  const times = countIn(await deps.effects.get(threadKey, kind, head), "times") + 1;
+  await deps.effects.reserve(threadKey, kind, head, head);
+  await deps.effects.confirm(threadKey, kind, head, { times });
+  ctx.log.event("merge.changed", { head, reason, times });
+  if (times < MAX_CHANGES) {
+    return replan(run, head, FACTS_CHANGED, (pending ? times : times - 1) * RECHECK_MS);
+  }
+  return ended("facts-changed-often", "a condition changed right before the merge each time", [
+    tell(
+      run,
+      "facts-changed-often",
+      `Every condition held, but ${String(MAX_CHANGES)} times one of them no longer did when the merge was about to be sent. The last time it was \`${reason}\`. Nothing was sent.`,
+      [
+        `Look at what keeps changing. When it is settled, comment \`${run.scope.settings.tags.retry}\`, or merge by hand.`,
+      ],
+    ),
+  ]);
 }
 
 /** Throws when the repository is not this installation's any more, or was given back to it since. */
@@ -445,8 +525,20 @@ async function shadowMerged(
   return finishShadowed(run, "merge-shadowed");
 }
 
+/** Thrown inside a post that the look right before it stopped. */
+class NotReadyError extends Error {
+  constructor(readonly outcome: StageOutcome) {
+    super("the pull request is not ready any more");
+    this.name = "NotReadyError";
+  }
+}
+
 /** `manual` mode: one comment says the pull request is ready; a person merges. */
-async function markReady(run: MergeRun): Promise<StageOutcome> {
+async function markReady(
+  run: MergeRun,
+  plan: MergePlan,
+  earlier: GateFacts,
+): Promise<StageOutcome> {
   const { deps, ctx, scope, threadKey, head } = run;
   const marker = `<!-- ${scope.settings.markerNamespace ?? "hail"}: merge-ready head=${head} -->`;
   const text = `Every merge condition holds at \`${head.slice(0, 12)}\`. This pull request is ready for a person to merge.`;
@@ -461,7 +553,15 @@ async function markReady(run: MergeRun): Promise<StageOutcome> {
       commandTags: Object.values(scope.settings.tags),
     }).text,
     isThisPost: (comment) => comment.body.includes(marker),
+    wanted: async () => {
+      const stop = await lookAgain(run, plan, earlier);
+      if (stop !== null) throw new NotReadyError(stop);
+    },
+  }).catch((error: unknown) => {
+    if (error instanceof NotReadyError) return error;
+    throw error;
   });
+  if (result instanceof NotReadyError) return result.outcome;
   if (result === "not-owned") throw ownershipLost();
   if (result === "no-consent") {
     return ignore(ctx, EVENT, result, "the pull request was not marked ready");

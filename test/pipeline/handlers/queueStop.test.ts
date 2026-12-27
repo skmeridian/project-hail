@@ -72,9 +72,9 @@ async function looksNow(s: Scene): Promise<void> {
 /** Hail queued the pull request, the answer got lost, and the read after it failed too. */
 function unanswered(): Promise<Scene> {
   return inQueue(undefined, undefined, "merge-unconfirmed", (h, pr) => {
-    const mark = h.effects.markAttempted.bind(h.effects);
-    h.effects.markAttempted = async (...args) => {
-      h.effects.markAttempted = mark;
+    const mark = h.effects.markLeaving.bind(h.effects);
+    h.effects.markLeaving = async (...args) => {
+      h.effects.markLeaving = mark;
       const marked = await mark(...args);
       // The request arrives, and Hail sees only failures.
       await h.host.need("mergeQueue").enqueue(pr.ref, pr.headSha);

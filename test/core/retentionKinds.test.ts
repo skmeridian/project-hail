@@ -90,6 +90,7 @@ const GOES: readonly string[] = [
   "merge-read",
   "merge-ready",
   "merge-waited",
+  "merge-changed",
   "notice",
   "notice.mention",
   "notice.terminal",

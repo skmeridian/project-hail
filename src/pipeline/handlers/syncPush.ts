@@ -273,7 +273,8 @@ async function stillOwned({ kit, target }: Update): Promise<void> {
  * The last look before the push, and before checks that run code of the pull
  * request: everything that could speak against it is read again. Null when the
  * update may be pushed. The push then inspects the commits. When they are
- * about to leave, consent, an unhandled `off` and holds are read once more.
+ * about to leave, consent, an unhandled `off`, holds and whether others work
+ * from the branch are read once more.
  *
  * Invariant: whatever cannot be read throws, so an unknown answer pushes nothing.
  */
@@ -314,16 +315,16 @@ export async function noLongerWanted(
 }
 
 /**
- * Consent, an unhandled `off` and holds, read when a live push is about to
- * leave. The same functions as {@link noLongerWanted}, in the same order.
+ * Consent, an unhandled `off`, holds and whether others work from the branch
+ * by now, read when a live push is about to leave. The same functions as {@link noLongerWanted}, in the same order.
  * Whatever cannot be read throws, so the push is not sent.
  */
 async function leavingLook(update: Update): Promise<OutcomeWithFollowUps | null> {
   const { kit, ctx, target, threadKey } = update;
   const { host, pr } = target;
   const fresh = await host.prs.get(pr);
-  const held = await onHold(update, fresh);
-  if (held !== null) return held;
+  const bar = await barred(update, fresh);
+  if (bar !== null) return bar;
   await endOnOff(kit, ctx, target, threadKey);
   return consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
 }
