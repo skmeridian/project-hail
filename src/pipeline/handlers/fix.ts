@@ -10,6 +10,7 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { repoContentTrusted } from "../consent/types.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
+import type { Notice } from "../types.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";

@@ -10,7 +10,6 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import {
   isDone,
-  markDone,
   recordFact,
   recordShadow,
   SHADOW_FLAG,
