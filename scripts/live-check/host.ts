@@ -4,7 +4,11 @@ import { composeSecrets } from "../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../src/config/parse.js";
 import type { Clock, Logger } from "../../src/core/types.js";
 import { GitHubApi } from "../../src/forge/github/api.js";
-import { createGitHubAppTokens, githubApiHeaders } from "../../src/forge/github/auth.js";
+import {
+  createGitHubAppTokens,
+  githubApiHeaders,
+  GITHUB_TOKEN_PERMISSIONS,
+} from "../../src/forge/github/auth.js";
 import { FetchTransport } from "../../src/forge/transport.js";
 import type { CodeHost, RepoRef } from "../../src/forge/types.js";
 import type { FetchGate } from "./fetchGate.js";
@@ -63,7 +67,11 @@ export async function buildHost(
     { secrets, fetch, clock, log: SILENT },
     ({ slug: asked }) => (gate.writing() && asked === slug ? "live" : "off"),
   );
-  const tokens = createGitHubAppTokens({ fetch, clock, issuer: String(appId), privateKey: key });
+  const tokens = createGitHubAppTokens({
+    ...{ fetch, clock, issuer: String(appId), privateKey: key },
+    // The set-up reports a check as a commit status. Hail itself writes none, so its tokens may not.
+    permissions: { write: { ...GITHUB_TOKEN_PERMISSIONS.write, statuses: "write" } },
+  });
   const transport = (use: "read" | "write"): FetchTransport =>
     new FetchTransport({
       baseUrl: "https://api.github.com",
