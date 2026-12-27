@@ -5,7 +5,7 @@ import type { NewBreaker, NewJob } from "../../../src/core/types.js";
 import { repoKeyFor } from "../../../src/forge/types.js";
 import { stopIdOf } from "../../../src/pipeline/consent/index.js";
 import { noteOptedIn } from "../../../src/pipeline/handlers/offCommand.js";
-import type { PullRequest } from "../../../src/forge/types.js";
+import type { PrRef, PullRequest } from "../../../src/forge/types.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import type { HandlerDeps } from "../../../src/pipeline/handlers/deps.js";
 import {
@@ -388,6 +388,27 @@ describe("reconcile.repo", () => {
       [h.threadKey(other.ref)],
     );
     assert.deepEqual(leftAlone(h), [[key, "unreadable"]], pr.headSha);
+  });
+
+  it("does not take consent that cannot be read for consent that was withdrawn", async () => {
+    const { h, pr, key, look } = scene();
+    const other = h.addOptedInPr();
+    h.clock.advance(5 * MINUTE);
+    const read = h.deps.readConsent.bind(h.deps);
+    Object.assign(h.deps, {
+      readConsent: async (ref: PrRef) => ({
+        ...(await read(ref)),
+        ...(ref.number === pr.ref.number
+          ? { granted: false, reason: "unreadable", detail: "forbidden" }
+          : {}),
+      }),
+    });
+    const { queued } = await look();
+    assert.deepEqual(
+      queued.map(({ threadKey }) => threadKey),
+      [h.threadKey(other.ref)],
+    );
+    assert.deepEqual(leftAlone(h), [[key, "unreadable"]]);
   });
 
   it("plans nothing while the repository, the pull request or everything is paused", async () => {

@@ -30,6 +30,21 @@ const realProcFs: ProcFs = {
   list: (dir) => readdir(dir),
 };
 
+/** Files of `/proc` read at once: a busy host has thousands, and a process may open only so many. */
+const READS_AT_ONCE = 32;
+
+async function inGroups<T, R>(
+  items: readonly T[],
+  size: number,
+  each: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const done: R[] = [];
+  for (let from = 0; from < items.length; from += size) {
+    done.push(...(await Promise.all(items.slice(from, from + size).map(each))));
+  }
+  return done;
+}
+
 /** Options of {@link createProcessControl}. */
 export interface ProcessControlOptions {
   readonly killer: TreeKiller;
@@ -151,18 +166,16 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
   const candidates = async (marker: string): Promise<number[]> => {
     if (platform === "linux") {
       const pids = (await procFs.list("/proc")).filter((name) => /^\d+$/u.test(name)).map(Number);
-      const carrying = await Promise.all(
-        pids.map(async (pid) => {
-          const environ = await procFs
-            .readText(`/proc/${String(pid)}/environ`)
-            .catch((error: unknown) => {
-              // The list always holds processes of other accounts, and none of them may be read.
-              if (["EACCES", "EPERM"].includes(errorCode(error))) return null;
-              throw new Error("the processes of this host could not be read", { cause: error });
-            });
-          return environ !== null && environHasMarker(environ, marker) ? pid : null;
-        }),
-      );
+      const carrying = await inGroups(pids, READS_AT_ONCE, async (pid) => {
+        const environ = await procFs
+          .readText(`/proc/${String(pid)}/environ`)
+          .catch((error: unknown) => {
+            // The list always holds processes of other accounts, and none of them may be read.
+            if (["EACCES", "EPERM"].includes(errorCode(error))) return null;
+            throw new Error("the processes of this host could not be read", { cause: error });
+          });
+        return environ !== null && environHasMarker(environ, marker) ? pid : null;
+      });
       return carrying.filter((pid): pid is number => pid !== null);
     }
     const lines =

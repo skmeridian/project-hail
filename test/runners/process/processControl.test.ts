@@ -171,6 +171,36 @@ describe("process control (Linux rules, scripted /proc)", () => {
     assert.equal(killed, true);
   });
 
+  it("reads a few processes at a time, and every one of them", async () => {
+    const many: Record<string, string> = {};
+    for (let pid = 7000; pid < 7500; pid += 1) {
+      many[`/proc/${String(pid)}/stat`] = stat(pid, pid);
+      many[`/proc/${String(pid)}/environ`] =
+        `${RUN_MARKER_ENV}=${[7000, 7031, 7032, 7499].includes(pid) ? MARKER : OTHER}\0`;
+    }
+    const real = procFs(many);
+    let open = 0;
+    let most = 0;
+    const counted: ProcFs = {
+      ...real,
+      readText: async (file) => {
+        open += 1;
+        most = Math.max(most, open);
+        await new Promise((resolve) => setImmediate(resolve));
+        open -= 1;
+        return real.readText(file);
+      },
+    };
+    const found = await createProcessControl({
+      ...{ killer: noKill, platform: "linux", exec: noExec, procFs: counted },
+    }).findByMarker(MARKER);
+    assert.deepEqual(
+      found.map(({ pid }) => pid),
+      [7000, 7031, 7032, 7499],
+    );
+    assert.ok(most <= 32, `${String(most)} files were open at once`);
+  });
+
   it("reports a stable generation for a live pid and null for none", async () => {
     assert.deepEqual(await control.inspect(4242), { pid: 4242, generation: "ticks:1000" });
     assert.equal(await control.inspect(9999), null);
