@@ -233,6 +233,97 @@ describe("the check that nothing holds the pull request back", () => {
     assert.ok(!s.published().some((said) => said.startsWith("success")));
   });
 
+  /** Runs `change` once, after the gate has read the facts and before it reads them again. */
+  function between(s: Scene, change: () => unknown): void {
+    const { gateConfig } = s.h;
+    let done = false;
+    Object.defineProperty(s.h, "gateConfig", {
+      get: () => {
+        if (!done) change();
+        done = true;
+        return gateConfig;
+      },
+    });
+  }
+
+  it("goes back for a hold it has read, also when the second read fails or finds an `off`", async () => {
+    for (const error of ["transient", "rate_limited"] as const) {
+      const s = await cleared();
+      s.write("bot:hold");
+      between(s, () => s.h.host.fail("comments.list", error, { times: 1 }));
+      await s.gate();
+      assert.deepEqual(s.published(), ["success clear", "pending hold"], error);
+    }
+    const s = await cleared();
+    s.write("bot:hold");
+    between(s, () => s.write("bot:off"));
+    await s.gate();
+    assert.match(s.published().at(-1) ?? "", /^pending/u);
+  });
+
+  it("stays when the second read finds the hold lifted, and is tried again when a success could not be confirmed", async () => {
+    const lifted = await cleared();
+    await lifted.h.holds.place(lifted.key, "comment:1", "held", MONA, lifted.h.clock.now());
+    between(lifted, () => lifted.h.holds.lift(lifted.key, "comment:1", MONA));
+    await lifted.gate();
+    assert.deepEqual(lifted.published(), ["success clear"]);
+
+    const s = scene();
+    await s.verdict("pass");
+    between(s, () => s.h.host.fail("comments.list", "transient", { times: 1 }));
+    assert.equal((await s.gate()).job.state, "queued", "tried again");
+  });
+
+  it("says the same again after another answer came in between, also within one job", async () => {
+    const s = await cleared();
+    const job = s.h.jobFor("run.review-check", s.pr.ref, {}, "again");
+    const run = async (): Promise<void> => {
+      s.h.host.fail("comments.list", "rate_limited");
+      const { job: ran } = await s.h.run(job);
+      s.h.host.clearFailures();
+      s.h.clock.advance(Math.max(0, ran.availableAt.getTime() - s.h.clock.now().getTime()));
+    };
+    await run();
+    assert.deepEqual(s.published(), ["success clear", "pending unreadable"]);
+    await s.gate();
+    await run();
+    await s.gate();
+    const twice = ["pending unreadable", "success clear"];
+    assert.deepEqual(s.published(), ["success clear", ...twice, ...twice]);
+  });
+
+  it("looks at once for a new hold while an earlier look waits to be tried again", async () => {
+    const s = await cleared();
+    await s.hear("bot:hold");
+    const [first] = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
+    assert.ok(first?.kind === "run.review-check");
+    const { kind, threadKey, dedupeKey, payload } = first;
+    s.h.host.fail("prs.get", "transient", { times: 1 });
+    assert.equal((await s.h.run({ kind, threadKey, dedupeKey, payload })).job.state, "queued");
+    await s.hear("bot:hold");
+    const looks = (await s.h.store.list({ threadKey: s.key, states: ["queued"] })).filter(
+      (job) => job.kind === "run.review-check",
+    );
+    assert.equal(looks.length, 2);
+    assert.ok(looks.some(({ availableAt }) => availableAt.getTime() <= s.h.clock.now().getTime()));
+  });
+
+  it("looks at once when the branch is pushed back to a commit that was cleared", async () => {
+    const s = await cleared();
+    s.h.host.pushHead(s.pr.ref);
+    await s.event("pr.synchronize");
+    await s.look();
+    await s.hear("bot:hold");
+    await s.look();
+    s.h.host.pushHead(s.pr.ref, s.pr.headSha);
+    await s.event("pr.synchronize");
+    await s.look();
+    const [run] = (await s.h.host.checks.atCommit(s.pr.ref.repo, s.pr.headSha)).filter(
+      ({ name }) => name === CLEAR,
+    );
+    assert.equal(run?.title, clearTitle("hold"));
+  });
+
   it("writes nothing in shadow mode, and nothing at first without consent", async () => {
     const shadow = scene();
     shadow.h.mode = "shadow";
@@ -252,15 +343,10 @@ describe("the check that nothing holds the pull request back", () => {
   it("publishes nothing when a hold arrives right before the write", async () => {
     const s = scene();
     await s.verdict("pass");
-    // The gate asks for its rules after it has read the facts, the holds among them.
-    const { gateConfig } = s.h;
     let written = false;
-    Object.defineProperty(s.h, "gateConfig", {
-      get: () => {
-        if (!written) s.write("bot:hold");
-        written = true;
-        return gateConfig;
-      },
+    between(s, () => {
+      s.write("bot:hold");
+      written = true;
     });
     await s.gate();
     assert.ok(written);

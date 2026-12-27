@@ -308,7 +308,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return [
         ...(await lookAtQueueNow(deps, threadKey, head)),
         ...(await leaveLine(deps, threadKey)),
-        ...lookAtClearNow(scope.settings, threadKey),
+        ...lookAtClearNow(scope.settings, threadKey, comment.id),
       ];
     case "unhold":
       return (await liftHolds(a)) ? tryAgain(a) : [];

@@ -352,7 +352,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const fix = stepJob("run.fixer", threadKey, head);
         return done(`${String(verdict.findings.length)} external finding(s)`, [
           { ...fix, payload: { ...fix.payload, source: "external" } },
-          ...lookAtClearNow(settings, threadKey),
+          ...lookAtClearNow(settings, threadKey, head),
         ]);
       }
       case "stalled":

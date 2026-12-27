@@ -18,7 +18,7 @@ Hail can publish a **second check** at the head of a pull request (`checks.publi
 - A hold and an `off` count from the moment they are written, whether or not Hail has handled the comment. Another command that is not handled yet only delays a new success.
 - When the code host does not answer, the first try takes nothing back, because it is mostly over within seconds. From the second try on, about 45 seconds later, what cannot be read counts as a hold. At a rate limit it does at once, because the end of one can be far away.
 - What the code host shows itself is not in the check: drafts, open review threads, a person's request for changes, tests, required approvals. The merger reads those there.
-- Right before the write everything is read once more, and any difference publishes nothing.
+- Right before the write everything is read once more. A success goes back unless that read shows that nothing is in the way any more: a read that fails, or another reason, does not save it. Anything else is published only when that read says the same.
 - In shadow mode nothing is published.
 
 ## Consequences

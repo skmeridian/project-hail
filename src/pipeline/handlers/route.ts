@@ -222,7 +222,9 @@ export async function routeOpen(
     const followUps = [
       ...(await standDown(deps, threadKey, "no-consent", pr.headSha)),
       // A hold written in the description counts without the opt-in too.
-      ...(ctx.job.kind === "pr.edited" ? lookAtClearNow(scope.settings, threadKey) : []),
+      ...(ctx.job.kind === "pr.edited"
+        ? lookAtClearNow(scope.settings, threadKey, ctx.job.id)
+        : []),
     ];
     // Taking the request away answers an `off`, so that asking again starts afresh. The code host
     // does not say when a review was requested, so it has to be seen gone. A foreign commit is not
@@ -249,7 +251,7 @@ function reviewLook(
   threadKey: string,
 ): Promise<NewJob[]> {
   if (ctx.job.kind === "pr.edited") {
-    return Promise.resolve(lookAtClearNow(scope.settings, threadKey));
+    return Promise.resolve(lookAtClearNow(scope.settings, threadKey, ctx.job.id));
   }
   const triggers = TRIGGERS[ctx.job.kind] ?? [];
   if (triggers.includes("review")) return lookAtReviewCheck(deps, scope, threadKey);
@@ -371,6 +373,10 @@ async function routeConsented(
   // Jobs of other pull requests: added only now, because they do not carry this one.
   if (rebased) followUps = [...followUps, ...behind];
   if (held) followUps = [...followUps, ...(await leaveLine(deps, threadKey))];
+  // A branch pushed back to an earlier commit finds the answer that was given there.
+  if (moved && ctx.job.kind !== "pr.edited") {
+    followUps = [...followUps, ...lookAtClearNow(scope.settings, threadKey, ctx.job.id)];
+  }
   // The one in front may change other files now, so those behind it look again.
   const { mergeLine } = deps.mergeStep;
   if (moved && mergeLine !== undefined) {
