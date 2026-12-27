@@ -319,7 +319,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         ...lookAtClearNow(scope.settings, threadKey, comment.id),
       ];
     case "unhold":
-      return (await liftHolds(a)) ? tryAgain(a) : [];
+      if (!(await liftHolds(a))) return [];
+      return [...(await tryAgain(a)), ...lookAtClearNow(scope.settings, threadKey, comment.id)];
     case "clearReview":
       return clearReviews(a);
     case "acceptBaseLoss":
@@ -341,7 +342,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       await deps.optIns.open(threadKey, comment.createdAt, byId, true);
       ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       await firstHead(a);
-      return a.sawHead ? tryAgain(a) : carryOn(a, fresh);
+      return [
+        ...(await (a.sawHead ? tryAgain(a) : carryOn(a, fresh))),
+        ...lookAtClearNow(scope.settings, threadKey, comment.id),
+      ];
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];
