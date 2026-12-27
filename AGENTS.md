@@ -6,7 +6,7 @@ Instructions for AI coding agents and humans working in this repository. This fi
 
 **Project Hail** (HAIL: Human AI Loop), called Hail below, is a self-hosted, configurable, vendor-neutral bot that drives pull requests through a loop of AI coding agents and human gates: an AI reviewer reviews a pull request, an AI fixer answers the findings, an optional external reviewer gives a second opinion, and a merge gate merges only when explicit, checkable conditions hold. It is webhook-driven with a durable Postgres job queue. Any agent CLI can be configured per role; GitHub is the first code host, behind a provider interface.
 
-**Status: pre-alpha.** Every module holds tested library code, and nothing is composed into a runnable worker yet: there is no Postgres job store, no job handler and no command beyond `hail --version` and `hail --help`. The worker engine runs only against an in-memory fake in tests, and no adapter has been verified against a live code host or agent CLI. [`docs/roadmap.md`](docs/roadmap.md) lists what is on `main` item by item. Do not describe a feature as existing unless its code and tests are in the tree.
+**Status: pre-alpha.** `hail worker` runs, in shadow mode only. Live mode is refused at the start. The write calls of the GitHub adapter were tried by a developer script; no worker has written to a real code host. [`docs/status.md`](docs/status.md) says what was tried and how. [`docs/roadmap.md`](docs/roadmap.md) lists what is on `main` item by item. Do not describe a feature as existing unless its code and tests are in the tree.
 
 **This repository is public.** Everything committed here is published. See [Confidentiality and public-repo hygiene](#confidentiality-and-public-repo-hygiene).
 
