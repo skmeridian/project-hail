@@ -82,7 +82,7 @@ Any row works with `merge.mode: manual` or `dry-run`. The fourth column says whe
 | `off`      | `off`      | on    | only with `allow_unreviewed` | no review                           | no review, so no findings |
 | `off`      | `off`      | off   | only with `allow_unreviewed` | no review                           | no review, so no findings |
 
-An `advisory` review is still a review: its findings never block. The fixer is offered those of the internal review once. Those of the external review it gets once for a commit where `external_review.advisory_findings` is `fix`, also when the answer comes after Hail has stopped waiting for it.
+An `advisory` review is still a review: its findings never block. The fixer is offered those of the internal review once. Those of the external review it gets once for a commit where `external_review.advisory_findings` is `fix`, also when the answer comes after Hail has stopped waiting for it. Known gap: when that answer comes while Hail waits for a person's approval, a "blocked" notice about the open threads can appear before the fixer starts. The fixer still answers them.
 
 ## When no review is required
 
