@@ -132,7 +132,7 @@ export async function showClear(
     const { pr } = now.snapshot;
     if (pr.ok && pr.value.headSha !== head) return false;
     const next = clearState(now, await killSwitch(), stages, newHead);
-    return stops ? next?.stops === true : next?.reason === reason;
+    return stops ? next?.reason !== "clear" : next?.reason === reason;
   };
   const shown = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state, still },
