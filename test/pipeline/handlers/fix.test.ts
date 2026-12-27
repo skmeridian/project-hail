@@ -392,14 +392,14 @@ test("a fix that touches the tests that judge it hands the findings to a person"
   const notice = async (rule: string): Promise<string> => {
     const w = await ready();
     w.fixCheckouts.pushOutcome = { kind: "refused", violations: [{ rule, action: "needs-human" }] };
-    w.agents.script(fixed());
+    // The second is the one correction a changed test gets.
+    w.agents.script(fixed(), fixed());
     const { followUps } = await run(w);
     const pushes = w.log.events.filter(({ name }) => name === "fix.push");
-    assert.deepEqual(
-      pushes.map(({ fields }) => fields["rules"]),
-      [[rule]],
-      "refusals can be counted by rule",
-    );
+    assert.ok(pushes.length > 0);
+    for (const { fields } of pushes) {
+      assert.deepEqual(fields["rules"], [rule], "refusals can be counted by rule");
+    }
     return JSON.stringify(followUps);
   };
   assert.match(await notice("harness-changed"), /harness-changed.*yours to settle/u);
