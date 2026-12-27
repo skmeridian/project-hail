@@ -90,7 +90,8 @@ export function resolveConfig(
       issues.add(["repos", slug, "mode"], "contradicts enabled: false; set only mode");
     }
     if (forgeId === null) continue;
-    const mode = entry.mode ?? (entry.enabled ? "live" : "off");
+    // Hail writes only where the file says so: a repository without a mode is in shadow mode.
+    const mode = entry.mode ?? (entry.enabled ? "shadow" : "off");
     repos[slug] = {
       ...viewOf(settings, mode, owned === undefined || owned.includes(slug.toLowerCase())),
       slug,

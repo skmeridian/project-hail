@@ -195,6 +195,13 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.equal(await decide(), "not-routed-here");
   });
 
+  it("a mode that is taken out of a valid file means shadow", async () => {
+    const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "live" } }));
+    assert.equal(await decide(), "live");
+    file.text = JSON.stringify(shadow({ "octo-org/widgets": {} }));
+    assert.equal(await decide(), "shadow");
+  });
+
   it("only ever stops: a new repository and a new mode wait for the next start", async () => {
     const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
     file.text = JSON.stringify(shadow({ "octo-org/widgets": {}, "octo-org/gadgets": {} }));
