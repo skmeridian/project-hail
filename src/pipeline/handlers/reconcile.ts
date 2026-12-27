@@ -21,6 +21,7 @@ import type { EffectKey } from "./effect.js";
 import { RECONCILE_EFFECT, finishedAt } from "./finished.js";
 import { DESCRIPTION, holdsInForce } from "./holds.js";
 import { finishOffJob, unfinishedOff } from "./offCommand.js";
+import { readConsentOrRetry } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { firstStage } from "./stages.js";
 import { activeStops } from "./stops.js";
@@ -299,8 +300,9 @@ export const reconcileHandler: HandlerFactory = (deps) => async (ctx) => {
   const followUps: NewJob[] = [];
 
   const keyOf = (pr: PullRequest): string => threadKeyFor(pr.ref, defaultForgeId);
+  /** Throws when consent could not be read: that is not "no". */
   const consented = async (pr: PullRequest): Promise<boolean> =>
-    (await deps.readConsent(pr.ref)).granted;
+    (await readConsentOrRetry(deps, pr.ref)).granted;
 
   const mine = { at: now.toISOString(), jobId: ctx.job.id };
   /** When a record of this handler was made, or NaN. */

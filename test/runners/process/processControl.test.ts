@@ -82,10 +82,10 @@ describe("process control parsers", () => {
     assert.equal(startTicksOfStat(stat(4242, 987654, "S", "odd) name (x")), "987654");
   });
 
-  it("treats a zombie and unparseable text as no process", () => {
+  it("treats a zombie as no process, and text nobody understands as no answer", () => {
     assert.equal(startTicksOfStat(stat(4242, 987654, "Z")), null);
-    assert.equal(startTicksOfStat("garbage"), null);
-    assert.equal(startTicksOfStat(""), null);
+    assert.throws(() => startTicksOfStat("garbage"), /could not be read/u);
+    assert.throws(() => startTicksOfStat(""), /could not be read/u);
   });
 
   it("matches a marker only as a whole environment entry", () => {
@@ -119,6 +119,86 @@ describe("process control (Linux rules, scripted /proc)", () => {
     platform: "linux",
     exec: noExec,
     procFs: procFs(files),
+  });
+
+  it("never takes a process it cannot read for one that is gone", async () => {
+    const failing = (code: string, only: RegExp): ProcFs => {
+      const real = procFs(files);
+      const refuse = () => Promise.reject(Object.assign(new Error(code), { code }));
+      return {
+        readText: (file) => (only.test(file) ? refuse() : real.readText(file)),
+        list: (dir) => (only.test(dir) ? refuse() : real.list(dir)),
+      };
+    };
+    const over = (fs: ProcFs, killer = noKill) =>
+      createProcessControl({ killer, platform: "linux", exec: noExec, procFs: fs });
+    const row = stored(
+      await new MemoryResourceTracker().register({
+        ...{
+          kind: "process",
+          locator: "4242",
+          host: "h1",
+          owner: { kind: "job", id: "job-1" },
+          marker: MARKER,
+        },
+        ...{ generation: "ticks:1000" },
+      }),
+    );
+    for (const code of ["EMFILE", "EACCES", "EIO"]) {
+      const control = over(failing(code, /4242\/stat$/u));
+      await assert.rejects(control.inspect(4242), /could not be read/u);
+      await assert.rejects(processRemover(control)(row), /could not be read/u);
+      await assert.rejects(control.findByMarker(MARKER), /could not be read/u);
+    }
+    await assert.rejects(over(failing("EMFILE", /^\/proc$/u)).findByMarker(MARKER));
+    await assert.rejects(over(failing("EMFILE", /4242\/environ$/u)).findByMarker(MARKER));
+    const foreign = await over(failing("EACCES", /5000\/environ$/u)).findByMarker(MARKER);
+    assert.deepEqual(
+      foreign.map(({ pid }) => pid),
+      [4242, 4243],
+      "a process of another account does not hide ours",
+    );
+
+    // Killed, and then it cannot be read whether it is gone.
+    let killed = false;
+    const real = procFs(files);
+    const after: ProcFs = {
+      ...real,
+      readText: (file) => (killed ? failing("EIO", /./u).readText(file) : real.readText(file)),
+    };
+    const killer = { ...noKill, killTree: () => Promise.resolve((killed = true)) };
+    await assert.rejects(processRemover(over(after, killer))(row), /could not be read/u);
+    assert.equal(killed, true);
+  });
+
+  it("reads a few processes at a time, and every one of them", async () => {
+    const many: Record<string, string> = {};
+    for (let pid = 7000; pid < 7500; pid += 1) {
+      many[`/proc/${String(pid)}/stat`] = stat(pid, pid);
+      many[`/proc/${String(pid)}/environ`] =
+        `${RUN_MARKER_ENV}=${[7000, 7031, 7032, 7499].includes(pid) ? MARKER : OTHER}\0`;
+    }
+    const real = procFs(many);
+    let open = 0;
+    let most = 0;
+    const counted: ProcFs = {
+      ...real,
+      readText: async (file) => {
+        open += 1;
+        most = Math.max(most, open);
+        await new Promise((resolve) => setImmediate(resolve));
+        open -= 1;
+        return real.readText(file);
+      },
+    };
+    const found = await createProcessControl({
+      ...{ killer: noKill, platform: "linux", exec: noExec, procFs: counted },
+    }).findByMarker(MARKER);
+    assert.deepEqual(
+      found.map(({ pid }) => pid),
+      [7000, 7031, 7032, 7499],
+    );
+    assert.ok(most <= 32, `${String(most)} files were open at once`);
   });
 
   it("reports a stable generation for a live pid and null for none", async () => {
