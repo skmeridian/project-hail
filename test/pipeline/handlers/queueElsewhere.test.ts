@@ -452,6 +452,28 @@ describe("a merge queue that is not Hail's", () => {
     assert.equal((await s.h.effects.get(s.key, kind, s.head()))?.detail?.["told"], true);
   });
 
+  it("says in that notice where the fixer worked, or why none ran", async () => {
+    const texts = [
+      ["newest", /with the newest base branch merged in, and changed nothing/],
+      ["never", /never got that commit.*ran no fixer/],
+      ["conflict", /conflicts with.*ran no fixer/],
+    ] as const;
+    for (const [base, text] of texts) {
+      const s = scene();
+      arm(s, "passed");
+      await s.look();
+      await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+      const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
+      const row = await s.h.effects.get(s.key, kind, s.head());
+      await s.h.effects.confirm(s.key, kind, s.head(), { ...row?.detail, tried: true, base });
+      const { queued } = await s.look();
+      assert.deepEqual(notices(queued), ["queue-failure-open"], base);
+      const words = JSON.stringify(queued.find(({ kind: job }) => job === "run.notice")?.payload);
+      assert.match(words, text);
+      assert.doesNotMatch(words, /without the newer commits/, base);
+    }
+  });
+
   it("keeps the clear check pending after it told a person, until that person says retry", async () => {
     const s = scene();
     await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
