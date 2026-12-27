@@ -80,6 +80,12 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     const author = await w.effects.get(THREAD, "fix-author", w.head());
     assert.deepEqual(author?.detail?.["commits"], [w.head(), BASE_MERGE]);
     assert.equal(author.detail["startHead"], before);
+    const counted = await w.effects.list("queue-repair", { threadKey: THREAD });
+    assert.deepEqual(
+      counted.map(({ key }) => key),
+      [before],
+      "a round that ran counts as a repair of that commit",
+    );
   });
 
   it("pushes nothing when the fixer changed nothing, and leaves the person to the look", async () => {
