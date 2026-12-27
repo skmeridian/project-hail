@@ -12,6 +12,9 @@ import type { PostResult } from "../../../src/pipeline/handlers/post.js";
 import { HostError } from "../../../src/forge/types.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import type { FakeOp } from "../../fakes/fakeCodeHost.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
+import { voidStops } from "../../../src/pipeline/handlers/startOver.js";
+import { BOT, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 
 const by = { id: "7001", login: "alice" };
@@ -63,6 +66,17 @@ const CHANGES: readonly (readonly [string, string, (s: Waiting) => unknown])[] =
   ["a full stop", "no-consent", (s) => s.h.holds.place(s.key, "stop:9", "off by command", by)],
   ["the end of the opt-in", "no-consent", (s) => s.h.host.editPr(s.pr.ref, { labels: [] })],
   ["the kill switch", "kill-switch", (s) => (s.h.world.killSwitch = true)],
+  ["a check that turns red", "facts-changed", (s) => (s.h.world.checks = "red")],
+  [
+    "a review that asks for changes",
+    "facts-changed",
+    (s) => s.h.host.addReview(s.pr.ref, { author: MONA, state: "changes_requested", body: "No." }),
+  ],
+  [
+    "a new review thread",
+    "facts-changed",
+    (s) => s.h.host.addThread(s.pr.ref, { author: MONA, body: "This leaks." }),
+  ],
   ["a long wait", "merge-waited", (s) => s.h.clock.advance(mergeWaitLimit(0) + 1)],
 ];
 
@@ -90,6 +104,50 @@ describe("a merge that waits for its turn", () => {
       });
     }
   }
+
+  it("looks again later each time a condition changes, and after five times says once which", async () => {
+    const s = waiting();
+    const flips = async () => {
+      s.h.world.checks = "green";
+      s.whileWaiting(() => (s.h.world.checks = "red"));
+      return s.merge();
+    };
+    const delays: number[] = [];
+    for (let time = 1; time < 5; time += 1) {
+      const { job, queued } = await flips();
+      assert.equal(job.outcome?.reason, "facts-changed");
+      assert.deepEqual(
+        queued.map(({ kind }) => kind),
+        ["run.merge"],
+      );
+      delays.push(((queued[0]?.availableAt.getTime() ?? 0) - s.h.clock.now().getTime()) / 60_000);
+    }
+    assert.deepEqual(
+      delays.map((minutes) => Math.max(0, Math.round(minutes))),
+      [0, 1, 2, 3],
+    );
+    const { job, queued } = await flips();
+    assert.equal(job.outcome?.reason, "facts-changed-often");
+    assert.deepEqual(
+      queued.map(({ kind }) => kind),
+      ["run.notice"],
+    );
+    assert.match(JSON.stringify(queued[0]?.payload), /checks-/u, "it names what kept changing");
+    assert.equal(s.sent(), 0);
+
+    // A person's retry starts the count again.
+    await voidStops(s.h.deps, s.key, s.pr.headSha, false);
+    assert.equal((await flips()).job.outcome?.reason, "facts-changed");
+  });
+
+  it("is sent although Hail and others wrote comments that decide nothing meanwhile", async () => {
+    const s = waiting();
+    s.whileWaiting(() => {
+      s.h.host.addComment({ kind: "pr", ...s.pr.ref }, BOT, "The review passed.");
+      s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "Nice.");
+    });
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+  });
 
   it("is not sent when the ownership changes or cannot be told", async () => {
     const s = waiting();
@@ -165,6 +223,56 @@ describe("a merge that waits for its turn", () => {
       await s.merge();
       assert.equal(s.sent(), 0);
     }
+  });
+
+  it("looks up no history again: neither a commit this head has nor one it does not", async () => {
+    const s = waiting();
+    s.h.stages = { internal: "required", external: "off" };
+    s.h.gateConfig = { ...s.h.gateConfig, internalReview: "required" };
+    await s.h.verdicts.record({
+      ...{ threadKey: s.key, headSha: s.pr.headSha, source: "internal" },
+      ...{ verdict: "pass", cycle: 1, detail: ON_MAIN },
+    });
+    const [lost, kept] = ["b".repeat(40), "c".repeat(40)] as const;
+    const thread = s.h.host.addThread(s.pr.ref, {
+      resolved: true,
+      replies: [lost, kept].map((sha) => ({
+        ...{ author: BOT, body: `Fixed in ${sha}.\nTest: test/a.test.ts`, published: true },
+      })),
+    });
+    for (const commit of [lost, kept]) {
+      await s.h.effects.record(s.key, "fix-verified", `${thread.id}:${commit}`, {
+        ...{ commit, test: "test/a.test.ts", head: "d".repeat(40) },
+      });
+    }
+    const { checkouts } = s.h.agent;
+    checkouts.history = [kept];
+    let before = -1;
+    s.whileWaiting(() => {
+      before = checkouts.acquired.length;
+    });
+    assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(before, 2, "each commit once, before the merge waits");
+    assert.equal(checkouts.acquired.length, before, "other writes wait for the last look");
+  });
+
+  it("logs each last look with its result and how long it took, also one that took too long", async () => {
+    const looks = async (change: (s: Waiting) => unknown) => {
+      const s = waiting();
+      s.whileWaiting(() => {
+        duringLook(s, () => change(s));
+      });
+      await s.merge();
+      // A look that took too long ends after its job.
+      await new Promise((resolve) => setImmediate(resolve));
+      return s.h.log.events.flatMap(({ name, fields }) =>
+        name === "merge.last-look" ? [[fields?.["result"], fields?.["ms"]]] : [],
+      );
+    };
+    assert.deepEqual(await looks((s) => s.h.clock.advance(700)), [["holds", 700]]);
+    assert.deepEqual(await looks((s) => (s.h.world.checks = "red")), [["facts-changed", 0]]);
+    const late = LAST_LOOK_MS + 500;
+    assert.deepEqual(await looks((s) => s.h.clock.advance(late)), [["holds", late]]);
   });
 
   it("is sent after a short wait in which nothing changed", async () => {

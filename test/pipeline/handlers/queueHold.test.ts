@@ -418,10 +418,12 @@ describe("a hold on a pull request in the merge queue", () => {
       const s = scene();
       s.h.world.baseBranches = ["release"];
       s.h.host.enableMergeQueue(s.pr.ref.repo, "release");
-      const mark = s.h.effects.markAttempted.bind(s.h.effects);
-      s.h.effects.markAttempted = async (threadKey, kind, ...rest) => {
+      let arrived = false;
+      const mark = s.h.effects.markLeaving.bind(s.h.effects);
+      s.h.effects.markLeaving = async (threadKey, kind, ...rest) => {
         const marked = await mark(threadKey, kind, ...rest);
-        if (kind !== MERGE_EFFECT) return marked;
+        if (kind !== MERGE_EFFECT || arrived) return marked;
+        arrived = true;
         // The request arrives, its answer gets lost, and so does the read after it.
         await s.h.host.need("mergeQueue").enqueue(s.pr.ref, s.pr.headSha);
         s.h.host.whenSent("mergeQueue.enqueue", () => {
@@ -431,7 +433,7 @@ describe("a hold on a pull request in the merge queue", () => {
         return marked;
       };
       await s.merge();
-      s.h.effects.markAttempted = mark;
+      s.h.effects.markLeaving = mark;
       const open = await s.h.effects.get(s.key, MERGE_EFFECT, s.pr.headSha);
       assert.equal(open?.state, "attempted");
       assert.notEqual(await s.queue(), null);

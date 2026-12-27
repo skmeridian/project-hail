@@ -32,6 +32,11 @@ export const READY_EFFECT = "merge-ready";
 export const MERGE_READ_EFFECT = "merge-read";
 /** Effect kind counting the merges of a head that waited too long for their turn: key = the head, detail `{ waits }`. */
 export const MERGE_WAITED_EFFECT = "merge-waited";
+/**
+ * Effect kind counting the merges of a head that were given up because a fact
+ * changed when their turn came: key = the head, detail `{ times }`.
+ */
+export const MERGE_CHANGED_EFFECT = "merge-changed";
 /** Effect kind of the base branch a head was queued for: key = the head, detail `{ branch }`. */
 export const QUEUED_BASE_EFFECT = "merge-queue-base";
 /** Effect kind of a merge-queue failure: key = the head it happened at, detail `{ reason }`. */
@@ -198,8 +203,8 @@ const MERGE_WAIT_MS = 10_000;
  * How long a merge may wait for its turn after the last look, in
  * milliseconds. Writes of one account go out one by one, `spacing` apart. A
  * merge right after another write always waits that long, so two gaps are
- * allowed on top of a fixed time. After it the checks, the reviews and the
- * threads count as old too.
+ * allowed on top of a fixed time. After it the merge is planned again from the
+ * start. Every fact of the gate is read again when its turn comes, too.
  */
 export function mergeWaitLimit(spacing: number): number {
   return MERGE_WAIT_MS + 2 * spacing;

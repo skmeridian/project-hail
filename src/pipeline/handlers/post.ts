@@ -134,6 +134,8 @@ export interface OncePost {
    * that comment ended consent. Any other end of consent still withholds it.
    */
   readonly afterOff?: true;
+  /** Asked last, when the write's turn comes. It throws when the post is not wanted any more, and must send nothing. */
+  readonly wanted?: () => Promise<void>;
   /** The same post under the key an earlier version of Hail kept it by, if that key was less exact. */
   readonly earlier?: EarlierPost;
 }
@@ -195,6 +197,7 @@ export async function postOnce(
         ? await readConsentOrRetry(deps, scope.pr)
         : readableOrRetry(await stopIfOff(deps, ctx, scope, post.threadKey)),
     );
+    await post.wanted?.();
   };
   try {
     requireGrant(await readConsentOrRetry(deps, scope.pr));

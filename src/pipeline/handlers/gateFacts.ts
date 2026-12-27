@@ -270,6 +270,7 @@ async function readVerifiedFixes(
   threads: Readable<readonly ReviewThread[]>,
   known: GateInputs["replyAuthors"],
   reviewed: boolean,
+  history: Map<string, boolean>,
 ): Promise<GateInputs["replyAuthors"]["verifiedFixes"]> {
   if (!threads.ok || known.botId === null) return undefined;
   const verified: VerifiedFixInput[] = [];
@@ -285,7 +286,8 @@ async function readVerifiedFixes(
         (one) => one.thread === fix.thread && one.sha === sha,
       );
       try {
-        const at = before?.at ?? (await isFixVerified(deps, ctx, scope, pull, fix, reviewed));
+        const at =
+          before?.at ?? (await isFixVerified(deps, ctx, scope, pull, fix, reviewed, history));
         if (at !== null) verified.push({ ...fix, at });
       } catch (error) {
         if (error instanceof RateLimited || ctx.signal.aborted) throw error;
@@ -327,6 +329,8 @@ export interface GateFacts {
   readonly scans: ScanFacts;
   /** What is behind `inputs.newComments`, with the jobs to queue. Null when it was not read. */
   readonly newComments: NewComments | null;
+  /** Which commits this head has in its history, yes or no, as far as this job looked it up. */
+  readonly history?: ReadonlyMap<string, boolean>;
   /**
    * Whether a person switched Hail off here with a comment, handled or not,
    * and no later opt-in answered it.
@@ -397,7 +401,7 @@ async function acceptedLosses(
  *   makes the body trust unreadable, which the gate treats as held.
  * - Nothing is scanned here, and no scan is asked for without consent.
  * - With `earlier`, facts read before in the same job, only what cannot
- *   change for one commit (its files, commits, scans) and the rule waivers are
+ *   change for one commit (its files, commits, scans, history) and the rule waivers are
  *   taken over, and only while the head is the same. All else is read again.
  */
 export async function readGateFacts(
@@ -585,6 +589,7 @@ export async function readGateFacts(
     scope.settings.reviewCheck !== undefined &&
     host.mergeQueue?.line !== undefined &&
     pull.inMergeQueue !== false;
+  const history = new Map(kept?.history);
   const [checksInput, news, stopped, pendingInstruction, verifiedFixes, settledReplies] =
     await Promise.all([
       deps.facts.checks(pull, checks),
@@ -616,11 +621,13 @@ export async function readGateFacts(
             : { verifiedFixes: kept.inputs.replyAuthors.verifiedFixes }),
         },
         reviewed,
+        history,
       ),
       readSettledReplies(
         ...([deps, ctx, scope, pull, threads.ok ? threads.value : []] as const),
         { ...(kept?.inputs.replyAuthors ?? {}), botId },
         reviewed,
+        history,
       ),
     ]);
   const heard = decision.granted ? news : readable(null);
@@ -673,6 +680,7 @@ export async function readGateFacts(
     rules,
     scans,
     newComments: heard.ok ? heard.value : null,
+    history,
     off: anyOf(stopped, news.ok ? readable(news.value?.off === true) : news),
   };
 }

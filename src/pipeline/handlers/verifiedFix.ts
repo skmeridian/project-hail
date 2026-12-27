@@ -83,6 +83,7 @@ export async function isFixVerified(
   pull: PullRequest,
   fix: { readonly thread: string; readonly sha: string },
   laterHeads: boolean,
+  history: Map<string, boolean>,
 ): Promise<VerifiedFixInput["at"] | null> {
   const { threadKey } = ctx.job;
   const row = await standingRow(deps, scope, keyOf(threadKey, fix.thread, fix.sha));
@@ -94,15 +95,32 @@ export async function isFixVerified(
   if (headSha === head) return "measured";
   if (!laterHeads) return null;
   if (headSha.toLowerCase() === commit) return "contained";
-  return (await headContains(deps, ctx, pull, commit)) ? "contained" : null;
+  return (await headContains(deps, ctx, pull, commit, history)) ? "contained" : null;
 }
 
 /**
  * Whether the head of `pull` has `commit` in its history, looked up in a
  * checkout of the host's own that is released again. False where it cannot be
  * looked up. A read that may work next time throws.
+ *
+ * `history` holds the answers for this head, yes and no: whether one commit
+ * contains another never changes, so each is looked up once in a job.
  */
 export async function headContains(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "job" | "signal">,
+  pull: PullRequest,
+  commit: string,
+  history: Map<string, boolean>,
+): Promise<boolean> {
+  const known = history.get(commit);
+  if (known !== undefined) return known;
+  const has = await lookUp(deps, ctx, pull, commit);
+  history.set(commit, has);
+  return has;
+}
+
+async function lookUp(
   deps: HandlerDeps,
   ctx: Pick<HandlerContext, "job" | "signal">,
   pull: PullRequest,
