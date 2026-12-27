@@ -1008,7 +1008,7 @@ A name is never looked for in the working directory, and an entry of `PATH` that
 - **A finding of Hail's own review** needs no person. That review is one comment and opens no review thread, so nothing is left to resolve. After the fix Hail reviews the new commit, and that review decides: when it passes, the finding no longer blocks. This is the normal case when `claim_tests` is empty. What you lose is the evidence of a test: the fix rests on the review alone.
 - **A review thread of a person or an external reviewer** that [counts](merging.md#whose-comment-thread-blocks) stays open until somebody resolves it, whatever the claim was judged. A resolved thread also needs an answer, and Hail's reply to an `unproven` claim is not one. See [reviewers.md](reviewers.md#threads-that-an-external-reviewer-opens).
 
-`hail config check` prints a note for every repository with a fixer and no `claim_tests`. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
+`hail config check` prints a note for every repository with a fixer and no `claim_tests`. It is a warning when another program merges on `checks.publish.clear` and an external reviewer is switched on: every fix of an external finding then leaves its thread open, and a program that waits for open threads waits until a person closes it. [`examples/full.yaml`](../examples/full.yaml) shows the setting in a whole configuration.
 
 ```yaml
 checks:

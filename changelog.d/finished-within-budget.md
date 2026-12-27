@@ -1,0 +1,1 @@
+Changed: With `merge.mode: manual` and `checks.publish.clear`, a used-up budget no longer posts "Merge blocked" on a pull request that has nothing left to do. `hail config check` warns when `checks.claim_tests` is empty and another program waits for the threads of an external reviewer.

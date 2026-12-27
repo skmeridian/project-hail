@@ -370,6 +370,7 @@ async function evaluate(
     stages: deps.stages(target.repo),
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
+    mergedElsewhere: target.settings.clearCheck !== undefined && setup.merge.mode === "manual",
     reportLostBase: target.settings.lostBaseChanges === "report",
     scans: facts.scans,
     scanStopTold: scanTold.told,
@@ -487,6 +488,8 @@ interface ActOn {
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
+  /** Another program merges on the check that nothing holds the pull request back (`checks.publish.clear`). */
+  readonly mergedElsewhere: boolean;
   /** Report mode still asks for a comparison that has not been stored, and the pass does not wait for it. */
   readonly reportLostBase: boolean;
   readonly retryTag: string;
@@ -497,6 +500,8 @@ interface ActOn {
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
 }
+
+const isBudget = ({ reason }: Blocker): boolean => reason === "budget-exhausted";
 
 /** Carries out one gate decision. Exhaustive over the stop taxonomy. */
 async function act(
@@ -560,6 +565,10 @@ async function act(
         reason: blocker.reason,
       });
     case "refuse": {
+      // Nothing is left to pay for, and the other merger goes on: a notice would only stop people.
+      if (on.mergedElsewhere && decision.blockers.every(isBudget)) {
+        return done(`stopped: ${blocker.reason}, and nothing else is missing`);
+      }
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
       if (on.scanStopTold) return done(`stopped: ${blocker.reason}, already told`);
       if (

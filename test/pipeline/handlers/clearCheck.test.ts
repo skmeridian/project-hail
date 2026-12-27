@@ -107,6 +107,34 @@ describe("the check that nothing holds the pull request back", () => {
     assert.deepEqual(s.published(), []);
   });
 
+  it("lets another program merge a finished pull request whose budget is used up", async () => {
+    const told = async (s: Scene) => {
+      const jobs = await s.h.store.list({ threadKey: s.key, kinds: ["run.notice"] });
+      return jobs.map(({ payload }) => payload["reason"]);
+    };
+    const s = scene();
+    s.h.mergeConfig = { ...s.h.mergeConfig, mode: "manual" };
+    s.h.world.budgetStopped = true;
+    await s.verdict("pass");
+    assert.equal((await s.gate()).job.outcome?.reason, "budget-exhausted");
+    assert.deepEqual(s.published(), ["success clear"]);
+    assert.deepEqual(await told(s), []);
+
+    // Now something is left to do, and nothing to pay for it with.
+    s.h.host.addThread(s.pr.ref, { author: MONA });
+    await s.gate();
+    assert.equal((await told(s)).length, 1);
+    await s.gate();
+    assert.equal((await told(s)).length, 1);
+
+    // Where Hail merges itself, the budget stops the merge, so people are told.
+    const own = scene();
+    own.h.world.budgetStopped = true;
+    await own.verdict("pass");
+    await own.gate();
+    assert.deepEqual(await told(own), ["budget-exhausted"]);
+  });
+
   it("follows the reviews of exactly this commit, and is written once for each answer", async () => {
     const s = scene();
     await s.gate();
