@@ -12,7 +12,7 @@ What Project Hail intends to build, in what order, and how far each part has got
 | In progress | Some code and tests are on `main`, and the item is incomplete. It may not be usable. |
 | Not started | Designed, perhaps under way on a branch, with nothing on `main` beyond a contract.   |
 
-Most of v0.1 is "In progress" in one particular way: `hail worker` runs the loop **in shadow mode only**, so it reviews, prepares fixes and evaluates the merge gate, but pushes no fix and merges nothing. The handler for push events is still a placeholder, a conflict with the base branch only ends in a notice that asks a person, and some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
+Most of v0.1 is "In progress" in one particular way: `hail worker` runs the loop **in shadow mode only**, so it reviews, prepares fixes and evaluates the merge gate, but pushes no fix and merges nothing. The handler for push events is still a placeholder. A branch update and a conflict run in shadow and push nothing. Some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
 
 Statuses are as of 2026-12-26 and change only when code lands. This page is updated by hand and can lag; the working log in [memory/NOTES.md](memory/NOTES.md) is the more current record, and the code is the final one.
 

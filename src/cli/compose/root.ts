@@ -1,4 +1,5 @@
 import { PgAuditStore, PgCommandSpendStore } from "../../authz/pgStores.js";
+import { unbuiltMergeProblems } from "../../config/checks/unbuiltMerge.js";
 import { SERVES_NOTHING, workerStartProblems } from "../../config/checks/workerStart.js";
 import { issueLines } from "../../config/errors.js";
 import type { ConfigOrigin } from "../../config/load.js";
@@ -188,9 +189,12 @@ export async function composeWorker(
   const { clock } = runtime;
   const now = (): Date => clock.now();
   const instanceId = config.routing.instance_id;
-  const problems = workerStartProblems(config, options.capabilities.has("agent")).filter(
-    ({ message }) => message !== SERVES_NOTHING,
-  );
+  const problems = [
+    ...workerStartProblems(config, options.capabilities.has("agent")).filter(
+      ({ message }) => message !== SERVES_NOTHING,
+    ),
+    ...unbuiltMergeProblems(config),
+  ];
   if (problems.length > 0 || instanceId === undefined) {
     throw new ComposeError(`the configuration does not allow it\n${issueLines(problems)}`);
   }

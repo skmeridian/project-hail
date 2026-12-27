@@ -290,3 +290,23 @@ describe("a passed check and a change of the base branch", () => {
     );
   });
 });
+
+describe("whether Hail publishes a check", () => {
+  const once = async (mode: "shadow" | "live") => {
+    const h = createStageHarness({ settings: { reviewCheck: NAME } });
+    h.mode = mode;
+    const pr = h.addOptedInPr();
+    const { job } = await h.run(h.jobFor(LOOK, pr.ref, {}, "t1"));
+    return {
+      reason: job.outcome?.reason,
+      published: h.host.callsTo("checks.publishOwn").length,
+    };
+  };
+
+  it("does nothing in shadow, and in live looks for a check that was published", async () => {
+    assert.deepEqual(await once("shadow"), { reason: "not-published", published: 0 });
+    const live = await once("live");
+    assert.notEqual(live.reason, "not-published");
+    assert.equal(live.published, 0);
+  });
+});

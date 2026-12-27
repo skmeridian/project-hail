@@ -19,6 +19,7 @@ import { secretDeclarations } from "./checks/secrets.js";
 import { shortTurnWarnings } from "./checks/shortTurn.js";
 import { sharedWordNotes } from "./checks/sharedWords.js";
 import { unboundCheckWarnings } from "./checks/unboundChecks.js";
+import { unbuiltMergeProblems } from "./checks/unbuiltMerge.js";
 import { workerStartProblems } from "./checks/workerStart.js";
 import { ConfigError, formatPath, issueLines } from "./errors.js";
 import type { ConfigIssue } from "./errors.js";
@@ -357,7 +358,7 @@ export function checkConfig(
   return {
     ok: true,
     problems: [],
-    startProblems: workerStartProblems(config, true),
+    startProblems: [...workerStartProblems(config, true), ...unbuiltMergeProblems(config)],
     warnings,
     notes: [
       ...stageFindings.notes,
