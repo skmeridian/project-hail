@@ -255,7 +255,7 @@ export async function publish(
     summary: `review of ${headSha.slice(0, 12)}: ${verdict}${advisory ? " (advisory)" : ""}`,
     followUps: [
       next,
-      ...(verdict === "changes" ? lookAtClearNow(scene.scope.settings, threadKey) : []),
+      ...(verdict === "changes" ? lookAtClearNow(scene.scope.settings, threadKey, headSha) : []),
     ],
   });
   const routed = afterVerdict(settings, verdict, findings);

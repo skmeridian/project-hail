@@ -17,8 +17,8 @@ import { readConsentOrRetry } from "./post.js";
 
 /**
  * Effect kind of one published state, bound to the head that was reviewed. Key: `<commit>:<state>:<job>`,
- * and on the commit of a merge queue `<commit>:<state or reason>:<turn>` ({@link turnAtQueue}). The check that
- * nothing holds the pull request back has `<commit>:clear:<reason>:<job>`.
+ * and on the commit of a merge queue `<commit>:<state or reason>:<turn>` ({@link nextTurn}). The check that
+ * nothing holds the pull request back has `<commit>:clear:<reason>:<turn>`.
  */
 export const REVIEW_CHECK_EFFECT = "review-check";
 
@@ -136,14 +136,14 @@ export interface ReviewCheck {
 export type ReviewCheckResult = "stands" | "off" | "refused";
 
 /**
- * The ledger key of the next write of `name` on the commit of a merge queue.
+ * The ledger key of the next write of `name`, on the commit of a merge queue or in the check for another merger.
  *
  * Invariant: one write per commit, state or reason, and turn, whichever job
  * makes it. A turn is over when its write is confirmed; the check then says
  * otherwise only because something else was written since, such as the success
  * after a hold was lifted, and the next turn begins.
  */
-async function turnAtQueue(
+async function nextTurn(
   deps: HandlerDeps,
   scope: Scope,
   { threadKey, head }: ReviewCheck,
@@ -195,10 +195,12 @@ export async function publishReviewCheck(
   const publish = checks.publishOwn.bind(checks);
   const source = await checks.ownSource();
   // Before the check is read: a write that another job finishes in between is then found by one of the two.
+  // By turns also where one commit gets the same answer again: said, taken back at a failed read, said again.
+  const said = clear === undefined ? (stopped?.reason ?? state) : `clear:${clear.reason}`;
   const key =
-    queueCommit !== undefined
-      ? await turnAtQueue(deps, scope, check, `${at}:${stopped?.reason ?? state}`)
-      : `${at}:${clear === undefined ? state : `clear:${clear.reason}`}:${ctx.job.id}`;
+    queueCommit === undefined && clear === undefined
+      ? `${at}:${state}:${ctx.job.id}`
+      : await nextTurn(deps, scope, check, `${at}:${said}`);
   const read = async () => currentChecks(await checks.atCommit(repo, at), at);
   /** Whether the check says this already: the state, and for the check with a reason its title too. */
   const says = (found: readonly CheckRun[]): boolean =>
@@ -268,15 +270,18 @@ export function withdrawReviewCheck(
  * The look, now, at the check that nothing holds the pull request back. Empty
  * where Hail publishes none. For the moment a hold or an `off` appears or a
  * review asks for changes: somebody else may merge on the success at any time.
+ *
+ * @param cause What asks for it, such as the id of the comment. Each has a look of its own: joined
+ *   to one that is tried again later, it would wait for that.
  */
 export function lookAtClearNow(
   { clearCheck }: Pick<RepoSettings, "clearCheck">,
   threadKey: string,
+  cause: string,
 ): NewJob[] {
   if (clearCheck === undefined) return [];
   const kind = "run.review-check";
-  // A key of its own: the look that gathers comments is planned for later.
-  return [{ kind, threadKey, dedupeKey: `${threadKey}:${kind}:now`, payload: {} }];
+  return [{ kind, threadKey, dedupeKey: `${threadKey}:${kind}:now:${cause}`, payload: {} }];
 }
 
 /** The stop for a commit whose passed reviews could not be shown on the code host. */

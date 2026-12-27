@@ -96,8 +96,10 @@ export function clearState(
  * - A hold, an `off` and an operator's stop take a success back to pending,
  *   also without consent, and so does each of them that cannot be read (ADR
  *   0017). Nothing else is written without consent.
- * - Everything is read again right before the write leaves, after every wait;
- *   any difference publishes nothing.
+ * - Everything is read again right before the write leaves, after every wait. A
+ *   success is taken back unless that read shows that nothing is in the way any
+ *   more: another reason, or a read that fails, does not keep it. Anything else
+ *   is published only when the read says the same.
  *
  * @param facts Null when they could not be read.
  */
@@ -117,13 +119,21 @@ export async function showClear(
   const newHead = last !== null && last.headSha !== head;
   const clear = clearState(facts, await killSwitch(), stages, newHead);
   if (clear === null) return "off";
-  const still = async (): Promise<boolean> => {
-    const now = await readAgain(deps, ctx, scope);
-    const pr = now?.snapshot.pr;
-    if (pr?.ok === true && pr.value.headSha !== head) return false;
-    return clearState(now, await killSwitch(), stages, newHead)?.reason === clear.reason;
-  };
   const { state, reason, stops } = clear;
+  const still = async (): Promise<boolean> => {
+    let now: GateFacts;
+    try {
+      now = await readGateFacts(deps, ctx, scope);
+    } catch (error) {
+      // What was read in the way stays in the way. Anything else is tried again by the job.
+      if (stops && isUnread(error)) return true;
+      throw error;
+    }
+    const { pr } = now.snapshot;
+    if (pr.ok && pr.value.headSha !== head) return false;
+    const next = clearState(now, await killSwitch(), stages, newHead);
+    return stops ? next?.stops === true : next?.reason === reason;
+  };
   return publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state, still },
     clear: { name: clearCheck, reason, title: clearTitle(reason), takesBack: stops },
@@ -163,20 +173,6 @@ export async function factsOrTakeBack(
         ctx.log.event("checks.publish-refused", { repo: scope.repo.slug, head, reason: "unread" });
       }
     }
-    throw error;
-  }
-}
-
-/** The facts read again. Null: the code host did not give them. */
-async function readAgain(
-  deps: GateDeps,
-  ctx: Pick<HandlerContext, "lease" | "log" | "job" | "signal">,
-  scope: Scope,
-): Promise<GateFacts | null> {
-  try {
-    return await readGateFacts(deps, ctx, scope);
-  } catch (error) {
-    if (isUnread(error)) return null;
     throw error;
   }
 }

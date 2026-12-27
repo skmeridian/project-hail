@@ -167,7 +167,7 @@ export async function endAfterOff(
   if (!answered) await voidAnswer(act);
   ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
   const summary = "consent was withdrawn by command";
-  const look = lookAtClearNow(scope.settings, threadKey);
+  const look = lookAtClearNow(scope.settings, threadKey, off.commentId);
   return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...look, ...again] };
 }
 
