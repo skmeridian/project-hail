@@ -5,7 +5,7 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 

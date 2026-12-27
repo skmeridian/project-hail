@@ -9,5 +9,5 @@
     "test/pipeline/aiSkip.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "The tests give the prompts to scripted agents only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Nothing is measured about the quality of the reviews or fixes. Context budgeting is not called by any command yet."
+  "limits": "The tests give the prompts to scripted agents only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host. Nothing is measured about the quality of the reviews or fixes. Context budgeting is not called by any command yet."
 }
