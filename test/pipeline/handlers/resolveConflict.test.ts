@@ -422,6 +422,18 @@ test("one repair turn is allowed for an answer that cannot be read", async () =>
   assert.deepEqual(counted(), ["started", "settled"]);
 });
 
+test("the repair turn cannot decide to keep a file nobody touched: it was not shown the conflict", async () => {
+  const { w, ports, run, reasons, pushes } = conflicting();
+  ports.concluded = { kind: "merged", head: RESOLVED, untouched: [FILE.path] };
+  const choices = [{ ...FILE, choice: "keep" }];
+  w.agents.script(
+    () => ({ finalMessage: "done" }),
+    answer(() => ({ resolved: true, summary: "s", files: [], choices })),
+  );
+  assert.match(reasons(await run()).join(), /"undecided"/u);
+  assert.equal(pushes().length, 0);
+});
+
 test("only a model that certainly never started gives its try back", async () => {
   const refused: ScriptedStep = async (runner, request) => ({
     ...(await fails("capacity")(runner, request)),

@@ -79,7 +79,8 @@ function unsettled(
  *   credentials. It makes no commit: the host does, from the files, when no
  *   marker is left and nothing but the conflicted files changed.
  * - A conflicted file that is still what git left counts as settled only when
- *   the agent's result names it with the choice to keep it.
+ *   the agent's result names it with the choice to keep it. Said only by the
+ *   repair turn, which was shown no conflict, it does not count.
  * - A merge an agent had a part in is pushed only when the configured checks
  *   passed on that very commit, or none is configured. Whether the update is
  *   still wanted is asked before them and again after them.
@@ -341,7 +342,11 @@ async function resolve(
     const repair = await runTurn(deps, turn, { ...run, prompt: again });
     if (repair.kind === "ran") {
       started.push(...repair.started);
-      parsed = read(repair);
+      const repaired = read(repair);
+      parsed =
+        repaired?.ok === true
+          ? { ...repaired, value: { ...repaired.value, choices: [] } }
+          : repaired;
     }
   }
   return { result: parsed?.ok === true ? parsed.value : null, started };
