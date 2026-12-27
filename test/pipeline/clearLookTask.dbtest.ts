@@ -73,7 +73,7 @@ describe("the regular look at a check that says clear", () => {
   it("queues one look for each, however often it runs", async () => {
     await said(await thread(1), "clear", 20);
     const jobs = new PgJobStore(scratch.db, {
-      ...{ fence: ownershipWriteFence(() => null), onExhausted: () => null },
+      ...{ fence: ownershipWriteFence(() => null), onExhausted: () => [] },
     });
     const task = createClearLookTask({ due, jobs, defaultForgeId: "main" });
     const tick = () =>
