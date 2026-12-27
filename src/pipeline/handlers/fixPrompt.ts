@@ -29,6 +29,10 @@ export interface FailedCheck {
 export interface FixPromptInput {
   readonly pull: PullRequest;
   readonly headSha: string;
+  /** The commit the checkout starts from, when it is not `headSha`: the host's merge of the base into it. */
+  readonly startHead?: string;
+  /** The tip of the base branch that merge brought in. */
+  readonly mergedBase?: string;
   readonly files: readonly ChangedFile[];
   readonly diff: string;
   /** The findings to answer: blocking, and never a size finding. */
@@ -145,7 +149,11 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
     maxDataChars: settings.maxDataChars,
     run: {
       head: input.headSha,
-      startHead: input.headSha,
+      startHead: input.startHead ?? input.headSha,
+      // The name says it: a line of explanation would be paid for in every other run.
+      ...(input.mergedBase === undefined
+        ? {}
+        : { newestBaseAlreadyMergedIntoStartHead: input.mergedBase }),
       ...rules.run,
       ...(input.failedSetup === undefined
         ? {}

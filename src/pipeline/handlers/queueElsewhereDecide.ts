@@ -26,11 +26,22 @@ export interface StoredCheck {
   readonly annotationsId?: string;
 }
 
+/**
+ * How the fixer's round stood to the newest base. `newest`: it worked with
+ * it. `never`: the base branch never got the commit the queue had built on.
+ * `conflict`: the two conflict. In the last two no fixer ran.
+ */
+export type QueueRoundBase = "newest" | "never" | "conflict";
+
+const ROUND_BASES: readonly unknown[] = ["newest", "never", "conflict"] satisfies QueueRoundBase[];
+
 export interface FailureDetail {
   readonly batchSha: string;
   readonly removalAt: string;
   /** The fixer's round ended at this head without a push. */
   readonly tried: boolean;
+  /** Absent: the fixer worked at the pull request's own head, or not at all. */
+  readonly base?: QueueRoundBase;
   /** A person was told, so nothing is being fixed any more. */
   readonly told: boolean;
   /** What the look told that person. Absent when the fixer's own notice did. */
@@ -105,7 +116,9 @@ export function failureDetail(detail: JsonObject | null | undefined): FailureDet
   const why = detail["reason"];
   const reason: { reason?: PersonReason } =
     why === UNCLEAR || why === UNFIXED ? { reason: why } : {};
-  return { batchSha, removalAt, tried, told, ...reason, checks: parsed };
+  const at = detail["base"];
+  const base = ROUND_BASES.includes(at) ? { base: at as QueueRoundBase } : {};
+  return { batchSha, removalAt, tried, told, ...base, ...reason, checks: parsed };
 }
 
 /** The checks as JSON. Absent fields are left out, so the row stores no `undefined`. */

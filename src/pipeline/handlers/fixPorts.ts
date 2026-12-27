@@ -329,6 +329,12 @@ export interface FixSettings {
    */
   failingChecks(pull: PullRequest): Promise<readonly FailingCheck[]>;
   readonly checkLog: CheckLogSettings;
+  /**
+   * Whether the host may merge the base branch into the pull request
+   * (`sync.policy: merge-base`). A failure of the merge queue is then worked
+   * on in a checkout with the newest base, where it shows.
+   */
+  readonly mergesBase: boolean;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }

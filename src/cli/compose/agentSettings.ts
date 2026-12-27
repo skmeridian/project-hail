@@ -213,6 +213,7 @@ export function toFixSettings(
     claimPolicy: { requireTest: false, requireFailFirst: false },
     failingChecks: ports.failingChecks,
     checkLog: toCheckLogSettings(repo, ports.registry),
+    mergesBase: repo.sync.policy === "merge-base",
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }

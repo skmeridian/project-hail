@@ -124,6 +124,10 @@ const NOBODY: Readonly<Record<string, string>> = {
   "re-read-failed": "The result of the merge could not be read. Hail looks again.",
   "read-transient": "The code host could not be read just now. Hail tries again.",
   resumed: "A pause ended, and the work goes on.",
+  "queue-base-behind":
+    "The merge queue built on a commit that the base branch does not have yet. The fixer waits for it.",
+  "queue-base-conflict":
+    "The newest base branch conflicts with the pull request. The branch is brought up to date first.",
   "request-gone": "The request for changes that started the fixer no longer stands. Hail goes on.",
   "review-advisory": "The review only gives advice here. Hail goes on.",
   "review-advisory-unusable": "The review, which only gives advice here, did not succeed.",
