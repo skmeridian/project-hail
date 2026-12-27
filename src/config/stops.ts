@@ -24,6 +24,8 @@ export interface Stops {
  * - A text that is not YAML, or has no `repos`, stops nothing: it may be half
  *   written. A mode in another word than `shadow` or `off` is no stop either,
  *   nor is an `owned_repos` that is not a list of names.
+ * - A missing `mode` is no stop here, although it means `shadow` in a valid file:
+ *   the line may not be written yet. It counts as soon as the file is valid.
  * - A key that is written twice is a mistake of its own kind: a person who adds
  *   `mode: off` and leaves the old `mode: live` means the new one, wherever it
  *   stands. So the strictest of the values counts.

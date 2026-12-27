@@ -368,13 +368,14 @@ describe("a configuration file that changes while hail worker runs", () => {
       assert.equal(await decide(), "live");
     });
 
-    it("stops nothing when it is no YAML, has no list, or names a mode nobody knows", async () => {
+    it("stops nothing when it is no YAML, has no list, or names no mode or one nobody knows", async () => {
       for (const text of [
         'repos:\n  octo-org/widgets: { mode: "off',
         "",
         "version: 1",
         "repos: [octo-org/gadgets]",
         broken({ "octo-org/widgets": { mode: "of" }, "octo-org/gadgets": 7 }),
+        broken({ "octo-org/widgets": {}, "octo-org/gadgets": {} }),
       ]) {
         const { file, warned, decide } = deciding(LIVE);
         file.text = text;
