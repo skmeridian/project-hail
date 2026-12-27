@@ -329,16 +329,51 @@ test("a run that throws with its process still there: the checkout is given back
 
 test("a missing result block gets exactly one repair turn that does not repeat the context", async () => {
   const w = world();
-  w.agents.script(noBlock, review("pass"));
+  w.agents.script(noBlock, review("changes", [BUG]));
   const outcome = await run(w);
 
-  assert.equal(outcome.reason, "review-pass");
+  assert.equal(outcome.reason, "review-changes", "findings count, whoever wrote them down");
   assert.equal(w.agents.calls.length, 2);
   const repair = w.agents.calls[1]?.request.prompt ?? "";
   assert.match(repair, /no usable result block/u);
   assert.doesNotMatch(repair, /const b = 2/u, "the diff is not sent again");
   assert.match(repair, /I reviewed it and it is fine\./u);
   assert.equal(w.budget.settled.length, 2, "both turns are accounted for");
+});
+
+test("a pass that only the repair turn gave is no review: it runs again in full, then one notice", async () => {
+  const w = world();
+  w.agents.script(noBlock, review("pass"), review("pass"));
+  const first = await run(w);
+  assert.equal(first.reason, "review-unusable-retry");
+  assert.deepEqual(followUpKinds(first), [KIND]);
+  assert.equal(w.verdicts.rows.length, 0, "the repair turn did not see the change");
+  assert.deepEqual(w.posted(), []);
+  assert.equal((await run(w)).reason, "review-pass");
+  assert.match(w.agents.calls[2]?.request.prompt ?? "", /const b = 2/u, "the change is sent again");
+
+  const never = world();
+  never.agents.script(noBlock, review("pass"), noBlock, review("pass"));
+  await run(never);
+  const ended = await run(never);
+  assert.deepEqual(
+    notices(ended).map(({ notice, reason }) => [notice, reason]),
+    [["review-unusable", "repaired-pass"]],
+  );
+  assert.equal(never.verdicts.rows.length, 0);
+});
+
+test("a runner that repaired its answer without the task: its findings count, its pass does not", async () => {
+  const apart =
+    (...said: Parameters<typeof review>): ScriptedStep =>
+    async (...asked) => ({ ...(await review(...said)(...asked)), answeredApart: true });
+  const passed = world();
+  passed.agents.script(apart("pass"));
+  assert.equal((await run(passed)).reason, "review-unusable-retry");
+  assert.equal(passed.verdicts.rows.length, 0);
+  const found = world();
+  found.agents.script(apart("changes", [BUG]));
+  assert.equal((await run(found)).reason, "review-changes");
 });
 
 test("a result block missing twice re-runs once, then stops with exactly one notice", async () => {

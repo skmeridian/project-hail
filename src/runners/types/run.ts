@@ -222,6 +222,12 @@ export interface RunResult {
    * overload, a rejected login). Absent whenever there is any doubt.
    */
   readonly neverStarted?: true;
+  /**
+   * True when the final answer came from a turn that was not given the task,
+   * only an earlier answer nobody could read. Such an answer can report what
+   * was found, but it cannot vouch for anything.
+   */
+  readonly answeredApart?: true;
   /** True when the final answer exceeded the size cap and was cut. A cut answer has no valid result block. */
   readonly finalMessageTruncated?: boolean;
 }

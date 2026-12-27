@@ -325,6 +325,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const context = {
       changedFiles: changed,
       suppliedInFull: rendered.coverage.suppliedInFull,
+      heldChange: ran.heldChange,
       filesRead: null,
     };
     const decision: VerdictDecision = decideVerdict(ran.parsed, headSha, context);

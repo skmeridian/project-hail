@@ -375,6 +375,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "unchecked-on-this-forge":
     "Hail cannot read the merge rules of this code host, so nobody has checked them.",
   "uncovered-files": "The review did not cover every changed file.",
+  "repaired-pass": "The review gave no readable answer, so it does not count as passed.",
   "conflict-protected": "A file that only a person may change is in conflict with the base branch.",
   undecided:
     "The AI agent could not settle the conflict. Somebody has to choose between the two sides.",

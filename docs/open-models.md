@@ -114,7 +114,7 @@ A local endpoint that is down or still loading its model is reported as `capacit
 
 **These are expectations, not measurements.** Hail has no benchmark of models per role yet, and this page will be replaced by numbers when it has.
 
-- **Review, single-shot.** The task is reading a diff and listing findings, with all context supplied. This is the role most likely to work on a mid-sized open model. The common failure is format, not judgment: a missing marker line, a code fence around the JSON, a trailing comma. The single repair turn exists for that.
+- **Review, single-shot.** The task is reading a diff and listing findings, with all context supplied. This is the role most likely to work on a mid-sized open model. The common failure is format, not judgment: a missing marker line, a code fence around the JSON, a trailing comma. The single repair turn exists for that. A pass counts only when the model still had the change in view: after an `answer-only` repair, findings count and a pass does not, and the review runs again in full.
 - **Classification.** Short input, short output. The lowest bar.
 - **Fix, tool-loop.** The model must call tools reliably and produce edits whose old text matches the file exactly. Small models often fail at exactly that. Expect to need a strong model, local or hosted. A failed edit costs a turn; the loop is bounded so a model that cannot converge stops instead of spending without limit.
 - **Conflict resolution.** As demanding as fixing.
@@ -182,7 +182,7 @@ Every bound has a default and none can be switched off: a value that is zero, ne
 ## Spending few tokens
 
 - **Prefer `single-shot`.** The host already knows the diff, the changed files and the open findings; handing them over costs less than letting a model rediscover them through tool calls.
-- **The repair turn sends the validation error, not the task again.** In its default form the conversation continues with one short message. For a model with a small context window there is a cheaper form (the `answer-only` repair, see [options without a configuration key](#options-without-a-configuration-key)) that sends only the unusable answer and the error, without the original context; it fixes format mistakes and nothing else.
+- **The repair turn sends the validation error, not the task again.** In its default form the conversation continues with one short message. For a model with a small context window there is a cheaper form (the `answer-only` repair, see [options without a configuration key](#options-without-a-configuration-key)) that sends only the unusable answer and the error, without the original context; it fixes format mistakes and nothing else, and a review that passes only after it does not count as passed.
 - **No retries inside the runner.** A failed request is classified and handed back; retry and backoff are the job queue's decision.
 - **Usage is reported per run**, summed over every request including the repair, and reported even when a later request fails. For the Anthropic Messages API the input figure is the sum of the uncached, cache-write and cache-read counters, with the cache-read part also reported separately.
 

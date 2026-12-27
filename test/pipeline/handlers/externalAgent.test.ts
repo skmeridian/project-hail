@@ -253,6 +253,18 @@ describe("run.external-agent handler", () => {
     assert.deepEqual(await s.h.verdicts.history(s.key), []);
   });
 
+  it("a pass that only the repair turn gave is no approval, and its findings are a review", async () => {
+    const useless: ScriptedStep = () => ({ finalMessage: "Looks fine to me, approved." });
+    const s = scene();
+    s.h.agent.agents.script(useless, reviewed("pass"));
+    assert.equal((await s.ask()).job.outcome?.reason, "external-agent-declined");
+    assert.deepEqual(s.comments(), []);
+
+    const found = scene();
+    found.h.agent.agents.script(useless, reviewed("changes"));
+    assert.equal((await found.ask()).job.outcome?.reason, "external-agent-changes");
+  });
+
   it("a usage limit moves to another agent, and without a known end it is no review", async () => {
     const s = scene();
     s.h.agent.agents.script(fails("usage-exhausted"), reviewed("pass"));

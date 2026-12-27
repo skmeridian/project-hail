@@ -247,6 +247,7 @@ describe("direct runner: the one repair turn", () => {
       makeContext(fake).context,
     );
     assert.equal(result.finalMessage, resultBlock());
+    assert.equal(result.answeredApart, undefined, "the task was still in view");
     assert.match(
       String(at(fake.calls[1]?.body, "messages", 2, "content")),
       /cut off by the output limit/u,
@@ -260,6 +261,11 @@ describe("direct runner: the one repair turn", () => {
       options({ repair: "answer-only", system: "You review code." }),
     ).run(makeRequest(), makeContext(fake).context);
     assert.equal(result.finalMessage, resultBlock());
+    assert.equal(
+      result.answeredApart,
+      true,
+      "whoever reads the answer knows the task was left out",
+    );
     const messages = at(fake.calls[1]?.body, "messages") as { role: string; content: string }[];
     assert.deepEqual(
       messages.map((message) => message.role),
