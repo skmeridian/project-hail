@@ -332,7 +332,8 @@ export class FakeUnpushedCheckouts {
   async acquireFix(request: UnpushedCheckoutRequest) {
     const found = this.commits.get(request.commitSha);
     this.acquired.push(request);
-    return found === undefined ? null : { ...(await this.fixes.acquire(request)), ...found };
+    if (found === undefined) return null;
+    return { ...(await this.fixes.acquire(request)), ...found, start: request.commitSha };
   }
 
   acquire(request: UnpushedCheckoutRequest): Promise<UnpushedCheckout | null> {
@@ -384,8 +385,16 @@ export async function checkedSend(
   await assertMayLeave();
 }
 
+/** The commit a fix starts from when the host merged the newest base into its checkout. */
+export const BASE_MERGE = "ba5e".repeat(10);
+const UP_TO_DATE = { kind: "up-to-date", baseSha: "b".repeat(40) } as const;
+
 /** A checkout whose host git is a script. Every call is recorded in order. */
 export class FakeFixCheckouts {
+  /** What a checkout on the newest base came to. Null: the head already has it. */
+  onBase: FixCheckout["onBase"] = null;
+  /** The commits a checkout contains. */
+  contained: readonly string[] = [];
   readonly acquired: CheckoutRequest[] = [];
   readonly calls: string[] = [];
   released = 0;
@@ -429,15 +438,17 @@ export class FakeFixCheckouts {
 
   acquire(request: CheckoutRequest): Promise<FixCheckout> {
     this.acquired.push(request);
+    const merged = request.onNewestBase === true && this.onBase?.kind === "merged";
     const note = <T>(name: string, value: T | Error): Promise<T> => {
       this.calls.push(name);
       return value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
     };
     return Promise.resolve({
-      ...{ start: request.headSha, onBase: null },
+      start: merged ? BASE_MERGE : request.headSha,
+      onBase: request.onNewestBase === true ? (this.onBase ?? UP_TO_DATE) : null,
       cwd: "checkout",
       scratchDir: "scratch",
-      contains: () => Promise.resolve(false),
+      contains: (sha) => Promise.resolve(this.contained.includes(sha)),
       baseChanges: () => Promise.resolve(null),
       takenNames: () => Promise.resolve([]),
       workspaceId: "res-1",
@@ -469,7 +480,9 @@ export class FakeFixCheckouts {
       },
       head: () => {
         const next = typeof this.pushOutcome === "function" ? null : this.pushOutcome;
-        if (next?.kind === "nothing-to-push") return Promise.resolve(request.headSha);
+        if (next?.kind === "nothing-to-push") {
+          return Promise.resolve(merged ? BASE_MERGE : request.headSha);
+        }
         const scripted = next?.kind === "pushed" ? next.head : "";
         return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
       },
@@ -673,6 +686,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
       failingChecks: () => Promise.resolve(fakes.failingChecks),
       checkLog: { maxBytes: 32_768, locateSecrets: (text) => fakes.knownSecrets.spans(text) },
+      mergesBase: true,
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },

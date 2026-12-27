@@ -271,7 +271,7 @@ export async function finishInCheckout(
   const headSha = scene.startSha;
   const unpushed = headSha !== pull.headSha;
   const at = { threadKey, head: pull.headSha, retryTag: scope.settings.tags.retry };
-  const usable = parsed.ok && parsed.value.startHead === headSha;
+  const usable = parsed.ok && parsed.value.startHead === checkout.start;
   if (!parsed.ok || !usable) {
     const key = { threadKey, headSha, step: FIX_STEP };
     const reason = parsed.ok ? "wrong-start-head" : "no-result";
@@ -383,7 +383,7 @@ export async function finishInCheckout(
   }
   const notes: CheckNotes = checks.kind === "passed" ? checks : {};
 
-  const size = commit === headSha ? null : await judgeFixSize(deps, scene, checkout, commit);
+  const size = commit === checkout.start ? null : await judgeFixSize(deps, scene, checkout, commit);
   if (size !== null && "stopped" in size) return size.stopped;
 
   // Last, because the scan and the checks take time: a hold placed or written into the description meanwhile stops the push, and the work is kept.
@@ -409,11 +409,16 @@ export async function finishInCheckout(
   // Named before the push, including a push that is then refused or not sent.
   // A refused id never lands, so the row matches nothing. Read fails closed: a
   // push is not sent with a record that missed a commit.
-  const brought = commit === headSha ? undefined : await checkout.broughtCommits(headSha, commit);
+  const changed = commit !== checkout.start;
+  // The host's merge of the base is sent with the fix. What the base brought is somebody else's.
+  const mergedBase = checkout.onBase?.kind === "merged" ? [checkout.start] : [];
+  const brought = changed
+    ? [...(await checkout.broughtCommits(checkout.start, commit)), ...mergedBase]
+    : undefined;
   if (live) {
     await leaveMergeQueue(deps, scene);
     // Nothing committed: the head is still somebody else's.
-    if (commit !== headSha) {
+    if (changed) {
       await recordAuthors(deps, scope, threadKey, commit, authors, headSha, brought);
       const { unanswered } = dispositionCoverage(answerable(scene), result);
       const { internalIds, threadIds, shown } = scene;
@@ -439,7 +444,7 @@ export async function finishInCheckout(
   // Ownership is asked again inside the send. Right before the commits leave, those reads
   // run once more, and only while this push is live.
   const ended = { threadKey, kind: FIX_PUSH_OUTCOME_EFFECT, key: commit, head: commit };
-  const settles = live && commit !== headSha;
+  const settles = live && changed;
   const sent = await pushUnlessStopped(
     stillOwned,
     live,

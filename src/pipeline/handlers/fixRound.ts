@@ -231,7 +231,12 @@ export async function runFixRound(
 
   let ended: OutcomeWithFollowUps | Pushed;
   try {
-    const start = failedSetup === undefined ? input : { ...input, failedSetup };
+    const placed = {
+      ...input,
+      startHead: checkout.start,
+      ...(checkout.onBase?.kind === "merged" ? { mergedBase: checkout.onBase.baseSha } : {}),
+    };
+    const start = failedSetup === undefined ? placed : { ...placed, failedSetup };
     let done = await round(start, turn, ticket);
     for (let more = 1; "failedCheck" in done; more += 1) {
       const { failedCheck } = done;

@@ -1,0 +1,1 @@
+Changed: With `sync.policy: merge-base`, the fixer works on a failure of another program's merge queue in a working copy with the newest base branch merged in, so it can see a test that fails only together with newer changes. The merge and the fix are pushed together, once. The notice after a round without a change says what Hail tried.

@@ -27,7 +27,7 @@
  *   still running write nothing: the next regular look reads them again.
  */
 import { RateLimitedError, TransientError } from "../../core/types.js";
-import type { JsonObject, NewJob } from "../../core/types.js";
+import type { HandlerContext, JsonObject, NewJob } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
 import type { MergeQueue, QueueRemoval, Sha } from "../../forge/types.js";
 import { noticeKey, tagHint } from "../notices.js";
@@ -52,7 +52,12 @@ import {
   failureDetail,
   repoPath,
 } from "./queueElsewhereDecide.js";
-import type { FailureDetail, Judgement, PersonReason } from "./queueElsewhereDecide.js";
+import type {
+  FailureDetail,
+  Judgement,
+  PersonReason,
+  QueueRoundBase,
+} from "./queueElsewhereDecide.js";
 import { lookAtClearNow } from "./reviewCheck.js";
 import { stepJob } from "./stages.js";
 import { consentStop, headSince } from "./stageKit.js";
@@ -63,7 +68,7 @@ export const QUEUE_REMOVAL_HANDLED_EFFECT = "queue-removal-handled";
 export const QUEUE_FAILURE_ELSEWHERE_EFFECT = "queue-failure-elsewhere";
 
 /** After this, a check that is still running is decided from what has finished. */
-const DECIDE_MS = 30 * 60_000;
+export const DECIDE_MS = 30 * 60_000;
 
 const UNCLEAR_WHY =
   "The merge queue removed the pull request, and Hail could not tell why, or whether this change caused it.";
@@ -76,7 +81,7 @@ const LOOK = "Look at the failure on the merge queue, and push a fix if this cha
 type Look = Telling;
 
 /** The fields of a merge run the row helpers use. A fix job has the same ones. */
-interface Bound {
+export interface Bound {
   readonly deps: HandlerDeps;
   readonly scope: Scope;
   readonly threadKey: string;
@@ -181,7 +186,10 @@ function personNotice(run: Look, reason: PersonReason): Notice {
 }
 
 /** The commit the queue built its commit on, or undefined when it cannot be read. */
-async function builtOn(run: Look, batchSha: Sha): Promise<Sha | undefined> {
+async function builtOn(
+  run: { readonly scope: Scope; readonly ctx: Pick<HandlerContext, "signal"> },
+  batchSha: Sha,
+): Promise<Sha | undefined> {
   try {
     return (await run.scope.host.mergeQueue?.builtOn?.(run.scope.repo, batchSha)) ?? undefined;
   } catch (error) {
@@ -191,19 +199,41 @@ async function builtOn(run: Look, batchSha: Sha): Promise<Sha | undefined> {
 }
 
 /**
- * What a person needs after a round without a change. The fixer worked at the
- * head and not on the newer base. Hail does not know that the test passes
- * there, so the notice says what was tried and not more.
+ * What a person needs after a round without a change: where the fixer worked,
+ * or why none ran. Hail does not know that the test passes there, so the
+ * notice says what was tried and not more.
  */
 async function unfixedWords(
   run: Look,
   batchSha: Sha | undefined,
+  round: QueueRoundBase | undefined,
 ): Promise<{ why: string; first: string }> {
   const parent = batchSha === undefined ? undefined : await builtOn(run, batchSha);
   if (batchSha === undefined || parent === undefined) return { why: UNFIXED_WHY, first: LOOK };
   const [head, batch, base] = [run.head, batchSha, parent].map((sha) => `\`${sha.slice(0, 12)}\``);
+  const failed = `A check failed on the merge queue's commit ${batch}, which was built on ${base}`;
+  switch (round) {
+    case "newest":
+      return {
+        why: `${failed}. The fixer worked on ${head} with the newest base branch merged in, and changed nothing.`,
+        first: LOOK,
+      };
+    case "never":
+      return {
+        why: `${failed}. The base branch never got that commit, so it belongs to a pull request ahead in the queue. Hail could not see the failure without it and ran no fixer.`,
+        first:
+          "Look whether the failure comes from the pull request ahead, and push a fix if this change caused it.",
+      };
+    case "conflict":
+      return {
+        why: `${failed}. The newest base branch conflicts with ${head}, so Hail ran no fixer.`,
+        first:
+          "Merge the base branch into this branch and settle the conflict: the new commit starts the loop again.",
+      };
+    case undefined:
+  }
   return {
-    why: `A check failed on the merge queue's commit ${batch}, which was built on ${base}: a commit of the base branch, or of a pull request ahead in the queue. The fixer worked at the pull request's own head ${head}, without the newer commits of the base branch, and changed nothing.`,
+    why: `${failed}: a commit of the base branch, or of a pull request ahead in the queue. The fixer worked at the pull request's own head ${head}, without the newer commits of the base branch, and changed nothing.`,
     first: `If the test passes at ${head}, it fails only together with newer changes. Merge the base branch into this branch once it has them: the new commit starts the loop again.`,
   };
 }
@@ -212,12 +242,13 @@ async function tellPerson(
   run: Look,
   reason: PersonReason,
   batchSha: Sha | undefined,
+  round?: QueueRoundBase,
 ): Promise<NewJob[]> {
   const { scope, threadKey } = run;
   const { why, actions } = words(run, reason);
   const look = lookAtClearNow(scope.settings, threadKey, reason);
   if (reason !== UNFIXED) return [tell(run, reason, why, actions), ...look];
-  const { why: tried, first } = await unfixedWords(run, batchSha);
+  const { why: tried, first } = await unfixedWords(run, batchSha, round);
   const steps = first === LOOK ? actions : [first, ...actions];
   return [tell(run, reason, tried, steps), ...look];
 }
@@ -343,11 +374,12 @@ async function carryOut(
     await putRow(run, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
       ...{ batchSha: removal.batchSha ?? "", removalAt: removal.at },
       ...{ tried: true, told: true, reason: judgement.reason },
+      ...(row?.base === undefined ? {} : { base: row.base }),
       checks: checksDetail(judgement.reason === UNCLEAR ? [] : (row?.checks ?? [])),
     });
     await markHandled(run, removal, "notice", judgement.reason);
     ctx.log.event("merge.queue-elsewhere", { head, decision: "notice", why: judgement.reason });
-    return tellPerson(run, judgement.reason, removal.batchSha);
+    return tellPerson(run, judgement.reason, removal.batchSha, row?.base);
   }
   await putRow(run, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
     ...{ batchSha: removal.batchSha ?? "", removalAt: removal.at },
@@ -397,7 +429,7 @@ export async function onQueueRemoval(run: Look): Promise<NewJob[]> {
     if (row.reason === undefined || row.removalAt !== removal.at) return [];
     if ((await noticeStanding(run, row.reason)) || !(await mayGoOn(run))) return [];
     await markHandled(run, removal, "notice", row.reason);
-    return tellPerson(run, row.reason, removal.batchSha);
+    return tellPerson(run, row.reason, removal.batchSha, row.base);
   }
   if (handled?.state === "confirmed") return carryOn(run, removal, row, handled.detail ?? null);
   const { baseBranch } = await run.scope.host.prs.get(run.scope.pr);
@@ -414,6 +446,21 @@ export async function queueFailingChecks(bound: Bound): Promise<readonly Failing
   const row = await failureRow(bound);
   if (row === null) return [];
   return row.checks.map((check) => ({ ...check, queueRemoval: row.removalAt }));
+}
+
+/**
+ * When the queue let go of this head for the failure on record, and the commit
+ * it had built on; that one is absent when the code host cannot say. Null
+ * without such a failure.
+ */
+export async function queueFailureAt(
+  bound: Bound,
+  ctx: Pick<HandlerContext, "signal">,
+): Promise<{ readonly removalAt: string; readonly parent?: Sha } | null> {
+  const row = await failureRow(bound);
+  if (row === null) return null;
+  const parent = await builtOn({ scope: bound.scope, ctx }, row.batchSha);
+  return { removalAt: row.removalAt, ...(parent === undefined ? {} : { parent }) };
 }
 
 /** Whether a queue failure at this head holds the clear check back: the fixer has it, or a person. */
@@ -450,12 +497,17 @@ export async function settleQueueFailure(
  * changed nothing and told nobody, so the next look does. Decided from the row
  * and never from the job: another fixer job may have replaced the one queued here.
  */
-export async function endQueueRound(bound: Bound, end: "told" | "tried"): Promise<void> {
+export async function endQueueRound(
+  bound: Bound,
+  end: "told" | "tried",
+  base?: QueueRoundBase,
+): Promise<void> {
   const row = await failureRow(bound);
   if (row === null || row.told || (end === "tried" && row.tried)) return;
   await putRow(bound, QUEUE_FAILURE_ELSEWHERE_EFFECT, bound.head, {
     ...{ batchSha: row.batchSha, removalAt: row.removalAt },
     ...{ tried: true, told: end === "told" },
+    ...(base === undefined ? {} : { base }),
     checks: checksDetail(row.checks),
   });
 }
