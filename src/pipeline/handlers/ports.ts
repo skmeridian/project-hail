@@ -132,6 +132,11 @@ export interface CheckoutRequest {
   readonly signal: AbortSignal;
   /** Called when host work in the checkout, such as a claimed test, shows progress. */
   readonly onActivity?: () => void;
+  /**
+   * For a fix: the host first merges the tip of the base branch into the
+   * checkout, and pushes nothing. `FixCheckout.onBase` says what came of it.
+   */
+  readonly onNewestBase?: boolean;
 }
 
 /** How much of the base's side a review is given. */

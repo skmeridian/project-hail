@@ -458,6 +458,12 @@ export interface HostGit {
     options?: MergeOptions,
   ): Promise<MergeOutcome>;
   /**
+   * The same workspace with `head`, a commit the host just made in it, as the
+   * commit it starts from: what comes after is measured from there. A push
+   * still names the head it expects on the remote (`expectedRemoteHead`).
+   */
+  startingAt(workspace: Workspace, head: Sha): Workspace;
+  /**
    * Lays the conflicted merge of `theirs`, a commit `mergeBase` returned, out
    * in the working tree. The branch does not move and nothing is committed.
    * Until the merge is concluded or `startOver` puts the workspace back,

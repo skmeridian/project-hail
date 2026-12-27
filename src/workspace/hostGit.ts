@@ -329,6 +329,14 @@ export class GitHost implements HostGit {
     });
   }
 
+  startingAt(workspace: Workspace, head: string): Workspace {
+    assertFullSha(head, "the commit to start from");
+    const placed = { ...workspace, headSha: head };
+    const rebuilt = this.rebuilt.get(workspace);
+    if (rebuilt !== undefined) this.rebuilt.set(placed, rebuilt);
+    return placed;
+  }
+
   async mergeRemoteHead(
     workspace: Workspace,
     auth: GitAuth,
