@@ -134,10 +134,12 @@ export async function showClear(
     const next = clearState(now, await killSwitch(), stages, newHead);
     return stops ? next?.stops === true : next?.reason === reason;
   };
-  return publishReviewCheck(deps, ctx, scope, {
+  const shown = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state, still },
     clear: { name: clearCheck, reason, title: clearTitle(reason), takesBack: stops },
   });
+  // Said, and not settled: a caller that can come back does.
+  return reason === "unreadable" ? "unread" : shown;
 }
 
 const isRateLimit = (error: unknown): boolean =>

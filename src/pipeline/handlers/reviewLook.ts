@@ -103,7 +103,7 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     }
     const facts = await factsOrTakeBack(deps, ctx, scope, ctx.job.threadKey, head);
     const shown = await showReviews(deps, ctx, scope, facts);
-    await showClear(deps, ctx, scope, ctx.job.threadKey, head, facts);
+    const cleared = await showClear(deps, ctx, scope, ctx.job.threadKey, head, facts);
     // The queue may merge on the commit it built before the entry is looked at again.
     const told: NewJob[] = [];
     if (pull.inMergeQueue !== false) {
@@ -111,8 +111,8 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
       const atQueue = await showAtQueue({ deps, ctx, scope, threadKey }, facts);
       told.push(...(facts.newComments?.jobs ?? []), ...atQueue.told, ...atQueue.behind);
     }
-    if (shown === "unread") {
-      throw new TransientError("the reviews behind Hail's own check could not be read");
+    if (shown === "unread" || cleared === "unread") {
+      throw new TransientError("what Hail's own check says could not be read");
     }
     return {
       kind: "done",

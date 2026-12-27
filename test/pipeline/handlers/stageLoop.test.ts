@@ -4,8 +4,11 @@ import { describe, it } from "node:test";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { gateHandler } from "../../../src/pipeline/handlers/gate.js";
 import type { StageMode } from "../../../src/pipeline/handlers/deps.js";
+import { createCommentSummonedReviewer } from "../../../src/reviewers/commentSummoned.js";
 import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
+import { answer } from "./agentFakes.js";
+import type { ScriptedStep } from "./agentFakes.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
@@ -34,8 +37,17 @@ const MIXES: readonly Mix[] = MODES.flatMap((internal) =>
 const label = (mix: Mix): string =>
   `internal ${mix.internal}, external ${mix.external}, fixer ${mix.fixer ? "on" : "off"}, merge ${mix.merge}`;
 
+const USELESS: readonly ScriptedStep[] = [
+  () => ({ finalMessage: "no result block" }),
+  () => ({ finalMessage: "still none" }),
+];
+
 /** A harness set up as composition would for this mix: nothing is configured for a stage that is off. */
-function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): StageHarness {
+function setUp(
+  mix: Mix,
+  extra: (h: StageHarness) => void = () => undefined,
+  steps: readonly ScriptedStep[] = USELESS,
+): StageHarness {
   const { internal, external, fixer } = mix;
   const h = createStageHarness(
     { stages: { internal, external } },
@@ -84,10 +96,7 @@ function setUp(mix: Mix, extra: (h: StageHarness) => void = () => undefined): St
     };
   }
   // A fixer that runs hands back nothing usable: the round is spent and the loop has to end.
-  h.agent.agents.script(
-    () => ({ finalMessage: "no result block" }),
-    () => ({ finalMessage: "still none" }),
-  );
+  h.agent.agents.script(...steps);
   extra(h);
   return h;
 }
@@ -206,6 +215,58 @@ describe("in shadow mode every pull request that stops has a row that says why",
       }
     });
   }
+});
+
+describe("the findings of an advisory external review that the repository has fixed", () => {
+  it("are answered once; one that the fixer leaves stays open, and one notice tells a person", async () => {
+    const mix: Mix = { internal: "required", external: "advisory", fixer: true, merge: "manual" };
+    const h = setUp(mix, undefined, []);
+    h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push" };
+    assert.ok(h.settings);
+    const reader = { login: "second-reader[bot]", id: "9100", isBot: true };
+    h.settings = { ...h.settings, fixesAdvisory: true, externalReviewerIds: [reader.id] };
+    const reviewer = createCommentSummonedReviewer({
+      ...{ kind: "comment-summoned", id: "second" },
+      actors: [{ id: reader.id, login: reader.login, bot: true }],
+      summon: { comment: "/second review", marker: "hidden" },
+      approved: { in: ["comment"], match: "looks good", commit: "commit ([0-9a-f]{7,40})" },
+      changes: { unresolvedThreads: true, changesRequestedReviews: true },
+      declined: [],
+      policy: {
+        ...{ maxSummonsPerHead: 1, silenceMinutes: 20, summonIdentity: "bot" },
+        ...{ autoReviewsOnPush: true, allowTimeBoundApproval: false },
+      },
+    });
+    h.setup = {
+      chain: { mode: "all", reviewers: [reviewer.id] },
+      reviewers: createReviewerRegistry([reviewer]),
+      waitMs: 1_200_000,
+    };
+    const pr = h.addOptedInPr();
+    const thread = h.host.addThread(pr.ref, { author: reader });
+    h.agent.agents.script(
+      answer((request) => ({
+        ...{ summary: "Answered.", startHead: request.headSha, commits: [], evidence: [] },
+        dispositions: [
+          {
+            finding: thread.id,
+            kind: "deferred",
+            note: "It is meant to be so.",
+            tracking: "follow-up",
+          },
+        ],
+        threadReplies: [{ threadId: thread.id, body: "It is meant to be so.", resolves: false }],
+      })),
+    );
+    const end = await play(h, mix, "all is well", pr);
+    const trail = `${end.ran.join(" > ")} (${end.reasons.join(", ")})`;
+    assert.equal(end.agentRuns, 1, trail);
+    assert.deepEqual([end.notices, end.merges], [1, 0], trail);
+    assert.ok(end.reasons.includes("threads-unresolved"), trail);
+    const [now] = await h.host.threads.list(pr.ref);
+    assert.equal(now?.resolved, false);
+    assert.equal(now.replies.length, 1, "the fixer's reason stands in the thread");
+  });
 });
 
 describe("with both reviews off every other protection holds", () => {
