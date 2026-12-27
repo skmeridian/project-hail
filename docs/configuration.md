@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) is configured by one YAML file, `hail.config.yaml`. This page is the reference for every setting.
 
-**Status: pre-alpha.** The schema, the loader and the per-repository resolution described here exist and are tested (`src/config`). `hail worker` runs with it in shadow mode only and refuses `mode: live`. A setting that is marked "No effect yet" is read and ignored. [Try Hail in shadow mode](try-shadow-mode.md) has a complete file. Settings may still change before v0.1.
+**Status: pre-alpha.** The schema, the loader and the per-repository resolution described here exist and are tested (`src/config`). `hail worker` runs with it. A repository is in shadow mode unless it says `mode: live`, which only a GitHub repository can. A setting that is marked "No effect yet" is read and ignored. [Try Hail in shadow mode](try-shadow-mode.md) has a complete file. Settings may still change before v0.1.
 
 Two examples, both checked by the test suite:
 
@@ -53,7 +53,7 @@ An id is digits (GitHub, GitLab, Gitea and Forgejo) or a UUID, with or without b
 `hail config check [<file>]` validates a configuration exactly as Hail does at start and prints the result. Without a file it reads what Hail itself would read: `HAIL_CONFIG` (inline YAML or base64), else the file named by `HAIL_CONFIG_FILE`, else `hail.config.yaml` in the working directory. It exits 0 when the configuration loads and nothing in it keeps `hail worker` from starting, else 1; with `--strict` a warning also exits 1. A usage error exits 2. The logic is `checkConfig` in `src/config/check.ts`. It reports:
 
 - **Problems**: everything that stops the configuration from loading, all at once. Unknown keys are refused, exactly as when Hail starts.
-- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a repository that is live while this build runs shadow mode only, no repository to serve, or a merge Hail would send with `auto-merge` or `fast-forward`. The worker asks the same lists (`src/config/checks/workerStart.ts`, `src/config/checks/unbuiltMerge.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
+- **`hail worker` does not start with it**: settings that load and that a worker refuses, all at once: no `routing.instance_id`, no `workspace.root` or `workspace.host_root`, agents that write without a sandbox while `workspace.accept_detection_only` is `false`, a live repository on another code host than GitHub, no repository to serve, or a merge Hail would send with `auto-merge` or `fast-forward`. The worker asks the same lists (`src/config/checks/workerStart.ts`, `src/config/checks/unbuiltMerge.ts`), so the two cannot disagree. A worker without `--capabilities agent` needs no directories. What depends on the machine (whether a directory, a variable or a program exists) is not looked at; the worker says that when it starts.
 - **Warnings**: things that do not stop loading, such as a declared secret that nothing refers to, a listed repository that `routing.owned_repos` leaves out, or an account with a role that is also in `foreign_bots`.
 - **Notes**: choices worth seeing that are not problems, such as a command word that is still the default while `foreign_bots` names another bot. They never fail `--strict`.
 - **Stages**: for each repository, which reviews run, whether the fixer runs, which security scans run and who merges. See [stages.md](stages.md).
@@ -324,7 +324,7 @@ A reviewer of type `agent` takes only the first two of these keys, and these of 
 | `distinct_from_fixer`                                                             | `require`     | `require`: an agent that wrote the commit never reviews it; when no other can, or when the author is not known, the review is unavailable, which is never a pass. `prefer`: only when no other agent can run. `off`: no rule. While the external review is `required`, `require` holds whatever is written here, and `hail config check` says so. |
 | `distinct_from_reviewer`                                                          | `prefer`      | The same choice, for the agent that did the internal review of the commit.                                                                                                                                                                                                                                                                        |
 
-A worker with `--capabilities agent` runs such a reviewer, in shadow mode only, like everything else. Each run counts against every budget like the runs of the other roles. No model has ever produced a review this way: it is tested with a scripted agent only.
+A worker with `--capabilities agent` runs such a reviewer. Each run counts against every budget like the runs of the other roles. No model has ever produced a review this way: it is tested with a scripted agent only.
 
 ## `budgets`
 
@@ -1130,7 +1130,7 @@ What to do when the base branch has moved. An update is always a merge of the ba
 | `backoff`            | `10m`        | The delay between those looks.                                                                                                                                            |
 | `lockfiles`          | `[]`         | Lockfiles are regenerated, never merged as text. Each has a `path` glob, a `regenerate` argument list and a `timeout` (default `10m`). See [Lockfiles](#lockfiles) below. |
 
-Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. `hail worker` updates branches in shadow mode only: it makes and checks the merge, and pushes nothing.
+Hail looks at `policy` only when the branch has to contain the tip of the base (`require_up_to_date: true`, or the `fast-forward` strategy) and does not. It asks at the merge gate, never when somebody pushes to the base. In shadow mode `hail worker` makes and checks the merge and pushes nothing.
 
 **An update asks for the approval again.** It is a new commit, so Hail reviews it anew, and an approval by a person for the commit before no longer counts. `approval.carry_on_base_merge` will change that and has no effect yet.
 
@@ -1142,7 +1142,7 @@ Hail looks at `policy` only when the branch has to contain the tip of the base (
 - the agent does not settle every file, changes another one, or a check fails on the merge;
 - `limits.update` is reached: by default 2 attempts per file and 5 rounds per pull request (see [limits.md](limits.md#conflicts-in-the-same-file)).
 
-A hold, an `off` or withdrawn consent stops it at any point. Like updates, `hail worker` does this in shadow mode only and pushes nothing.
+A hold, an `off` or withdrawn consent stops it at any point. As with updates, nothing is pushed in shadow mode.
 
 **Wrong content inside a conflicted file is caught only by the checks or by a later review.** Hail sees that no conflict marker is left and that no other file changed. It cannot see that an agent dropped or bent one of the two sides. Configure `checks.commands`: without them, only the review of the new commit looks at the result.
 

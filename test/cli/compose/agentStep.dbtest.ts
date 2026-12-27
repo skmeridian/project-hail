@@ -722,25 +722,29 @@ describe("composeAgentStep", () => {
     });
   });
 
-  it("refuses the fix role and branch updates for a repository that is not in shadow mode", async () => {
+  it("gives a live repository its fix settings, and still refuses a checkout shadow mode did not push", async () => {
     const w = await realWorld();
     const live = await compose(w, ["review"], { fix: true });
-    assert.throws(() => live.fixSettingsFor(w.pr.repo), /not in shadow mode/u);
-    assert.equal(live.fixUnsupported(w.pr.repo), true, "the fix step stops before it gets there");
+    assert.ok(live.fixSettingsFor(w.pr.repo) !== null);
     // The answer is the write guard's as it is now, not what the configuration said at start.
     w.harness.mode = "shadow";
-    assert.equal(live.fixUnsupported(w.pr.repo), false);
+    assert.ok(live.fixSettingsFor(w.pr.repo) !== null);
     w.harness.mode = "live";
     const request = {
       ...{ pull: w.pull(), headSha: w.head(), threadKey: "octo-org/widgets#7", jobId: "1" },
       ...{ profile: "workspace-write" as const, signal: new AbortController().signal },
+      commitSha: w.head(),
     };
-    await assert.rejects(live.fixCheckouts.acquire(request), /not in shadow mode/u);
-    await assert.rejects(live.sync.acquire(request), /not in shadow mode/u);
-    await assert.rejects(live.conflicts.acquire(request), /not in shadow mode/u);
+    await assert.rejects(
+      live.unpushedCheckouts.acquire(request),
+      /checkout of a commit that shadow mode stored and did not push/u,
+    );
+    await assert.rejects(
+      live.unpushedCheckouts.acquireFix(request),
+      /checkout of a commit that shadow mode stored and did not push/u,
+    );
     const none = await compose(w, ["review"]);
     assert.equal(none.fixSettingsFor(w.pr.repo), null, "a repository that wants no fixer");
-    assert.equal(none.fixUnsupported(w.pr.repo), false, "its findings go to a person, as before");
     assert.equal(live.fixSettingsFor({ ...w.pr.repo, slug: "octo-org/unknown" }), null);
   });
 });

@@ -267,6 +267,71 @@ describe("the look before each run", () => {
     assert.equal(await ask(no, { signIns: ["SSH"] }), "sign-ins");
   });
 
+  it("reads who may read outside again before the next run", async () => {
+    let entry: Raw = BOTH;
+    const fake = new FakeCodeHost({ forgeId: "main" });
+    fake.addRepo("octo-org/widgets");
+    const host = guardWrites(
+      { ...fake, repo: { ...fake.repo, isPublic: () => Promise.resolve(false) } },
+      () => "live",
+      { log: new MemoryLogger() },
+    );
+    const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const look = createReadingLook({
+      ...{ config: configOf(BOTH), platform: "linux", forges },
+      configNow: () => configOf(entry),
+      registry: registryWith(TRIED),
+      signIns: () => Promise.resolve([]),
+    });
+    const turn = {
+      threadKey: "octo-org/widgets#7",
+      role: "fix" as const,
+      profile: "workspace-write" as const,
+      runner: "codex",
+    };
+    assert.equal(await look()(turn), null);
+    entry = {};
+    assert.equal(await look()(turn), "not-accepted");
+  });
+
+  it("asks after the guard moves the repository from shadow to live", async () => {
+    let mode: "live" | "shadow" = "shadow";
+    let asked = 0;
+    const fake = new FakeCodeHost({ forgeId: "main" });
+    fake.addRepo("octo-org/widgets");
+    const host = guardWrites(
+      {
+        ...fake,
+        repo: {
+          ...fake.repo,
+          isPublic: () => {
+            asked += 1;
+            return Promise.resolve(false);
+          },
+        },
+      },
+      () => mode,
+      { log: new MemoryLogger() },
+    );
+    const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const look = createReadingLook({
+      ...{ config: configOf(BOTH), platform: "linux", forges },
+      registry: registryWith(TRIED),
+      signIns: () => Promise.resolve([]),
+    });
+    const turn = {
+      threadKey: "octo-org/widgets#7",
+      role: "fix" as const,
+      profile: "workspace-write" as const,
+      runner: "codex",
+    };
+    assert.equal(await look()(turn), null);
+    assert.equal(asked, 0, "shadow mode is not asked");
+    mode = "live";
+    assert.equal(await look()(turn), null, "private, and the role is accepted");
+    assert.equal(asked, 1);
+  });
+
   it("takes a refused question for public, and brings the job back when there was no answer", async () => {
     const failing = (kind: "forbidden" | "transient") => () =>
       Promise.reject(new HostError(kind, "no answer"));

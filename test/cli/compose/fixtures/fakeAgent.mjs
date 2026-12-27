@@ -6,7 +6,8 @@
 //   node fakeAgent.mjs <mode> <record file> [<file> <its new content>]
 //
 // With a file and its new content it plays a person who edits a file while the agent runs.
-// Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed; `fix` closes the widget in a
+// Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed;
+// `relent` with one the first time and none after it; `decline` leaves F1 as it is, by the description's `Spec:` line; `fix` closes the widget in a
 // commit and says so, with another value each round; `fix-tested` also adds a test that it names;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
 // allowance; `settle` keeps both sides of a conflict in `src/gadget.ts`; `leave` leaves it to a person; `hang` prints nothing until it is killed.
@@ -45,6 +46,13 @@ if (mode === "hang") {
   answer({ resolved: true, summary: "Kept both gadgets.", files: [gadget] });
 } else if (mode === "leave") {
   answer({ resolved: false, summary: "Both add it.", reason: "Which one is it?", files: [] });
+} else if (mode === "decline") {
+  const startHead = /startHead\W+([0-9a-f]{40})/u.exec(prompt)?.[1] ?? "";
+  const specRef = "Keep the widget small";
+  answer({
+    ...{ summary: "It stays.", startHead, commits: [], evidence: [], threadReplies: [] },
+    dispositions: [{ finding: "F1", kind: "declined", reason: "It is meant to be so.", specRef }],
+  });
 } else if (mode?.startsWith("fix")) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
   const startHead = /startHead\W+([0-9a-f]{40})/u.exec(prompt)?.[1] ?? git("rev-parse", "HEAD");
@@ -91,7 +99,8 @@ if (mode === "hang") {
     },
   ];
   const closed = seen.file === "const widget = 2;\n";
-  const passes = mode === "pass" || (mode === "judge" && closed);
+  const runs = readFileSync(record, "utf8").split('"mode":"relent"').length - 1;
+  const passes = mode === "pass" || (mode === "relent" && runs > 1) || (mode === "judge" && closed);
   const result = {
     verdict: passes ? "pass" : "changes",
     head,

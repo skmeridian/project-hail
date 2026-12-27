@@ -21,7 +21,7 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 import { createBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { HailBudgetLedger } from "../../pipeline/budgetLedger.js";
 import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
-import type { FixCheckoutPort, FixSettings } from "../../pipeline/handlers/fixPorts.js";
+import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
@@ -115,6 +115,12 @@ export interface AgentStepInput {
   readonly shared?: SharedCache;
   /** Reads a bundled prompt template by file name. Default: the package's `prompts/` directory. */
   readonly readPrompt?: (file: string) => Promise<string>;
+  /**
+   * The configuration as the file says now. The look before each agent run
+   * reads it, so a change to `accept_agents_read_worker_files` is seen before
+   * the next run. Absent: the configuration this step was built with.
+   */
+  readonly configNow?: () => HailConfig;
 }
 
 /** Reads from the `prompts/` directory shipped with this package, from source and from `dist/` alike. */
@@ -222,13 +228,14 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
  *   executor builds each child's environment from an allowlist, and an agent
  *   configured with a forge's credential variable is refused.
  * - A run is given the time limits of the agent that runs it.
- * - The fix role runs in shadow mode only: a fix is made, checked and shown
- *   as what it would push, and nothing leaves the host. For a live repository
- *   its settings and its checkouts refuse, so the job fails with its one
- *   notice. The mode is read at each call. Null settings mean only that the
- *   repository wants no fixer.
- * - Branch updates and conflict resolutions run in shadow mode only too: for
- *   a live repository their checkout refuses.
+ * - The fix role, a branch update and a conflict resolution run in the
+ *   repository's write mode, read at each call. Null fix settings mean only
+ *   that the repository wants no fixer. In shadow mode a fix is stored and
+ *   nothing is pushed; in live mode the host pushes it.
+ * - A checkout of a commit that shadow mode stored and did not push is
+ *   refused unless the repository is in shadow mode now. The live handlers
+ *   do not ask for one (`stillUnpushed` is false), and a stored commit must
+ *   not be published if a caller bypasses them.
  * - Every push goes through the repository's own push policy
  *   (`toPushPolicy`); a repository that is not configured has none and
  *   refuses.
@@ -277,12 +284,12 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
   };
-  // The second line of defence behind `fixUnsupported` below, which ends the step with a notice.
-  // Whoever lets the fixer run in live mode changes both in the same pull request.
-  const assertShadow = (repo: RepoRef, what: string): void => {
-    // The guard's own answer: a worker that started live may have been taken down to shadow.
+  // The guard's own answer: a worker that started live may have been taken down to shadow.
+  const refuseUnpushed = (repo: RepoRef): void => {
     if (writeModeOf(forges.get(repo.forgeId), repo) !== "shadow") {
-      throw new AgentPortUnavailableError(`${what} for a repository that is not in shadow mode`);
+      throw new AgentPortUnavailableError(
+        "a checkout of a commit that shadow mode stored and did not push",
+      );
     }
   };
   const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
@@ -292,9 +299,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     });
   const fixSettingsFor: AgentStepPorts["fixSettingsFor"] = (repo) => {
     const found = repoOf(repo);
-    const settings = found === null ? null : fixSettingsOf(found);
-    if (settings !== null) assertShadow(repo, "the fix role");
-    return settings;
+    return found === null ? null : fixSettingsOf(found);
   };
   const resolverOf = (repo: RepoConfig) => toResolverSettings(config, repo, resolver);
   // Settings that cannot be honoured stop the worker here, not the first fix job.
@@ -410,22 +415,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
-  const fixCheckouts: FixCheckoutPort = {
-    acquire: async (request) => {
-      assertShadow(request.pull.ref.repo, "the fix role");
-      return composed.fixCheckouts.acquire(request);
-    },
-  };
-
   return {
     settingsFor,
     fixSettingsFor,
-    // Goes in the same pull request as `assertShadow` above, once the fixer may run in live mode.
-    fixUnsupported: (repo) => {
-      const found = repoOf(repo);
-      const wanted = found !== null && fixSettingsOf(found) !== null;
-      return wanted && writeModeOf(forges.get(repo.forgeId), repo) !== "shadow";
-    },
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
@@ -447,6 +439,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     accountOf: (id) => runners.accountOf(id),
     readingLook: createReadingLook({
       ...{ config, registry: runners.registry, platform: input.platform, forges },
+      ...(input.configNow === undefined ? {} : { configNow: input.configNow }),
     }),
     leftCheckouts: (threadKey) => countLeftCheckouts(db, { host: hostname, threadKey }),
     onExhaustion: createOnExhaustion({
@@ -469,24 +462,21 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     checkouts: composed.checkouts,
     unpushedCheckouts: {
       acquire: async (request) => {
-        assertShadow(request.pull.ref.repo, "the fix role");
+        refuseUnpushed(request.pull.ref.repo);
         return composed.unpushedCheckouts.acquire(request);
       },
       acquireFix: async (request) => {
-        assertShadow(request.pull.ref.repo, "the fix role");
+        refuseUnpushed(request.pull.ref.repo);
         return composed.unpushedCheckouts.acquireFix(request);
       },
     },
-    fixCheckouts,
+    fixCheckouts: composed.fixCheckouts,
     sync: {
       settingsFor: (repo) => {
         const found = repoOf(repo);
         return found === null ? null : toSyncSettings(found);
       },
-      acquire: async (request) => {
-        assertShadow(request.pull.ref.repo, "branch updates");
-        return composed.syncCheckouts.acquire(request);
-      },
+      acquire: (request) => composed.syncCheckouts.acquire(request),
     },
     conflicts: {
       resolverFor: (repo) => {
@@ -494,10 +484,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
         return found === null ? null : resolverOf(found);
       },
       tries: stores.conflicts,
-      acquire: async (request) => {
-        assertShadow(request.pull.ref.repo, "conflict resolution");
-        return composed.syncCheckouts.acquire(request);
-      },
+      acquire: (request) => composed.syncCheckouts.acquire(request),
     },
     hostName: hostname,
     transcriptFor: (run) => runLogPath(layout.transcripts, run, clock.now(), randomUUID()),

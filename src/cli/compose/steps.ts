@@ -38,6 +38,8 @@ export interface StepsInput {
   readonly fence: WriteFence;
   /** For a worker with a time limit: whether one more fix round still fits. */
   readonly anotherFixRoundFits?: () => boolean;
+  /** The configuration as the file says now. Absent: `config`. */
+  readonly configNow?: () => HailConfig;
 }
 
 /** What needs the loop's bounds and, on a worker that takes agent jobs, a workspace. */
@@ -97,6 +99,7 @@ export async function composeSteps(input: StepsInput): Promise<ComposedSteps> {
       ...{ log, metrics: input.metrics, protect: input.protect, clock, hostname, env },
       registry: input.secrets,
       platform: runtime.platform,
+      ...(input.configNow === undefined ? {} : { configNow: input.configNow }),
     });
     return {
       agentStep:

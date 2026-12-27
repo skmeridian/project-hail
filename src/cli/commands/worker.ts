@@ -85,7 +85,7 @@ export function reportFailure(context: CliContext, command: string, error: unkno
  */
 export const workerCommand: Command = {
   path: ["worker"],
-  summary: "Claim jobs from the queue and run them (shadow mode only in this build)",
+  summary: "Claim jobs from the queue and run them",
   positionals: [],
   flags: [
     {

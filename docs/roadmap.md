@@ -2,7 +2,7 @@
 
 What Project Hail intends to build, in what order, and how far each part has got.
 
-**Status: pre-alpha. Only a [trial in shadow mode](try-shadow-mode.md) is possible.** There are no dates. Versions are scopes, not promises.
+**Status: pre-alpha. Start with a [trial in shadow mode](try-shadow-mode.md).** There are no dates. Versions are scopes, not promises.
 
 ## How to read this page
 
@@ -12,7 +12,7 @@ What Project Hail intends to build, in what order, and how far each part has got
 | In progress | Some code and tests are on `main`, and the item is incomplete. It may not be usable. |
 | Not started | Designed, perhaps under way on a branch, with nothing on `main` beyond a contract.   |
 
-Most of v0.1 is "In progress" in one particular way: `hail worker` runs the loop **in shadow mode only**, so it reviews, prepares fixes and evaluates the merge gate, but pushes no fix and merges nothing. The handler for push events is still a placeholder. A branch update and a conflict run in shadow and push nothing. Some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
+Most of v0.1 is "In progress" in one particular way: `hail worker` runs the whole loop, and **no worker has written to a real code host**. In live mode it has run in tests alone. The handler for push events is still a placeholder. Some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
 
 Statuses are as of 2026-12-26 and change only when code lands. This page is updated by hand and can lag; the working log in [memory/NOTES.md](memory/NOTES.md) is the more current record, and the code is the final one.
 
@@ -41,7 +41,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Scheduled work as `hail tick`: reconcile, reap expired leases, sweeps                        | In progress | `hail tick` polls, reaps expired leases and applies database retention. Reconcile finds pull requests nobody works on. No sweep of the disk                                                            |
 | Typed configuration file with per-repository overrides; configuration from environment alone | In progress | Schema, loader (file or environment) and per-repository resolution. `hail worker` uses it                                                                                                              |
 | Small audited set of runtime settings (pauses, concurrency, kill switch, dry run)            | In progress | The stop for all merging (`hail kill-switch`) and the pauses of agents (`hail breaker`), both with an audit row. No command for concurrency or a dry run                                               |
-| `hail` command line                                                                          | In progress | `hail worker` (shadow mode only) and the commands around it; [status.md](status.md#configuration-and-commands) lists which exist and which are only planned                                            |
+| `hail` command line                                                                          | In progress | `hail worker` and the commands around it; [status.md](status.md#configuration-and-commands) lists which exist and which are only planned                                                               |
 
 ### Code hosts
 
@@ -70,7 +70,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Direct runner for OpenAI-compatible and Anthropic model APIs, including self-hosted models                                   | In progress | Single-shot and tool-loop modes; exercised only against scripted responses                                                                                                               |
 | Structured result protocol, validated per role, with one bounded repair turn                                                 | In progress | Extraction, schemas, claim checks, used by the review and fix handlers, with the repair turn                                                                                             |
 | Runner assignment per role, rotation and circuit breakers                                                                    | In progress | Built from the configuration by the worker; a used-up allowance opens a pause                                                                                                            |
-| External reviewer adapters (comment pattern, native review, status check)                                                    | In progress | The worker builds all three, in shadow mode only. Nothing launches the agent reviewer yet                                                                                                |
+| External reviewer adapters (comment pattern, native review, status check)                                                    | In progress | The worker builds all three. Nothing launches the agent reviewer yet                                                                                                                     |
 | Isolation of agents: another system user or a container, without the App's key, the database address and the other checkouts | Planned     | Agents run as the worker's user. A start for a `live` repository refuses agents that can read outside their checkout ([details](runners.md#what-an-agent-can-read-outside-its-checkout)) |
 | Prompt templates                                                                                                             | In progress | Reviewer, fixer and resolver templates and the renderer. No handler uses the resolver template yet                                                                                       |
 
@@ -84,7 +84,7 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | External review step                                                             | In progress | The handler, run by the worker in shadow mode ([details](status.md#pipeline))                                                                        |
 | Merge gate as ordered predicates over a fresh snapshot; merge with expected head | In progress | The gate and the merge step, run by the worker in shadow mode: it says what it would merge ([details](status.md#pipeline))                           |
 | Approval carry across a clean, disjoint base merge                               | Not started | The carry decision and the reader of its facts exist in `src/workspace`; no handler                                                                  |
-| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | In progress | The worker updates a branch, in shadow mode only; an agent settles a conflict, and a command of the operator rebuilds a lockfile                     |
+| Conflict resolution and branch update; lockfiles regenerated, never text-merged  | In progress | The worker updates a branch; an agent settles a conflict, and a command of the operator rebuilds a lockfile                                          |
 | Notices: exactly one per stop that needs a person                                | In progress | Notice building, keys and the handler. In shadow mode a notice is logged, not posted                                                                 |
 | Reconcile after lost webhooks                                                    | In progress | An hourly look for opted-in pull requests without a job, a wait or a notice, which plans them again; closings that were lost. Tested with fakes only |
 | Outbound guard: secret redaction, length caps, defanging of model-written text   | In progress | Implemented, in the path of what the handlers post. In shadow mode nothing is posted                                                                 |

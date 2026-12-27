@@ -11,6 +11,8 @@ import {
   assertGitVersion,
   assertRootIsolation,
   assertSchemaCurrent,
+  liveSentence,
+  liveWrites,
   servedRepos,
   warnUncheckedFixes,
 } from "../../../src/cli/compose/startChecks.js";
@@ -484,9 +486,21 @@ describe("composeWorker refusals", () => {
     assert.match(await refusal(compose(cfg).run), /routing\.instance_id: is required/u);
   });
 
-  it("runs shadow mode only: a live served repository is refused before anything is built", async () => {
+  it("reaches the database for a GitHub repository in live mode", async () => {
     const attempt = compose(config("live"));
-    assert.match(await refusal(attempt.run), /this build runs shadow mode only/u);
+    await assert.rejects(attempt.run, /no database in this test/u);
+  });
+
+  it("refuses a live repository of another code host before anything is built", async () => {
+    const attempt = compose(
+      config("live", { forges: { main: { ...MAIN_FORGE, kind: "gitlab" } } }),
+    );
+    const message = await refusal(attempt.run);
+    assert.match(
+      message,
+      /repos\["octo-org\/widgets"\]\.mode: is live, and only a GitHub repository can be: the writes of gitlab were never tried/u,
+    );
+    assert.doesNotMatch(message, /not wired/u);
     assert.deepEqual(attempt.lines, [], "nothing may be logged or opened after a refusal");
     assert.deepEqual(attempt.warnings, []);
   });
@@ -502,6 +516,43 @@ describe("composeWorker refusals", () => {
     // It may still have merge-queue entries to take out; the refusal itself is tested end to end.
     const attempt = compose(config("off"));
     await assert.rejects(attempt.run, /no database in this test/u);
+  });
+});
+
+describe("what a worker says it will write", () => {
+  const trust = { maintainers: [{ id: "1001", login: "alice" }] };
+
+  it("names posts, fixes, branch updates and merges for a live repository", () => {
+    const lines = liveWrites(config("live"));
+    assert.deepEqual(lines, [
+      { repo: "octo-org/widgets", steps: ["posts", "fixes", "branch updates", "merges"] },
+    ]);
+    assert.equal(
+      liveSentence(lines[0] ?? { repo: "", steps: [] }),
+      "octo-org/widgets: Hail writes there (posts, fixes, branch updates, merges)",
+    );
+    assert.deepEqual(liveWrites(config("shadow")), []);
+  });
+
+  it("leaves out a step the settings do not take", () => {
+    const quiet = config("live", {
+      defaults: {
+        trust,
+        roles: { review: { agents: ["helper"] } },
+        fix: { enabled: false },
+        merge: { mode: "manual" },
+        sync: { policy: "never" },
+      },
+    });
+    assert.deepEqual(liveWrites(quiet), [{ repo: "octo-org/widgets", steps: ["posts"] }]);
+    const dry = config("live", {
+      defaults: {
+        trust,
+        roles: { review: { agents: ["helper"] }, fix: { agents: ["helper"] } },
+        merge: { mode: "dry-run" },
+      },
+    });
+    assert.deepEqual(liveWrites(dry)[0]?.steps, ["posts", "fixes", "branch updates"]);
   });
 });
 

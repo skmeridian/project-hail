@@ -1,12 +1,12 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode only. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode unless a repository says `mode: live`, and live mode has run in tests alone. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
 - [try-shadow-mode.md](try-shadow-mode.md): **your first trial**, from nothing to the first result on one machine. Hail writes nothing to GitHub.
 - [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
-- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. `hail worker` connects them, in shadow mode only.
+- [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. `hail worker` connects them.
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
 - [metrics.md](metrics.md): how to look at Hail with Prometheus and Grafana, or with any OTLP receiver.
 - [observability.md](observability.md): the metric catalogue, label rules and exporters. Vendor-neutral; not every module records yet.

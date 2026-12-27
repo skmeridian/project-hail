@@ -55,7 +55,7 @@ Nothing Hail does waits for its metrics. Counting is in memory, sending runs bes
 
 ## Shadow mode
 
-`hail_repositories` says how many repositories a process serves in each write mode, and OTLP adds the attribute `hail.write_mode` (`shadow`, `live` or `mixed`) to everything a process sends. `hail serve` reads its file again for a repository it does not know, and the gauge follows; the attribute stays as it was at the start of the process. This build serves repositories in shadow mode only, so every number from it describes shadow mode:
+`hail_repositories` says how many repositories a process serves in each write mode, and OTLP adds the attribute `hail.write_mode` (`shadow`, `live` or `mixed`) to everything a process sends. `hail serve` reads its file again for a repository it does not know, and the gauge follows; the attribute stays as it was at the start of the process. In shadow mode the numbers describe what Hail would have done:
 
 ```promql
 max by (write_mode) (hail_repositories)

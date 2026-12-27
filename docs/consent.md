@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) acts on a pull request only when a human has opted that pull request in and its author is on the installation's trusted-author allowlist, or the author is a bot listed in `trust.bot_authors` and a trusted person has opted that pull request in. This page describes how the opt-in is expressed on different code hosts and how Hail reads it.
 
-**Status: pre-alpha.** The decision logic is in `src/pipeline/consent/`, and the handlers of `hail worker` ask it, in shadow mode only.
+**Status: pre-alpha.** The decision logic is in `src/pipeline/consent/`, and the handlers of `hail worker` ask it.
 
 ## The two checks
 

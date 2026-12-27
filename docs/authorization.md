@@ -2,7 +2,7 @@
 
 Project Hail spends money and changes repositories, so it has to be strict about who can make it work. This page describes the authorization model: who holds which role, what each role may do, and what Hail does with everyone else.
 
-**Status: pre-alpha.** The rules on this page are in [`src/authz`](../src/authz/README.md), and `hail worker` applies them as configured. It runs in shadow mode only, and no test has taken a command through it yet. [configuration.md](configuration.md) marks each setting that has no effect yet.
+**Status: pre-alpha.** The rules on this page are in [`src/authz`](../src/authz/README.md), and `hail worker` applies them as configured. Tests of the whole loop in live mode have taken `off`, `hold` and `unhold` through it, against an invented server. [configuration.md](configuration.md) marks each setting that has no effect yet.
 
 ## The rule
 
