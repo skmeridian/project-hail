@@ -243,6 +243,7 @@ describe("the findings of an advisory external review that the repository has fi
       waitMs: 1_200_000,
     };
     const pr = h.addOptedInPr();
+    h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: pr.headSha };
     const thread = h.host.addThread(pr.ref, { author: reader });
     h.agent.agents.script(
       answer((request) => ({

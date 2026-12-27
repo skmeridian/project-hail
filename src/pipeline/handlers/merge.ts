@@ -35,6 +35,7 @@ import type { AtQueue } from "./queueCheck.js";
 import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
+import { onQueueRemoval } from "./queueElsewhere.js";
 import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
@@ -272,6 +273,8 @@ async function mergeHead(
   if (plan.mode === "manual") {
     const last = await lastLook(run, fresh);
     if (last.kind !== "plan") return last;
+    const elsewhere = await onQueueRemoval(run, last);
+    if (elsewhere !== null) return elsewhere;
     await recordDecision(run, {
       ...reviewsUsed(fresh.snapshot),
       ...onlyIf("merge-mode", "manual"),

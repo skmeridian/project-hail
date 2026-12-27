@@ -29,7 +29,12 @@ export interface EvictionFacts {
 }
 
 /** A failed check of the queue's commit: what the notice says of it, and what a re-run is decided on. */
-export interface QueueFailure extends FailedInQueue, RerunCandidate {}
+export interface QueueFailure extends FailedInQueue, RerunCandidate {
+  /** Where the check published its result. Kept for the fixer; never logged. */
+  readonly url?: string;
+  /** `CheckRun.annotationsId`. Kept for the fixer; never logged. */
+  readonly annotationsId?: string;
+}
 
 /** {@link EvictionFacts} with what a re-run is decided on. */
 export interface Eviction extends EvictionFacts {
@@ -174,7 +179,7 @@ async function readBrokenOff(
   return found;
 }
 
-async function readFailed(
+export async function readFailed(
   run: MergeRun,
   batchSha: string,
 ): Promise<{ failed: readonly QueueFailure[]; running: boolean } | null> {
@@ -213,7 +218,9 @@ async function readFailed(
       line: withPlace(lineOf(outputs[index]?.text ?? null), places),
       // A check that names a file of the repository failed because of the code.
       outsideCode: noise && places.length === 0,
+      ...(check.url === undefined ? {} : { url: check.url }),
       ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
+      ...(check.annotationsId === undefined ? {} : { annotationsId: check.annotationsId }),
     });
   }
   return { running, failed: failures };

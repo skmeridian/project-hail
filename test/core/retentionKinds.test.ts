@@ -99,6 +99,8 @@ const GOES: readonly string[] = [
   "notice.mention",
   "notice.terminal",
   "post-absent",
+  "queue-failure-elsewhere",
+  "queue-removal-handled",
   "queue-rerun",
   "queue-rerun-round",
   "queue-reviewer-role",

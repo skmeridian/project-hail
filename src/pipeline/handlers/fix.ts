@@ -40,6 +40,7 @@ import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
 import { EXTERNAL_DECLINED_EFFECT, LEFT_OPEN_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
+import { endQueueRound, queueFailingChecks } from "./queueElsewhere.js";
 import {
   CHANGES_REQUESTED,
   recordHandedOn,
@@ -251,7 +252,15 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
       forExternal,
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
-      failingChecks: fix === null ? null : () => fix.failingChecks(pull),
+      failingChecks:
+        fix === null
+          ? null
+          : async () => {
+              // Its own checks win. Those of the merge queue's commit count only when they pass.
+              const own = await fix.failingChecks(pull);
+              const at = { deps: kit, scope, threadKey, head: headSha };
+              return own.length > 0 ? own : queueFailingChecks(at);
+            },
     });
     const asking = { jobId: job.id, steps: deps.steps };
     // Only a job the gate sent for a request may be started by one, and only when nothing else is open.
@@ -582,6 +591,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
   return async (ctx) => {
     const queue: { at?: LeftQueue } = {};
     const outcome = await work(ctx, queue);
-    return queue.at === undefined ? outcome : tellLeftQueue(queue.at, outcome);
+    const told = queue.at === undefined ? outcome : await tellLeftQueue(queue.at, outcome);
+    // Without a next step the round is not over: consent is absent, or the pull request is closed.
+    const next = (told.followUps ?? []).map(({ kind }) => kind);
+    if (queue.at !== undefined && next.length > 0) {
+      const { scope, threadKey, head } = queue.at;
+      const end = next.includes("run.notice") ? "told" : "tried";
+      await endQueueRound({ deps: kit, scope, threadKey, head }, end);
+    }
+    return told;
   };
 }

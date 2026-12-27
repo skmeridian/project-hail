@@ -12,6 +12,19 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-27: Another program's merge queue throws a pull request out
+
+### Current state
+
+- In manual mode, with `checks.publish.clear` set, a removal for a failed check on the queue's own commit is handed to the fixer when the failure belongs to this pull request. `hail/clear` stays pending with the reason `fixing` while that goes on.
+- A failure that also failed on the parent commit, or one outside the code, is left alone. What Hail cannot tell asks a person once. Two tries at one commit; the third asks a person.
+
+### Next steps
+
+- Merge the newer base branch into the fixer's working copy before it decides that the test passes. That is not done yet.
+
+---
+
 ## 2026-12-26: A merge of the base that left a change out
 
 ### Current state

@@ -354,4 +354,49 @@ describe("the check that nothing holds the pull request back", () => {
     assert.ok(written);
     assert.deepEqual(s.published(), []);
   });
+
+  it("stays pending while a failed merge test is being fixed", async () => {
+    const s = await cleared();
+    const head = s.pr.headSha;
+    const row = {
+      batchSha: "b".repeat(40),
+      removalAt: "2026-12-27T00:00:00.000Z",
+      rounds: 1,
+      told: false,
+      checks: [{ name: "heavy" }],
+    };
+    const open = async (told: boolean): Promise<void> => {
+      await s.h.effects.reserve(s.key, "queue-failure-elsewhere", head, head);
+      await s.h.effects.confirm(s.key, "queue-failure-elsewhere", head, { ...row, told });
+    };
+    const republish = async (): Promise<void> => {
+      const at = String(s.h.clock.now().getTime());
+      await s.h.store.enqueue(s.h.jobFor("run.review-check", s.pr.ref, {}, `fixing-${at}`));
+      assert.equal(await s.look(), 1);
+    };
+    await open(false);
+    await republish();
+    assert.equal(s.published().at(-1), "pending fixing");
+    await open(true);
+    await republish();
+    assert.equal(s.published().at(-1), "success clear", "a person was told");
+    await open(false);
+    await s.h.effects.clearHead(s.key, "queue-failure-elsewhere", head);
+    await republish();
+    assert.equal(s.published().at(-1), "success clear", "a trusted retry cleared the row");
+
+    await open(false);
+    const before = s.h.host.callsTo("checks.publishOwn").length;
+    s.h.host.pushHead(s.pr.ref);
+    const next = s.h.host.peekPr(s.pr.ref).headSha;
+    await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+    await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: next }, "new-head"));
+    const published = s.h.host
+      .callsTo("checks.publishOwn")
+      .slice(before)
+      .map(({ args }) => args[1] as { name: string; sha: string; summary: string })
+      .filter(({ name, sha }) => name === CLEAR && sha === next);
+    assert.ok(published.length > 0);
+    assert.ok(published.every(({ summary }) => !summary.startsWith(clearTitle("fixing"))));
+  });
 });

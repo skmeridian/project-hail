@@ -120,6 +120,10 @@ describe("the checks that failed on the commit of a merge queue", () => {
     assert.deepEqual(await at(batch(), batch({ name: "optional" })), {
       running: false,
       failed: [{ name: "unit", pipelineId: "77", url: "https://ci.example.test/77" }],
+      checks: [
+        { name: "unit", state: "failed" },
+        { name: "optional", state: "failed" },
+      ],
     });
   });
 

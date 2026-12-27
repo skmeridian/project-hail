@@ -14,7 +14,7 @@ import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js
 import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import { comparedBase } from "../../pipeline/handlers/baseFacts.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
-import type { QueueChecks } from "../../pipeline/handlers/gateFacts.js";
+import type { QueueCheckView, QueueChecks } from "../../pipeline/handlers/gateFacts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
 import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
@@ -217,12 +217,26 @@ export async function queueChecksAt(
   const others = left.runs.ok ? left.runs.value : [];
   if (others.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const running = others.some(({ status }) => status !== "completed");
+  // Each check's own result. A workflow run can be cancelled although a test failed.
+  const checks = others.flatMap((run): QueueCheckView[] => {
+    const state =
+      run.status !== "completed"
+        ? "pending"
+        : run.conclusion === "success"
+          ? "passed"
+          : run.conclusion === "failure" || run.conclusion === "timed_out"
+            ? "failed"
+            : run.conclusion === "cancelled" || run.conclusion === "skipped"
+              ? "cancelled"
+              : null;
+    return state === null ? [] : [{ name: run.name, state }];
+  });
   const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
   );
-  if (known && required.length > 0) return { failed: required.map(toFailing), running };
+  if (known && required.length > 0) return { failed: required.map(toFailing), running, checks };
   const failed = others
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
     .map(toFailing);
-  return { failed, running };
+  return { failed, running, checks };
 }
