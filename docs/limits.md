@@ -2,7 +2,7 @@
 
 Hail's loop of review and fix rounds always ends. This page lists every limit that ends it, what each one does when reached, and what a person can do then. Token and cost budgets are a separate mechanism, described in [budgets.md](budgets.md).
 
-> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. `composeLoopGovernor` in `src/cli/compose/` joins them to the Postgres stores and to real checkouts, and is tested that way. `hail worker` composes it, so the limits apply before every review it starts. Fixes run in shadow mode only. The `extend` command records a grant, and `storeGovernor` spends it.
+> **Status (pre-alpha).** The decisions on this page are implemented and unit-tested as pure functions in `src/pipeline/limits/` (`measureChange`, `evaluateSizeLimits`, `detectNoProgress`, `decideLoop`), `storeGovernor` answers from the stores, and the `limits` section loads from the configuration file. `composeLoopGovernor` in `src/cli/compose/` joins them to the Postgres stores and to real checkouts, and is tested that way. `hail worker` composes it, so the limits apply before every review it starts. The `extend` command records a grant, and `storeGovernor` spends it.
 >
 > What the size limits have to go on:
 >
@@ -104,7 +104,7 @@ From the second conflict in the same file on, the normal status text of the pull
 
 When both limits are reached, one `extend` command allows the one attempt.
 
-> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. `hail worker` runs updates in shadow mode only: nothing is pushed there, so nothing is counted either. The handler of `run.resolve-conflict` runs an agent in shadow mode too, so its attempts are counted. There a merge that passed every check up to the push counts as a success and clears the attempts of its files, although nothing arrives at the code host. The status text does not name a repeated conflict yet; only the notice of an attempt that failed does.
+> **Partly wired.** The handler of `run.update-branch` asks before every push and records `update-clean` at the commit it makes. In shadow mode nothing is pushed, so nothing is counted either. The handler of `run.resolve-conflict` runs an agent in shadow mode too, so its attempts are counted. There a merge that passed every check up to the push counts as a success and clears the attempts of its files, although nothing arrives at the code host. The status text does not name a repeated conflict yet; only the notice of an attempt that failed does.
 
 ## Room for a fix
 

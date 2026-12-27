@@ -31,6 +31,41 @@ export function servedRepos(config: HailConfig): string[] {
   return Object.keys(config.repos).filter((slug) => routeRepo(config, slug) !== "drop");
 }
 
+/** One live repository, and the writes Hail will make there. */
+export interface LiveWrite {
+  readonly repo: string;
+  /** In order: posts, then fixes, branch updates and merges, each only when that step can write. */
+  readonly steps: readonly string[];
+}
+
+/**
+ * What a worker says for each repository it starts in live mode.
+ *
+ * Posts always. Fixes when a fix role is on (`fix.enabled` and `roles.fix`).
+ * Branch updates when the host merges the base in (`sync.policy` is
+ * `merge-base`); `require-human` and `never` push nothing, so they are not
+ * named. Merges unless `merge.mode` is `manual` or `dry-run`.
+ */
+export function liveWrites(config: HailConfig): LiveWrite[] {
+  const lines: LiveWrite[] = [];
+  for (const slug of servedRepos(config)) {
+    if (routeRepo(config, slug) !== "live") continue;
+    const repo = config.repos[slug];
+    if (repo === undefined) continue;
+    const steps = ["posts"];
+    if (repo.fix.enabled && repo.roles.fix !== undefined) steps.push("fixes");
+    if (repo.sync.policy === "merge-base") steps.push("branch updates");
+    if (repo.merge.mode !== "manual" && repo.merge.mode !== "dry-run") steps.push("merges");
+    lines.push({ repo: slug, steps });
+  }
+  return lines;
+}
+
+/** The one terminal line for {@link liveWrites}. */
+export function liveSentence(line: LiveWrite): string {
+  return `${line.repo}: Hail writes there (${line.steps.join(", ")})`;
+}
+
 /**
  * The start-up check behind "agents cannot write the host root".
  *

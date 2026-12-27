@@ -148,7 +148,9 @@ describe("hail config check", () => {
 
   it("exits 1 for a file that loads and that hail worker refuses, and still prints the rest", async () => {
     const result = await capture(["config", "check", "hail.yaml"], {
-      files: { "hail.yaml": MINIMAL.replace("{ mode: shadow }", "{ mode: live }") },
+      files: {
+        "hail.yaml": MINIMAL.replace("{ mode: shadow }", "{ merge: { mode: auto-merge } }"),
+      },
     });
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.out, /\nhail worker does not start with it \(1\):\n {2}- repos\[/u);

@@ -45,7 +45,8 @@ describe("hail worker", () => {
     assert.match(result.err, /^ {2}- routing\.instance_id: is required/mu);
     assert.match(result.err, /^ {2}- workspace\.root: is required/mu);
     assert.match(result.err, /^ {2}- workspace\.host_root: is required/mu);
-    assert.match(result.err, /^ {2}- repos\["octo-org\/widgets"\]\.mode: is live/mu);
+    assert.doesNotMatch(result.err, /shadow mode only/u);
+    assert.doesNotMatch(result.err, /only a GitHub repository/u);
     assert.equal(result.out, "", "nothing is logged before the refusal");
 
     const short = await worker(["--mode", "once"], bare);
@@ -57,12 +58,16 @@ describe("hail worker", () => {
     assert.equal(result.code, EXIT_USAGE);
   });
 
-  it("refuses a live repository: this build runs shadow mode only", async () => {
-    const live = MINIMAL.replace("{ mode: shadow }", "{ mode: live }");
-    assert.notEqual(live, MINIMAL);
-    const result = await worker(["--mode", "once"], live);
+  it("does not refuse a GitHub repository for being live", async () => {
+    const bare = MINIMAL.replace(/^routing:\r?\n(?: .*\r?\n)+/mu, "").replace(
+      "{ mode: shadow }",
+      "{ mode: live }",
+    );
+    const result = await worker(["--mode", "once"], bare);
     assert.equal(result.code, EXIT_FAILURE);
-    assert.match(result.err, /this build runs shadow mode only/u);
+    assert.match(result.err, /routing\.instance_id: is required/u);
+    assert.doesNotMatch(result.err, /shadow mode only/u);
+    assert.doesNotMatch(result.err, /only a GitHub repository/u);
   });
 
   it("takes a duration as its time limit and nothing else", async () => {

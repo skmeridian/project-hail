@@ -1,4 +1,4 @@
-# STATUS: never run on a cluster; `hail worker` runs in shadow mode only. See README.md.
+# STATUS: never run on a cluster. See README.md.
 # Agent jobs (review, fix, conflict resolution) need a workspace and the agent
 # CLIs. Use an image built FROM the Hail image that adds the CLIs you configured.
 apiVersion: apps/v1

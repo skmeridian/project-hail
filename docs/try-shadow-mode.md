@@ -388,4 +388,4 @@ Hail wrote nothing else to GitHub, and it installs nothing in your system.
 - [Deployment](deployment.md): several machines, containers, webhooks.
 - [Configuration](configuration.md): every setting.
 
-There is no live mode yet: a worker refuses to start with `mode: live`. If a step here did not work, please [open an issue](https://github.com/skmeridian/project-hail/issues) and say which. Do not paste your log into it without reading it first.
+When you agree with what Hail decided, read [going live in steps](deployment.md#going-live-in-steps) before you change the mode. If a step here did not work, please [open an issue](https://github.com/skmeridian/project-hail/issues) and say which. Do not paste your log into it without reading it first.

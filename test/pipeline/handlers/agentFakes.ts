@@ -588,8 +588,6 @@ export interface AgentFakes {
   settings: AgentRepoSettings | null;
   /** What `ports.fixSettingsFor` returns. */
   fixSettings: FixSettings | null;
-  /** What `ports.fixUnsupported` answers. True: `fixSettingsFor` throws, as composition does. */
-  fixUnsupported: boolean;
   /** The required checks that fail, as `fixSettings.failingChecks` answers. */
   failingChecks: readonly FailingCheck[];
   /** The credentials the installation knows by value. */
@@ -664,7 +662,6 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       distinctFromFixer: options.distinctFromFixer ?? "require",
       maxAutoRetries: 1,
     },
-    fixUnsupported: false,
     fixSettings: {
       fix: role("fix", "workspace-write", FIXER_TEMPLATE),
       distinctFromReviewer: options.distinctFromReviewer ?? "off",
@@ -694,11 +691,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
     exhaustions,
     ports: {
       settingsFor: () => fakes.settings,
-      fixSettingsFor: () => {
-        if (fakes.fixUnsupported) throw new Error("the fix role may not run here");
-        return fakes.fixSettings;
-      },
-      fixUnsupported: () => fakes.fixUnsupported,
+      fixSettingsFor: () => fakes.fixSettings,
       instructionsFor: () => Promise.resolve(fakes.instructions),
       steps,
       verdicts,

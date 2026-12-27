@@ -4,6 +4,6 @@
   "wired": "yes",
   "date": "2026-12-26",
   "evidence": ["test/pipeline/handlers/updateBranch.test.ts", "test/cli/compose/checkouts.test.ts"],
-  "limits": "The host merges the base and pushes, with no model; a conflict ends in one notice. Tested with in-memory fakes, the checkout with real git. The worker composes it in shadow mode only, and no end-to-end test covers that yet. A stacked pull request is left to a person. No approval is carried to the new head.",
+  "limits": "The host merges the base and pushes, with no model; a conflict ends in one notice. Tested with in-memory fakes, the checkout with real git. The worker composes it, and no end-to-end test covers that in live mode yet. A stacked pull request is left to a person. No approval is carried to the new head.",
   "covers": ["job:run.update-branch"]
 }

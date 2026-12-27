@@ -1,0 +1,1 @@
+Added: **Behaviour change:** `mode: live`. A worker starts with a live repository on GitHub and posts, pushes and merges there; until now it refused the start. Nothing changes for a repository that does not say `mode: live`. It has run in tests alone, against an invented server: read "Going live in steps" in docs/deployment.md first.

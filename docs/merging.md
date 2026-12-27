@@ -1,6 +1,6 @@
 # Merging
 
-Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). `hail worker` runs it in shadow mode only: it says what it would merge. It is tested against fakes of the code host, and no merge was ever requested from a real one.
+Project Hail (HAIL: Human AI Loop) treats the merge as its most guarded side effect. This page describes how a merge is decided, planned, carried out and verified. Hail is pre-alpha: the decisions described here are pure functions in [`src/pipeline/merge`](../src/pipeline/merge), and the handler that performs the writes is [`src/pipeline/handlers/merge.ts`](../src/pipeline/handlers/merge.ts). `hail worker` runs it: in shadow mode it says what it would merge, in live mode it merges. A worker has merged in tests alone, against an invented server. The merge call itself was tried by a developer script on a private repository made for that.
 
 Agents never merge. The host does, from facts it has just read, and only for the commit that was reviewed.
 

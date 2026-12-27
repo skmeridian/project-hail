@@ -35,9 +35,8 @@ describe("what hail config check says about the start of a worker", () => {
       "workspace.root",
       "workspace.host_root",
       "workspace.accept_detection_only",
-      'repos["octo-org/widgets"].mode',
     ]);
-    assert.match(formatConfigCheck(bare), /hail worker does not start with it \(5\):/u);
+    assert.match(formatConfigCheck(bare), /hail worker does not start with it \(4\):/u);
   });
 
   it("asks for a sandbox or for the accepted weaker guarantee where an agent writes", () => {
@@ -56,6 +55,19 @@ describe("what hail config check says about the start of a worker", () => {
     const forges = { main: { ...main, kind: "gitea", base_url: "https://git.example.com", auth } };
     const setting = 'repos["octo-org/widgets"].instructions.file';
     assert.ok(paths(check({ forges }, { instructions }).startProblems).includes(setting));
+    assert.ok(!paths(check({ forges }).startProblems).includes(setting));
+  });
+
+  it("lets a GitHub repository be live, and no other", () => {
+    assert.deepEqual(check({}, { mode: "live" }).startProblems, []);
+    const { main } = minimal()["forges"] as { main: object };
+    const auth = { type: "token", token: "${env:HAIL_FORGE_TOKEN}" };
+    const forges = { main: { ...main, kind: "gitea", base_url: "https://git.example.com", auth } };
+    const setting = 'repos["octo-org/widgets"].mode';
+    const [refused] = check({ forges }, { mode: "live" }).startProblems.filter(
+      ({ path }) => path === setting,
+    );
+    assert.match(refused?.message ?? "", /the writes of gitea were never tried. Set mode: shadow/u);
     assert.ok(!paths(check({ forges }).startProblems).includes(setting));
   });
 
