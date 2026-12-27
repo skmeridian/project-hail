@@ -147,8 +147,17 @@ describe("the check that nothing holds the pull request back", () => {
     assert.equal(await s.look(), 1);
     assert.deepEqual(s.published(), ["success clear", "pending hold"]);
     await s.hear("bot:unhold");
-    await s.gate();
+    assert.equal(await s.look(), 1, "by a look of its own: the gate may be far away");
     assert.deepEqual(s.published(), ["success clear", "pending hold", "success clear"]);
+  });
+
+  it("returns by a look of its own when `on` answers an `off`", async () => {
+    const s = await cleared();
+    await s.hear("bot:off");
+    await s.look();
+    await s.hear("bot:on");
+    assert.equal(await s.look(), 1);
+    assert.deepEqual(s.published(), ["success clear", "pending off", "success clear"]);
   });
 
   it("goes back for a hold in a comment that no job handled yet", async () => {

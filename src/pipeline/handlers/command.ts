@@ -45,6 +45,7 @@ import type { CommandName } from "./commandRead.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
 import { isDone, liveKeyOf, markDone } from "./effect.js";
 import { askedFor } from "./fixAnswer.js";
+import { FIX_STEP } from "./fixPush.js";
 import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
@@ -63,6 +64,7 @@ import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { settleQueueFailure } from "./queueElsewhere.js";
+import { REVIEW_STEP } from "./review.js";
 import { voidStops } from "./startOver.js";
 import { takeReviewAgain } from "./reviewAgain.js";
 import { takeStillNeeded } from "./stillNeeded.js";
@@ -173,6 +175,10 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
+  // Without this the brake would stop the step again before it starts. The round limits stay.
+  for (const step of [REVIEW_STEP, FIX_STEP]) {
+    await deps.agentStep.steps.forgive({ threadKey, headSha: head, step });
+  }
   await settleQueueFailure(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
@@ -313,7 +319,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
         ...lookAtClearNow(scope.settings, threadKey, comment.id),
       ];
     case "unhold":
-      return (await liftHolds(a)) ? tryAgain(a) : [];
+      if (!(await liftHolds(a))) return [];
+      return [...(await tryAgain(a)), ...lookAtClearNow(scope.settings, threadKey, comment.id)];
     case "clearReview":
       return clearReviews(a);
     case "acceptBaseLoss":
@@ -335,7 +342,10 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       await deps.optIns.open(threadKey, comment.createdAt, byId, true);
       ctx.log.event("consent.opted-in", { by: actor.id === "" ? "unknown" : actor.id });
       await firstHead(a);
-      return a.sawHead ? tryAgain(a) : carryOn(a, fresh);
+      return [
+        ...(await (a.sawHead ? tryAgain(a) : carryOn(a, fresh))),
+        ...lookAtClearNow(scope.settings, threadKey, comment.id),
+      ];
     }
     case "off":
       if ((await deps.readConsent(scope.pr)).granted) return [];

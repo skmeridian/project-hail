@@ -113,6 +113,16 @@ describe("examples/adapters/grok.yaml", () => {
     });
   });
 
+  it("recognises a used-up allowance, on stderr and in the result line", () => {
+    const text =
+      'Internal error: {\n  "message": "API error (status 402 Payment Required): balance exhausted",\n  "http_status": 402\n}';
+    const result = JSON.stringify({ type: "result", is_error: true, errors: [text] });
+    assert.equal(runner.classify(exit({ stdout: result })).class, "usage-exhausted");
+    assert.equal(runner.classify(exit({ stderr: `Error: ${text}` })).class, "usage-exhausted");
+    const other = text.replaceAll("402", "500");
+    assert.equal(runner.classify(exit({ stderr: `Error: ${other}` })).class, "failed");
+  });
+
   it("classifies a missing sign-in, and an unknown failure as plain `failed`", () => {
     assert.equal(runner.classify(exit({ stderr: "Error: Not signed in" })).class, "auth");
     assert.equal(runner.classify(exit({ stderr: "the allowance is gone" })).class, "failed");
