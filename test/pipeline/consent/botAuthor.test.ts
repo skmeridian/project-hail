@@ -411,8 +411,8 @@ describe("a listed bot's opt-in counts Hail's commits by id and who pushed the b
       change({ kind: "pushed", actorId: "4100", before, after });
     const run = scripted(LABEL, botPull({ labels: ["bot"], headSha: head }), {
       commits: [
-        commitAt(first, ["4100"], ["hail-bot@example.invalid"]),
-        commitAt(head, [], ["hail-bot@example.invalid"]),
+        commitAt(first, ["4100"], ["hail-bot@localhost"]),
+        commitAt(head, [], ["hail-bot@localhost"]),
       ],
       records: [
         recorded(head, {
@@ -436,7 +436,7 @@ describe("a listed bot's opt-in counts Hail's commits by id and who pushed the b
 
   it("ends the opt-in when a commit carries Hail's name and email and no record of its id", async () => {
     const run = scripted(LABEL, botPull({ labels: ["bot"] }), {
-      commits: [commitAt(id("b"), ["4100"], ["hail-bot@example.invalid"])],
+      commits: [commitAt(id("b"), ["4100"], ["hail-bot@localhost"])],
     });
     const decision = await run.read(ref);
     assert.equal(decision.reason, "foreign-commit");
@@ -459,7 +459,7 @@ describe("a listed bot's opt-in counts Hail's commits by id and who pushed the b
   it("does not accept a record written in shadow mode", async () => {
     const sha = id("b");
     const run = scripted(LABEL, botPull({ labels: ["bot"] }), {
-      commits: [commitAt(sha, ["4100"], ["hail-bot@example.invalid"])],
+      commits: [commitAt(sha, ["4100"], ["hail-bot@localhost"])],
       records: [
         recorded(sha, {
           detail: { runners: ["alpha"], startHead: id("c"), shadow: true, commits: [sha] },
