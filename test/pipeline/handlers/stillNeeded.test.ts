@@ -133,13 +133,13 @@ test("an account without the role cannot answer", async () => {
   assert.equal(w.effects.all().filter(({ kind }) => kind === STILL_NEEDED_EFFECT).length, 0);
 });
 
-test("`review` at a commit with an ordinary finding runs no new review", async () => {
+test("`review` at a commit with an ordinary finding is no answer to that question", async () => {
   const w = await seen(world());
-  w.agents.script(review("correctness"));
+  w.agents.script(review("correctness"), review("correctness"));
   await run(w);
   await say(w, MONA, "bot:review");
   assert.deepEqual(followUpKinds(await run(w)), ["run.fixer"]);
-  assert.equal(w.agents.calls.length, 1);
+  assert.equal(w.effects.all().filter(({ kind }) => kind === STILL_NEEDED_EFFECT).length, 0);
 });
 
 test("a stored commit of shadow mode is answered at the head a person can see", async () => {

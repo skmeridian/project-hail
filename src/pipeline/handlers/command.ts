@@ -63,6 +63,7 @@ import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
+import { takeReviewAgain } from "./reviewAgain.js";
 import { takeStillNeeded } from "./stillNeeded.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
@@ -259,6 +260,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       if (stages.internal === "required") {
         const answered = await takeStillNeeded(a);
         if (answered !== null) return answered === "again" ? tryAgain(a) : [...answered];
+        if (await takeReviewAgain(a)) return tryAgain(a);
       }
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
