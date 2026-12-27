@@ -181,6 +181,18 @@ describe("an eviction whose checks failed outside the code", () => {
     assert.equal(s.sent(), 2);
   });
 
+  it("does not send a lost request again when the code host stops counting the attempts", async () => {
+    const s = await dropped();
+    s.h.host.fail("ciReruns.rerun", "transient", { times: 1 });
+    await s.look();
+    s.h.host.addPipeline(s.pr.ref.repo, RUN); // The same run, without a count.
+    await s.look();
+    s.h.clock.advance(MINUTE);
+    const { notices } = await s.look();
+    assert.equal(s.sent(), 1);
+    assert.equal(notices.length, 1, "a person is told instead");
+  });
+
   it("sends nothing while the attempts of the runs cannot be read", async () => {
     const s = await dropped();
     s.h.host.fail("ci.list", "forbidden", { times: 1 });
