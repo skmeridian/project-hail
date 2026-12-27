@@ -10,8 +10,9 @@ const stayAlive = () => setInterval(() => undefined, 1000);
 const print = (line) => process.stdout.write(`${line}\n`);
 
 /** Starts another copy of this script that just stays alive, and reports its pid. */
-function startGrandchild(detached) {
+function startGrandchild(detached, cwd = process.cwd()) {
   const grandchild = spawn(process.execPath, [self, "sleep"], {
+    cwd,
     detached,
     stdio: "ignore",
     windowsHide: true,
@@ -95,7 +96,7 @@ switch (mode) {
     break;
   case "orphan":
     // The root exits by itself and leaves a grandchild behind.
-    startGrandchild(rest[0] === "detached");
+    startGrandchild(rest[0] === "detached", rest[1]);
     setTimeout(() => process.exit(0), 100);
     break;
   case "final":

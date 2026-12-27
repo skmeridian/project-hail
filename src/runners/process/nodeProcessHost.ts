@@ -41,9 +41,9 @@ export interface NodeProcessHostOptions {
   readonly trackIntervalMs?: number;
   /**
    * Work roots whose sub-directories each belong to one job. When a child's
-   * working directory lies strictly inside one of them, every process that
-   * started during the run and still has its working directory there is
-   * removed when the run ends. Never list a directory that other programs use.
+   * working directory, or one of its `ownDirs`, lies strictly inside one of
+   * them, every process that started during the run and still has its working
+   * directory there is removed when the run ends. Never list a directory that other programs use.
    */
   readonly sweepCwdUnder?: readonly string[];
   readonly cwdReader?: CwdReader;
@@ -200,19 +200,24 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const killConfirmMs = options.killConfirmMs ?? 10_000;
   const hostEnv = options.hostEnv ?? process.env;
 
-  /** Processes started during the run whose working directory is still inside the job's own. */
+  /** Processes started during the run whose working directory is still inside one of the job's own. */
   async function cwdStrays(
     rows: readonly ProcessRow[],
-    cwd: string,
+    { cwd, ownDirs = [] }: Pick<SpawnSpec, "cwd" | "ownDirs">,
     startedAt: number,
   ): Promise<number[]> {
-    const jobDir = realPath(cwd);
-    const perJob = sweepRoots.some(
-      (root) => isInsideDir(root, jobDir, platform) && !isInsideDir(jobDir, root, platform),
-    );
-    if (!perJob || cwdReader === null) return [];
+    const jobDirs = [cwd, ...ownDirs]
+      .map(realPath)
+      .filter((jobDir) =>
+        sweepRoots.some(
+          (root) => isInsideDir(root, jobDir, platform) && !isInsideDir(jobDir, root, platform),
+        ),
+      );
+    if (jobDirs.length === 0 || cwdReader === null) return [];
     const found = await cwdReader(sweepCandidates(rows, startedAt, process.pid));
-    return [...found].filter(([, dir]) => isInsideDir(jobDir, dir, platform)).map(([pid]) => pid);
+    return [...found]
+      .filter(([, dir]) => jobDirs.some((jobDir) => isInsideDir(jobDir, dir, platform)))
+      .map(([pid]) => pid);
   }
   const active = new Map<number, SpawnedProcess>();
 
@@ -458,7 +463,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         const rows = await look();
         if (rows === null || descendants === null) return;
         const strays = new Set(descendants.survivors(rows));
-        for (const stray of await cwdStrays(rows, spec.cwd, startedAt)) strays.add(stray);
+        for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
         await killer.killPids([...strays]);
       };
       void cleanup()
