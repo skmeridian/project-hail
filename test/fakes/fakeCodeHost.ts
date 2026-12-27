@@ -515,6 +515,23 @@ export class FakeCodeHost implements CodeHost {
     return [...this.world.repo(repo).branches].map(([name, tip]) => ({ name, tip }));
   }
 
+  /**
+   * Records a commit the pull request can list, including who made it.
+   * Overwrites a commit that was already there.
+   */
+  noteCommit(
+    repo: RepoRef,
+    sha: Sha,
+    parents: readonly Sha[] = [],
+    accountIds: readonly string[] = [],
+  ): void {
+    this.world.repo(repo).commits.set(sha, {
+      parents,
+      committedAt: this.world.now(),
+      accountIds,
+    });
+  }
+
   /** Sets a branch head (or deletes the branch with null) and records the commit. */
   setBranch(repo: RepoRef, branch: string, sha: Sha | null, parents: readonly Sha[] = []): void {
     const record = this.world.repo(repo);

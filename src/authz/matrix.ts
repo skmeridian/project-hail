@@ -17,6 +17,8 @@ export const DEFAULT_PERMISSION_MATRIX: PermissionMatrix = {
   retry: "maintainer",
   extend: "maintainer",
   "approve-merge": "maintainer",
+  // The live check is write access on the repository. The matrix is the floor.
+  "accept-base-loss": "contributor",
   "override-finding": "maintainer",
   waive: "maintainer",
   "change-budget": "operator",

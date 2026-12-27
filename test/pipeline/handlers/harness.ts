@@ -196,6 +196,8 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       rateLimits: DEFAULT_COMMAND_RATE_LIMITS,
       denialNotice: "once",
       tags: DEFAULT_COMMAND_TAG_SET,
+      lostBaseChanges: "block",
+      lostBaseSecondPerson: false,
       holdMarkers: ["bot:hold-merge"],
       holdEndsWithLine: true,
       requestsFrom: "writers",

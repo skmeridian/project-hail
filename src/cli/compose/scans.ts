@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { ConfigEnv } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
+import { personMerges } from "../../config/stages.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
@@ -89,8 +90,6 @@ export interface ComposeScansInput {
   readonly env: ConfigEnv;
   /** The platform the audit commands run on. */
   readonly platform: NodeJS.Platform;
-  /** Also compares the merges of the base branch in a pull request. Nothing sets it yet. */
-  readonly baseChanges?: boolean;
   /** The bot, for the git settings of a child process. No commit is made. */
   readonly identity: CommitIdentity;
   /** Where the commits of shadow mode are kept. */
@@ -108,6 +107,19 @@ export interface ComposeScansInput {
 /** The patterns of the files that the host rebuilds: no side's lines are expected in them. */
 const lockfilesOf = (config: HailConfig, repo: RepoRef): readonly string[] =>
   configFor(config, repo.slug)?.sync.lockfiles.map((lockfile) => lockfile.path) ?? [];
+
+/**
+ * Whether this repository compares merges of the base. Both `block` and
+ * `report` do. A repository Hail does not merge (`off`, `manual`, `dry-run`)
+ * does not: there is no gate for the answer to reach.
+ */
+export function wantsBaseChanges(config: HailConfig, repo: RepoRef): boolean {
+  const found = configFor(config, repo.slug);
+  if (found === undefined || found.forge !== repo.forgeId || found.mode === "off") return false;
+  if (personMerges(found)) return false;
+  const mode = found.merge.lost_base_changes;
+  return mode === "block" || mode === "report";
+}
 
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesPath(pattern, file));
@@ -343,12 +355,14 @@ export async function composeScans(input: ComposeScansInput): Promise<ScanSource
       {
         ...{ threadKey: job?.threadKey ?? "", signal: job?.signal ?? NEVER, settings },
         ...{ repoId: input.leaseKeyOf(repo), pr: number, head: pull.headSha },
-        ...(input.baseChanges === true && {
-          baseChanges: {
-            digest: baseChangesDigest(lockfilesOf(config, repo)),
-            hasNoMerge: () => hasNoMerge(forges.get(repo.forgeId), pull),
-          },
-        }),
+        ...(wantsBaseChanges(config, repo)
+          ? {
+              baseChanges: {
+                digest: baseChangesDigest(lockfilesOf(config, repo)),
+                hasNoMerge: () => hasNoMerge(forges.get(repo.forgeId), pull),
+              },
+            }
+          : {}),
         baseTip: () => forges.get(repo.forgeId).repo.branchHead(repo, pull.baseBranch),
         checkout: job === null || checkouts === null ? null : checkouts(pull, job, settings),
       },
