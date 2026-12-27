@@ -63,7 +63,10 @@ describe("prompt templates", () => {
   it("fixer: knows where a new test goes, as the push policy refuses it anywhere else", () => {
     const text = load("fixer");
     assert.match(text, /each new case in a test of its own/u);
-    assert.match(text, /A line added to an existing test, .*makes the host refuse the push/u);
+    assert.match(
+      text,
+      /A line added to an existing test, to its list of cases, .*makes the host refuse the push/u,
+    );
   });
 
   it("each template's example block satisfies the role's schema", () => {
