@@ -10,14 +10,15 @@ import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { repoContentTrusted } from "../consent/types.js";
 import { buildNotice, fixRejectedNotice } from "../notices.js";
+import type { Notice } from "../types.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
 import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, SHADOW_FLAG } from "./effect.js";
-import { answerFixCommand } from "./fixAnswer.js";
+import { isDone, markDone } from "./effect.js";
+import { answerFixCommand, answerIsAsked } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
 import type { FixPromptInput } from "./fixPrompt.js";
@@ -31,20 +32,20 @@ import type { LeftQueue } from "./leftQueue.js";
 import { logIgnoredSpec } from "./ignoredSpec.js";
 import { logRepoInstructions } from "./repoInstructions.js";
 import { waitNotices } from "./pausedNotice.js";
+import type { StoredFinding } from "./reviewPrompt.js";
 import { agentStepDeps } from "./ports.js";
 import type { StepHandler } from "./ports.js";
 import { readConsentOrRetry } from "./post.js";
 import { ROUND_STEPS } from "../limits/roundSteps.js";
 import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
-import { EXTERNAL_DECLINED_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
+import { EXTERNAL_DECLINED_EFFECT, LEFT_OPEN_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import {
   CHANGES_REQUESTED,
   recordHandedOn,
   requestsThatStart,
   stillRequested,
 } from "./requestStart.js";
-import { DECLINE_SOURCE, newestReviewAt } from "./reviewAtHead.js";
-import { baseDetailOf, presentBase } from "./reviewedBase.js";
+import { diffHash, presentBase } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -112,9 +113,10 @@ const NO_WORK_EFFECT = "fix-no-work";
  *   again directly before the run and before the push.
  * - Threads are answered by the host and resolved only on verified claims, and
  *   never over a comment the fixer was not shown (`saysMoreThanShown`).
- * - A head whose blocking findings were all declined on a trusted
- *   instruction is recorded as passed (source `decline`), and is not handed
- *   to a model again. A deferred finding stays open and is a human's to decide.
+ * - The fixer never answers for the review: a blocking finding it declined or
+ *   deferred stays open, no pass is recorded, and one notice asks a person to
+ *   decide. The same findings are not handed to a model again at this head
+ *   unless a person asks (`fix` or `retry`).
  * - A declined external finding is recorded as declined, not as that
  *   reviewer's approval. The external stage looks once more; when the
  *   reviewer still asks for changes the loop ends in one notice.
@@ -219,10 +221,32 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ threadKey, kind: EXTERNAL_DECLINED_EFFECT, head: headSha },
       key: `${headSha}:${id}`,
     });
+    // By its text too: another review at this head may give the same id to another finding.
+    const leftOpenRow = ({ id, fingerprint }: StoredFinding) => ({
+      ...{ threadKey, kind: LEFT_OPEN_EFFECT, head: headSha },
+      key: `${headSha}:${id}:${diffHash(JSON.stringify([fingerprint.path, fingerprint.line, fingerprint.titleHash]))}`,
+    });
+    const allLeftOpen = async (open: readonly StoredFinding[]): Promise<boolean> => {
+      for (const finding of open) {
+        if (!(await isDone(kit, scope, leftOpenRow(finding)))) return false;
+      }
+      return open.length > 0;
+    };
+    const openNotice = (count?: number): Notice =>
+      stopNotice(
+        "gate-blocked",
+        at,
+        {
+          reason: "findings-open",
+          what: "The fixer answered every finding without changing the code, and some stay open.",
+          why: `${count === undefined ? "Some" : String(count)} blocking finding(s) were declined, deferred or cannot be fixed by an agent; only a person can accept that.`,
+        },
+        ["Decide the open findings yourself."],
+      );
     const trust = fixTrust(kit, scope);
     const work = await readFixWork({
       trust,
-      ...{ scope, pull, history, shadow, present },
+      ...{ scope, pull, history, present },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
@@ -286,11 +310,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       );
       return stopWith(notice, "a declined check still fails; nothing was run");
     }
-    const newest = newestReviewAt(history, headSha, shadow, present);
     if (findings.length === 0) {
-      const answered = settings.stages.internal !== "off" && newest?.source === DECLINE_SOURCE;
       // Without a fixer the checks were not read, so this is not "nothing is open".
-      const reason = answered ? "already-answered" : fix === null ? "no-fixer" : "nothing-to-fix";
+      const reason = fix === null ? "no-fixer" : "nothing-to-fix";
       skipped(reason);
       if (typeof job.payload["reason"] === "string") {
         // The gate sent this job. Once per head it may have changed its mind meanwhile; twice is a circle.
@@ -312,9 +334,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return idle(nothing, {
         kind: "ignored",
         reason,
-        summary: answered
-          ? "every blocking finding of this head was declined on a trusted instruction"
-          : fix === null
+        summary:
+          fix === null
             ? "this repository has no fixer, and no review finding is open"
             : "no fixable finding is open at this head",
         // Only an open size finding ends the thread here: its reviewer already told a human.
@@ -365,6 +386,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (held !== null) {
       skipped("hold");
       return held;
+    }
+    if (requested.length === 0 && !answerIsAsked(job) && (await allLeftOpen(findings))) {
+      skipped("findings-open");
+      return stopWith(openNotice(), "an earlier round answered these findings; nothing was run");
     }
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
@@ -518,48 +543,22 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return after;
     }
     if (mode === "answered") {
-      const accepted = judged.filter((claim) => claim.judgement === "accepted");
-      const isOpen = (id: string): boolean => !accepted.some((claim) => claim.finding === id);
-      for (const { finding } of accepted) {
-        // The reviewer has not agreed: this says "answered", and only the external stage can say "approved".
-        const external = !work.internalIds.includes(finding);
-        if (external && findings.some(({ id }) => id === finding)) {
-          await markDone(kit, scope, declinedRow(finding));
-        }
-      }
-      const open = work.blockingIds.filter(isOpen).length + work.unreadable;
-      const ownIds = work.internalBlockingIds;
-      if (recorded !== undefined && ownIds.length > 0 && !ownIds.some(isOpen)) {
-        // The gate reads this pass, so it does not send the same head back to the fixer.
-        await deps.verdicts.record({
-          threadKey,
-          headSha,
-          source: DECLINE_SOURCE,
-          verdict: "pass",
-          cycle: recorded.cycle,
-          detail: {
-            declined: accepted
-              .filter((claim) => work.internalIds.includes(claim.finding))
-              .map((claim) => ({ finding: claim.finding, answer: claim.answer ?? "" })),
-            ...(shadow ? { [SHADOW_FLAG]: true } : {}),
-            // The pass stands on what that review read, whenever the answers came.
-            ...baseDetailOf(recorded),
-          },
-          specLines: [...instructions.specLines],
-        });
-      }
+      // An external reviewer still has its own say, so a decline hands its finding back to that stage.
+      // Nobody looks at a declined finding of the internal review again, so it stays open for a person.
+      const handedBack = judged
+        .filter(({ judgement, finding }) => {
+          const external = !work.internalIds.includes(finding);
+          return judgement === "accepted" && external && findings.some(({ id }) => id === finding);
+        })
+        .map(({ finding }) => finding);
+      for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
+      const open =
+        work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
       if (open > 0) {
-        const notice = stopNotice(
-          "gate-blocked",
-          at,
-          {
-            reason: "findings-open",
-            what: "The fixer answered every finding without changing the code, and some stay open.",
-            why: `${String(open)} blocking finding(s) were deferred or cannot be fixed by an agent; only a person can accept that.`,
-          },
-          ["Decide the open findings yourself."],
-        );
-        return stopWith(notice, `the round is finished and findings stay open; ${tally}`);
+        for (const finding of work.findings) {
+          if (!handedBack.includes(finding.id)) await markDone(kit, scope, leftOpenRow(finding));
+        }
+        return stopWith(openNotice(open), `the round is finished and findings stay open; ${tally}`);
       }
       return {
         kind: "done",

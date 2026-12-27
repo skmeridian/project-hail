@@ -139,35 +139,20 @@ describe("run.merge handler: the gate", () => {
     assert.deepEqual(kinds(second.queued), ["run.fixer", "run.internal-review"]);
   });
 
-  it("pass: a head whose findings were all validly declined does not go back to the fixer", async () => {
+  it("refuse: a pass an older version recorded for declined findings lets nothing through", async () => {
     const s = scene(internalRequired);
-    const record = (source: string, verdict: "pass" | "changes", detail = {}): Promise<void> =>
-      s.h.verdicts.record({
-        threadKey: s.key,
-        headSha: s.pr.headSha,
-        source,
-        verdict,
-        cycle: 1,
-        detail: { ...detail, ...ON_MAIN },
+    for (const [source, verdict] of [
+      ["internal", "changes"],
+      ["decline", "pass"],
+    ] as const) {
+      await s.h.verdicts.record({
+        ...{ threadKey: s.key, headSha: s.pr.headSha, source, verdict },
+        ...{ cycle: 1, detail: ON_MAIN },
       });
-    await record("internal", "changes");
-    assert.ok(kinds((await s.run()).queued).includes("run.fixer"));
-    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
-    await record("decline", "pass", { shadow: true });
-    assert.equal(
-      (await s.run()).job.outcome?.reason,
-      "review-changes",
-      "a decline recorded in shadow mode was never posted, so it does not count live",
-    );
-    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
-    await record("decline", "pass");
-    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
-    await record("internal", "changes");
-    assert.equal(
-      (await s.run()).job.outcome?.reason,
-      "review-changes",
-      "a review newer than the decline replaces it",
-    );
+    }
+    const { job, queued } = await s.run();
+    assert.equal(job.outcome?.reason, "review-changes");
+    assert.deepEqual(kinds(queued), ["run.fixer"]);
   });
 
   it("route: a verdict for an earlier head does not count for the new one", async () => {

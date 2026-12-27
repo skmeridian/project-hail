@@ -143,7 +143,7 @@ test("the verdict counts for nothing when the same commit is later the head, in 
     w.host.pushHead(w.pr, COMMIT);
     w.harness.mode = mode;
     const scope = { host: w.host, pr: w.pr };
-    const pushed = await reviewAtHead(w.verdicts, scope, w.pull(), THREAD, mode === "shadow");
+    const pushed = await reviewAtHead(w.verdicts, scope, w.pull(), THREAD);
     assert.equal(pushed, null);
     // The pull request itself is reviewed as if nothing had happened.
     const outcome = await createReviewHandler(w.deps)(w.context("run.internal-review"));

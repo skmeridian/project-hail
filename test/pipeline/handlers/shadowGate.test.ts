@@ -207,15 +207,11 @@ describe("the gate at a commit that was not pushed", () => {
     }
   });
 
-  it("findings a person's instruction covers count as passed, and the record says why", async () => {
+  it("findings of the review of this commit block, whatever an older version recorded about them", async () => {
     const s = await scene(undefined, "changes");
-    await s.run();
-    assert.equal((await s.row())?.because[0]?.reason, "review-changes");
     await s.fact("shadow-accepted", COMMIT);
     await s.run();
-    const row = await s.row();
-    assert.equal(row?.outcome, "would-merge-if");
-    assert.equal(row.review?.source, "decline");
+    assert.equal((await s.row())?.because[0]?.reason, "review-changes");
   });
 
   it("the secret scan of the whole change: found, not run, and found in a pushed commit", async () => {

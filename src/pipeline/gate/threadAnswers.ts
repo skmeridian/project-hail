@@ -41,8 +41,9 @@ export function replyClaim(
 
 /**
  * True when a reply written by the bot answers its thread: the same rule by
- * which the host resolves a thread (`decideThreadResolution`), so the gate
- * never counts a reply the host itself would not have resolved on.
+ * which the host resolves a thread (`decideThreadResolution`). A recorded
+ * decline or deferral answers too, but the host resolves nothing on it, so
+ * such a thread passes only once somebody else has resolved it.
  */
 export function isCanonicalReply(
   body: string,
