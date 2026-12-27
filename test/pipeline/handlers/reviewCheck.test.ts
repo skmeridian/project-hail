@@ -18,13 +18,16 @@ interface Scene {
   readonly h: StageHarness;
   readonly pr: PullRequest;
   verdict(verdict: "pass" | "changes"): Promise<void>;
-  gate(): Promise<RunReport>;
+  gate(head?: string): Promise<RunReport>;
   /** What Hail published, as `state@commit`, in order. */
   published(): string[];
 }
 
-function scene(settings: { readonly reviewCheck?: string } = { reviewCheck: NAME }): Scene {
-  const h = createStageHarness({ stages: { internal: "required", external: "off" }, settings });
+function scene(
+  settings: { readonly reviewCheck?: string } = { reviewCheck: NAME },
+  external: "off" | "advisory" = "off",
+): Scene {
+  const h = createStageHarness({ stages: { internal: "required", external }, settings });
   h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
   const pr = h.addOptedInPr();
   let cycle = 0;
@@ -36,9 +39,9 @@ function scene(settings: { readonly reviewCheck?: string } = { reviewCheck: NAME
         ...{ threadKey: h.threadKey(pr.ref), headSha: pr.headSha, source: "internal", verdict },
         ...{ cycle: (cycle += 1), detail: ON_MAIN },
       }),
-    gate: async () => {
+    gate: async (headSha = pr.headSha) => {
       await h.store.supersedeQueued(h.threadKey(pr.ref), "test", ["run.merge"]);
-      return h.run(h.jobFor("run.merge", pr.ref, { headSha: pr.headSha }));
+      return h.run(h.jobFor("run.merge", pr.ref, { headSha }));
     },
     published: () =>
       h.host.callsTo("checks.publishOwn").map(({ args }) => {
@@ -118,6 +121,25 @@ describe("publishing Hail's own check", () => {
     await s.verdict("pass");
     await s.gate();
     assert.deepEqual(s.published(), ["success@head", "failure@head", "success@head"]);
+  });
+
+  it("needs a review of its own for a new commit, whatever an advisory reviewer says there", async () => {
+    for (const said of ["changes", "pass"] as const) {
+      const s = scene({ reviewCheck: NAME }, "advisory");
+      await s.verdict("pass");
+      await s.gate();
+      assert.deepEqual(s.published(), ["success@head"]);
+      const head = s.h.host.pushHead(s.pr.ref, "c".repeat(40));
+      await s.h.verdicts.record({
+        ...{ threadKey: s.h.threadKey(s.pr.ref), headSha: head, source: "helper", verdict: said },
+        ...{ cycle: 1, detail: ON_MAIN },
+      });
+      await s.gate(head);
+      const [run] = await s.h.host.checks.atCommit(s.pr.ref.repo, head);
+      assert.equal(run?.status, "in_progress", said);
+      await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, { first: true }));
+      assert.deepEqual(s.published(), ["success@head", `pending@${head}`], said);
+    }
   });
 
   it("is not fooled by another producer's check of the same name", async () => {

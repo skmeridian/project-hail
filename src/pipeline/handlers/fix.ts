@@ -246,6 +246,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
+      forExternal: job.payload["source"] === "external",
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });

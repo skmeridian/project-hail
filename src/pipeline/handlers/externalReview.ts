@@ -8,6 +8,7 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { fixerAtWork, internalReviewDone, isLateLook, takeAdvisoryFix } from "./advisoryFix.js";
 import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
@@ -180,7 +181,10 @@ async function recordVerdicts(
  *   (`run.external-agent`), queued with this job's ending.
  * - On another base branch than the one last seen at this head nothing is
  *   asked or recorded: the thread starts over, with the internal review first.
- * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
+ * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate. Where the
+ *   repository has the findings fixed (`fixesAdvisory`), it goes to the fixer first, once for a commit.
+ *   A look for a late answer (`lookForLateAnswer`) does nothing unless there are findings: it asks nobody
+ *   and leaves every wait alone.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -247,6 +251,39 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const at = { deps, target, setup, threadKey };
     const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
+    const record = (from: ChainReading): Promise<void> =>
+      recordVerdicts(deps, target, threadKey, head, from.members, ctx.log, activity.agentReviews);
+    const fixer = (count: number): StageOutcome => {
+      const fix = stepJob("run.fixer", threadKey, head);
+      return {
+        kind: "done",
+        reason: "external-changes",
+        summary: `${String(count)} external finding(s)`,
+        followUps: [
+          { ...fix, payload: { ...fix.payload, source: "external" } },
+          ...lookAtClearNow(settings, threadKey, head),
+        ],
+      };
+    };
+    if (isLateLook(ctx.job)) {
+      // It asks nobody and never goes to the gate: whatever carries the thread stays as it is.
+      const nothing: StageOutcome = {
+        kind: "done",
+        reason: "external-no-late-findings",
+        summary: "no findings of an advisory reviewer go to the fixer now",
+      };
+      const { verdict } = reading;
+      if (mode !== "advisory" || verdict.kind !== "changes") return nothing;
+      if (!(await internalReviewDone(deps, target, threadKey))) return nothing;
+      const withheld = await consentStop(deps, ctx, EVENT, ref);
+      if (withheld !== null) return withheld;
+      await record(reading);
+      const asked = { threadKey, headSha: head, step: "fix", planning: true } as const;
+      if ((await deps.loopGovernor(asked)).action !== "continue") return nothing;
+      if (!(await takeAdvisoryFix(deps, ctx, target, head))) return nothing;
+      await deps.waits.clear(threadKey);
+      return fixer(verdict.findings.length);
+    }
     const asks = reading.due.length > 0;
     // Consent is the last read of the code host before the first write.
     const withheld = await consentStop(deps, ctx, EVENT, ref);
@@ -257,15 +294,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(
-          deps,
-          target,
-          threadKey,
-          head,
-          reading.members,
-          ctx.log,
-          activity.agentReviews,
-        );
+        await record(reading);
         return limited;
       }
       try {
@@ -281,15 +310,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         };
       }
     }
-    await recordVerdicts(
-      deps,
-      target,
-      threadKey,
-      head,
-      reading.members,
-      ctx.log,
-      activity.agentReviews,
-    );
+    await record(reading);
     const { verdict } = reading;
     // An answer ends the wait for one: left behind, it would only ask for this look again.
     if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
@@ -319,16 +340,21 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       case "approved":
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
-        if (mode === "advisory") return done("findings recorded (advisory)", toGate);
-        // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
-        await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
+        const recorded = done("findings recorded (advisory)", toGate);
+        if (mode === "advisory") {
+          if (settings.fixesAdvisory !== true) return recorded;
+        } else {
+          // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
+          await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
+        }
         const limited = await govern("fix");
         if (limited !== null) return limited;
-        const fix = stepJob("run.fixer", threadKey, head);
-        return done(`${String(verdict.findings.length)} external finding(s)`, [
-          { ...fix, payload: { ...fix.payload, source: "external" } },
-          ...lookAtClearNow(settings, threadKey, head),
-        ]);
+        if (mode === "advisory" && !(await takeAdvisoryFix(deps, ctx, target, head))) {
+          // The round is taken. While its fixer has not finished, the gate would stop at these very findings.
+          return (await fixerAtWork(deps, ctx)) ? { ...recorded, followUps: [] } : recorded;
+        }
+        const { summary, ...sent } = fixer(verdict.findings.length);
+        return { ...sent, summary: `${summary}${origin}` };
       }
       case "stalled":
         if (mode === "advisory") return done("the chain stalled (advisory)", toGate);

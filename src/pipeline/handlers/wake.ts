@@ -154,7 +154,10 @@ export const COMMENT_LOOK_MS = REVIEW_LOOK_MS;
  *   steady comments would put it off for ever.
  */
 export async function lookAfterComment(
-  deps: Pick<HandlerDeps, "waits" | "jobs" | "self" | "clock" | "stages">,
+  deps: Pick<
+    HandlerDeps,
+    "waits" | "jobs" | "self" | "clock" | "stages" | "effects" | "forges" | "threads"
+  >,
   ctx: Pick<HandlerContext, "job" | "log">,
   scope: Pick<Scope, "repo" | "settings">,
   comment: Pick<Comment, "author">,
