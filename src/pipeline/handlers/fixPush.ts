@@ -562,7 +562,11 @@ export async function finishInCheckout(
       );
       const stop = stopWith(notice, "the push policy refused the change");
       if (rules.length !== 1 || rules[0] !== MISPLACED_TEST) return stop;
-      const failedCheck = { name: "push policy", output: MOVE_THE_CASE, refusedPush: true } as const;
+      const failedCheck = {
+        name: "push policy",
+        output: MOVE_THE_CASE,
+        refusedPush: true,
+      } as const;
       return { failedCheck, otherwise: stop };
     }
     case "remote-refused": {

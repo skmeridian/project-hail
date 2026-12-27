@@ -465,6 +465,19 @@ describe("composeCheckouts", () => {
     });
   });
 
+  it("pushes nothing when the commits together change nothing", async () => {
+    const request = await requestFor();
+    await withFix(await compose(), request, async (checkout) => {
+      const before = await readFile(path.join(checkout.cwd, "src", "a.txt"), "utf8");
+      await commitFiles(root.git, checkout.cwd, { "src/a.txt": "changed\n" }, "a change");
+      await commitFiles(root.git, checkout.cwd, { "src/a.txt": before }, "taken back");
+      for (const mode of ["dry-run", "send"] as const) {
+        assert.equal((await checkout.push(mode, await checkout.head())).kind, "nothing-to-push");
+      }
+      assert.equal(await remoteHead(request.branch), request.headSha);
+    });
+  });
+
   describe("a fix that starts from the newest base", () => {
     /** A request at whose head the base has moved on, by files the push policy forbids to a fix. */
     const behind = async (files: Record<string, string>) => {

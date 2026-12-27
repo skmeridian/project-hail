@@ -60,10 +60,7 @@ export async function fixTurn(
 }
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
-function shownCheck(
-  failed: FailedCheck,
-  { checkLog, fix }: FixSettings,
-): FailedCheck {
+function shownCheck(failed: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
   if (failed.refusedPush === true) return failed;
   const { name, output, unstable, notItsFault } = failed;
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
@@ -244,7 +241,8 @@ export async function runFixRound(
     let refusedBefore = false;
     for (let more = 1; "failedCheck" in done; more += 1) {
       const { failedCheck, otherwise } = done;
-      // Once: a fixer that does it again would need the test changed, and a person decides that.
+      // Once in a job: a fixer that does it again would need the test changed, and a person decides
+      // that. A job put off for lack of time starts afresh; the limits on rounds bound that.
       if (otherwise !== undefined && refusedBefore) {
         done = otherwise;
         break;

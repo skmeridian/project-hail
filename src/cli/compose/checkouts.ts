@@ -35,6 +35,7 @@ import { comparisonTree } from "../../workspace/ownChange.js";
 import type { Exec } from "../../workspace/exec.js";
 import { NodeExec } from "../../workspace/exec.js";
 import { GitRunner } from "../../workspace/git.js";
+import { WorkspaceTamperedError } from "../../workspace/agentRepo.js";
 import { GitHost } from "../../workspace/hostGit.js";
 import type { AdvisoryLock } from "../../workspace/lock.js";
 import { KeyedLock } from "../../workspace/lock.js";
@@ -447,14 +448,17 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         if (mode === "send" && unpushed) {
           throw new Error("a commit of shadow mode is never pushed");
         }
-        // The base merge alone is no fix: it would move the head and cost a review for nothing.
-        // Nor is it with an empty commit, or with a change that was taken back.
-        if (
-          onBase?.kind === "merged" &&
-          (await hostGit.sameFiles(workspace, start, commit, signal))
-        ) {
-          return { kind: "nothing-to-push", head: remoteSha };
-        }
+        // An empty commit, or a change that was taken back, is no fix: it would move the head
+        // and cost a review for nothing. Nor is the base merge alone.
+        const changesNothing =
+          commit === start
+            ? onBase?.kind === "merged"
+            : await hostGit.sameFiles(workspace, start, commit, signal).catch((error: unknown) => {
+                // The push below looks at the git directory itself, and gives that answer.
+                if (error instanceof WorkspaceTamperedError) return false;
+                throw error;
+              });
+        if (changesNothing) return { kind: "nothing-to-push", head: remoteSha };
         const check = { commit, baseTip, expectedRemoteHead: remoteSha, signal };
         const outcome = await pushFrom(workspace, hostGit, mode, check);
         if (outcome === null) return { kind: "unknown" };
