@@ -210,6 +210,10 @@ export class MemorySteps implements StepLedger {
     }
     return Promise.resolve(byHead);
   }
+  forgive(key: StepKey): Promise<void> {
+    this.counts.delete(stepKey(key));
+    return Promise.resolve();
+  }
 }
 
 /** A budget ledger whose answers a test switches. */

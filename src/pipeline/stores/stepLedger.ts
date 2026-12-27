@@ -53,4 +53,14 @@ export class PgStepLedger implements StepLedger {
     );
     return Object.fromEntries(result.rows.map((row) => [row.head, row.used]));
   }
+
+  async forgive(key: StepKey): Promise<void> {
+    await writeState(this.db, this.options, key.threadKey, "replay-safe", (tx, shadow) =>
+      tx.query(
+        `DELETE FROM step_budget
+         WHERE thread_key = $1 AND shadow = $2 AND step = $3 AND head = $4`,
+        [key.threadKey, shadow, key.step, key.headSha],
+      ),
+    );
+  }
 }

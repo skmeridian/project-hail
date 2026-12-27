@@ -246,6 +246,8 @@ export interface StepLedger {
   spend(key: StepKey): Promise<number>;
   /** The counts of one step for every head of a thread. */
   byHead(threadKey: string, step: string): Promise<Readonly<Record<string, number>>>;
+  /** Forgets the count: a trusted person asked for another try. Harmless when repeated. */
+  forgive(key: StepKey): Promise<void>;
 }
 
 /** The instruction text that may reach a prompt's instruction section, already checked for provenance. */

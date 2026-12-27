@@ -4,8 +4,7 @@
 # TRIED ON 2026-12-25 with version 1.0.116 on Linux, signed in with a
 # subscription: reviews worked, and so did the one fix tried with the rules
 # below. A fix FAILS as soon as the agent tries a command that is not allowed
-# here. Not tried: an API key, macOS, Windows, a used-up
-# allowance. docs/runners.md has the details.
+# here. Not tried: an API key, macOS, Windows. docs/runners.md has the details.
 #
 # Copy this file next to your hail.config.yaml (for the trial in
 # docs/try-shadow-mode.md, ~/hail-trial/grok.yaml) and name that copy.
@@ -139,9 +138,11 @@ output:
       }
   final: { from: [event] }
 failures:
-  # The text of a used-up allowance is not documented, so there is no
-  # `usage-exhausted` rule: such a run counts as an ordinary failure and does
-  # not pause the agent.
+  # The answer of version 1.0.116 with a subscription whose allowance was used
+  # up. It names no time of the reset, so Hail looks again from time to time.
+  - class: usage-exhausted
+    self_exited_only: true
+    pattern: '^(?:error: )?internal error: \{\s*"message": "API error \(status 402\b'
   - { class: auth, self_exited_only: true, pattern: "^(?:error: )?not signed in\\b" }
   # Ordinary failures, but the notice can say what happened.
   - { class: failed, pattern: "^(?:error: )?couldn't set model\\b" }

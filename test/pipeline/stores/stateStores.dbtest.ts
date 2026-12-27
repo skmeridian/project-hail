@@ -401,6 +401,18 @@ describe("PgStepLedger", () => {
     assert.equal(await live().steps.read(step("aaa")), 1);
   });
 
+  it("forgets one step at one head, also when asked twice", async () => {
+    const { steps } = live();
+    for (const key of [step("aaa"), step("bbb"), step("aaa", "review")]) await steps.spend(key);
+    await shadow().steps.spend(step("aaa"));
+    await steps.forgive(step("aaa"));
+    await steps.forgive(step("aaa"));
+    assert.equal(await steps.read(step("aaa")), 0);
+    assert.equal(await steps.read(step("bbb")), 1);
+    assert.equal(await steps.read(step("aaa", "review")), 1);
+    assert.equal(await shadow().steps.read(step("aaa")), 1);
+  });
+
   it("does not charge a live budget for shadow rounds", async () => {
     await shadow().steps.spend(step("aaa"));
     assert.equal(await live().steps.read(step("aaa")), 0);
