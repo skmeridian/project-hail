@@ -8,7 +8,13 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
-import { fixerAtWork, internalReviewDone, isLateLook, takeAdvisoryFix } from "./advisoryFix.js";
+import {
+  fixerAtWork,
+  internalReviewDone,
+  isFromGate,
+  isLateLook,
+  takeAdvisoryFix,
+} from "./advisoryFix.js";
 import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
@@ -266,11 +272,14 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       };
     };
     if (isLateLook(ctx.job)) {
-      // It asks nobody and never goes to the gate: whatever carries the thread stays as it is.
+      // It asks nobody, and whatever carries the thread stays as it is. Only a look that the gate
+      // asked for goes back there, unless a fixer is at work.
+      const back = isFromGate(ctx.job) && !(await fixerAtWork(deps, ctx));
       const nothing: StageOutcome = {
         kind: "done",
         reason: "external-no-late-findings",
         summary: "no findings of an advisory reviewer go to the fixer now",
+        followUps: back ? toGate : [],
       };
       const { verdict } = reading;
       if (mode !== "advisory" || verdict.kind !== "changes") return nothing;

@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
+
 import type { HandlerContext, Job, NewJob } from "../../core/types.js";
 import type { CodeHost, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
+import type { GateDecision } from "../gate/evaluate.js";
 
 import type { HandlerDeps } from "./deps.js";
+import type { GateFacts } from "./gateFacts.js";
 import { reviewAtHead } from "./reviewAtHead.js";
 import type { StageDeps, StageTarget } from "./stageKit.js";
 import { stepJob } from "./stages.js";
@@ -10,11 +14,25 @@ import { stepJob } from "./stages.js";
 /** Effect kind: an advisory answer sent the thread to the fixer. Key `<commit>:<mode>`, detail `{ job }`. */
 export const ADVISORY_FIX_EFFECT = "external-advisory-fix";
 
+/** Effect kind: the gate handed open threads to a look before it stopped at them. Key `<commit>:<mode>:<threads>`, detail `{ job }`. */
+export const THREADS_FIRST_EFFECT = "gate-threads-first";
+/** Reason of a gate job that leaves open threads to the fixer first. */
+export const THREADS_FIRST = "threads-to-fixer";
+
 /** Payload field of a look for the late answer of an advisory reviewer. */
 const LATE_LOOK = "late";
+/** Payload field of such a look that the gate asked for: it goes back there when there is nothing to fix. */
+const FROM_GATE = "fromGate";
 
-/** Whether a job only looks for a late answer. It carries nothing: when there is none, it ends without a next step. */
+/** Whether a job only looks for a late answer. */
 export const isLateLook = (job: Pick<Job, "payload">): boolean => job.payload[LATE_LOOK] === true;
+
+/** Whether the gate waits for the result of this look. */
+export const isFromGate = (job: Pick<Job, "payload">): boolean => job.payload[FROM_GATE] === true;
+
+/** Whether a job carries nothing: when such a look finds nothing, it ends without a next step. */
+export const mayEndTheThread = (job: Pick<Job, "payload">): boolean =>
+  isLateLook(job) && !isFromGate(job);
 
 /** The one fix round for a commit, and apart from that of shadow mode, which stands for no live one. */
 const keyOf = (host: CodeHost, repo: RepoRef, head: string): string =>
@@ -106,4 +124,49 @@ export async function lookForLateAnswer(
   const last = Math.max(0, ...looks.map(({ finishedAt }) => finishedAt?.getTime() ?? 0));
   const availableAt = new Date(Math.max(at, last + gapMs));
   return [{ ...step, dedupeKey, payload: { ...step.payload, [LATE_LOOK]: true }, availableAt }];
+}
+
+/**
+ * What the gate leaves to others before it tells a person about open review
+ * threads: the jobs to queue, or null when it stops as usual.
+ *
+ * An event wakes the gate and the look for a late answer together. Whichever
+ * runs first, a person is told only what the fixer left open.
+ *
+ * Invariants:
+ * - Only where the fixer answers advisory findings and one of the open threads
+ *   is the external reviewer's.
+ * - Nothing is queued while a fixer is queued or at work: every end of it leads
+ *   on to the gate, a review or a notice.
+ * - Once for a commit and its open threads. The look comes back to the gate, and
+ *   the second time the gate stops there. A job repeated after a crash is not a second time.
+ */
+export async function fixedBeforeThreads(
+  deps: Pick<HandlerDeps, "effects" | "jobs" | "stages">,
+  ctx: Pick<HandlerContext, "job">,
+  target: Pick<StageTarget, "host" | "repo" | "settings">,
+  { threadKey, head }: { readonly threadKey: string; readonly head: string },
+  decision: GateDecision,
+  facts: Pick<GateFacts, "snapshot">,
+): Promise<readonly NewJob[] | null> {
+  const { settings, host, repo } = target;
+  if (decision.kind !== "refuse" || decision.blocker.reason !== "threads-unresolved") return null;
+  if (settings.fixesAdvisory !== true || deps.stages(repo).external !== "advisory") return null;
+  const { threads } = facts.snapshot;
+  const open = threads.ok ? threads.value.filter(({ resolved }) => !resolved) : [];
+  const theirs = settings.externalReviewerIds;
+  if (!open.some(({ author }) => author?.id !== undefined && theirs.includes(author.id))) {
+    return null;
+  }
+  if (await fixerAtWork(deps, ctx)) return [];
+  const at = keyOf(host, repo, head);
+  if ((await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, at)) !== null) return null;
+  const ids = open.map(({ id }) => id).sort();
+  const key = `${at}:${createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16)}`;
+  await deps.effects.record(threadKey, THREADS_FIRST_EFFECT, key, { job: ctx.job.id });
+  const row = await deps.effects.get(threadKey, THREADS_FIRST_EFFECT, key);
+  if (row?.detail?.["job"] !== ctx.job.id) return null;
+  const step = stepJob("run.external-review", threadKey, head);
+  const payload = { ...step.payload, [LATE_LOOK]: true, [FROM_GATE]: true };
+  return [{ ...step, dedupeKey: `${step.dedupeKey}:${LATE_LOOK}:gate`, payload }];
 }

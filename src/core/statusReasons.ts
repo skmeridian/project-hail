@@ -209,6 +209,7 @@ const AUTHOR: Readonly<Record<string, string>> = {
   "secrets-found": "The change may contain a secret, such as a password or a key.",
   "secrets-in-commit": "A commit may contain a secret, such as a password or a key.",
   "threads-unanswered": "Review threads were resolved without an answer.",
+  "threads-to-fixer": "The fixer answers the open review threads first.",
   "threads-unresolved": "Review threads are still open.",
   "vulns-blocked": "The change brings in known security problems.",
   "vulns-over-policy": "The change brings in known security problems.",

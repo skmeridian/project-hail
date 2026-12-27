@@ -51,6 +51,7 @@ const GOES: readonly string[] = [
   "command.stage-off",
   "comment-wait",
   "external-advisory-fix",
+  "gate-threads-first",
   "external-agent-review",
   "external-agent-review-post",
   "external-agent-wait",
