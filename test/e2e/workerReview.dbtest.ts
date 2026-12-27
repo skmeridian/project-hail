@@ -1091,8 +1091,13 @@ describe("hail worker with an agent, in shadow mode", () => {
         "clean",
       ]);
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
-      const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
-      assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
+      const stored = await scratch.db.query(
+        "SELECT kind, head_sha, outcome FROM scan_result ORDER BY kind",
+      );
+      assert.deepEqual(stored.rows, [
+        { kind: "base-changes", head_sha: head, outcome: "clean" },
+        { kind: "secrets", head_sha: head, outcome: "clean" },
+      ]);
       const held = await scratch.db.query(
         "SELECT DISTINCT kind FROM resource WHERE state <> 'released' ORDER BY kind",
       );

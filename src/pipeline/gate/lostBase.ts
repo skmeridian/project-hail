@@ -298,7 +298,7 @@ function pasteAction(tag: string, merge: string, paths: readonly string[], whole
 
 /**
  * One command per batch of paths, each complete and under the field cap.
- * A single path that cannot fit is not cut: the action says it has to be repaired.
+ * A single path that cannot fit is not cut: the action says to write the command by hand, or to repair the merge.
  */
 function commandActions(tag: string, merge: string, paths: readonly string[]): string[] {
   const actions: string[] = [];
@@ -312,7 +312,7 @@ function commandActions(tag: string, merge: string, paths: readonly string[]): s
     if (pasteAction(tag, merge, [path]).length > COMMAND_BUDGET) {
       flush();
       actions.push(
-        `The command for ${quotedPath(path)} cannot be offered. This path has to be repaired.`,
+        `The command for ${quotedPath(path)} is too long to offer here. Write the command yourself, or repair the merge.`,
       );
       continue;
     }

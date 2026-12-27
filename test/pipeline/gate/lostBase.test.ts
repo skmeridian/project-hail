@@ -621,8 +621,8 @@ describe("lost base changes", () => {
     const huge = " ".repeat(200);
     const mixed = [lost(huge), lost("src/ok.ts")];
     const mixedBody = posted(mixed);
-    assert.match(mixedBody, /cannot be offered/u);
-    assert.match(mixedBody, /This path has to be repaired/u);
+    assert.match(mixedBody, /is too long to offer here/u);
+    assert.match(mixedBody, /Write the command yourself, or repair the merge/u);
     assert.deepEqual(roundTrip(mixed), ["src/ok.ts"]);
   });
 });
