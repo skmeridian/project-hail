@@ -349,21 +349,89 @@ describe("run.external-review handler", () => {
     assert.equal((await s.h.verdicts.history(s.key))[0]?.verdict, "changes");
   });
 
-  it("sends advisory findings to the fixer once for a commit where the repository asks for it", async () => {
-    const s = scene("advisory");
-    assert.ok(s.h.setup !== null);
-    s.h.setup = { ...s.h.setup, fixAdvisory: true };
-    s.h.host.addThread(s.pr.ref, { author: HELPER });
-    const first = await s.run();
-    assert.deepEqual(kinds(first.queued), ["run.fixer"]);
-    assert.equal(first.queued[0]?.payload["source"], "external");
-    // The fixer declined it, so the reviewer still asks for the change.
-    await s.h.store.supersedeQueued(s.key, "test");
-    assert.deepEqual(kinds((await s.run()).queued), ["run.merge"]);
-    // What shadow mode did not send to anybody starts afresh once live.
-    await s.h.store.supersedeQueued(s.key, "test");
-    s.h.mode = "shadow";
-    assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+  describe("advisory findings that the repository has fixed", () => {
+    const fixing = (): Scene => {
+      const s = scene("advisory");
+      assert.ok(s.h.settings !== null);
+      s.h.settings = { ...s.h.settings, fixesAdvisory: true };
+      return s;
+    };
+    const idle = (s: Scene) => s.h.store.supersedeQueued(s.key, "test");
+
+    it("go to the fixer once for a commit", async () => {
+      const s = fixing();
+      s.h.host.addThread(s.pr.ref, { author: HELPER });
+      const first = await s.run();
+      assert.deepEqual(kinds(first.queued), ["run.fixer"]);
+      assert.equal(first.queued[0]?.payload["source"], "external");
+      // The fixer declined it, so the reviewer still asks for the change.
+      await idle(s);
+      assert.deepEqual(kinds((await s.run()).queued), ["run.merge"]);
+      // A round of shadow mode stands for no live one, nor the other way round.
+      await idle(s);
+      s.h.mode = "shadow";
+      assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+    });
+
+    it("keep their round when a limit stops it, and go to the fixer once the limit is raised", async () => {
+      const s = fixing();
+      s.h.host.addThread(s.pr.ref, { author: HELPER });
+      const { governor } = s.h;
+      s.h.governor = ({ step }) =>
+        step === "fix"
+          ? { action: "stop", reason: "limit-fix-rounds", detail: "8 of 8" }
+          : { action: "continue" };
+      const limited = await s.run();
+      assert.equal(limited.job.outcome?.reason, "external-limited");
+      assert.deepEqual(kinds(limited.queued), ["run.merge"]);
+      await idle(s);
+      s.h.governor = governor;
+      assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+    });
+
+    it("reach the fixer also when they come after the wait has ended and the gate has parked", async () => {
+      const s = fixing();
+      assert.ok(s.h.setup !== null);
+      s.h.setup = { ...s.h.setup, waitMs: 20 * MINUTE };
+      s.h.world.checks = "pending";
+      const event = (kind: JobKind, id: string) => s.h.run(s.h.jobFor(kind, s.pr.ref, {}, id));
+      await event("pr.opened", "opened");
+      await idle(s);
+      await s.run();
+      s.h.clock.advance(21 * MINUTE);
+      assert.equal((await s.h.waits.takeExpired(s.h.clock.now(), 10)).length, 1);
+      assert.deepEqual(kinds((await s.run()).queued), ["run.merge"], "no answer in time");
+      await idle(s);
+      await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+      const waits = async () => (await s.h.waits.list(s.key)).map(({ reason }) => reason);
+      const parked = await waits();
+      assert.equal(parked.length, 1);
+      await idle(s);
+
+      const late = async (): Promise<Job[]> =>
+        (await s.h.store.list({ threadKey: s.key, states: ["queued"] })).filter(
+          ({ kind }) => kind === "run.external-review",
+        );
+      const summons = s.summons().length;
+      // Something else was said: the look finds nothing, asks nobody and leaves the wait alone.
+      await event("review", "r1");
+      const [nothing, ...more] = await late();
+      assert.ok(nothing !== undefined);
+      assert.deepEqual(more, []);
+      const quiet = await s.h.run(again(nothing, s.key));
+      assert.equal(quiet.job.outcome?.reason, "external-no-late-findings");
+      assert.deepEqual([await waits(), s.summons().length], [parked, summons]);
+
+      s.h.host.addThread(s.pr.ref, { author: HELPER });
+      await event("review", "r2");
+      const [found] = await late();
+      assert.ok(found !== undefined);
+      const { job, queued } = await s.h.run(again(found, s.key));
+      assert.equal(job.outcome?.reason, "external-changes");
+      assert.ok(kinds(queued).includes("run.fixer"));
+      await event("review", "r3");
+      assert.deepEqual(await late(), [], "the commit had its round");
+    });
   });
 
   it("settles a summon whose outcome was never learned by reading back, not by posting again", async () => {

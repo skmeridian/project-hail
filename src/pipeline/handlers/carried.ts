@@ -2,6 +2,7 @@ import { assertCoverage } from "../../core/coverage.js";
 import type { Job, JobKind, NewJob } from "../../core/types.js";
 import { HOLD_REMINDER, INFORMATIONAL_NOTICES } from "../notices.js";
 
+import { isLateLook } from "./advisoryFix.js";
 import { otherLiveJobs, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
@@ -29,12 +30,14 @@ export const WORK_KINDS: readonly JobKind[] = [
  * notice counts. A comment or an event does not: it can end without planning
  * anything, and whoever relied on it would leave the thread to nobody.
  */
-export function isLoopStep(job: Pick<Job, "kind" | "dedupeKey">): boolean {
+export function isLoopStep(job: Pick<Job, "kind" | "dedupeKey" | "payload">): boolean {
+  if (isLateLook(job)) return false;
   return WORK_KINDS.includes(job.kind) && !job.dedupeKey.endsWith(OVERDUE_LOOK);
 }
 
 /** Whether a queued or claimed job carries the thread: a step, the gate's late look, or the notice of a stop. Pure. */
 export function carries(job: Pick<Job, "kind" | "payload">): boolean {
+  if (isLateLook(job)) return false;
   if (job.kind !== "run.notice") return WORK_KINDS.includes(job.kind);
   const kind = job.payload["notice"];
   // A reminder announces nothing: whoever relied on it would leave the thread to nobody.

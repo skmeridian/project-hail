@@ -235,6 +235,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
       ...(publish.enabled ? { reviewCheck: publish.review } : {}),
+      // Without a fixer they stay what they are: advice.
+      fixesAdvisory: settings.external_review.advisory_findings === "fix" && settings.fix.enabled,
       ...(publish.enabled && publish.clear !== undefined ? { clearCheck: publish.clear } : {}),
       reconcile: {
         settleMs: parseDuration(config.reconcile.settle),

@@ -53,6 +53,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "external-changes": "An external reviewer asks for changes. Hail goes on to fix them.",
   "external-declined": "The findings of the external reviewer were declined.",
   "external-missing": "The external review of this commit has not been asked for yet.",
+  "external-no-late-findings": "No external findings came after the wait for them.",
   "external-pending": "Hail waits for the external review of this commit.",
   "external-stale": "The external approval is for an older commit. Hail asks again.",
   "external-unreadable": "The answer of the external reviewer could not be read.",

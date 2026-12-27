@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { Handler, HandlerContext, JsonObject, Logger, NewJob } from "../../core/types.js";
-import { writeModeOf } from "../../forge/writeGuard.js";
+import type { Handler, JsonObject, Logger, NewJob } from "../../core/types.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { AgentReviewRecord, FindingRef } from "../../reviewers/types.js";
 import { buildNotice, retryAction } from "../notices.js";
@@ -9,13 +8,14 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
+import { isLateLook, takeAdvisoryFix } from "./advisoryFix.js";
 import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
 import { leaveLine } from "./mergeTurn.js";
-import { OWN_SOURCES } from "./reviewAtHead.js";
+import { OWN_SOURCES, reviewAtHead } from "./reviewAtHead.js";
 import { lookAtClearNow, publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
@@ -35,9 +35,6 @@ export const EXTERNAL_PENDING = "external-pending";
 const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
-
-/** Effect kind: an advisory answer sent the thread to the fixer. Key `<commit>:<mode>`, detail `{ job }`. */
-export const ADVISORY_FIX_EFFECT = "external-advisory-fix";
 
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
@@ -70,27 +67,6 @@ function findingDetail(finding: FindingRef, keepBody: boolean): JsonObject {
     fingerprint: { ...print },
     ...(keepBody ? { body: finding.body.slice(0, MAX_STORED_BODY) } : {}),
   };
-}
-
-/**
- * Whether this job may send the thread to the fixer for an advisory answer.
- *
- * Invariant: at most one job does for a commit. An advisory finding that the
- * fixer declined still stands, and would otherwise start it again and again.
- * The same job repeated after a crash gets the same answer. A round of shadow
- * mode does not stand for a live one.
- */
-async function firstFix(
-  deps: StageDeps,
-  ctx: Pick<HandlerContext, "job">,
-  { host, repo }: StageTarget,
-  head: string,
-): Promise<boolean> {
-  const { threadKey, id } = ctx.job;
-  const key = `${head}:${writeModeOf(host, repo)}`;
-  await deps.effects.record(threadKey, ADVISORY_FIX_EFFECT, key, { job: id });
-  const row = await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, key);
-  return row?.detail?.["job"] === id;
 }
 
 /**
@@ -206,7 +182,9 @@ async function recordVerdicts(
  * - On another base branch than the one last seen at this head nothing is
  *   asked or recorded: the thread starts over, with the internal review first.
  * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate. Where the
- *   repository has the findings fixed (`fixAdvisory`), it goes to the fixer first, once for a commit.
+ *   repository has the findings fixed (`fixesAdvisory`), it goes to the fixer first, once for a commit.
+ *   A look for a late answer (`lookForLateAnswer`) does nothing unless there are findings: it asks nobody
+ *   and leaves every wait alone.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -273,6 +251,20 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const at = { deps, target, setup, threadKey };
     const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
+    if (isLateLook(ctx.job)) {
+      const internal = deps.stages(ref.repo).internal;
+      const own =
+        internal === "off" ? null : await reviewAtHead(deps.verdicts, target, pr, threadKey);
+      const ready =
+        internal === "off" || own?.verdict === "pass" || (own !== null && internal === "advisory");
+      if (mode !== "advisory" || !ready || reading.verdict.kind !== "changes") {
+        return {
+          kind: "done",
+          reason: "external-no-late-findings",
+          summary: "no findings of an advisory reviewer wait for the fixer",
+        };
+      }
+    }
     const asks = reading.due.length > 0;
     // Consent is the last read of the code host before the first write.
     const withheld = await consentStop(deps, ctx, EVENT, ref);
@@ -345,16 +337,18 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       case "approved":
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
+        const recorded = done("findings recorded (advisory)", toGate);
         if (mode === "advisory") {
-          if (configured.fixAdvisory !== true || !(await firstFix(deps, ctx, target, head))) {
-            return done("findings recorded (advisory)", toGate);
-          }
+          if (settings.fixesAdvisory !== true) return recorded;
         } else {
           // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
           await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
         }
         const limited = await govern("fix");
         if (limited !== null) return limited;
+        if (mode === "advisory" && !(await takeAdvisoryFix(deps, ctx, target, head))) {
+          return recorded;
+        }
         const fix = stepJob("run.fixer", threadKey, head);
         return done(`${String(verdict.findings.length)} external finding(s)`, [
           { ...fix, payload: { ...fix.payload, source: "external" } },

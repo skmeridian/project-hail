@@ -8,6 +8,7 @@ import type { HandlerDeps } from "./deps.js";
 import type { GateDeps } from "./gateFacts.js";
 import { showAtQueue } from "./queueCheck.js";
 import { plannedLook } from "./queueHold.js";
+import { lookForLateAnswer } from "./advisoryFix.js";
 import { factsOrTakeBack, showClear } from "./clearCheck.js";
 import { FIRST_ANSWER, showReviews, standingState } from "./reviewCheck.js";
 
@@ -25,7 +26,8 @@ export const REVIEW_LOOK_MS = 2 * 60_000;
  * check. Empty unless the repository publishes the check and an external
  * review is part of it, or Hail follows an entry in the merge queue, where a
  * new thread counts too, or it publishes that nothing holds the pull request
- * back. Empty also when a look is queued already.
+ * back. Empty also when a look is queued already. The look for a late answer
+ * of an advisory reviewer comes with it ({@link lookForLateAnswer}).
  *
  * An answer that arrives after the reviews passed wakes nothing by itself
  * where the gate waits for something else or a person was told a stop: without
@@ -38,27 +40,29 @@ export const REVIEW_LOOK_MS = 2 * 60_000;
  * @param delayMs How long to gather more events of the same kind first.
  */
 export async function lookAtReviewCheck(
-  deps: Pick<HandlerDeps, "jobs" | "clock" | "stages">,
+  deps: Pick<HandlerDeps, "clock" | "effects" | "forges" | "jobs" | "stages" | "threads">,
   scope: Pick<Scope, "repo" | "settings">,
   threadKey: string,
   delayMs = 0,
 ): Promise<NewJob[]> {
-  if (scope.settings.reviewCheck === undefined) return [];
+  const due = deps.clock.now().getTime() + delayMs;
+  const late = await lookForLateAnswer(deps, scope, threadKey, new Date(due));
+  if (scope.settings.reviewCheck === undefined) return late;
   if (
     scope.settings.clearCheck === undefined &&
     deps.stages(scope.repo).external !== "required" &&
     (await plannedLook(deps, threadKey)) === undefined
   ) {
-    return [];
+    return late;
   }
   const kind = "run.review-check";
   const known = await deps.jobs.list({ threadKey, kinds: [kind], limit: 5 });
   // One that is queued now reads the reviews later than this event.
-  if (known.some(({ state }) => state === "queued")) return [];
+  if (known.some(({ state }) => state === "queued")) return late;
   const last = Math.max(0, ...known.map(({ finishedAt }) => finishedAt?.getTime() ?? 0));
-  const at = Math.max(deps.clock.now().getTime() + delayMs, last + REVIEW_LOOK_MS);
+  const at = Math.max(due, last + REVIEW_LOOK_MS);
   const dedupeKey = `${threadKey}:${kind}`;
-  return [{ kind, threadKey, dedupeKey, payload: {}, availableAt: new Date(at) }];
+  return [...late, { kind, threadKey, dedupeKey, payload: {}, availableAt: new Date(at) }];
 }
 
 /**
