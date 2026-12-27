@@ -1,0 +1,1 @@
+Changed: `limits.fix.max_rounds_per_head` is now 4 by default, not 2. A failed check, a refused push and a new attempt after a retry all count at the same commit, so two were used up too soon. The limit of 8 fix rounds for a whole pull request stays.

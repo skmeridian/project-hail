@@ -248,6 +248,7 @@ test("a failed check of a stored fix is corrected in the same round code, and on
 });
 
 test("checks that keep failing end the loop at the limit of the commit the round started from, and store nothing", async () => {
+  const { max } = DEFAULT_LOOP_LIMITS.rounds.fix.perHead;
   for (const [checks, startsAt, kept] of [
     [[FAILED], "remote", 0],
     [[PASSED, FAILED], commit(1), 1],
@@ -257,14 +258,14 @@ test("checks that keep failing end the loop at the limit of the commit the round
     w.fixCheckouts.checkRuns = [...checks];
     w.agents.script(review("changes"), fixes());
     if (kept === 1) w.agents.script(review("changes"));
-    w.agents.script(fixes(), fixes(), fixes());
+    w.agents.script(...Array.from({ length: max + 1 }, () => fixes()));
     const { last } = await loop(w, DEFAULT_LOOP_LIMITS);
     assert.equal(last.reason, "limit-fix-max-rounds-per-head");
     assert.equal(notices(last).length, 1);
     assert.match(JSON.stringify(notices(last)[0]), /unit-tests/u);
     assert.equal(notices(last)[0]?.["headSha"], remote, "a person can see this head");
     const start = startsAt === "remote" ? remote : startsAt;
-    assert.equal((await w.steps.byHead(THREAD, ROUND_STEPS.fix))[start], 2);
+    assert.equal((await w.steps.byHead(THREAD, ROUND_STEPS.fix))[start], max);
     assert.equal(stored(w), kept);
     const scope = { host: w.deps.forges.get(w.pr.repo.forgeId), repo: w.pr.repo };
     assert.equal(await answeredAt(agentStepDeps(w.deps), scope, THREAD, start), false);

@@ -98,6 +98,11 @@ describe("decideLoop", () => {
     assert.equal(decideLoop(moved, CONFIG).kind, "continue");
   });
 
+  it("allows four fixes at one commit by default, and eight for the pull request", () => {
+    assert.equal(CONFIG.rounds.fix.perHead.max, 4);
+    assert.equal(CONFIG.rounds.fix.perPr.max, 8);
+  });
+
   it("a new head cannot reset the life-time count", () => {
     const max = CONFIG.rounds.fix.perPr.max;
     const decision = decideLoop(
@@ -663,7 +668,8 @@ describe("decideLoop", () => {
   });
 
   it("the verdict's detail carries what a person can do", () => {
-    const verdict = toLoopVerdict(decideLoop(state({ roundsAtHead: 2 }), CONFIG), T0, 1000);
+    const atLimit = state({ roundsAtHead: CONFIG.rounds.fix.perHead.max });
+    const verdict = toLoopVerdict(decideLoop(atLimit, CONFIG), T0, 1000);
     assert.ok(verdict.action === "stop");
     assert.match(verdict.detail, /Push a commit.*bot:extend/u);
     assert.equal(verdict.atCeiling, undefined);
