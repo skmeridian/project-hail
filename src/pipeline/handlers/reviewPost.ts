@@ -42,7 +42,7 @@ export interface ReviewPosting {
   readonly advisory: boolean;
   readonly summary: string;
   readonly findings: readonly Finding[];
-  /** How many earlier reviews of this commit found the change superseded. */
+  /** How many earlier reviews of this commit found the change superseded or were asked for again. */
   readonly supersededBefore: number;
   /** The external reviewer a local agent answered for, and which request it was. Absent: the internal review. */
   readonly reviewer?: { readonly id: string; readonly attempt: number };
@@ -120,7 +120,7 @@ export function renderReview(posting: ReviewPosting, settings: PostSettings): st
 
 /**
  * Names one post: the head, the diff that was reviewed there, with its branch when the review is about that or follows
- * a "superseded", and which review it is after one.
+ * a "superseded" or a person's request for another review, and which review it is after one.
  */
 function postId({
   headSha,

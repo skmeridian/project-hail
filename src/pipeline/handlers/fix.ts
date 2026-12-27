@@ -9,7 +9,7 @@ import type { HandlerContext } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { repoContentTrusted } from "../consent/types.js";
-import { buildNotice, fixRejectedNotice } from "../notices.js";
+import { buildNotice, fixRejectedNotice, tagHint } from "../notices.js";
 import type { Notice } from "../types.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
@@ -241,7 +241,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           what: "The fixer answered every finding without changing the code, and some stay open.",
           why: `${count === undefined ? "Some" : String(count)} blocking finding(s) were declined, deferred or cannot be fixed by an agent; only a person can accept that.`,
         },
-        ["Decide the open findings yourself."],
+        [
+          "Decide the open findings: change the code, or merge the pull request yourself.",
+          `If a finding contradicts something you have decided, write the decision as a \`Spec:\` line in the description and comment ${tagHint(scope.settings.tags.review)}. Hail then reviews this commit again, and that review counts.`,
+        ],
       );
     const trust = fixTrust(kit, scope);
     const work = await readFixWork({
