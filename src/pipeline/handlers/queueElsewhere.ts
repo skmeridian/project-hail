@@ -183,7 +183,7 @@ function personNotice(run: Look, reason: PersonReason): Notice {
 /** The commit the queue built its commit on, or undefined when it cannot be read. */
 async function builtOn(run: Look, batchSha: Sha): Promise<Sha | undefined> {
   try {
-    return (await run.scope.host.graph?.commit(run.scope.repo, batchSha))?.parents[0];
+    return (await run.scope.host.repo.parentsOf(run.scope.repo, batchSha))[0];
   } catch (error) {
     if (retryable(error, run.ctx.signal)) throw error;
     return undefined;

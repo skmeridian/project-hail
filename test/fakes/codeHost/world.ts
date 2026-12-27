@@ -47,7 +47,7 @@ export type FakeOp =
   | "checks.publishOwn"
   | "checks.annotations"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
+  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "parentsOf" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"

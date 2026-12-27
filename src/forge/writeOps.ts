@@ -93,6 +93,7 @@ export const FORGE_METHOD_ACCESS = {
     isPublic: "read",
     defaultBranch: "read",
     branchHead: "read",
+    parentsOf: "read",
     fileAt: "read",
     deleteBranch: "write",
     cloneUrl: "read",
