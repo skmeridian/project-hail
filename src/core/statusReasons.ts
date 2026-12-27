@@ -128,6 +128,8 @@ const NOBODY: Readonly<Record<string, string>> = {
     "The merge queue built on a commit that the base branch does not have yet. The fixer waits for it.",
   "queue-base-conflict":
     "The newest base branch conflicts with the pull request. The branch is brought up to date first.",
+  "queue-repair-limit":
+    "The merge queue removed the pull request again, and the limit of repairs for that is reached.",
   "request-gone": "The request for changes that started the fixer no longer stands. Hail goes on.",
   "review-advisory": "The review only gives advice here. Hail goes on.",
   "review-advisory-unusable": "The review, which only gives advice here, did not succeed.",
