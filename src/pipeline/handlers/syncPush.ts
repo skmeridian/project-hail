@@ -272,9 +272,8 @@ async function stillOwned({ kit, target }: Update): Promise<void> {
 /**
  * The last look before the push, and before checks that run code of the pull
  * request: everything that could speak against it is read again. Null when the
- * update may be pushed. The push then inspects the commits. When they are
- * about to leave, consent, an unhandled `off`, holds and whether others work
- * from the branch are read once more.
+ * update may be pushed. The push then inspects the commits, and the same look
+ * runs once more when they are about to leave.
  *
  * Invariant: whatever cannot be read throws, so an unknown answer pushes nothing.
  */
@@ -315,21 +314,6 @@ export async function noLongerWanted(
 }
 
 /**
- * Consent, an unhandled `off`, holds and whether others work from the branch
- * by now, read when a live push is about to leave. The same functions as {@link noLongerWanted}, in the same order.
- * Whatever cannot be read throws, so the push is not sent.
- */
-async function leavingLook(update: Update): Promise<OutcomeWithFollowUps | null> {
-  const { kit, ctx, target, threadKey } = update;
-  const { host, pr } = target;
-  const fresh = await host.prs.get(pr);
-  const bar = await barred(update, fresh);
-  if (bar !== null) return bar;
-  await endOnOff(kit, ctx, target, threadKey);
-  return consentStop(kit, ctx, UPDATE_SKIPPED_EVENT, pr);
-}
-
-/**
  * Everything between a merge commit and its arrival on the code host.
  * `resolvedBy` names the agents that wrote part of it; none for a merge the
  * host made alone.
@@ -365,7 +349,7 @@ export async function pushMerge(
   const sent = await pushUnlessStopped(
     () => stillOwned(update),
     live,
-    () => leavingLook(update),
+    () => noLongerWanted(update, settings),
     () => checkout.push(live ? "send" : "dry-run"),
     () => (settles ? notePushOutcome(kit, target, ended, PUSH_NOT_SENT) : Promise.resolve()),
   );

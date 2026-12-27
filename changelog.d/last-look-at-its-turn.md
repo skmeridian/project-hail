@@ -2,4 +2,4 @@ Fixed: a merge that waits behind other writes looks at the checks, the reviews a
 
 Fixed: with `merge.delete_branch`, the branch stays when somebody wrote `off`, took the opt-in away, or pointed another pull request at the branch while the deletion waited for its turn.
 
-Fixed: Hail asks again whether others work from a branch when its commits are about to leave, not only before they are inspected. An update or a conflict fix is not pushed when another pull request was based on the branch in between.
+Fixed: Hail asks again whether others work from a branch when its commits are about to leave, not only before they are inspected. An update or a conflict fix is not pushed when another pull request was based on the branch in between, and nothing is pushed to a pull request that was closed in between.

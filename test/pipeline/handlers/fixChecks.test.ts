@@ -561,6 +561,18 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
     );
     assert.ok(seen.fixCheckouts.calls.includes("preserve"));
   });
+  await t.test("the pull request is closed during the inspection", async () => {
+    const early = await stopped((made) => {
+      made.fixCheckouts.duringChecks = () => made.host.editPr(made.pr, { state: "closed" });
+    });
+    const late = await stopped((made) => {
+      made.fixCheckouts.duringInspect = () => made.host.editPr(made.pr, { state: "closed" });
+    });
+    assert.equal(late.outcome.kind, "superseded");
+    assert.deepEqual(shape(late.outcome), shape(early.outcome));
+    assert.deepEqual(late.outcome.followUps ?? [], []);
+    assert.notEqual(late.w.head(), COMMIT);
+  });
   await t.test("nothing withdrawn during the inspection", async () => {
     const seen = { reads: 0 };
     const { outcome, pushes } = await fix([PASSED], {}, (made) => {
