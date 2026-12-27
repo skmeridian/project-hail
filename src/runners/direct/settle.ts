@@ -14,7 +14,8 @@ import type { ModelReply, ToolSpec } from "./types.js";
  *   validation error. The model still sees its task, so it can fix content.
  * - `answer-only`: a fresh, small conversation holding only the unusable
  *   answer and the error. Far fewer tokens, enough to fix format mistakes,
- *   and the right choice for a model with a small context window.
+ *   and the right choice for a model with a small context window. The run is
+ *   marked `answeredApart`: findings in it count, a pass does not.
  * - `off`: no repair; an unusable answer is returned as it is.
  */
 export type RepairMode = "continue" | "answer-only" | "off";

@@ -174,6 +174,8 @@ export interface RunEnding {
   readonly processLeft?: true;
   /** The result file the run was told to write, when there was one. */
   readonly resultPath?: string;
+  /** See `RunResult.answeredApart`. */
+  readonly answeredApart?: true;
   /** True when the final answer was larger than the limit and was cut (and the run therefore failed). */
   readonly finalMessageTruncated?: boolean;
   /** Set when the run was cut short in a way that may have left work behind. */

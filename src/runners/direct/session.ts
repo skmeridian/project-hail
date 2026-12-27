@@ -38,6 +38,7 @@ export class ModelSession {
   private output: number | undefined;
   private cached: number | undefined;
   private answeredBy: string | undefined;
+  private leftTask = false;
 
   constructor(init: SessionInit) {
     this.init = init;
@@ -56,6 +57,12 @@ export class ModelSession {
   /** Replaces the conversation, for a repair that deliberately leaves the original context out. */
   restart(turns: readonly ChatTurn[]): void {
     this.turns = [...turns];
+    this.leftTask = true;
+  }
+
+  /** Whether the conversation was replaced, so that later answers were given without the task. */
+  get withoutTask(): boolean {
+    return this.leftTask;
   }
 
   /** Number of model requests made so far. */

@@ -182,6 +182,8 @@ export interface InProcessResult {
   readonly usage?: UsageReport;
   /** The model that actually answered, when the provider reports it. */
   readonly model?: string;
+  /** See `RunResult.answeredApart`. */
+  readonly answeredApart?: true;
 }
 
 /**

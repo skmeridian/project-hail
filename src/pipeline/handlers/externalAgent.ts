@@ -287,6 +287,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
         const decision = decideVerdict(ran.parsed, head, {
           changedFiles: files.map((file) => file.path),
           suppliedInFull: rendered.coverage.suppliedInFull,
+          heldChange: ran.heldChange,
           filesRead: null,
         });
         const unusable = decision.verdict === "unparseable";

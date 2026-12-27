@@ -824,6 +824,15 @@ describe("agent executor (in-process runners)", () => {
     assert.match(fs.files.get(TRANSCRIPT) ?? "", /say {9}thinking aloud/u);
   });
 
+  it("says when the answer was given without the task, and only then", async () => {
+    for (const mark of [{ answeredApart: true as const }, {}]) {
+      const { executor } = setup();
+      const run = () => Promise.resolve({ finalMessage: "the answer", ...mark });
+      const result = await executor.run({ ...base, run }, request());
+      assert.equal(result.answeredApart, mark.answeredApart);
+    }
+  });
+
   it("stops waiting at the wall-clock limit even if the runner ignores the signal", async () => {
     const { executor, clock, preserved } = setup();
     const runner: InProcessRunner = { ...base, run: () => new Promise(() => undefined) };

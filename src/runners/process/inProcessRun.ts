@@ -142,7 +142,10 @@ export async function runInProcess(
     };
   }
   return {
-    ending: ending(true, { class: "none" }, answer),
+    ending: {
+      ...ending(true, { class: "none" }, answer),
+      ...(result?.answeredApart === true ? { answeredApart: true } : {}),
+    },
     observer,
     ...(model === undefined ? {} : { model }),
   };

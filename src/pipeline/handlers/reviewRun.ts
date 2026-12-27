@@ -85,6 +85,8 @@ async function openMaterial(
 export interface ReviewRan {
   readonly parsed: ParsedResult<ReviewResult>;
   readonly result: RunResult;
+  /** Whether the run that gave `parsed` was given the change. Not so after a repair turn. */
+  readonly heldChange: boolean;
   readonly ticket: Ticket;
   readonly rendered: RenderedPrompt;
   readonly baseChanges: BaseChanges | null;
@@ -98,8 +100,12 @@ export interface ReviewRan {
  * most one repair turn. The one way a review by an agent is run, for the
  * internal review and for an external reviewer that is a local agent.
  *
- * Invariant: the checkout is released in `finally`, and a ticket whose
- * checkout could not be made leaves no reservation and no open run behind.
+ * Invariants:
+ * - The checkout is released in `finally`, and a ticket whose checkout could
+ *   not be made leaves no reservation and no open run behind.
+ * - The repair turn is another run, perhaps by another agent, and is given the
+ *   unreadable answer but not the change. `heldChange` says so, and the verdict
+ *   rule takes findings from it and never a pass.
  */
 export async function runReview(
   deps: AgentStepDeps,
@@ -146,6 +152,7 @@ export async function runReview(
     let { result } = first;
     if (result.ok) await review.onAnswer?.();
     let used = first.ticket;
+    let heldChange = result.answeredApart !== true;
     let parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
     if (!parsed.ok && result.ok) {
       // One bounded repair turn: the validation error goes back, the reviewed material does not.
@@ -157,6 +164,7 @@ export async function runReview(
       if (repair.kind === "ran") {
         result = repair.result;
         used = repair.ticket;
+        heldChange = false;
         parsed = result.ok ? parseReviewResult(result.finalMessage, { nonce }) : unfinished;
       }
     }
@@ -164,7 +172,7 @@ export async function runReview(
       const findings = settleSuperseded(parsed.value.findings, baseChanges !== null);
       parsed = { ok: true, value: { ...parsed.value, findings } };
     }
-    return { parsed, result, ticket: used, rendered, baseChanges, baseUnknown, taken };
+    return { parsed, result, heldChange, ticket: used, rendered, baseChanges, baseUnknown, taken };
   } finally {
     await checkout.release({ processLeft });
   }
