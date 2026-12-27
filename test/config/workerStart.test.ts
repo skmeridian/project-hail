@@ -59,11 +59,11 @@ describe("what hail config check says about the start of a worker", () => {
     assert.ok(!paths(check({ forges }).startProblems).includes(setting));
   });
 
-  it("counts a repository without a mode as live, and only one that is served", () => {
+  it("counts a repository without a mode as one in shadow mode", () => {
     const off = { "octo-org/gears": { mode: "off" }, "octo-org/widgets": { mode: "shadow" } };
     assert.deepEqual(check({ repos: off }).startProblems, []);
     const unset = check({ repos: { "octo-org/widgets": {} } });
-    assert.deepEqual(paths(unset.startProblems), ['repos["octo-org/widgets"].mode']);
+    assert.deepEqual(unset.startProblems, []);
     const none = check({ repos: { "octo-org/widgets": { mode: "off" } } });
     assert.match(none.startProblems[0]?.message ?? "", /serves no repository/u);
   });

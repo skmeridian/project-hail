@@ -328,7 +328,10 @@ describe("modes, routing and coexistence", () => {
     minimal({ repos: { "octo-org/widgets": {}, "octo-org/gadgets": {} }, ...patch });
 
   it("resolves mode from mode or the enabled shorthand", () => {
-    assert.equal(widgets(minimal()).mode, "live");
+    const unset = widgets(minimal({ repos: { "octo-org/widgets": {} } }));
+    assert.deepEqual([unset.mode, unset.enabled], ["shadow", true]);
+    const live = widgets(minimal({ repos: { "octo-org/widgets": { mode: "live" } } }));
+    assert.equal(live.mode, "live");
     const shadow = widgets(minimal({ repos: { "octo-org/widgets": { mode: "shadow" } } }));
     assert.deepEqual([shadow.mode, shadow.enabled], ["shadow", true]);
     const off = widgets(minimal({ repos: { "octo-org/widgets": { enabled: false } } }));
@@ -350,7 +353,7 @@ describe("modes, routing and coexistence", () => {
     assert.equal(routeRepo(config, "octo-org/widgets"), "shadow");
     assert.equal(routeRepo(config, "octo-org/gadgets"), "drop");
     assert.equal(routeRepo(config, "octo-org/unknown"), "drop");
-    assert.equal(routeRepo(parseConfig(two({})), "octo-org/gadgets"), "live");
+    assert.equal(routeRepo(parseConfig(two({})), "octo-org/gadgets"), "shadow");
     assertIssue(
       two({ routing: { owned_repos: ["octo-org/sprockets"] } }),
       "routing.owned_repos[0]",
