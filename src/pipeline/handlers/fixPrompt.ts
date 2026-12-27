@@ -13,8 +13,10 @@ import type { RoleSettings, TrustedInstructions } from "./ports.js";
 import { repoInstructionParts } from "./repoInstructions.js";
 import { fitDiff, splitDiff } from "./reviewPrompt.js";
 
-/** A configured check that failed on commits the fixer already made. */
+/** A configured check that failed on commits the fixer already made, or the push policy that refused them. */
 export interface FailedCheck {
+  /** Set when the push policy refused the commits: `output` is then the host's own text. */
+  readonly refusedPush?: true;
   /** The operator's name for the command. */
   readonly name: string;
   /** The end of what it printed. Untrusted. */
@@ -111,8 +113,12 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
           {
             kind: "failed-host-check" as const,
             text: [
-              `Command: ${failedCheck.name}`,
-              "It failed twice with your commits, and not in the same way without them.",
+              ...(failedCheck.refusedPush === true
+                ? []
+                : [
+                    `Command: ${failedCheck.name}`,
+                    "It failed twice with your commits, and not in the same way without them.",
+                  ]),
               ...(failedCheck.unstable ?? []).map(
                 (name) => `Not yours, fails now and then on the same commit: ${name}`,
               ),

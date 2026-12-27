@@ -60,10 +60,9 @@ export async function fixTurn(
 }
 
 /** The check's output goes to a model: redacted and cut like the log of a code host's check. */
-function shownCheck(
-  { name, output, unstable, notItsFault }: FailedCheck,
-  { checkLog, fix }: FixSettings,
-): FailedCheck {
+function shownCheck(failed: FailedCheck, { checkLog, fix }: FixSettings): FailedCheck {
+  if (failed.refusedPush === true) return failed;
+  const { name, output, unstable, notItsFault } = failed;
   const maxBytes = Math.min(checkLog.maxBytes, checkOutputRoom(fix.maxDataChars));
   const shown = (text: string): string | null =>
     failureLogText(text, { check: name, maxBytes, locate: checkLog.locateSecrets });
@@ -119,7 +118,8 @@ async function prepared(
  * Runs the fixer in the checkout, asks once more for an answer that cannot be
  * read, and hands the tree to the host (`finishInCheckout`). When a configured
  * check fails on the commits, the fixer gets its output and corrects them in
- * the same checkout.
+ * the same checkout. The same goes, once, for a push that was refused only
+ * because the commits change an existing test.
  *
  * Invariants:
  * - A correction is a round like any other: the governor is asked before it,
@@ -238,8 +238,16 @@ export async function runFixRound(
     };
     const start = failedSetup === undefined ? placed : { ...placed, failedSetup };
     let done = await round(start, turn, ticket);
+    let refusedBefore = false;
     for (let more = 1; "failedCheck" in done; more += 1) {
-      const { failedCheck } = done;
+      const { failedCheck, otherwise } = done;
+      // Once in a job: a fixer that does it again would need the test changed, and a person decides
+      // that. A job put off for lack of time starts afresh; the limits on rounds bound that.
+      if (otherwise !== undefined && refusedBefore) {
+        done = otherwise;
+        break;
+      }
+      refusedBefore ||= otherwise !== undefined;
       const next = await governRound(
         deps,
         {
@@ -250,7 +258,7 @@ export async function runFixRound(
         `The check "${failedCheck.name}" failed on the fixer's last attempt, which was not pushed.`,
       );
       if (next.stopped !== null) {
-        done = next.stopped;
+        done = otherwise ?? next.stopped;
         break;
       }
       // After the governor: a loop that is over ends here, with the notice that names the check.

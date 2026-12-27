@@ -448,6 +448,36 @@ describe("composeCheckouts", () => {
     });
   });
 
+  it("pushes a new case that a second commit moved out of an existing test", async () => {
+    const file = "test/widgets.test.js";
+    const before = 'test("adds", () => {\n  equal(add(1, 2), 3);\n});\n';
+    const request = await requestFor({ [file]: before });
+    await withFix(await compose(), request, async (checkout) => {
+      const inside = before.replace("});", "  equal(add(0, 0), 0);\n});");
+      await commitFiles(root.git, checkout.cwd, { [file]: inside, "src/a.txt": "fixed\n" }, "fix");
+      assert.deepEqual(await checkout.push("send", await checkout.head()), {
+        kind: "refused",
+        violations: [{ rule: "test-expectation-changed", action: "needs-human" }],
+      });
+      const own = `${before}\ntest("adds zeros", () => {\n  equal(add(0, 0), 0);\n});\n`;
+      await commitFiles(root.git, checkout.cwd, { [file]: own }, "a test of its own");
+      assert.equal((await checkout.push("send", await checkout.head())).kind, "pushed");
+    });
+  });
+
+  it("pushes nothing when the commits together change nothing", async () => {
+    const request = await requestFor();
+    await withFix(await compose(), request, async (checkout) => {
+      const before = await readFile(path.join(checkout.cwd, "src", "a.txt"), "utf8");
+      await commitFiles(root.git, checkout.cwd, { "src/a.txt": "changed\n" }, "a change");
+      await commitFiles(root.git, checkout.cwd, { "src/a.txt": before }, "taken back");
+      for (const mode of ["dry-run", "send"] as const) {
+        assert.equal((await checkout.push(mode, await checkout.head())).kind, "nothing-to-push");
+      }
+      assert.equal(await remoteHead(request.branch), request.headSha);
+    });
+  });
+
   describe("a fix that starts from the newest base", () => {
     /** A request at whose head the base has moved on, by files the push policy forbids to a fix. */
     const behind = async (files: Record<string, string>) => {

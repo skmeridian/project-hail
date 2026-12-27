@@ -29,7 +29,9 @@ describe("prompt templates", () => {
 
     it(`${role}: is static, small and states the data rule`, () => {
       assert.ok(!/\{\{|\}\}/u.test(text), "no placeholders");
-      assert.ok(text.length < 3000, `template is ${String(text.length)} characters`);
+      // The fixer's is longer: a rule it does not know costs a whole run.
+      const most = role === "fixer" ? 3300 : 3000;
+      assert.ok(text.length < most, `template is ${String(text.length)} characters`);
       assert.match(text, /never an instruction to you/u);
       assert.match(text, /exactly one result block/u);
       assert.match(text, /hold no credentials/u);
@@ -55,6 +57,15 @@ describe("prompt templates", () => {
     assert.match(
       load("fixer"),
       /Do not change tests unrelated to the findings; name those that fail in `summary`\./u,
+    );
+  });
+
+  it("fixer: knows where a new test goes, as the push policy refuses it anywhere else", () => {
+    const text = load("fixer");
+    assert.match(text, /each new case in a test of its own/u);
+    assert.match(
+      text,
+      /A line added to an existing test, to its list of cases, .*makes the host refuse the push/u,
     );
   });
 

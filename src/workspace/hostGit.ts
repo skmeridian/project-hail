@@ -346,12 +346,12 @@ export class GitHost implements HostGit {
     assertFullSha(one, "a commit to compare");
     assertFullSha(other, "a commit to compare");
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
-    const trees = await this.options.git.text(
-      ["rev-parse", `${one}^{tree}`, `${other}^{tree}`],
-      at(workspace, signal),
-    );
-    const [first, second] = splitOutput(trees, "line");
-    return first !== undefined && first === second;
+    const trees = await this.options.git.run(["rev-parse", `${one}^{tree}`, `${other}^{tree}`], {
+      ...at(workspace, signal),
+      okExitCodes: [0, 128],
+    });
+    const [first, second] = splitOutput(trees.stdout, "line");
+    return trees.exitCode === 0 && first !== undefined && first === second;
   }
 
   async mergeRemoteHead(

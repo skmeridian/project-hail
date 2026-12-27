@@ -129,10 +129,22 @@ export interface Pushed {
   readonly checks?: CheckNotes;
 }
 
-/** A configured check failed on the fixer's commits: nothing was pushed, and the fixer may correct them. */
+/** Nothing was pushed, and the fixer may correct its commits: a configured check failed, or a test was changed. */
 export interface ChecksFailed {
   readonly failedCheck: FailedCheck;
+  /** How the job ends when there is no correction. Absent: the governor's own stop. */
+  readonly otherwise?: OutcomeWithFollowUps;
 }
+
+/** The only push rule whose refusal goes back to the fixer: a good fix breaks it by where it puts a new case. */
+const MISPLACED_TEST = "test-expectation-changed";
+
+/** What the fixer is told then. The host's own words, so nothing in it is untrusted. */
+const MOVE_THE_CASE =
+  "The host refused to push your commits: they change an existing test. " +
+  "Make every existing test, its list of cases, its imports and its hooks read again exactly as in the starting commit. " +
+  "Put each new case in a test of its own, or in a new test file. Keep the rest of the fix. " +
+  "If the fix cannot do without changing an existing test, take the fix back and defer the finding.";
 
 /** What the fix handler knows about the job it runs for. */
 export interface FixScene {
@@ -459,7 +471,12 @@ export async function finishInCheckout(
   );
   if (!sent.sent) return sent.outcome;
   const push = sent.value;
-  ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  const refusedBy =
+    push.kind === "refused" ? [...new Set(push.violations.map(({ rule }) => rule))] : null;
+  ctx.log.event("fix.push", {
+    ...{ outcome: push.kind, head: headSha },
+    ...(refusedBy === null ? {} : { rules: refusedBy }),
+  });
   if (settles && push.kind !== "unknown") {
     // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
     await notePushOutcome(deps.kit, scope, ended, push.kind);
@@ -543,7 +560,14 @@ export async function finishInCheckout(
           lostBaseText(push.violations) +
           defaultBranchText(rules),
       );
-      return stopWith(notice, "the push policy refused the change");
+      const stop = stopWith(notice, "the push policy refused the change");
+      if (rules.length !== 1 || rules[0] !== MISPLACED_TEST) return stop;
+      const failedCheck = {
+        name: "push policy",
+        output: MOVE_THE_CASE,
+        refusedPush: true,
+      } as const;
+      return { failedCheck, otherwise: stop };
     }
     case "remote-refused": {
       const refused = await refusedPush(host, pr, push);

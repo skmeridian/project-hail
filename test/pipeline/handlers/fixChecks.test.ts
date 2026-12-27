@@ -41,6 +41,7 @@ async function fix(
   options: WorldOptions = {},
   prepare: (w: World) => void = () => undefined,
   w: World = world(options),
+  answers: readonly ScriptedStep[] = [fixed, fixed, fixed, fixed],
 ) {
   await w.verdicts.record({
     ...{ threadKey: THREAD, headSha: w.head(), source: "internal", verdict: "changes", cycle: 1 },
@@ -54,7 +55,7 @@ async function fix(
     },
   });
   w.fixCheckouts.checkRuns = checkRuns;
-  w.agents.script(fixed, fixed, fixed, fixed);
+  w.agents.script(...answers);
   prepare(w);
   const outcome = await stoppableStep(createFixHandler)(w.deps)(w.context("run.fixer"));
   const pushes = w.fixCheckouts.calls.filter((call) => call.startsWith("push:"));
@@ -587,4 +588,78 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
     assert.deepEqual(pushes, ["push:send"]);
     assert.equal(seen.reads, 3, "the leaving look runs once, not also on the earlier ask");
   });
+});
+
+/** Answers the pushes one after another; the last answer stands for all that follow. */
+function pushAnswers(w: World, ...rules: (readonly string[] | null)[]): void {
+  let at = 0;
+  w.fixCheckouts.pushOutcome = () => {
+    const rule = rules[Math.min(at, rules.length - 1)] ?? null;
+    at += 1;
+    return rule === null
+      ? { kind: "pushed", head: "d".repeat(40), files: 1 }
+      : {
+          kind: "refused",
+          violations: rule.map((name) => ({ rule: name, action: "needs-human" as const })),
+        };
+  };
+}
+const CHANGED_TEST = ["test-expectation-changed"];
+
+test("a push refused for a change inside an existing test goes back to the fixer once", async () => {
+  const { w, outcome, pushes } = await fix([PASSED], {}, (made) => {
+    pushAnswers(made, CHANGED_TEST, null);
+  });
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.equal(pushes.length, 2);
+  assert.equal(w.fixCheckouts.acquired.length, 1, "in the same checkout");
+  const second = w.agents.calls[1]?.request.prompt ?? "";
+  assert.match(second, /^#+ Failed check of your commits/mu);
+  assert.match(second, /refused to push your commits: they change an existing test/u);
+  assert.doesNotMatch(second, /It failed twice with your commits/u);
+  assert.equal(w.budget.settled.length, 2, "the correction is a round like any other");
+});
+
+test("a second refusal of that kind, or any other rule, tells a person", async () => {
+  const twice = await fix([PASSED], {}, (made) => {
+    pushAnswers(made, CHANGED_TEST);
+  });
+  assert.equal(twice.outcome.reason, "push-refused");
+  assert.equal(twice.w.agents.calls.length, 2, "no third try");
+  assert.deepEqual(followUpKinds(twice.outcome), ["run.notice"]);
+  for (const rules of [["test-deleted"], [...CHANGED_TEST, "protected-path"]]) {
+    const other = await fix([PASSED], {}, (made) => {
+      pushAnswers(made, rules);
+    });
+    assert.equal(other.outcome.reason, "push-refused");
+    assert.equal(other.w.agents.calls.length, 1, rules.join());
+  }
+});
+
+test("a fix that is taken back after the refusal ends as answered, with nothing pushed", async () => {
+  const deferred: ScriptedStep = answer((request) => ({
+    summary: "It needs the existing test changed.",
+    startHead: request.headSha,
+    commits: [],
+    dispositions: [{ finding: "F1", kind: "deferred", note: "The test.", tracking: "none" }],
+    evidence: [],
+    threadReplies: [],
+  }));
+  const w = world();
+  const prepare = (made: World): void => {
+    let at = 0;
+    made.fixCheckouts.pushOutcome = () => {
+      at += 1;
+      return at === 1
+        ? {
+            kind: "refused",
+            violations: [{ rule: "test-expectation-changed", action: "needs-human" }],
+          }
+        : { kind: "nothing-to-push", head: made.head() };
+    };
+  };
+  const { outcome } = await fix([PASSED], {}, prepare, w, [fixed, deferred]);
+  assert.equal(w.agents.calls.length, 2);
+  assert.equal(outcome.reason, "findings-open");
+  assert.equal(notices(outcome).length, 1, "the person decides about the test");
 });
