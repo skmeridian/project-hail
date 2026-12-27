@@ -26,7 +26,7 @@ import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps } from "./ports.js";
-import { postOnce, readConsentOrRetry } from "./post.js";
+import { postOnce, readConsentOrRetry, stopIfOff } from "./post.js";
 import { logRepoInstructions, withRepoInstructionsNote } from "./repoInstructions.js";
 import { renderReview, reviewNeedle } from "./reviewPost.js";
 import type { ReviewPosting } from "./reviewPost.js";
@@ -183,6 +183,7 @@ export function externalAgentHandler(deps: StageDeps): Handler {
           blockers: consentBlockers(consent.reason),
         };
       }
+      await stopIfOff(deps, ctx, target, threadKey);
       const written = await headAuthors(agents, target, threadKey, pull);
       const authors: readonly string[] = written.runners;
       const [first] = authors;

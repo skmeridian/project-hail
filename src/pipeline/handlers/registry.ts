@@ -17,7 +17,7 @@ import { createResolveConflictHandler } from "./resolveConflict.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { reviewCheckHandler } from "./reviewLook.js";
-import { stoppableStep } from "./runWatch.js";
+import { followOff, stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
 import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
@@ -56,7 +56,7 @@ export function notImplemented(kind: JobKind): HandlerFactory {
  * kind; replace `notImplemented` with the real factory when it exists.
  */
 export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
-  comment: commandHandler,
+  comment: followOff(commandHandler),
   review: routeHandler,
   "pr.opened": routeHandler,
   "pr.synchronize": routeHandler,
@@ -78,10 +78,10 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.external-agent": stoppableStep((deps) => externalAgentHandler(gateDepsOf(deps))),
   "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
-  "run.merge": (deps) => {
+  "run.merge": followOff((deps) => {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
-  },
+  }),
   "run.review-check": (deps) => reviewCheckHandler(gateDepsOf(deps)),
   "run.resolve-conflict": stoppableStep((deps) =>
     createResolveConflictHandler(deps, deps.agentStep.conflicts),
@@ -89,7 +89,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.update-branch": stoppableStep(createUpdateBranchHandler),
   "reconcile.repo": reconcileHandler,
 
-  "run.notice": noticeHandler,
+  "run.notice": followOff(noticeHandler),
 };
 
 /**

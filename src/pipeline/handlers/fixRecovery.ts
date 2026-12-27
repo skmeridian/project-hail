@@ -28,7 +28,7 @@ import type { HandlerDeps } from "./deps.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
-import { readConsentOrRetry } from "./post.js";
+import { OffFoundError, readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import { stepSettingsOf } from "./shared.js";
 import type { ShownText } from "./threadVoices.js";
@@ -240,6 +240,7 @@ async function giveUp(
   try {
     told = await postNotice(deps.kit, ctx, scope, notice);
   } catch (failure) {
+    if (failure instanceof OffFoundError) throw failure;
     const { retryClass } = classifyError(failure);
     if (ctx.signal.aborted || (retryClass !== "transient" && retryClass !== "fatal")) throw failure;
     told = "failed";

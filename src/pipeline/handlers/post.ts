@@ -1,11 +1,18 @@
-import { RateLimitedError, TransientError } from "../../core/types.js";
-import type { HandlerContext } from "../../core/types.js";
+import {
+  RateLimitedError,
+  RunnersPausedError,
+  TransientError,
+  isLeaseNotHeld,
+} from "../../core/types.js";
+import type { HandlerContext, NewJob } from "../../core/types.js";
+import { HostError, RateLimited } from "../../forge/types.js";
 import type { Comment, PrRef } from "../../forge/types.js";
 import type { ConsentDecision } from "../consent/index.js";
 
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { effect, SHADOW_FLAG, standingRow } from "./effect.js";
+import type { OffAct } from "./offCommand.js";
 import { requireAbsent } from "./postAbsent.js";
 
 /**
@@ -18,7 +25,11 @@ import { requireAbsent } from "./postAbsent.js";
  * @throws {RateLimitedError | TransientError} when consent could not be read.
  */
 export async function readConsentOrRetry(deps: HandlerDeps, pr: PrRef): Promise<ConsentDecision> {
-  const consent = await deps.readConsent(pr);
+  return readableOrRetry(await deps.readConsent(pr));
+}
+
+/** Returns a decision that was read, and throws a retryable error for one that could not be. */
+function readableOrRetry(consent: ConsentDecision): ConsentDecision {
   if (consent.reason === "rate-limited" && consent.retryAt !== undefined) {
     throw new RateLimitedError("consent could not be read: rate limited", consent.retryAt);
   }
@@ -48,6 +59,59 @@ export class ConsentWithdrawnError extends Error {
 export async function requireConsent(deps: HandlerDeps, pr: PrRef): Promise<void> {
   const consent = await readConsentOrRetry(deps, pr);
   if (!consent.granted) throw new ConsentWithdrawnError(consent);
+}
+
+/**
+ * An `off` was found that nobody acted on, and is on record now. `act` ends
+ * the thread by it. A step wrapped by `stoppableStep` answers in this job; one
+ * wrapped by `followOff` leaves `job` to answer, because the event may be lost.
+ */
+export class OffFoundError extends ConsentWithdrawnError {
+  constructor(
+    consent: ConsentDecision,
+    /** Null when the repository may not be written to now: then only the job is left. */
+    readonly act: OffAct | null,
+    /** Handles the comment, whose event may be lost. */
+    readonly job: NewJob,
+  ) {
+    super(consent);
+    this.name = "OffFoundError";
+  }
+}
+
+/**
+ * Ends the current step when a comment says `off` and nobody acted on it.
+ *
+ * One reading of the comments, the same one a push makes, and after them one
+ * of consent. Call it only when the write is not the one answer to an `off`.
+ * An author's role that cannot be read pauses the job. Comments that cannot be
+ * read are the same as consent that cannot be read: the job comes back.
+ *
+ * @returns consent as it was read after the comments
+ * @throws {OffFoundError} an `off` that counts, now on record
+ * @throws {RunnersPausedError} the author's role could not be read
+ * @throws {RateLimitedError | TransientError} the comments could not be read
+ */
+export async function stopIfOff(
+  deps: HandlerDeps,
+  ctx: HandlerContext,
+  scope: Pick<Scope, "settings" | "pr">,
+  threadKey: string,
+): Promise<ConsentDecision> {
+  // Loaded on the call, not at the top. This module is imported while shared.ts
+  // is still starting, and runWatch.ts reaches back into that module.
+  const { endOnOff } = await import("./runWatch.js");
+  try {
+    return await endOnOff(deps, ctx, { settings: scope.settings, pr: scope.pr }, threadKey);
+  } catch (error) {
+    if (error instanceof OffFoundError || error instanceof RunnersPausedError) throw error;
+    if (isLeaseNotHeld(error)) throw error;
+    if (error instanceof RateLimited) {
+      throw new RateLimitedError("comments could not be read: rate limited", error.resetAt);
+    }
+    if (error instanceof HostError) throw new TransientError("comments could not be read");
+    throw error;
+  }
 }
 
 /** One comment the host posts at most once. */
@@ -97,10 +161,12 @@ export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not
  * Posts a comment at most once across every worker, retry and duplicate job.
  *
  * Invariants:
- * - Consent, and with it the full stop, is re-read immediately before the
- *   post and again when its turn to leave comes; nothing is ever posted
- *   on a pull request that is not opted in, but the answer to the `off`
- *   that ended it (`afterOff`).
+ * - Consent is re-read immediately before the post and again when its turn
+ *   to leave comes. The second look reads the comments too: an `off` that
+ *   counts and that nobody acted on ends the post, and nothing is posted.
+ *   The one answer to that `off` (`afterOff`) is the exception.
+ *   Comments that cannot be read, or an author whose role cannot be read,
+ *   send the job back and the work already done is kept.
  * - The write goes through {@link effect}: keyed in the effect ledger, fenced
  *   by the job's lease, held back in shadow mode.
  * - A post whose outcome is unknown (the request may have left, then an
@@ -114,31 +180,41 @@ export type PostResult = "posted" | "already" | "no-consent" | "shadowed" | "not
  */
 export async function postOnce(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease">,
+  ctx: HandlerContext,
   scope: Scope,
   post: OncePost,
 ): Promise<PostResult> {
-  const mayPost = async (): Promise<void> => {
-    const consent = await readConsentOrRetry(deps, scope.pr);
+  const requireGrant = (consent: ConsentDecision): void => {
     const answers = post.afterOff === true && consent.reason === "opted-out";
     if (!consent.granted && !answers) throw new ConsentWithdrawnError(consent);
   };
+  /** When the write's turn comes. The comments are read only here, because an `off` may come while it waits. */
+  const mayLeave = async (): Promise<void> => {
+    requireGrant(
+      post.afterOff === true
+        ? await readConsentOrRetry(deps, scope.pr)
+        : readableOrRetry(await stopIfOff(deps, ctx, scope, post.threadKey)),
+    );
+  };
   try {
-    await mayPost();
-    return await postWith(deps, ctx, scope, post, mayPost);
+    requireGrant(await readConsentOrRetry(deps, scope.pr));
+    return await postWith(deps, ctx, scope, post, mayLeave);
   } catch (error) {
+    // The step that wraps this job records the stop and answers it. Mapping it
+    // to "no-consent" here would leave the `off` on record and unanswered.
+    if (error instanceof OffFoundError) throw error;
     if (error instanceof ConsentWithdrawnError) return "no-consent";
     throw error;
   }
 }
 
-/** {@link postOnce} after its first look at consent. `mayPost` looks again. */
+/** {@link postOnce} after its first look at consent. `mayLeave` looks again. */
 async function postWith(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease">,
+  ctx: HandlerContext,
   scope: Scope,
   post: OncePost,
-  mayPost: () => Promise<void>,
+  mayLeave: () => Promise<void>,
 ): Promise<PostResult> {
   const target = { kind: "pr" as const, ...scope.pr };
   const selfIds = deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
@@ -171,7 +247,7 @@ async function postWith(
       await requireAbsent(deps, key);
       return { happened: false };
     },
-    mayPost,
+    mayLeave,
   );
   if (result.status === "done") return "posted";
   return result.status;

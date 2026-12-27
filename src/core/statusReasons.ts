@@ -65,6 +65,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "gate-pass": "Every condition for the merge holds.",
   granted: "The pull request is opted in.",
   "head-moved": "A new commit arrived, and Hail works on that one.",
+  "hold-cleared": "The hold was lifted before Hail said that it was in force.",
   "hold-lifted": "The hold was lifted before Hail reminded anybody of it.",
   "hold-reminder": "Hail reminded people once of a hold that still stands.",
   "in-merge-queue": "It is in the merge queue, so Hail does not update the branch.",
