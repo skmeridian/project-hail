@@ -398,8 +398,28 @@ async function lastLook(run: MergeRun, earlier: GateFacts): Promise<MergePlan | 
  * have waited behind others: the final reads, and beside them every fact of
  * the gate. Answers null when the write may go. A condition that no longer
  * holds sends the head back to the gate, which owns what is said about it.
+ * Each look is logged with its result and how long it took.
  */
 async function lookAgain(
+  run: MergeRun,
+  plan: MergePlan,
+  earlier: GateFacts,
+): Promise<StageOutcome | null> {
+  const { clock } = run.deps;
+  const from = clock.now().getTime();
+  let result = "failed";
+  try {
+    const stop = await askAgain(run, plan, earlier);
+    result = stop?.reason ?? "holds";
+    return stop;
+  } finally {
+    // Also when it took longer than it may: the log shows by how much.
+    const ms = clock.now().getTime() - from;
+    run.ctx.log.event("merge.last-look", { head: run.head, result, ms });
+  }
+}
+
+async function askAgain(
   run: MergeRun,
   plan: MergePlan,
   earlier: GateFacts,
