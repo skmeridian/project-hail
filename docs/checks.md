@@ -211,7 +211,7 @@ It is a success only when the reviews passed at exactly this commit, the pull re
 - **When GitHub does not answer,** the check goes back at the second failed try, about 45 seconds after the first, and at once when GitHub names a rate limit. While GitHub refuses everything, Hail cannot change the check either.
 - **It does not repeat what the code host shows.** Drafts, open review threads, a person's request for changes, tests and required approvals are not in it.
 - **An operator's stop starts no look by itself.** Hail shows it at its next look at the pull request. Stop the other merger as well.
-- **Set `merge.mode: manual`,** so that only one of the two merges.
+- **Set `merge.mode: manual`,** so that only one of the two merges. After its one "ready" comment Hail looks at the pull request again every 10 minutes and at every event of it, until it is merged or closed. When the base branch has moved on and conflicts, Hail resolves that as usual (`sync.resolve_conflicts`). Such a look costs some requests to the code host and no model call.
 - **When the merger also asks the external reviewer,** set `review.external: advisory`, `external_review.advisory_findings: fix` and `auto_reviews_on_push: true` for that reviewer. Hail then asks nobody, shows the pass of its own review before it waits for the answer, and has the fixer answer the findings. With `required` both would wait for each other: Hail's check for the reviewer, and the merger for the check.
 
 ### In a merge queue

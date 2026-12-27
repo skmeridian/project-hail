@@ -82,6 +82,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-armed": "Hail asked the code host to merge as soon as its rules are met.",
   "merge-enqueued": "Hail put it into the merge queue.",
   "merge-merged": "Hail merged it.",
+  "merged-elsewhere": "It is ready. Hail looks again now and then until somebody has merged it.",
   "merge-queue-closed": "The pull request was closed while it was in the merge queue.",
   "merge-queue-unknown": "The state of the merge queue is not known. Hail looks again.",
   "merge-queued": "It is in the merge queue.",
