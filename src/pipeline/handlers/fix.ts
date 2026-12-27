@@ -24,6 +24,7 @@ import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
 import type { FixPromptInput } from "./fixPrompt.js";
 import { holdBackForFix } from "./clearCheck.js";
+import { lookAtClearNow } from "./reviewCheck.js";
 import { FIX_STEP, leaveMergeQueue } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
@@ -291,6 +292,17 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     // What an earlier round left open is a person's now. Beside new findings it is not asked again.
     const asksAgain = requested.length > 0 || answerIsAsked(job);
     const fresh = asksAgain ? all : await notLeftOpen(all);
+    // These come only when nothing else is open. The look at the clear check knows the queue's commit
+    // and its base, so it tells the person (`onQueueRemoval`), and the check stops saying "fixing".
+    const ofQueue = work.checks.some(({ queueRemoval }) => queueRemoval !== undefined);
+    const look =
+      ofQueue && requested.length === 0
+        ? lookAtClearNow(scope.settings, threadKey, `queue-round:${headSha}`)
+        : [];
+    const leftOpen = (summary: string, count?: number): OutcomeWithFollowUps =>
+      look.length > 0
+        ? { kind: "done", reason: "findings-open", summary, followUps: look }
+        : stopWith(openNotice(count), summary);
     const findings = fresh.length === 0 ? all : fresh;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
       const unreadable = work.unreadable > 0;
@@ -403,7 +415,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     if (!asksAgain && fresh.length === 0) {
       skipped("findings-open");
-      return stopWith(openNotice(), "an earlier round answered these findings; nothing was run");
+      return leftOpen("an earlier round answered these findings; nothing was run");
     }
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
@@ -574,7 +586,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         for (const finding of work.findings) {
           if (!handedBack.includes(finding.id)) await markDone(kit, scope, leftOpenRow(finding));
         }
-        return stopWith(openNotice(open), `the round is finished and findings stay open; ${tally}`);
+        return leftOpen(`the round is finished and findings stay open; ${tally}`, open);
       }
       return {
         kind: "done",
