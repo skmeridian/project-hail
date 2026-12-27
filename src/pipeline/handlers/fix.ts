@@ -45,7 +45,7 @@ import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
 import { EXTERNAL_DECLINED_EFFECT, LEFT_OPEN_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { endQueueRound, queueFailingChecks } from "./queueElsewhere.js";
 import type { QueueRoundBase } from "./queueElsewhereDecide.js";
-import { BASE_BEHIND, BASE_CONFLICT, checkoutOnNewestBase } from "./queueRound.js";
+import { checkoutOnNewestBase } from "./queueRound.js";
 import {
   CHANGES_REQUESTED,
   recordHandedOn,
@@ -637,11 +637,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const told = queue.at === undefined ? outcome : await tellLeftQueue(queue.at, outcome);
     // Without a next step the round is not over: consent is absent, or the pull request is closed.
     const next = (told.followUps ?? []).map(({ kind }) => kind);
-    // A round that waits for the base, or leaves its conflict to the gate, has not been tried yet.
-    const waits = told.reason === BASE_BEHIND || told.reason === BASE_CONFLICT;
-    if (queue.at !== undefined && next.length > 0 && !waits) {
+    const end = next.includes("run.notice") ? "told" : "tried";
+    // Nor with a fixer still to come: one that waits for the base, or runs once more.
+    const goesOn = end === "tried" && next.includes("run.fixer");
+    if (queue.at !== undefined && next.length > 0 && !goesOn) {
       const { scope, threadKey, head } = queue.at;
-      const end = next.includes("run.notice") ? "told" : "tried";
       await endQueueRound({ deps: kit, scope, threadKey, head }, end, queue.base);
     }
     return told;

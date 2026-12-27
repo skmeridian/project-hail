@@ -13,9 +13,9 @@ import type { QueueRoundBase } from "./queueElsewhereDecide.js";
 import { stepJob } from "./stages.js";
 
 /** The queue built on a commit the base branch does not have (yet). */
-export const BASE_BEHIND = "queue-base-behind";
+const BASE_BEHIND = "queue-base-behind";
 /** The newest base conflicts with the pull request. */
-export const BASE_CONFLICT = "queue-base-conflict";
+const BASE_CONFLICT = "queue-base-conflict";
 
 /** How long until the base is asked again: a pull request ahead in the queue lands within minutes, or never. */
 const AGAIN_MS = 2 * 60_000;

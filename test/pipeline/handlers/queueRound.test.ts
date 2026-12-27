@@ -99,6 +99,19 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     );
   });
 
+  it("is not over while the fixer runs once more after a run without a usable answer", async () => {
+    const w = await removed();
+    // The run and its repair hand back nothing that can be read, twice.
+    w.agents.script(...Array.from({ length: 4 }, () => () => ({ finalMessage: "No idea." })));
+    const first = await run(w);
+    assert.equal(first.reason, "fix-unusable-retry");
+    assert.deepEqual(followUpKinds(first), ["run.fixer"]);
+    assert.equal((await failure(w))?.["tried"], false, "nobody is told between the two runs");
+    const second = await run(w);
+    assert.ok(followUpKinds(second).includes("run.notice"));
+    assert.equal((await failure(w))?.["told"], true);
+  });
+
   it("waits while the base does not have the commit the queue built on, and pays for nothing", async () => {
     const w = await removed();
     w.fixCheckouts.contained = [];
