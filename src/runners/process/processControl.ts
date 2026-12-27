@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 
 import type { ProcessControl, ProcessIdentity } from "../../core/processRemover.js";
+import { errorCode } from "../../util/fsConfine.js";
 import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
 import { nodeExec } from "./tree.js";
 import type { Exec, TreeKiller } from "./tree.js";
@@ -8,27 +9,25 @@ import { launcherMarkerToken } from "./windowsJob.js";
 
 /** The file reads process inspection needs on Linux. Injected so the parsing is testable anywhere. */
 export interface ProcFs {
-  /** The file's text, or null when it cannot be read (gone, or not ours). */
+  /** The file's text, or null when its process is gone. Rejects when it could not be read. */
   readText(file: string): Promise<string | null>;
-  /** Entry names of a directory; empty when it cannot be read. */
+  /** Entry names of a directory. Rejects when it could not be read. */
   list(dir: string): Promise<string[]>;
 }
+
+/** Whether a failed read of `/proc/<pid>/…` proves that no process has the id (it may end during the read). */
+const provesGone = (error: unknown): boolean => ["ENOENT", "ESRCH"].includes(errorCode(error));
 
 const realProcFs: ProcFs = {
   readText: async (file) => {
     try {
       return await readFile(file, "utf8");
-    } catch {
-      return null;
+    } catch (error) {
+      if (provesGone(error)) return null;
+      throw error;
     }
   },
-  list: async (dir) => {
-    try {
-      return await readdir(dir);
-    } catch {
-      return [];
-    }
-  },
+  list: (dir) => readdir(dir),
 };
 
 /** Options of {@link createProcessControl}. */
@@ -41,11 +40,15 @@ export interface ProcessControlOptions {
   readonly endProcess?: (pid: number) => void;
 }
 
+const UNREADABLE = "the state of the process could not be read";
+
 /**
  * Reads a process's start time from Linux `/proc/<pid>/stat` text, in clock
- * ticks since boot, or null for a zombie or unparseable text. The command
- * name sits in parentheses and may itself contain spaces and parentheses, so
- * fields are counted from the LAST closing parenthesis.
+ * ticks since boot, or null for a zombie. The command name sits in
+ * parentheses and may itself contain spaces and parentheses, so fields are
+ * counted from the LAST closing parenthesis.
+ *
+ * @throws when the text cannot be understood: that is no proof of anything.
  */
 export function startTicksOfStat(stat: string): string | null {
   const fields = stat
@@ -54,9 +57,8 @@ export function startTicksOfStat(stat: string): string | null {
     .split(/\s+/u);
   const state = fields[0];
   const ticks = fields[19];
-  if (state === undefined || state === "Z" || ticks === undefined || !/^\d+$/u.test(ticks)) {
-    return null;
-  }
+  if (state === "Z") return null;
+  if (ticks === undefined || !/^\d+$/u.test(ticks)) throw new Error(UNREADABLE);
   return ticks;
 }
 
@@ -65,7 +67,6 @@ export function environHasMarker(environ: string, marker: string): boolean {
   return environ.split("\0").includes(`${RUN_MARKER_ENV}=${marker}`);
 }
 
-const UNREADABLE = "the state of the process could not be read";
 const GONE = "gone";
 /**
  * Prints the start time of a process, or `gone` when no process has the id.
@@ -126,7 +127,9 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
   const inspect = async (pid: number): Promise<ProcessIdentity | null> => {
     if (!Number.isInteger(pid) || pid <= 1) return null;
     if (platform === "linux") {
-      const stat = await procFs.readText(`/proc/${String(pid)}/stat`);
+      const stat = await procFs.readText(`/proc/${String(pid)}/stat`).catch((error: unknown) => {
+        throw new Error(UNREADABLE, { cause: error });
+      });
       const ticks = stat === null ? null : startTicksOfStat(stat);
       return ticks === null ? null : { pid, generation: `ticks:${ticks}` };
     }
@@ -150,7 +153,13 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       const pids = (await procFs.list("/proc")).filter((name) => /^\d+$/u.test(name)).map(Number);
       const carrying = await Promise.all(
         pids.map(async (pid) => {
-          const environ = await procFs.readText(`/proc/${String(pid)}/environ`);
+          const environ = await procFs
+            .readText(`/proc/${String(pid)}/environ`)
+            .catch((error: unknown) => {
+              // The list always holds processes of other accounts, and none of them may be read.
+              if (["EACCES", "EPERM"].includes(errorCode(error))) return null;
+              throw new Error("the processes of this host could not be read", { cause: error });
+            });
           return environ !== null && environHasMarker(environ, marker) ? pid : null;
         }),
       );
