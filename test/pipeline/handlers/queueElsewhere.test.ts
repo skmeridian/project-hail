@@ -273,6 +273,21 @@ describe("a merge queue that is not Hail's", () => {
     }
   });
 
+  it("does not judge a removal again that a person settled after such a crash", async () => {
+    const s = scene();
+    arm(s, "missing");
+    const confirm = s.h.effects.confirm.bind(s.h.effects);
+    s.h.effects.confirm = async (threadKey, kind, key, detail) => {
+      await confirm(threadKey, kind, key, detail);
+      if (kind === QUEUE_FAILURE_ELSEWHERE_EFFECT) throw new TransientError("killed");
+    };
+    await s.look();
+    s.h.effects.confirm = confirm;
+    await settleQueueFailure(s.h.deps, s.key, s.head());
+    assert.deepEqual(notices((await s.look()).queued), []);
+    assert.equal(await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()), null);
+  });
+
   it("leaves a merge, a removal by hand and a conflict to the gate", async () => {
     for (const reason of [
       "merged",

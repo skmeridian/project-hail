@@ -135,7 +135,12 @@ async function failureRow(run: Bound): Promise<FailureDetail | null> {
   return row?.state === "confirmed" ? failureDetail(row.detail) : null;
 }
 
-async function putRow(run: Bound, kind: string, key: string, detail: JsonObject): Promise<void> {
+async function putRow(
+  run: Pick<Bound, "deps" | "threadKey" | "head">,
+  kind: string,
+  key: string,
+  detail: JsonObject,
+): Promise<void> {
   const { deps, threadKey, head } = run;
   const effectKey = await liveKeyOf(deps, { threadKey, kind, key, head });
   // Reserve binds the head, so a trusted retry can clear it. Confirm replaces the detail.
@@ -430,8 +435,13 @@ export async function settleQueueFailure(
 ): Promise<void> {
   const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
   const row = await rowInMode(deps.effects, { threadKey, kind, key: head, head }, false);
-  if (failureDetail(row?.detail)?.told === true)
-    await deps.effects.clearHead(threadKey, kind, head);
+  const failure = failureDetail(row?.detail);
+  if (failure?.told !== true) return;
+  // Marked first: a job that died before it did so would judge the removal again.
+  const key = `${head}:${failure.removalAt}`;
+  const bound = { deps, threadKey, head };
+  await putRow(bound, QUEUE_REMOVAL_HANDLED_EFFECT, key, { decision: "settled" });
+  await deps.effects.clearHead(threadKey, kind, head);
 }
 
 /**
