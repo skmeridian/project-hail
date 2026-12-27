@@ -17,7 +17,7 @@ import { createResolveConflictHandler } from "./resolveConflict.js";
 import { createReviewHandler } from "./review.js";
 import { routeHandler } from "./route.js";
 import { reviewCheckHandler } from "./reviewLook.js";
-import { stoppableStep } from "./runWatch.js";
+import { followOff, stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
 import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
@@ -100,7 +100,8 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
  * Invariant: every kind gets exactly one handler, built from the same
  * dependency bundle, so a claimed job can never meet "no handler". Every
  * one is wrapped by {@link announceWarnings}, so no handler has to remember
- * to pass on a warning of the loop governor.
+ * to pass on a warning of the loop governor, and by {@link followOff}, so an
+ * `off` that any of them finds before a write ends the job and is answered.
  */
 export function registerHandlers(
   deps: HandlerDeps,
@@ -108,7 +109,8 @@ export function registerHandlers(
   registry: HandlerRegistry = createHandlerRegistry(),
 ): HandlerRegistry {
   for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
-    registry.register(kind, announceWarnings(factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
+    const create = followOff(factories[kind] ?? HANDLER_FACTORIES[kind]);
+    registry.register(kind, announceWarnings(create)(deps));
   }
   return registry;
 }

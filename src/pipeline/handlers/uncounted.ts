@@ -1,5 +1,5 @@
 /** Tells people about reviews that do not block the merge, before Hail merges. */
-import { isLeaseNotHeld } from "../../core/types.js";
+import { RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { ReviewThread } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
@@ -10,7 +10,7 @@ import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
-import { postOnce } from "./post.js";
+import { OffFoundError, postOnce } from "./post.js";
 import { mentionsOf } from "./postNotice.js";
 
 /**
@@ -31,7 +31,7 @@ export interface PassedOver {
   readonly threads: readonly ReviewThread[] | undefined;
 }
 
-type Ctx = Pick<HandlerContext, "lease" | "log">;
+type Ctx = HandlerContext;
 
 /** Posts one comment under `key`. True when it is posted, or was before, or shadow mode held it back. */
 async function say(
@@ -145,7 +145,8 @@ export async function tryTellUncounted(...args: Parameters<typeof tellUncounted>
   try {
     await tellUncounted(...args);
   } catch (error) {
-    if (isLeaseNotHeld(error)) throw error;
+    if (isLeaseNotHeld(error) || error instanceof OffFoundError) throw error;
+    if (error instanceof RunnersPausedError) throw error;
     args[1].log.event("request.not-counted", { result: "failed" });
   }
 }

@@ -15,7 +15,13 @@ import type { Readable } from "../types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { effect, isDone, markDone, standingRow } from "./effect.js";
-import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
+import {
+  ConsentWithdrawnError,
+  OffFoundError,
+  readConsentOrRetry,
+  requireConsent,
+  stopIfOff,
+} from "./post.js";
 import type { ExternalReviewSetup } from "./stageKit.js";
 import { headContains } from "./verifiedFix.js";
 
@@ -176,7 +182,7 @@ async function resolvedByHail(
  */
 export async function reopenThreads(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "job" | "lease" | "log">,
+  ctx: HandlerContext,
   scope: Scope,
   threads: readonly ReviewThread[],
   by: GateInputs["replyAuthors"],
@@ -203,10 +209,14 @@ export async function reopenThreads(
         ...([deps, ctx, scope, key] as const),
         () => host.threads.setResolved?.(pr, id, false) ?? Promise.resolve(),
         async () => ({ happened: (await find())?.resolved === false }),
-        () => requireConsent(deps, pr),
+        async () => {
+          await stopIfOff(deps, ctx, scope, threadKey);
+          await requireConsent(deps, pr);
+        },
       );
       ctx.log.event("gate.thread.reopened", { status: done.status });
     } catch (error) {
+      if (error instanceof OffFoundError) throw error;
       if (error instanceof ConsentWithdrawnError) return;
       if (classifyError(error).retryClass !== "fatal") throw error;
       ctx.log.event("gate.thread.not-reopened", { reason: "refused-by-host" });

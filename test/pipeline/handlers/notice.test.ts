@@ -7,6 +7,7 @@ import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
 import { fixLiveNotice } from "../../../src/pipeline/handlers/shared.js";
+import { voidStops } from "../../../src/pipeline/handlers/startOver.js";
 import { BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
 import { assertShadowParity } from "./parity.js";
@@ -427,5 +428,61 @@ describe("notice handler", () => {
     assert.equal(report.job.outcome?.reason, "invalid-notice");
     assert.deepEqual(harness.host.writes(), []);
     assert.deepEqual(report.queued, [], "a failed notice job gets no notice of its own");
+  });
+});
+
+describe("a notice that a hold is in force", () => {
+  const by = { id: "u-mona", login: "mona" };
+  const holdNotices = (harness: Harness, pr: PrRef): string[] =>
+    posts(harness, pr).filter((body) => /A merge hold is in force/u.test(body));
+
+  function held() {
+    const { harness, pr, threadKey } = setup();
+    const job = noticeJob(threadKey, {
+      kind: "gate-blocked",
+      reason: "hold",
+      head: pr.headSha,
+      detail: "A merge hold is in force on this pull request.",
+      what: "The pull request was not merged.",
+    });
+    return { harness, pr, threadKey, job };
+  }
+
+  it("posts once while the hold stands, and not again after the hold was lifted", async () => {
+    const { harness, pr, threadKey, job } = held();
+    await harness.holds.place(threadKey, "comment:h1", "held by command", by);
+    const first = await harness.run(job);
+    assert.equal(first.job.outcome?.reason, "posted");
+    assert.equal(holdNotices(harness, pr.ref).length, 1);
+
+    await harness.holds.lift(threadKey, "comment:h1", by);
+    await voidStops(harness.deps, threadKey, pr.headSha, false);
+    const second = await harness.run({ ...job, dedupeKey: `${job.dedupeKey}:again` });
+    assert.equal(second.result, "ignored");
+    assert.equal(second.job.outcome?.reason, "hold-cleared");
+    assert.equal(holdNotices(harness, pr.ref).length, 1);
+  });
+
+  it("posts when a hold still stands", async () => {
+    const { harness, pr, threadKey, job } = held();
+    await harness.holds.place(threadKey, "comment:h1", "held by command", by);
+    const report = await harness.run(job);
+    assert.equal(report.job.outcome?.reason, "posted");
+    assert.equal(holdNotices(harness, pr.ref).length, 1);
+  });
+
+  it("is not dropped when the holds cannot be read: it comes back, and is posted then", async () => {
+    const { harness, pr, threadKey, job } = held();
+    await harness.holds.place(threadKey, "comment:h1", "held by command", by);
+    harness.holds.failReads = true;
+    // The stops by comment stand in the same store, so consent cannot be read either.
+    const first = await harness.run(job);
+    assert.notEqual(first.result, "ignored");
+    assert.equal(first.job.state, "queued");
+    assert.deepEqual(posts(harness, pr.ref), []);
+    harness.holds.failReads = false;
+    const second = await harness.run({ ...job, dedupeKey: `${job.dedupeKey}:again` });
+    assert.equal(second.job.outcome?.reason, "posted");
+    assert.equal(holdNotices(harness, pr.ref).length, 1);
   });
 });

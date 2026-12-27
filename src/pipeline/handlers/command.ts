@@ -49,7 +49,12 @@ import { DEQUEUE_EFFECT } from "./mergeAfter.js";
 import { endByOff, noteOptedIn, resumeOff, saidIn } from "./offCommand.js";
 import { MERGE_EFFECT, QUEUE_FAILURE_EFFECT } from "./mergeIo.js";
 import { leaveLine } from "./mergeTurn.js";
-import { ConsentWithdrawnError, readConsentOrRetry, requireConsent } from "./post.js";
+import {
+  ConsentWithdrawnError,
+  OffFoundError,
+  readConsentOrRetry,
+  requireConsent,
+} from "./post.js";
 import { mentionAgain } from "./postNotice.js";
 import type { HandlerFactory } from "./registry.js";
 import { optInFacts, planStep, standDown } from "./route.js";
@@ -656,6 +661,7 @@ async function runComment(
       }
       followUps.push(...(await act(name, a)));
     } catch (error) {
+      if (error instanceof OffFoundError) throw error;
       if (!(error instanceof ConsentWithdrawnError)) throw error;
       // Withdrawn while this job ran: nothing more is done and nothing is enqueued.
       left.consented = null;

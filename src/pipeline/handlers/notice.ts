@@ -1,5 +1,5 @@
 import { KILL_SWITCH_UNREAD } from "../../core/killSwitch.js";
-import { LeaseLostError, TransientError } from "../../core/types.js";
+import { LeaseLostError, TransientError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext, JsonObject, NewJob, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -14,6 +14,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
 import { remindOfHold } from "./holdReminder.js";
+import { holdsInForce } from "./holds.js";
 import { leaveLine } from "./mergeTurn.js";
 import { readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
@@ -125,6 +126,22 @@ export async function noticeFor(
   }
 }
 
+/**
+ * Whether no hold stands any more, read now. The pull request is read again,
+ * as the gate reads it. What cannot be read counts as a hold that stands.
+ */
+async function holdGone(deps: HandlerDeps, scope: Scope, threadKey: string): Promise<boolean> {
+  try {
+    const fresh = await readPr(scope);
+    if (fresh === null) return false;
+    const holds = await holdsInForce(deps, scope, threadKey, fresh);
+    return holds.byCommand.length + holds.inBody.length === 0;
+  } catch (error) {
+    if (isLeaseNotHeld(error)) throw error;
+    return false;
+  }
+}
+
 function invalid(ctx: HandlerContext): Outcome {
   ctx.log.event("notice.invalid");
   return {
@@ -155,6 +172,9 @@ function invalid(ctx: HandlerContext): Outcome {
  *   comes back a few times for it and then ends, and the log says it is lost.
  * - While writes are off nothing can be posted: the stop is logged once per
  *   head and recorded as in shadow mode, so it does not count once they are on.
+ * - A notice that a hold is in force asks again immediately before the post.
+ *   When none stands, nothing is posted. A read that fails counts as a hold
+ *   still standing, and the post then asks for consent like every other.
  */
 export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx, "notice.skipped");
@@ -209,6 +229,15 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
       await recordShadow(deps, terminal, stopped);
     }
     return { kind: "done", summary: "writes are off: the notice was logged", reason: "writes-off" };
+  }
+
+  if (notice.reason === "hold" && (await holdGone(deps, scope, threadKey))) {
+    return ignore(
+      ctx,
+      "notice.skipped",
+      "hold-cleared",
+      "the hold was lifted before Hail said that it was in force",
+    );
   }
 
   const result = await postNotice(deps, ctx, scope, notice);

@@ -111,7 +111,7 @@ function comparable(body: string): string {
  */
 export async function postNotice(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease">,
+  ctx: HandlerContext,
   scope: Scope,
   notice: Notice,
   once?: string,

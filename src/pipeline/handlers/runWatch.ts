@@ -12,7 +12,7 @@ import type { HandlerDeps, RepoSettings } from "./deps.js";
 import { commentJob } from "./newComments.js";
 import { endAfterOff, noteOptedIn, recordOff, saidIn } from "./offCommand.js";
 import type { OffAct } from "./offCommand.js";
-import { ConsentWithdrawnError } from "./post.js";
+import { ConsentWithdrawnError, OffFoundError } from "./post.js";
 import type { HandlerFactory } from "./registry.js";
 import { withoutConsent } from "./shared.js";
 import { unansweredOffs } from "./stops.js";
@@ -47,19 +47,6 @@ export type RunCheckFactory = (deps: HandlerDeps, ctx: HandlerContext) => RunChe
 
 /** The events after which consent may be gone. */
 const CONSENT_EVENTS: readonly JobKind[] = ["comment", "pr.edited", "pr.labeled", "pr.unlabeled"];
-
-/** An `off` was found that nobody acted on, and is on record now. `act` ends the thread by it. */
-class OffFoundError extends ConsentWithdrawnError {
-  constructor(
-    consent: ConsentDecision,
-    /** Null when the repository may not be written to now: then only the job is left. */
-    readonly act: OffAct | null,
-    /** Handles the comment, whose event may be lost. */
-    readonly job: NewJob,
-  ) {
-    super(consent);
-  }
-}
 
 /**
  * Reads consent as the code host has it now, and in the whole list of comments
@@ -124,9 +111,9 @@ async function offFound(
 
 /**
  * Ends a step when a comment says `off` and nobody acted on it, as a run is
- * ended. For a step that runs no agent and is about to work or to push; it
- * must be wrapped by {@link stoppableStep}.
+ * ended. The job answers it: every handler is wrapped by {@link followOff}.
  *
+ * @returns consent as it was read after the comments
  * @throws when there is one, and when the comments or its author's role cannot be read
  */
 export async function endOnOff(
@@ -134,11 +121,11 @@ export async function endOnOff(
   ctx: HandlerContext,
   { settings, pr }: { readonly settings: RepoSettings; readonly pr: PrRef },
   threadKey: string,
-): Promise<void> {
+): Promise<ConsentDecision> {
   const { consent, offs } = await consentNow(deps, settings, pr, threadKey);
   const off = offs.find(({ unsure }) => !unsure);
   if (off !== undefined) throw await offFound(deps, ctx, pr, off, consent);
-  if (offs.length === 0) return;
+  if (offs.length === 0) return consent;
   // Whether it counts is for the job of the comment, so this one steps back behind it.
   const retryAt = new Date(ctx.clock.now().getTime() + CONSENT_RETRY_MS);
   throw new RunnersPausedError("a comment says off", retryAt);
@@ -415,13 +402,12 @@ export function watchRuns(
  * same way, so each ends before a push or a post.
  */
 export function stoppableStep(create: HandlerFactory): HandlerFactory {
-  return (deps) => {
+  return followOff((deps) => {
     const handler = create(deps);
     return async (ctx) => {
       try {
         return await handler(ctx);
       } catch (error) {
-        if (error instanceof OffFoundError) return endByFound(error, ctx);
         if (error instanceof PullRequestClosedError) {
           return {
             kind: "superseded",
@@ -430,6 +416,26 @@ export function stoppableStep(create: HandlerFactory): HandlerFactory {
             followUps: [],
           };
         }
+        throw error;
+      }
+    };
+  });
+}
+
+/**
+ * Wraps the handler of every job kind ({@link registerHandlers}), so that a
+ * look for an `off` may be made anywhere. One that is found ends the job as
+ * `no-consent` and is answered in it. When a newer opt-in outlives it, the job
+ * goes again, so nothing it was about to do is lost.
+ */
+export function followOff(create: HandlerFactory): HandlerFactory {
+  return (deps) => {
+    const handler = create(deps);
+    return async (ctx) => {
+      try {
+        return await handler(ctx);
+      } catch (error) {
+        if (error instanceof OffFoundError) return endByFound(error, ctx);
         if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
         throw error;
       }

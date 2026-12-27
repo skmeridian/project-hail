@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { JOB_KINDS } from "../../../src/core/types.js";
-import type { JobKind } from "../../../src/core/types.js";
+import type { HandlerContext, JobKind } from "../../../src/core/types.js";
 import { effect, markDone } from "../../../src/pipeline/handlers/effect.js";
 import type { OwnershipGrant } from "../../../src/pipeline/handlers/deps.js";
 import { HANDLER_FACTORIES, UNHANDLED_REASON } from "../../../src/pipeline/handlers/registry.js";
@@ -118,7 +118,37 @@ describe("stage order", () => {
 });
 
 describe("effect and scope helpers", () => {
-  const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+  function claimed(harness: Harness, threadKey: string): HandlerContext {
+    const at = harness.clock.now();
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
+    return {
+      job: {
+        id: lease.jobId,
+        kind: "run.notice",
+        dedupeKey: `${threadKey}:test`,
+        threadKey,
+        payload: {},
+        state: "claimed",
+        attempts: 1,
+        availableAt: at,
+        claimedBy: lease.workerId,
+        claimedAt: at,
+        heartbeatAt: at,
+        lastActivityAt: null,
+        finishedAt: null,
+        error: null,
+        outcome: null,
+        deliveryId: null,
+        createdAt: at,
+      },
+      lease,
+      heartbeat: () => Promise.resolve(),
+      activity: () => undefined,
+      log: harness.log,
+      signal: new AbortController().signal,
+      clock: harness.clock,
+    };
+  }
 
   function setup(options: Parameters<typeof createHarness>[0] = {}) {
     const harness = createHarness(options);
@@ -132,7 +162,7 @@ describe("effect and scope helpers", () => {
     const post = (key = "k1") =>
       postOnce(
         harness.deps,
-        { lease },
+        claimed(harness, threadKey),
         { ...scope, settings },
         {
           threadKey,
@@ -372,6 +402,7 @@ describe("effect and scope helpers", () => {
     assert.deepEqual(taken.harness.host.writes(), []);
     assert.deepEqual(taken.harness.effects.all(), [], "the key is free for the new owner");
     // A seam that knows no epoch grants nothing: two missing epochs are not "the same epoch".
+    const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
     for (const epoch of [null, undefined, 0, Number.NaN]) {
       const grant = { allowed: true, epoch } as unknown as OwnershipGrant;
       const vague = setup({ overrides: { mayAct: () => Promise.resolve(grant) } });
