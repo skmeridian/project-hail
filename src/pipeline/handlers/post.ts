@@ -63,8 +63,8 @@ export async function requireConsent(deps: HandlerDeps, pr: PrRef): Promise<void
 
 /**
  * An `off` was found that nobody acted on, and is on record now. `act` ends
- * the thread by it. A step wrapped by `stoppableStep` answers in this job; one
- * wrapped by `followOff` leaves `job` to answer, because the event may be lost.
+ * the thread by it. `followOff`, which wraps every handler, answers in this job.
+ * Where that fails, `job` answers, because the event may be lost.
  */
 export class OffFoundError extends ConsentWithdrawnError {
   constructor(

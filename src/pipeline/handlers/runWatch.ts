@@ -111,8 +111,7 @@ async function offFound(
 
 /**
  * Ends a step when a comment says `off` and nobody acted on it, as a run is
- * ended. The caller is wrapped by {@link stoppableStep}, which answers in this
- * job, or by {@link followOff}, which leaves the comment's job to answer.
+ * ended. The job answers it: every handler is wrapped by {@link followOff}.
  *
  * @returns consent as it was read after the comments
  * @throws when there is one, and when the comments or its author's role cannot be read
@@ -403,13 +402,12 @@ export function watchRuns(
  * same way, so each ends before a push or a post.
  */
 export function stoppableStep(create: HandlerFactory): HandlerFactory {
-  return (deps) => {
+  return followOff((deps) => {
     const handler = create(deps);
     return async (ctx) => {
       try {
         return await handler(ctx);
       } catch (error) {
-        if (error instanceof OffFoundError) return endByFound(error, ctx);
         if (error instanceof PullRequestClosedError) {
           return {
             kind: "superseded",
@@ -418,18 +416,17 @@ export function stoppableStep(create: HandlerFactory): HandlerFactory {
             followUps: [],
           };
         }
-        if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
         throw error;
       }
     };
-  };
+  });
 }
 
 /**
- * Wraps a handler that does not run an agent. An `off` found while it posts
- * or writes ends the job as `no-consent` and leaves the comment's own job to
- * answer, stored with this ending. An agent step uses {@link stoppableStep},
- * which answers in this job instead.
+ * Wraps the handler of every job kind ({@link registerHandlers}), so that a
+ * look for an `off` may be made anywhere. One that is found ends the job as
+ * `no-consent` and is answered in it. When a newer opt-in outlives it, the job
+ * goes again, so nothing it was about to do is lost.
  */
 export function followOff(create: HandlerFactory): HandlerFactory {
   return (deps) => {
@@ -438,8 +435,9 @@ export function followOff(create: HandlerFactory): HandlerFactory {
       try {
         return await handler(ctx);
       } catch (error) {
-        if (!(error instanceof OffFoundError)) throw error;
-        return { ...withoutConsent(error.consent), followUps: [error.job] };
+        if (error instanceof OffFoundError) return endByFound(error, ctx);
+        if (error instanceof ConsentWithdrawnError) return withoutConsent(error.consent);
+        throw error;
       }
     };
   };

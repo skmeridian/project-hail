@@ -28,7 +28,7 @@ import type { HandlerDeps } from "./deps.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
-import { OffFoundError, readConsentOrRetry } from "./post.js";
+import { ConsentWithdrawnError, readConsentOrRetry } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import { stepSettingsOf } from "./shared.js";
 import type { ShownText } from "./threadVoices.js";
@@ -182,6 +182,7 @@ export async function finishLostRoundAtStage(
  *   again once, by a retry of the job. After that, and at once when the
  *   record cannot be read or the code host refuses for good, the recovery of
  *   this head ends: see {@link giveUp}.
+ * - An `off` that is found on the way ends the job, not only the recovery.
  * - Losing the lease or the repository, a rate limit and a stopping worker
  *   are no failures of the recovery: they end the job as anywhere else.
  */
@@ -191,6 +192,8 @@ export async function finishLostRound(deps: AgentStepDeps, at: LostRound): Promi
   try {
     await recover(deps, at);
   } catch (error) {
+    // Consent went away: no failure of the recovery, and the caller must not go on either.
+    if (error instanceof ConsentWithdrawnError) throw error;
     const { retryClass } = classifyError(error);
     if (ctx.signal.aborted || (retryClass !== "transient" && retryClass !== "fatal")) throw error;
     if (retryClass === "transient") {
@@ -240,7 +243,7 @@ async function giveUp(
   try {
     told = await postNotice(deps.kit, ctx, scope, notice);
   } catch (failure) {
-    if (failure instanceof OffFoundError) throw failure;
+    if (failure instanceof ConsentWithdrawnError) throw failure;
     const { retryClass } = classifyError(failure);
     if (ctx.signal.aborted || (retryClass !== "transient" && retryClass !== "fatal")) throw failure;
     told = "failed";

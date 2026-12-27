@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
-import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
+import { JOB_KINDS, RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { JobKind } from "../../../src/core/types.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { noteAnswer } from "../../../src/pipeline/handlers/commandTime.js";
+import {
+  FIX_ANSWER_EFFECT,
+  FIX_ANSWER_ENDED_EFFECT,
+} from "../../../src/pipeline/handlers/fixRecovery.js";
+import { stopIfOff } from "../../../src/pipeline/handlers/post.js";
 import { registerHandlers } from "../../../src/pipeline/handlers/registry.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
@@ -290,5 +295,86 @@ describe("an off written while a thread reply waits", () => {
       /^Hail is off on this pull request, stopped by `mona`/u,
     );
     assert.equal(w.posted().length, 1);
+  });
+});
+
+describe("an off written while the answer of an earlier round waits", () => {
+  for (const kind of [REVIEW, "run.fixer", "run.external-review", "run.scan"] as const) {
+    it(`${kind}: ends the job by the off, not only the recovery`, async () => {
+      const w = await opened();
+      const thread = w.host.addThread(w.pr, { author: MONA, body: "Rename this." });
+      const [first] = w.host.peekThreads(w.pr);
+      assert.ok(first);
+      // A round of Hail's pushed this head, and its worker died before it answered.
+      await w.effects.reserve(THREAD, FIX_ANSWER_EFFECT, w.head());
+      await w.effects.confirm(THREAD, FIX_ANSWER_EFFECT, w.head(), {
+        ...{ summary: "Fixed.", dispositions: [], internalIds: [], unanswered: [] },
+        threadReplies: [{ threadId: thread.id, body: "Done.", resolves: false }],
+        threadIds: [thread.id],
+        shown: {},
+      });
+      w.host.whileWaiting("comments.post", () => {
+        w.clock.advance(1_000);
+        w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off");
+      });
+      const outcome = await run(w, kind);
+      assert.equal(outcome.reason, "no-consent");
+      assert.equal(w.agents.calls.length, 0, "no agent starts");
+      assert.equal(await w.effects.get(THREAD, FIX_ANSWER_ENDED_EFFECT, w.head()), null);
+      assert.equal(w.posted().length, 1);
+      assert.match(offAnswer(w.posted()) ?? "", /stopped by `mona`/u);
+      assert.deepEqual(outcome.followUps ?? [], []);
+    });
+  }
+});
+
+describe("every kind of job", () => {
+  /** A handler of any kind that looks for an `off` before it would write. */
+  const looks = async (w: World, kind: JobKind, before = () => Promise.resolve()) => {
+    const { settings } = w.harness;
+    assert.ok(settings);
+    const registry = registerHandlers(w.deps, {
+      [kind]: () => async (ctx: Parameters<typeof stopIfOff>[1]) => {
+        try {
+          await stopIfOff(w.deps, ctx, { settings, pr: w.pr }, THREAD);
+        } finally {
+          await before();
+        }
+        return { kind: "done", summary: "wrote" };
+      },
+    });
+    const handler = registry.get(kind);
+    assert.ok(handler);
+    return handler(w.context(kind));
+  };
+
+  for (const kind of JOB_KINDS) {
+    it(`${kind}: an off found before a write ends the job and is answered once`, async () => {
+      const w = await opened();
+      w.clock.advance(1_000);
+      w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off");
+      const outcome = await looks(w, kind);
+      assert.equal(outcome.reason, "no-consent");
+      assert.equal(w.posted().length, 1);
+      assert.match(offAnswer(w.posted()) ?? "", /stopped by `mona`/u);
+    });
+  }
+
+  it("goes again when a newer opt-in outlives the off, so nothing it planned is lost", async () => {
+    const w = await opened();
+    w.clock.advance(1_000);
+    w.host.addComment({ kind: "pr", ...w.pr }, MONA, "bot:off");
+    // The label is set again right after the look that found the off.
+    const optIn = (): Promise<void> => {
+      const { labels } = w.host.peekPr(w.pr);
+      w.clock.advance(1_000);
+      w.host.editPr(w.pr, { labels: [] }, MONA);
+      w.host.editPr(w.pr, { labels }, MONA);
+      return Promise.resolve();
+    };
+    await assert.rejects(looks(w, "comment", optIn), RunnersPausedError);
+    assert.deepEqual(w.posted(), []);
+    // The second time it finds nothing in the way.
+    assert.equal((await looks(w, "comment")).summary, "wrote");
   });
 });

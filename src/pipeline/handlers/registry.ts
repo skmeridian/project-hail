@@ -56,7 +56,7 @@ export function notImplemented(kind: JobKind): HandlerFactory {
  * kind; replace `notImplemented` with the real factory when it exists.
  */
 export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
-  comment: followOff(commandHandler),
+  comment: commandHandler,
   review: routeHandler,
   "pr.opened": routeHandler,
   "pr.synchronize": routeHandler,
@@ -78,10 +78,10 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.external-agent": stoppableStep((deps) => externalAgentHandler(gateDepsOf(deps))),
   "run.scan": (deps) => scanHandler(gateDepsOf(deps)),
   // The gate decides; its pass is carried out by the merge executor under the same kind.
-  "run.merge": followOff((deps) => {
+  "run.merge": (deps) => {
     const stage = gateDepsOf(deps);
     return gateHandler(stage, mergeHandler(stage));
-  }),
+  },
   "run.review-check": (deps) => reviewCheckHandler(gateDepsOf(deps)),
   "run.resolve-conflict": stoppableStep((deps) =>
     createResolveConflictHandler(deps, deps.agentStep.conflicts),
@@ -89,7 +89,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "run.update-branch": stoppableStep(createUpdateBranchHandler),
   "reconcile.repo": reconcileHandler,
 
-  "run.notice": followOff(noticeHandler),
+  "run.notice": noticeHandler,
 };
 
 /**
@@ -100,7 +100,8 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
  * Invariant: every kind gets exactly one handler, built from the same
  * dependency bundle, so a claimed job can never meet "no handler". Every
  * one is wrapped by {@link announceWarnings}, so no handler has to remember
- * to pass on a warning of the loop governor.
+ * to pass on a warning of the loop governor, and by {@link followOff}, so an
+ * `off` that any of them finds before a write ends the job and is answered.
  */
 export function registerHandlers(
   deps: HandlerDeps,
@@ -108,7 +109,8 @@ export function registerHandlers(
   registry: HandlerRegistry = createHandlerRegistry(),
 ): HandlerRegistry {
   for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
-    registry.register(kind, announceWarnings(factories[kind] ?? HANDLER_FACTORIES[kind])(deps));
+    const create = followOff(factories[kind] ?? HANDLER_FACTORIES[kind]);
+    registry.register(kind, announceWarnings(create)(deps));
   }
   return registry;
 }
