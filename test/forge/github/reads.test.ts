@@ -525,24 +525,6 @@ describe("GitHub repository facts", () => {
     });
   });
 
-  it("reads the parents of a commit, the first one first", async () => {
-    const [first, second] = ["b".repeat(40), "c".repeat(40)];
-    const ask = (answer: unknown, commit = HEAD) => {
-      const { transport, api } = setup();
-      const reply = answer instanceof HostError ? answer : { json: answer };
-      transport.on("GET", `${R}/git/commits/${HEAD}`, reply);
-      return createRepoReads(api).parentsOf(repo, commit);
-    };
-    const parents = [{ sha: first }, { sha: second }];
-    assert.deepEqual(await ask({ sha: HEAD, parents }), [first, second]);
-    assert.deepEqual(await ask({ sha: HEAD, parents: [] }), []);
-    await assert.rejects(ask({ sha: first, parents }), (err) => isHostError(err, "transient"));
-    await assert.rejects(ask({ sha: HEAD }), (err) => isHostError(err));
-    await assert.rejects(ask({}, "main"), (err) => isHostError(err, "validation"));
-    const gone = new HostError("not_found", "Not Found", 404);
-    await assert.rejects(ask(gone), (err) => isHostError(err, "not_found"));
-  });
-
   it("builds URLs without credentials", () => {
     const meta = createRepoReads(
       new GitHubApi({ transport: new StubTransport() }),

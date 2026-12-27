@@ -137,8 +137,13 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     support: input.support,
   });
   const settled = new Set<string>();
-  for (const { file } of input.merge === undefined ? [] : pending) {
-    if (file.status !== "modified" || tests.onlyNewTests.has(file.path)) continue;
+  for (const { file } of pending) {
+    if (
+      input.merge === undefined ||
+      file.status !== "modified" ||
+      tests.onlyNewTests.has(file.path)
+    )
+      continue;
     if (
       input.isTest(file.path) &&
       (await keepsBothSides(git, local, file.path, newHead, input.merge))

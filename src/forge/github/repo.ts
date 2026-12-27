@@ -5,7 +5,7 @@ import type { PrRef, RepoFile, RepoMeta, RepoRef, Sha, WebTarget } from "../type
 import { branchMoved } from "../branchTip.js";
 import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
-import { reqArray, reqBool, reqInt, reqSha, reqString } from "./json.js";
+import { reqBool, reqInt, reqSha, reqString } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 import { ProtectedBranchRefused } from "./types.js";
 
@@ -15,7 +15,7 @@ export const DEFAULT_WEB_URL = "https://github.com";
 /** The repository read operations and URL builders. */
 export type GitHubRepoReads = Pick<
   RepoMeta,
-  "defaultBranch" | "branchHead" | "parentsOf" | "cloneUrl" | "prHeadRefspec" | "webUrl"
+  "defaultBranch" | "branchHead" | "cloneUrl" | "prHeadRefspec" | "webUrl"
 > &
   Required<Pick<RepoMeta, "stableId" | "isPublic" | "fileAt">>;
 
@@ -76,24 +76,6 @@ export function createRepoReads(api: GitHubApi, webUrl: string = DEFAULT_WEB_URL
         if (isHostError(err, "not_found")) return null;
         throw err;
       }
-    },
-
-    async parentsOf(repo: RepoRef, commit: Sha): Promise<readonly Sha[]> {
-      if (!isFullCommitId(commit)) {
-        throw new HostError("validation", "the parents of a commit are read at its full id");
-      }
-      const json = await api.json({
-        method: "GET",
-        path: `${repoPath(repo)}/git/commits/${commit}`,
-        repo,
-      });
-      // An answer about another commit says nothing about this one.
-      if (reqSha(json, "sha", "GitHub response") !== commit) {
-        throw new HostError("transient", "GitHub answered with another commit");
-      }
-      return reqArray(json, "parents", "GitHub response").map((parent) =>
-        reqSha(parent, "sha", "GitHub response"),
-      );
     },
 
     async fileAt(

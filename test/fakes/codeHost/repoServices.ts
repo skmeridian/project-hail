@@ -181,12 +181,6 @@ export function fakeRepoMeta(world: World, cloneUrl?: string): RepoMeta {
         world.enter("repo.branchHead", repo, branch);
         return Promise.resolve(world.repo(repo).branches.get(branch) ?? null);
       },
-      parentsOf: (repo, commit) => {
-        world.enter("repo.parentsOf", repo, commit);
-        const found = world.repo(repo).commits.get(commit);
-        if (found === undefined) throw new HostError("not_found", `no commit ${commit}`, 404);
-        return Promise.resolve([...found.parents]);
-      },
       fileAt: (repo, path, commit, maxBytes) => {
         world.enter("repo.fileAt", repo, path, commit);
         const text = world.repo(repo).files.get(`${commit}:${path}`);

@@ -47,14 +47,14 @@ export type FakeOp =
   | "checks.publishOwn"
   | "checks.annotations"
   | "checks.requiredFor"
-  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "parentsOf" | "fileAt" | "deleteBranch"}`
+  | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog" | "brokenOff"}`
   | "ciReruns.rerun"
-  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval" | "line"}`
+  | `mergeQueue.${"enabledFor" | "entry" | "enqueue" | "dequeue" | "lastRemoval" | "line" | "builtOn"}`
   | `editHistory.${"lastEditors" | "bodyHistory" | "labelAddedAt" | "labelAppliedBy"}`;
 
 /** Operations that change forge state. Everything else is a read. */

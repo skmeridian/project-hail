@@ -412,12 +412,6 @@ export interface RepoMeta {
   /** Head commit of a branch, or null when the branch does not exist. */
   branchHead(repo: RepoRef, branch: string): Promise<Sha | null>;
   /**
-   * The parents of the commit with this full id, first parent first. Throws
-   * `not_found` for a commit that is not there. Required of every adapter:
-   * without it Hail cannot tell whose failure a merge queue saw.
-   */
-  parentsOf(repo: RepoRef, commit: Sha): Promise<readonly Sha[]>;
-  /**
    * The file at `path` as it is at `commit`, a full commit id. Null only when
    * that commit exists and has nothing there; a read that failed throws.
    * A code host may follow a symbolic link inside the repository, so the
