@@ -686,7 +686,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       scanPush: (diff) => decidePush(scanDiff(diff, EMPTY_ALLOW_LIST)),
       failingChecks: () => Promise.resolve(fakes.failingChecks),
       checkLog: { maxBytes: 32_768, locateSecrets: (text) => fakes.knownSecrets.spans(text) },
-      mergesBase: true,
+      ...{ mergesBase: true, maxQueueRepairs: 2 },
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
     },

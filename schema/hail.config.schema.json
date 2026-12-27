@@ -1188,6 +1188,7 @@
         "distinct_from_reviewer": { "default": "prefer", "$ref": "#/$defs/__schema37" },
         "auto_retry": { "default": 1, "$ref": "#/$defs/__schema12" },
         "on_change_request": { "default": false, "type": "boolean" },
+        "max_queue_repairs": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
         "verify_checks": { "default": true, "type": "boolean" },
         "protected_paths": {
           "default": [".gitattributes", ".gitmodules"],

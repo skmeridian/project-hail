@@ -214,6 +214,8 @@ export const fix = z
     auto_retry: count.default(1),
     /** Start the fixer when a person who may use the fix command requests changes, once per review. */
     on_change_request: z.boolean().default(false),
+    /** How many failures of another program's merge queue the fixer works on, over the life of a pull request. */
+    max_queue_repairs: z.int().min(1).max(10).default(2),
     /** Run the repository's check commands on the host before pushing, and refuse the push when they fail. */
     verify_checks: z.boolean().default(true),
     /**

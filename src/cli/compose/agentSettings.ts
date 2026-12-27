@@ -214,6 +214,7 @@ export function toFixSettings(
     failingChecks: ports.failingChecks,
     checkLog: toCheckLogSettings(repo, ports.registry),
     mergesBase: repo.sync.policy === "merge-base",
+    maxQueueRepairs: repo.fix.max_queue_repairs,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
   };
 }

@@ -230,6 +230,11 @@ async function unfixedWords(
         first:
           "Merge the base branch into this branch and settle the conflict: the new commit starts the loop again.",
       };
+    case "limit":
+      return {
+        why: `${failed}. The fixer has worked on such failures of this pull request as often as \`fix.max_queue_repairs\` allows, so Hail ran none.`,
+        first: LOOK,
+      };
     case undefined:
   }
   return {

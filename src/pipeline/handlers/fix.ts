@@ -45,7 +45,13 @@ import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
 import { EXTERNAL_DECLINED_EFFECT, LEFT_OPEN_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { endQueueRound, queueFailingChecks } from "./queueElsewhere.js";
 import type { QueueRoundBase } from "./queueElsewhereDecide.js";
-import { BASE_BEHIND, BASE_CONFLICT, checkoutOnNewestBase } from "./queueRound.js";
+import {
+  BASE_BEHIND,
+  BASE_CONFLICT,
+  checkoutOnNewestBase,
+  countRepair,
+  mayRepair,
+} from "./queueRound.js";
 import {
   CHANGES_REQUESTED,
   recordHandedOn,
@@ -498,8 +504,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         },
       });
     // Before the ticket too: a round that cannot show the failure costs nothing.
-    const newest = ofQueue && fix.mergesBase && writeModeOf(host, pr.repo) === "live";
+    const queueLive = ofQueue && writeModeOf(host, pr.repo) === "live";
+    const newest = queueLive && fix.mergesBase;
     const bound = { deps: kit, scope, threadKey, head: headSha };
+    if (queueLive && !(await mayRepair(bound, fix.maxQueueRepairs))) {
+      skipped("queue-repair-limit");
+      queue.base = "limit";
+      return leftOpen("the limit of repairs for the merge queue is reached; nothing was run");
+    }
     if (newest) {
       const placed = await checkoutOnNewestBase(bound, ctx, () => acquire(true));
       if ("outcome" in placed) return placed.outcome;
@@ -507,6 +519,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if ("gone" in placed) return leftOpen("the failure cannot be seen here; nothing was run");
       queue.checkout = placed.checkout;
     }
+    if (queueLive) await countRepair(bound);
     const turn: TurnInput = {
       ...(await fixTurn(
         deps,
