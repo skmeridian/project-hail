@@ -379,7 +379,8 @@ describe("a merge queue that is not Hail's", () => {
   it("leaves a repository alone where no other program waits for Hail's check", async () => {
     const s = scene();
     assert.ok(s.h.settings !== null);
-    const { clearCheck: _none, ...settings } = s.h.settings;
+    const settings = { ...s.h.settings };
+    Reflect.deleteProperty(settings, "clearCheck");
     s.h.settings = settings;
     arm(s, "passed");
     assert.equal(fixers((await s.merge()).queued).length, 0);
