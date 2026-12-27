@@ -40,13 +40,13 @@ export const REVIEW_LOOK_MS = 2 * 60_000;
  * @param delayMs How long to gather more events of the same kind first.
  */
 export async function lookAtReviewCheck(
-  deps: Pick<HandlerDeps, "clock" | "effects" | "forges" | "jobs" | "stages" | "threads">,
+  deps: Pick<HandlerDeps, "clock" | "effects" | "forges" | "jobs" | "stages" | "threads" | "waits">,
   scope: Pick<Scope, "repo" | "settings">,
   threadKey: string,
   delayMs = 0,
 ): Promise<NewJob[]> {
   const due = deps.clock.now().getTime() + delayMs;
-  const late = await lookForLateAnswer(deps, scope, threadKey, new Date(due));
+  const late = await lookForLateAnswer(deps, scope, threadKey, due, REVIEW_LOOK_MS);
   if (scope.settings.reviewCheck === undefined) return late;
   if (
     scope.settings.clearCheck === undefined &&

@@ -8,6 +8,7 @@ import {
   SUMMON_EFFECT,
   retryExternal,
 } from "../../../src/pipeline/handlers/externalChain.js";
+import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
 import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import { sameFinding } from "../../../src/pipeline/types.js";
@@ -350,10 +351,13 @@ describe("run.external-review handler", () => {
   });
 
   describe("advisory findings that the repository has fixed", () => {
+    const settingsOf = ({ h }: Scene): RepoSettings => {
+      assert.ok(h.settings !== null);
+      return h.settings;
+    };
     const fixing = (): Scene => {
       const s = scene("advisory");
-      assert.ok(s.h.settings !== null);
-      s.h.settings = { ...s.h.settings, fixesAdvisory: true };
+      s.h.settings = { ...settingsOf(s), fixesAdvisory: true };
       return s;
     };
     const idle = (s: Scene) => s.h.store.supersedeQueued(s.key, "test");
@@ -387,6 +391,71 @@ describe("run.external-review handler", () => {
       await idle(s);
       s.h.governor = governor;
       assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+    });
+
+    for (const kind of ["review", "comment"] as const) {
+      it(`start one round when they come in time, and nothing goes to the gate meanwhile (${kind})`, async () => {
+        const s = fixing();
+        await s.h.run(s.h.jobFor("pr.opened", s.pr.ref, {}, "opened"));
+        await idle(s);
+        await s.run();
+        assert.equal((await s.h.waits.list(s.key)).length, 1);
+        s.h.host.addThread(s.pr.ref, { author: HELPER });
+        const comment = s.h.host.addComment(s.target, HELPER, "I left a remark.");
+        await s.h.run(s.h.jobFor(kind, s.pr.ref, { commentId: comment.id }, "event"));
+        s.h.clock.advance(2 * MINUTE);
+        const ran: JobKind[] = [];
+        for (;;) {
+          const [next] = (await s.h.store.list({ threadKey: s.key, states: ["queued"] })).filter(
+            (job) => job.kind !== "run.fixer",
+          );
+          if (next === undefined) break;
+          ran.push(next.kind);
+          await s.h.run(again(next, s.key));
+        }
+        assert.deepEqual(ran, ["run.external-review"]);
+        assert.deepEqual(kinds(await s.h.store.list({ states: ["queued"] })), ["run.fixer"]);
+        // A second look at the same findings, whatever brought it, leaves the fixer alone.
+        assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+      });
+    }
+
+    it("are looked for late without asking a reviewer that is still due", async () => {
+      const second = { login: "second[bot]", id: "9002", isBot: true };
+      const reviewers = [helper(), helper({}, "second", "hidden", second)];
+      const s = scene("advisory", reviewers);
+      s.h.settings = { ...settingsOf(s), fixesAdvisory: true };
+      s.h.host.addThread(s.pr.ref, { author: HELPER });
+      const look = s.h.jobFor("run.external-review", s.pr.ref, { late: true }, "late");
+      const { queued } = await s.h.run(look);
+      assert.deepEqual(kinds(queued), ["run.fixer"]);
+      assert.deepEqual(s.summons(), []);
+    });
+
+    it("leave what the gate waits for alone when the round is taken or a limit stops it", async () => {
+      const s = fixing();
+      const until = new Date(s.h.clock.now().getTime() + 60 * MINUTE);
+      const followUp = { kind: "run.merge" as const, payload: { headSha: s.pr.headSha } };
+      const waitForChecks = () =>
+        s.h.waits.wait(s.key, s.pr.headSha, "checks-pending", ["checks"], until, { followUp });
+      await waitForChecks();
+      s.h.host.addThread(s.pr.ref, { author: HELPER });
+      const look = () =>
+        s.h.run(s.h.jobFor("run.external-review", s.pr.ref, { late: true }, "late"));
+      const { governor } = s.h;
+      s.h.governor = () => ({ action: "stop", reason: "limit-fix-rounds", detail: "8 of 8" });
+      const nothing = async (): Promise<void> => {
+        const { job, queued } = await look();
+        assert.equal(job.outcome?.reason, "external-no-late-findings");
+        assert.deepEqual(kinds(queued), []);
+        assert.equal((await s.h.waits.list(s.key)).length, 1);
+      };
+      await nothing();
+      s.h.governor = governor;
+      assert.deepEqual(kinds((await look()).queued), ["run.fixer"]);
+      await idle(s);
+      await waitForChecks();
+      await nothing();
     });
 
     it("reach the fixer also when they come after the wait has ended and the gate has parked", async () => {
@@ -426,6 +495,9 @@ describe("run.external-review handler", () => {
       await event("review", "r2");
       const [found] = await late();
       assert.ok(found !== undefined);
+      const gap = found.availableAt.getTime() - s.h.clock.now().getTime();
+      assert.equal(gap, 2 * MINUTE, "one look every two minutes at most");
+      s.h.clock.advance(gap);
       const { job, queued } = await s.h.run(again(found, s.key));
       assert.equal(job.outcome?.reason, "external-changes");
       assert.ok(kinds(queued).includes("run.fixer"));
