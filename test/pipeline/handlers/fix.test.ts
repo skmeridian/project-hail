@@ -1680,7 +1680,6 @@ test("a failure on the merge queue's commit that the fixer leaves unchanged tell
   await w.effects.confirm(THREAD, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
     batchSha: "b".repeat(40),
     removalAt: removal,
-    rounds: 1,
     told: false,
     checks: [
       {
@@ -1731,7 +1730,7 @@ test("a repository without a fixer records that the round for the merge queue's 
   const head = w.head();
   const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
   const checks = [{ name: "heavy" }];
-  const row = { batchSha: "b".repeat(40), removalAt: "2026-12-27T00:00:00.000Z", rounds: 1 };
+  const row = { batchSha: "b".repeat(40), removalAt: "2026-12-27T00:00:00.000Z" };
   await w.effects.reserve(THREAD, kind, head, head);
   await w.effects.confirm(THREAD, kind, head, { ...row, tried: false, told: false, checks });
   w.agent.fixSettings = null;

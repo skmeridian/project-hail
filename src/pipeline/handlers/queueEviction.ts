@@ -11,7 +11,7 @@ import type { RerunCandidate } from "../merge/rerun.js";
 
 import { readCheckOutputs } from "./checkLogs.js";
 import type { FailingCheck } from "./fixPorts.js";
-import type { MergeRun } from "./mergeRun.js";
+import type { MergeJob, MergeRun } from "./mergeRun.js";
 
 /** A check that failed on the commit the queue tested, with what its output says. All text is untrusted. */
 export interface FailedInQueue {
@@ -144,7 +144,7 @@ function lineOf(output: string | null): FailingLine | null {
 
 /** Where the check itself says that it failed; empty when it says nothing or cannot be read. */
 async function readPlaces(
-  { ctx, scope }: MergeRun,
+  { ctx, scope }: MergeJob,
   { annotationsId }: FailingCheck,
   locate: SecretLocator,
 ): Promise<readonly FailurePlace[]> {
@@ -166,7 +166,7 @@ async function readPlaces(
  * A run that cannot be read has no entry, so its checks count as real failures.
  */
 async function readBrokenOff(
-  { ctx, scope }: MergeRun,
+  { ctx, scope }: MergeJob,
   runIds: ReadonlySet<string>,
 ): Promise<ReadonlyMap<string, BrokenOffJob["step"]>> {
   const found = new Map<string, BrokenOffJob["step"]>();
@@ -182,7 +182,7 @@ async function readBrokenOff(
 }
 
 export async function readFailed(
-  run: MergeRun,
+  run: MergeJob,
   batchSha: string,
 ): Promise<{ failed: readonly QueueFailure[]; running: boolean } | null> {
   const { deps, ctx, scope } = run;

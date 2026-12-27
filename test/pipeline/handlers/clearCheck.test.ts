@@ -362,7 +362,6 @@ describe("the check that nothing holds the pull request back", () => {
     const row = {
       batchSha: "b".repeat(40),
       removalAt: "2026-12-27T00:00:00.000Z",
-      rounds: 1,
       told: false,
       checks: [{ name: "heavy" }],
     };

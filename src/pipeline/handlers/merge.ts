@@ -35,7 +35,6 @@ import type { AtQueue } from "./queueCheck.js";
 import { QUEUE_CHECK_PENDING } from "./queueBlock.js";
 import { followForeign, followsForeign, foreignEntryLeft } from "./queueForeign.js";
 import { leaveQueueWhenHeld } from "./queueHold.js";
-import { onQueueRemoval } from "./queueElsewhere.js";
 import { resumeEviction } from "./queueRerun.js";
 import { leaveQueueWhenStopped } from "./queueStop.js";
 import { orUndecided, recordDecision, reviewsUsed, UndecidedError } from "./shadowDecision.js";
@@ -273,8 +272,6 @@ async function mergeHead(
   if (plan.mode === "manual") {
     const last = await lastLook(run, fresh);
     if (last.kind !== "plan") return last;
-    const elsewhere = await onQueueRemoval(run, last);
-    if (elsewhere !== null) return elsewhere;
     await recordDecision(run, {
       ...reviewsUsed(fresh.snapshot),
       ...onlyIf("merge-mode", "manual"),
@@ -556,18 +553,7 @@ class NotReadyError extends Error {
   }
 }
 
-/** The wait for the merger that acts on Hail's check (`checks.publish.clear`). */
-const MERGED_ELSEWHERE = "merged-elsewhere";
-/** How often Hail looks at a pull request that somebody else is to merge. */
-const ELSEWHERE_LOOK_MS = 10 * 60_000;
-
-/**
- * `manual` mode: one comment says the pull request is ready; a person merges.
- *
- * Where another program merges on Hail's word (`checks.publish.clear`), Hail
- * keeps looking: the base branch may move on and conflict before that program
- * comes to it. The gate decides at each look, as it did before the comment.
- */
+/** `manual` mode: one comment says the pull request is ready; a person merges. */
 async function markReady(
   run: MergeRun,
   plan: MergePlan,
@@ -603,17 +589,7 @@ async function markReady(
   if (result === "posted") {
     deps.metrics.inc("hail_merges_total", { mode: "manual", result: "requested" });
   }
-  if (scope.settings.clearCheck === undefined || writeModeOf(scope.host, scope.repo) !== "live") {
-    return ended("merge-marked-ready", "a person merges this pull request");
-  }
-  const { kind, payload } = stepJob("run.merge", threadKey, head);
-  const until = new Date(deps.clock.now().getTime() + ELSEWHERE_LOOK_MS);
-  const triggers = ["command", "push", "checks", "review", "manual"] as const;
-  await deps.waits.wait(threadKey, head, MERGED_ELSEWHERE, triggers, until, {
-    onExpiry: "resume",
-    followUp: { kind, payload },
-  });
-  return ended("merge-marked-ready", "somebody else merges it; Hail looks again meanwhile");
+  return ended("merge-marked-ready", "a person merges this pull request");
 }
 
 /** What there is to settle: every answer but the held-back call of shadow mode. */

@@ -9,7 +9,9 @@ import type { GateDeps } from "./gateFacts.js";
 import { showAtQueue } from "./queueCheck.js";
 import { plannedLook } from "./queueHold.js";
 import { lookForLateAnswer } from "./advisoryFix.js";
+import { conflictWhileClear } from "./clearConflict.js";
 import { factsOrTakeBack, showClear } from "./clearCheck.js";
+import { onQueueRemoval } from "./queueElsewhere.js";
 import { FIRST_ANSWER, showReviews, standingState } from "./reviewCheck.js";
 
 /** Log event of a look that had nothing to do. */
@@ -70,8 +72,10 @@ export async function lookAtReviewCheck(
  * reviews of the same commit no longer say so.
  *
  * Invariants:
- * - It only corrects the check. It plans no step, ends no wait and starts no
- *   review, so it never counts as something that carries the thread.
+ * - It only corrects the check. It ends no wait and starts no review, so it
+ *   never counts as something that carries the thread. The steps it plans
+ *   settle a conflict ({@link conflictWhileClear}) and a failure in another
+ *   program's merge queue ({@link onQueueRemoval}).
  * - It reads no more than the check itself until Hail has published one at the
  *   head: before that the gate has not looked, and it publishes when it does.
  *   Only a look that a passed review asked for (`showPassNow`) may be the first.
@@ -104,8 +108,20 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const facts = await factsOrTakeBack(deps, ctx, scope, ctx.job.threadKey, head);
     const shown = await showReviews(deps, ctx, scope, facts);
     const cleared = await showClear(deps, ctx, scope, ctx.job.threadKey, head, facts);
-    // The queue may merge on the commit it built before the entry is looked at again.
+    // Another merger goes on with this answer. The gate may have parked, so it does not see the conflict.
     const told: NewJob[] = [];
+    const setup = deps.gateFor(repo, facts.rules);
+    // Where Hail merges itself, its gate and its own queue entry see to both.
+    const elsewhere = setup?.merge.mode === "manual";
+    if (elsewhere && (cleared === "clear" || cleared === "fixing")) {
+      const { threadKey } = ctx.job;
+      told.push(...(await onQueueRemoval({ deps, ctx, scope, setup, threadKey, head })));
+    }
+    // A failure of the queue goes first: the fixer's push is a new commit.
+    if (elsewhere && cleared === "clear" && told.length === 0) {
+      told.push(...(await conflictWhileClear(deps, ctx, scope, pull, facts)));
+    }
+    // The queue may merge on the commit it built before the entry is looked at again.
     if (pull.inMergeQueue !== false) {
       const { threadKey } = ctx.job;
       const atQueue = await showAtQueue({ deps, ctx, scope, threadKey }, facts);

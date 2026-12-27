@@ -224,7 +224,11 @@ describe("the findings of an advisory external review that the repository has fi
     h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: "" };
     assert.ok(h.settings);
     const reader = { login: "second-reader[bot]", id: "9100", isBot: true };
-    h.settings = { ...h.settings, fixesAdvisory: true, externalReviewerIds: [reader.id] };
+    h.settings = {
+      ...h.settings,
+      ...{ fixesAdvisory: true, externalReviewerIds: [reader.id] },
+      ...{ reviewCheck: "hail/review", clearCheck: "hail/clear" },
+    };
     const reviewer = createCommentSummonedReviewer({
       ...{ kind: "comment-summoned", id: "second" },
       actors: [{ id: reader.id, login: reader.login, bot: true }],
@@ -267,6 +271,15 @@ describe("the findings of an advisory external review that the repository has fi
     const [now] = await h.host.threads.list(pr.ref);
     assert.equal(now?.resolved, false);
     assert.equal(now.replies.length, 1, "the fixer's reason stands in the thread");
+
+    // The other merger still sees a success, so a later conflict is settled although Hail has stopped.
+    h.host.setMergeability(pr.ref, { conflicts: "conflicting", hostVerdict: "blocked" });
+    h.clock.advance(10 * 60_000);
+    const { queued } = await h.run(h.jobFor("run.review-check", pr.ref, {}, "regular"));
+    assert.deepEqual(
+      queued.map(({ kind }) => kind),
+      ["run.resolve-conflict"],
+    );
   });
 });
 

@@ -17,7 +17,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Current state
 
 - In manual mode, with `checks.publish.clear` set, a removal for a failed check on the queue's own commit is handed to the fixer when the failure belongs to this pull request. `hail/clear` stays pending with the reason `fixing` while that goes on.
-- A failure that also failed on the parent commit, or one outside the code, is left alone. What Hail cannot tell asks a person once. Two tries at one commit; the third asks a person.
+- A failure that also failed on the parent commit, or one outside the code, is left alone. What Hail cannot tell asks a person once. One round of the fixer for each removal; after it a person decides.
 
 ### Next steps
 

@@ -12,15 +12,11 @@ import type { JsonObject, JsonValue } from "../../core/types.js";
 import type { QueueCheckView } from "./gateFacts.js";
 import type { QueueFailure } from "./queueEviction.js";
 
-/** Fixer rounds at one head. The next removal asks a person. */
-export const MAX_ROUNDS = 2;
-
 export const UNCLEAR = "queue-removal-unclear";
-export const REPEATED = "queue-failure-repeated";
 
 export const UNFIXED = "queue-failure-open";
 
-export type PersonReason = typeof UNCLEAR | typeof REPEATED | typeof UNFIXED;
+export type PersonReason = typeof UNCLEAR | typeof UNFIXED;
 
 /** A check kept on the failure row. No log text. */
 export interface StoredCheck {
@@ -33,7 +29,6 @@ export interface StoredCheck {
 export interface FailureDetail {
   readonly batchSha: string;
   readonly removalAt: string;
-  readonly rounds: number;
   /** The fixer's round ended at this head without a push. */
   readonly tried: boolean;
   /** A person was told, so nothing is being fixed any more. */
@@ -43,9 +38,9 @@ export interface FailureDetail {
 
 export type Judgement =
   | { readonly kind: "skip"; readonly why: string }
-  | { readonly kind: "wait"; readonly ms: number }
+  | { readonly kind: "wait" }
   | { readonly kind: "notice"; readonly reason: PersonReason }
-  | { readonly kind: "fix"; readonly rounds: number; readonly checks: readonly StoredCheck[] };
+  | { readonly kind: "fix"; readonly checks: readonly StoredCheck[] };
 
 /**
  * Whose failure the checks are. `ours` keeps only the checks that belong to
@@ -57,7 +52,7 @@ export type Judgement =
  */
 type Blame =
   | { readonly kind: "skip"; readonly why: string }
-  | { readonly kind: "wait"; readonly ms: number }
+  | { readonly kind: "wait" }
   | { readonly kind: "notice"; readonly reason: PersonReason }
   | { readonly kind: "ours"; readonly checks: readonly StoredCheck[] };
 
@@ -85,9 +80,8 @@ export function failureDetail(detail: JsonObject | null | undefined): FailureDet
   if (detail === null || detail === undefined) return null;
   const batchSha = text(detail["batchSha"]);
   const removalAt = text(detail["removalAt"]);
-  const rounds = detail["rounds"];
   const checks = detail["checks"];
-  if (batchSha === undefined || removalAt === undefined || typeof rounds !== "number") return null;
+  if (batchSha === undefined || removalAt === undefined) return null;
   if (!Array.isArray(checks)) return null;
   const parsed: StoredCheck[] = [];
   for (const check of checks) {
@@ -106,7 +100,7 @@ export function failureDetail(detail: JsonObject | null | undefined): FailureDet
     });
   }
   const [tried, told] = [detail["tried"] === true, detail["told"] === true];
-  return { batchSha, removalAt, rounds, tried, told, checks: parsed };
+  return { batchSha, removalAt, tried, told, checks: parsed };
 }
 
 /** The checks as JSON. Absent fields are left out, so the row stores no `undefined`. */
@@ -156,7 +150,7 @@ export function attribute(
     else elsewhere = true;
   }
   if (ours.length > 0) return { kind: "ours", checks: ours };
-  if (wait && !expired) return { kind: "wait", ms: 0 };
+  if (wait && !expired) return { kind: "wait" };
   if (wait || unclear || inCode.length === 0) return { kind: "notice", reason: UNCLEAR };
   return elsewhere ? { kind: "skip", why: "parent" } : { kind: "notice", reason: UNCLEAR };
 }

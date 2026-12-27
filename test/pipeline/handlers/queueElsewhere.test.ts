@@ -12,9 +12,11 @@ import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
 import {
   QUEUE_FAILURE_ELSEWHERE_EFFECT,
   QUEUE_REMOVAL_HANDLED_EFFECT,
+  settleQueueFailure,
 } from "../../../src/pipeline/handlers/queueElsewhere.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import { attribute } from "../../../src/pipeline/handlers/queueElsewhereDecide.js";
+import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -32,16 +34,19 @@ interface Scene {
   readonly h: StageHarness;
   readonly pr: PullRequest;
   readonly key: string;
-  merge(): Promise<RunReport>;
+  /** One regular look; before the first one at a head, the gate says clear there. */
+  look(): Promise<RunReport & { readonly said: string }>;
   sent(op: string): number;
   head(): string;
 }
 
 function scene(config: Partial<MergeConfig> = { mode: "manual" }): Scene {
-  const h = createStageHarness({ stages: { internal: "off", external: "off" } });
+  const h = createStageHarness({ stages: { internal: "required", external: "off" } });
+  h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
   h.mergeConfig = { ...h.mergeConfig, ...config };
   const pr = h.addOptedInPr();
   const key = h.threadKey(pr.ref);
+  let gated = "";
   assert.ok(h.settings !== null);
   h.settings = { ...h.settings, reviewCheck: "hail/review", clearCheck: "hail/clear" };
   return {
@@ -49,10 +54,25 @@ function scene(config: Partial<MergeConfig> = { mode: "manual" }): Scene {
     pr,
     key,
     head: () => h.host.peekPr(pr.ref).headSha,
-    merge: async () => {
-      await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice"]);
-      const headSha = h.host.peekPr(pr.ref).headSha;
-      return h.run(h.jobFor("run.merge", pr.ref, { headSha, execute: true }, "execute"));
+    look: async () => {
+      const { headSha } = h.host.peekPr(pr.ref);
+      await h.store.supersedeQueued(key, "test", ["run.merge", "run.notice", "run.review-check"]);
+      if (gated !== headSha) {
+        gated = headSha;
+        await h.verdicts.record({
+          ...{ threadKey: key, headSha, source: "internal", verdict: "pass" },
+          ...{ cycle: 1, detail: ON_MAIN },
+        });
+        await h.run(h.jobFor("run.merge", pr.ref, { headSha }, "gate"));
+        await h.store.supersedeQueued(key, "test", ["run.merge", "run.review-check"]);
+      }
+      const from = h.log.events.length;
+      const report = await h.run(h.jobFor("run.review-check", pr.ref, {}, "regular"));
+      const last = h.log.events
+        .slice(from)
+        .findLast(({ name }) => name === "merge.queue-elsewhere")?.fields;
+      const said = [last?.["decision"], last?.["why"]].filter((word) => typeof word === "string");
+      return { ...report, said: said.join(" ") };
     },
     sent: (op) => h.host.writes().filter((call) => call.op === op).length,
   };
@@ -136,14 +156,14 @@ describe("a merge queue that is not Hail's", () => {
     const old = scene();
     const at = new Date(old.h.clock.now().getTime() - 60_000).toISOString();
     old.h.host.setQueueRemoval(old.pr.ref, { at, reason: "checks-failed", batchSha: BATCH });
-    assert.equal((await old.merge()).job.outcome?.reason, "merge-marked-ready");
+    assert.equal((await old.look()).said, "");
     assert.equal(
       await old.h.effects.get(old.key, QUEUE_REMOVAL_HANDLED_EFFECT, handledKey(old, at)),
       null,
     );
 
     const moved = scene();
-    assert.equal((await moved.merge()).job.outcome?.reason, "merge-marked-ready");
+    assert.equal((await moved.look()).said, "");
     moved.h.clock.advance(60_000);
     const removed = new Date(moved.h.clock.now().getTime()).toISOString();
     moved.h.host.noteCommit(moved.pr.ref.repo, BATCH, [PARENT]);
@@ -162,8 +182,8 @@ describe("a merge queue that is not Hail's", () => {
     });
     moved.h.clock.advance(60_000);
     moved.h.host.pushHead(moved.pr.ref);
-    const { job, queued } = await moved.merge();
-    assert.equal(job.outcome?.reason, "merge-marked-ready");
+    const { said, queued } = await moved.look();
+    assert.equal(said, "");
     assert.equal(fixers(queued).length, 0);
   });
 
@@ -171,25 +191,24 @@ describe("a merge queue that is not Hail's", () => {
     const s = scene();
     arm(s, "passed");
     s.h.host.setQueueState(s.pr.ref, "queued");
-    assert.equal((await s.merge()).job.outcome?.reason, "merge-marked-ready");
+    assert.equal((await s.look()).said, "");
     assert.equal(fixers(await s.h.store.list({ threadKey: s.key })).length, 0);
     s.h.host.setQueueState(s.pr.ref, null);
-    assert.equal(fixers((await s.merge()).queued).length, 1);
+    assert.equal(fixers((await s.look()).queued).length, 1);
   });
 
   it("handles one removal once, although the job runs twice", async () => {
     const s = scene();
     const at = arm(s, "passed");
-    const first = await s.merge();
+    const first = await s.look();
     assert.equal(fixers(first.queued).length, 1);
     assert.equal(fixers(first.queued)[0]?.payload["source"], "queue");
     assert.equal(
       (await s.h.effects.get(s.key, QUEUE_REMOVAL_HANDLED_EFFECT, handledKey(s, at)))?.state,
       "confirmed",
     );
-    const second = await s.merge();
-    // The fixer is still queued, so the gate treats it as a pending instruction and does not mark ready.
-    assert.equal(second.job.outcome?.reason, "instruction-pending");
+    const second = await s.look();
+    assert.equal(second.said, "");
     const queued = await s.h.store.list({
       threadKey: s.key,
       kinds: ["run.fixer"],
@@ -197,10 +216,6 @@ describe("a merge queue that is not Hail's", () => {
     });
     assert.equal(queued.length, 1);
     assert.equal(queued[0]?.payload["source"], "queue");
-    assert.equal(
-      (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail?.["rounds"],
-      1,
-    );
   });
 
   it("queues the fixer once when the job dies after the row is recorded", async () => {
@@ -211,22 +226,16 @@ describe("a merge queue that is not Hail's", () => {
       await confirm(threadKey, kind, key, detail);
       if (kind === QUEUE_REMOVAL_HANDLED_EFFECT) throw new Error("killed");
     };
-    const died = await s.merge();
+    const died = await s.look();
     assert.notEqual(died.job.state, "done");
     assert.equal(fixers(died.queued).length, 0);
-    const row = await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head());
-    assert.equal(row?.detail?.["rounds"], 1);
     assert.equal(
       (await s.h.effects.get(s.key, QUEUE_REMOVAL_HANDLED_EFFECT, handledKey(s, at)))?.state,
       "confirmed",
     );
     s.h.effects.confirm = confirm;
-    const again = await s.merge();
+    const again = await s.look();
     assert.equal(fixers(again.queued).length, 1);
-    assert.equal(
-      (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail?.["rounds"],
-      1,
-    );
   });
 
   it("leaves a merge, a removal by hand and a conflict to the gate", async () => {
@@ -238,8 +247,8 @@ describe("a merge queue that is not Hail's", () => {
       const s = scene();
       const at = new Date(s.h.clock.now().getTime() + 60_000).toISOString();
       s.h.host.setQueueRemoval(s.pr.ref, { at, reason, batchSha: BATCH });
-      const { job, queued } = await s.merge();
-      assert.equal(job.outcome?.reason, "merge-marked-ready", reason);
+      const { said, queued } = await s.look();
+      assert.equal(said, `skip ${reason}`);
       assert.deepEqual(notices(queued), []);
       assert.equal(fixers(queued).length, 0);
       assert.equal(
@@ -253,30 +262,28 @@ describe("a merge queue that is not Hail's", () => {
     const s = scene();
     const at = new Date(s.h.clock.now().getTime() + 60_000).toISOString();
     s.h.host.setQueueRemoval(s.pr.ref, { at, reason: "checks-timed-out" });
-    const once = await s.merge();
-    assert.equal(once.job.outcome?.reason, "queue-removal-unclear");
+    const once = await s.look();
+    assert.equal(once.said, "notice queue-removal-unclear");
     assert.deepEqual(notices(once.queued), ["queue-removal-unclear"]);
-    // A second merge must not cancel the notice that is still waiting to be posted.
-    const twice = await s.h.run(
-      s.h.jobFor("run.merge", s.pr.ref, { headSha: s.head(), execute: true }, "again"),
-    );
-    assert.equal(twice.job.outcome?.reason, "merge-marked-ready");
-    assert.deepEqual(notices(twice.queued), ["queue-removal-unclear"]);
+    // Once: also while that notice still waits to be posted.
+    await s.h.store.supersedeQueued(s.key, "test", ["run.review-check"]);
+    const again = await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "again"));
+    assert.deepEqual(notices(again.queued), ["queue-removal-unclear"]);
   });
 
   it("asks a person when the parent commit cannot be read", async () => {
     const s = scene();
     arm(s, "missing");
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "queue-removal-unclear");
+    const { said, queued } = await s.look();
+    assert.equal(said, "notice queue-removal-unclear");
     assert.equal(fixers(queued).length, 0);
   });
 
   it("hands the failure to the fixer when the same check passed on the parent", async () => {
     const s = scene();
     const at = arm(s, "passed");
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "queue-failure-elsewhere");
+    const { said, queued } = await s.look();
+    assert.equal(said, "fix");
     assert.equal(fixers(queued).length, 1);
     assert.equal(
       queued.some((item) => item.kind === "run.review-check"),
@@ -292,8 +299,8 @@ describe("a merge queue that is not Hail's", () => {
   it("leaves a check that failed on the parent commit alone", async () => {
     const s = scene();
     arm(s, "failed");
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "merge-marked-ready");
+    const { said, queued } = await s.look();
+    assert.equal(said, "skip parent");
     assert.deepEqual(notices(queued), []);
     assert.equal(fixers(queued).length, 0);
     assert.equal(
@@ -305,29 +312,29 @@ describe("a merge queue that is not Hail's", () => {
   it("looks again while the parent check is still running, and not after half an hour", async () => {
     const s = scene();
     const at = arm(s, "pending");
-    const waiting = await s.merge();
-    assert.equal(waiting.job.outcome?.reason, "queue-removal-pending");
+    const waiting = await s.look();
+    assert.equal(waiting.said, "wait");
     assert.equal(
       await s.h.effects.get(s.key, QUEUE_REMOVAL_HANDLED_EFFECT, handledKey(s, at)),
       null,
     );
     s.h.clock.advance(31 * 60_000);
-    const later = await s.merge();
-    assert.equal(later.job.outcome?.reason, "queue-removal-unclear");
+    const later = await s.look();
+    assert.equal(later.said, "notice queue-removal-unclear");
     assert.equal(fixers(later.queued).length, 0);
   });
 
   it("waits while the queue's own checks are still running", async () => {
     const s = scene();
     arm(s, "passed", { running: true });
-    assert.equal((await s.merge()).job.outcome?.reason, "queue-removal-pending");
+    assert.equal((await s.look()).said, "wait");
   });
 
   it("treats a failing file of this pull request as its own, whatever the parent says", async () => {
     const s = scene();
     arm(s, "missing", { file: true });
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "queue-failure-elsewhere");
+    const { said, queued } = await s.look();
+    assert.equal(said, "fix");
     assert.equal(fixers(queued).length, 1);
     const detail = (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail;
     assert.equal(JSON.stringify(detail).includes("AssertionError"), false);
@@ -337,61 +344,56 @@ describe("a merge queue that is not Hail's", () => {
     const s = scene();
     arm(s, "passed");
     s.h.host.setBrokenOff(s.pr.ref.repo, "77", [{ name: "heavy", step: "unfinished" }]);
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "merge-marked-ready");
+    const { said, queued } = await s.look();
+    assert.equal(said, "skip outside");
     assert.deepEqual(notices(queued), []);
     assert.equal(fixers(queued).length, 0);
   });
 
-  it("starts one more round for a later removal, and asks a person at the third", async () => {
+  it("does not wait for the gate, which may wait for an approval that the merger gives", async () => {
     const s = scene();
-    arm(s, "passed");
-    assert.equal(fixers((await s.merge()).queued).length, 1);
-    const told = async (): Promise<void> => {
-      await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
-      const row = await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head());
-      assert.ok(row?.detail !== undefined && row.detail !== null);
-      await s.h.effects.confirm(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head(), {
-        ...row.detail,
-        told: true,
-      });
+    const asks = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+    const terms = { ...asks, methods: null, queue: false, signed: false };
+    s.h.world.hostRules = {
+      ...{ state: "read", hidden: null, unsigned: null },
+      sources: [{ rules: [], mayBypass: false, confirmable: true, terms }],
+      lastPusher: { ok: true, value: BOB },
     };
-    await told();
-    const second = new Date(s.h.clock.now().getTime() + 2 * 60_000).toISOString();
-    s.h.host.setQueueRemoval(s.pr.ref, { at: second, reason: "checks-failed", batchSha: BATCH });
-    const again = await s.merge();
-    assert.equal(fixers(again.queued).length, 1);
-    assert.equal(
-      (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail?.["rounds"],
-      2,
+    arm(s, "passed");
+    const { said, queued } = await s.look();
+    const waits = await s.h.waits.list(s.key);
+    assert.deepEqual(
+      waits.map(({ reason }) => reason),
+      ["approvals-missing"],
     );
-    await told();
-    const third = new Date(s.h.clock.now().getTime() + 3 * 60_000).toISOString();
-    s.h.host.setQueueRemoval(s.pr.ref, { at: third, reason: "checks-failed", batchSha: BATCH });
-    const stop = await s.merge();
-    assert.equal(stop.job.outcome?.reason, "queue-failure-repeated");
-    assert.equal(fixers(stop.queued).length, 0);
-    assert.equal(
-      (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail?.["rounds"],
-      2,
-    );
-    assert.equal(
-      (await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()))?.detail?.["told"],
-      true,
-    );
+    assert.equal(said, "fix");
+    assert.equal(fixers(queued).length, 1);
+  });
+
+  it("starts anew for a later removal, once a person let the queue try the commit again", async () => {
+    const s = scene();
+    arm(s, "missing");
+    assert.equal((await s.look()).said, "notice queue-removal-unclear");
+    await settleQueueFailure(s.h.deps, s.key, s.head());
+    assert.equal((await s.look()).said, "", "the removal it was told about is settled");
+    s.h.clock.advance(60_000);
+    arm(s, "passed");
+    const { said, queued } = await s.look();
+    assert.equal(said, "fix");
+    assert.equal(fixers(queued).length, 1);
   });
 
   it("tells a person once when the fixer's round ended without a change, and starts no other", async () => {
     const s = scene();
     arm(s, "passed");
-    assert.equal(fixers((await s.merge()).queued).length, 1);
+    assert.equal(fixers((await s.look()).queued).length, 1);
     await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
     const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
     const row = await s.h.effects.get(s.key, kind, s.head());
     assert.ok(row?.detail !== undefined && row.detail !== null);
     await s.h.effects.confirm(s.key, kind, s.head(), { ...row.detail, tried: true });
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "queue-failure-open");
+    const { said, queued } = await s.look();
+    assert.equal(said, "notice queue-failure-open");
     assert.deepEqual([notices(queued), fixers(queued)], [["queue-failure-open"], []]);
     assert.equal((await s.h.effects.get(s.key, kind, s.head()))?.detail?.["told"], true);
   });
@@ -401,7 +403,7 @@ describe("a merge queue that is not Hail's", () => {
     await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
     s.h.clock.advance(60_000);
     arm(s, "missing");
-    const { queued } = await s.merge();
+    const { queued } = await s.look();
     assert.deepEqual(notices(queued), ["queue-removal-unclear"]);
     assert.ok(queued.some(({ kind }) => kind === "run.review-check"));
     const row = () => s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head());
@@ -409,7 +411,7 @@ describe("a merge queue that is not Hail's", () => {
     const { id } = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:retry");
     await s.h.run(s.h.jobFor("comment", s.pr.ref, { commentId: id }, id));
     assert.equal(await row(), null);
-    const after = await s.merge();
+    const after = await s.look();
     assert.deepEqual([notices(after.queued), fixers(after.queued)], [[], []], "judged once");
   });
 
@@ -420,7 +422,7 @@ describe("a merge queue that is not Hail's", () => {
     Reflect.deleteProperty(settings, "clearCheck");
     s.h.settings = settings;
     arm(s, "passed");
-    assert.equal(fixers((await s.merge()).queued).length, 0);
+    assert.equal(fixers((await s.look()).queued).length, 0);
   });
 
   it("does not mark the removal handled when a hold appears before the write", async () => {
@@ -435,8 +437,8 @@ describe("a merge queue that is not Hail's", () => {
         });
       },
     });
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "hold");
+    const { said, queued } = await s.look();
+    assert.equal(said, "");
     assert.equal(fixers(queued).length, 0);
     assert.equal(await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head()), null);
     assert.equal(
@@ -449,8 +451,8 @@ describe("a merge queue that is not Hail's", () => {
     const s = scene();
     arm(s, "passed");
     s.h.mode = "shadow";
-    const { job, queued } = await s.merge();
-    assert.equal(job.outcome?.reason, "merge-marked-ready");
+    const { said, queued } = await s.look();
+    assert.equal(said, "");
     assert.equal(fixers(queued).length, 0);
     assert.deepEqual(notices(queued), []);
     assert.equal(s.sent("comments.post"), 0);

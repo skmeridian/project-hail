@@ -82,7 +82,6 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-armed": "Hail asked the code host to merge as soon as its rules are met.",
   "merge-enqueued": "Hail put it into the merge queue.",
   "merge-merged": "Hail merged it.",
-  "merged-elsewhere": "It is ready. Hail looks again now and then until somebody has merged it.",
   "merge-queue-closed": "The pull request was closed while it was in the merge queue.",
   "merge-queue-unknown": "The state of the merge queue is not known. Hail looks again.",
   "merge-queued": "It is in the merge queue.",
@@ -118,11 +117,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "ownership-lost": "Another worker took over the repository and goes on.",
   "pause-cleared": "A pause was ended, and the work goes on.",
   posted: "The notice was posted.",
-  "queue-failure-elsewhere":
-    "A check failed on the merge queue's commit. Hail hands it to the fixer.",
   "queue-look": "Hail looks at the merge queue again.",
-  "queue-removal-pending":
-    "Checks on the merge queue's commit have not finished. Hail looks again.",
   "queue-rerun": "Checks of the merge queue run again.",
   "queued-twin": "The same work was already queued.",
   "rate-limited": "The code host asked Hail to slow down. Hail goes on by itself.",
@@ -351,8 +346,6 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "queue-failed-at-head": "The merge queue already refused this commit once.",
   "queue-failure-open":
     "A check failed in the merge queue, and the fixer's round ended without a change.",
-  "queue-failure-repeated":
-    "The merge queue removed the pull request again after two tries to fix the failing test.",
   "queue-not-left": "It should leave the merge queue, and that is not confirmed.",
   "queue-removal-unclear":
     "The merge queue removed the pull request, and Hail could not tell whether this change failed the check.",
