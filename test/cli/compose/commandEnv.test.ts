@@ -36,20 +36,23 @@ it("ends what a command leaves running in the scratch folder of its run", async 
   const [cwd, scratch] = [path.join(root, "job", "repo"), path.join(root, "job", "scratch")];
   for (const dir of [cwd, scratch]) await mkdir(dir, { recursive: true });
   const processHost = createNodeProcessHost({ trackIntervalMs: 0, sweepCwdUnder: [root] });
+  const deps = {
+    ...{ processHost, tracker: new MemoryResourceTracker(), log: new MemoryLogger() },
+    ...{ hostname: "worker-a", hostEnv: process.env, platform: process.platform },
+    identity: { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") },
+  };
+  // Windows starts nothing in an empty environment, so the command gets the one it has in use.
+  const env = await commandEnv(deps, { scratchDir: scratch, hostDir: path.join(root, "host") });
   let left = 0;
   const end = await runHostCommand(
-    {
-      ...{ processHost, tracker: new MemoryResourceTracker(), log: new MemoryLogger() },
-      ...{ hostname: "worker-a", hostEnv: process.env, platform: process.platform },
-      identity: { name: "hail-bot", email: ["hail-bot", "noreply.hail.invalid"].join("@") },
-    },
+    deps,
     {
       name: "tests",
       run: [process.execPath, CHILD_SCRIPT, "orphan", "detached", scratch],
       timeoutMs: 60_000,
     },
     {
-      ...{ cwd, ownDirs: [scratch], env: {}, jobId: "job-1", event: "check.command" },
+      ...{ cwd, ownDirs: [scratch], env, jobId: "job-1", event: "check.command" },
       ...{ signal: new AbortController().signal, onLeft: () => undefined },
       onLine: (line) => {
         left = Number(/^grandchild:(\d+)$/u.exec(line)?.[1] ?? left);
