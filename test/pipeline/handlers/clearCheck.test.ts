@@ -115,7 +115,12 @@ describe("the check that nothing holds the pull request back", () => {
     const s = scene();
     s.h.mergeConfig = { ...s.h.mergeConfig, mode: "manual" };
     s.h.world.budgetStopped = true;
+    s.h.world.secrets = "pending";
     await s.verdict("pass");
+    // A scan ends by itself, and the gate still asks for it.
+    assert.equal((await s.gate()).job.outcome?.reason, "secrets-clean-pending");
+    assert.deepEqual(await told(s), []);
+    s.h.world.secrets = "clean";
     assert.equal((await s.gate()).job.outcome?.reason, "budget-exhausted");
     assert.deepEqual(s.published(), ["success clear"]);
     assert.deepEqual(await told(s), []);
@@ -123,9 +128,9 @@ describe("the check that nothing holds the pull request back", () => {
     // Now something is left to do, and nothing to pay for it with.
     s.h.host.addThread(s.pr.ref, { author: MONA });
     await s.gate();
-    assert.equal((await told(s)).length, 1);
+    assert.deepEqual(await told(s), ["threads-unresolved"]);
     await s.gate();
-    assert.equal((await told(s)).length, 1);
+    assert.deepEqual(await told(s), ["threads-unresolved"]);
 
     // Where Hail merges itself, the budget stops the merge, so people are told.
     const own = scene();
