@@ -230,6 +230,12 @@ export interface FixWorkInput {
   readonly present: PresentBase;
   /** True when a round at this head already answered the advisory findings. */
   readonly answeredBefore: boolean;
+  /**
+   * True for the one round of a commit that an advisory external review was
+   * given (`takeAdvisoryFix`): its findings count, whatever an earlier round at
+   * this commit answered.
+   */
+  readonly forExternal?: boolean;
   /** What the fixer may read of an account's text (`fixTrust`). */
   readonly trust: (author: Actor | null) => Promise<TextTrust>;
   /** Whether the external finding with this id was declined at this head. */
@@ -286,7 +292,7 @@ export function internalWork(
  *   stage raised it: a pass of one stage never hides what another asked for.
  * - An `advisory` stage's findings are handed on only when the repository has
  *   advisory findings fixed and `fixSeverities` covers them, at most once per
- *   head, and they never block. A stage that is `off` gives none.
+ *   head (`forExternal` is a round of their own), and they never block. A stage that is `off` gives none.
  * - An external finding is read from the code host now, and a review thread
  *   keeps its own id. One whose id an internal finding also uses is counted
  *   as unreadable, because an answer to it would be ambiguous.
@@ -316,7 +322,9 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
 
   const blocks = stages.external === "required";
   const refs =
-    blocks || (stages.external === "advisory" && wantsAdvisory(EXTERNAL_SEVERITY))
+    blocks ||
+    (stages.external === "advisory" &&
+      (input.forExternal === true || wantsAdvisory(EXTERNAL_SEVERITY)))
       ? externalRefsAt(history, head)
       : [];
   if (refs.length > 0) {

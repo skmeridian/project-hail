@@ -306,6 +306,8 @@ export interface RepoSettings {
   readonly reviewCheck?: string;
   /** Name of the check that nothing holds the pull request back (`checks.publish.clear`). Absent: it publishes none. */
   readonly clearCheck?: string;
+  /** Findings of an `advisory` external review go to the fixer, once for a commit. Omitted: they are only recorded. */
+  readonly fixesAdvisory?: boolean;
   readonly reconcile: ReconcileSettings;
   /** The branches Hail never pushes to as the branch of a pull request, besides the default branch. */
   readonly namedBranches: NamedBranches;

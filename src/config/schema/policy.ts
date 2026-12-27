@@ -380,6 +380,8 @@ export const externalReview = z
     quorum: positiveInt.optional(),
     /** Above 0 the reviewers take turns, one per commit, changing after this many reviewed commits. 0: all are asked. */
     rotate_every_rounds: count.default(0),
+    /** What becomes of findings while `review.external` is `advisory`: `record`, or `fix` once for a commit. */
+    advisory_findings: z.enum(["record", "fix"]).default("record"),
   })
   .prefault({});
 
