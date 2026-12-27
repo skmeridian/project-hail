@@ -15,9 +15,10 @@ export const CLEAR_LOOKS_PER_RUN = 50;
 
 /**
  * The open, opted-in pull requests of the given repositories where the last
- * thing Hail is known to have said in its check for another merger (`checks.publish.clear`) at
- * the present head is that nothing holds them back. The one whose last look is
- * longest ago comes first. One with a look that is queued or runs is left out.
+ * thing Hail is known to have said in its check for another merger
+ * (`checks.publish.clear`) at the present head is that nothing holds them back, or that a failed merge
+ * test is being fixed. The one whose last look is longest ago comes first. One
+ * with a look that is queued or runs is left out.
  *
  * A write that was begun and never confirmed does not count: it may not have
  * arrived, and the look reads the code host and corrects either case.
@@ -41,7 +42,7 @@ export async function clearToMerge(
                ORDER BY e.updated_at DESC, e.key DESC
                LIMIT 1) said
       WHERE t.closed_at IS NULL
-        AND said.key LIKE t.head_sha || ':clear:clear:%'
+        AND (said.key LIKE t.head_sha || ':clear:clear:%' OR said.key LIKE t.head_sha || ':clear:fixing:%')
         AND EXISTS (SELECT 1 FROM opt_in o WHERE o.thread_key = t.thread_key AND NOT o.shadow)
         AND NOT EXISTS (SELECT 1 FROM job j
                          WHERE j.thread_key = t.thread_key AND j.kind = 'run.review-check'

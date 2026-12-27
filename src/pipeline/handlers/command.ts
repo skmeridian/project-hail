@@ -62,6 +62,7 @@ import { lookAtQueueNow } from "./queueHold.js";
 import { RESOLVE_ENDED_EFFECT } from "./resolveConflict.js";
 import { noteRefusedOn } from "./refusedOn.js";
 import { firstStage } from "./stages.js";
+import { settleQueueFailure } from "./queueElsewhere.js";
 import { voidStops } from "./startOver.js";
 import { takeReviewAgain } from "./reviewAgain.js";
 import { takeStillNeeded } from "./stillNeeded.js";
@@ -172,6 +173,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
+  await settleQueueFailure(deps, threadKey, head);
   await deps.waits.resume(threadKey, "command", head);
   if ((await otherLiveJobs(deps, ctx.job)).some(isLoopStep)) return [];
   await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);

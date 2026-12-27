@@ -20,6 +20,9 @@ export const QUEUE_POLL_MS = 5 * 60_000;
 /** What is known of a merge job before any fact is read. */
 export type MergeJob = Pick<MergeRun, "deps" | "ctx" | "scope" | "threadKey" | "head">;
 
+/** What a notice about a merge is built from. */
+export type Telling = MergeJob & { readonly setup: Pick<GateSetup, "notice"> };
+
 /** One run of the merge executor: the job, the repository's gate, and the head the gate passed. */
 export interface MergeRun {
   readonly deps: GateDeps;
@@ -89,18 +92,18 @@ export function ended(
 }
 
 /** A notice in the words of the repository's notice templates. */
-export function noticeOf(run: MergeRun, notice: Notice): Notice {
+export function noticeOf(run: Telling, notice: Notice): Notice {
   return run.setup.notice?.(notice) ?? notice;
 }
 
 /** The one notice job of a built notice, through the repository's notice templates. */
-export function tellNotice(run: MergeRun, notice: Notice): NewJob {
+export function tellNotice(run: Telling, notice: Notice): NewJob {
   return stopJob(noticeOf(run, notice));
 }
 
 /** The notice of a stop, in host wording. */
 export function stopNotice(
-  run: MergeRun,
+  run: Telling,
   reason: string,
   why: string,
   actions: readonly string[],
@@ -113,7 +116,7 @@ export function stopNotice(
 
 /** The one notice job of a stop, in host wording. */
 export function tell(
-  run: MergeRun,
+  run: Telling,
   reason: string,
   why: string,
   actions: readonly string[],

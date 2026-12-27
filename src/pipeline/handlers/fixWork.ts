@@ -354,7 +354,11 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   const noFinding = findings.length + internalBlockingIds.length + declined + unreadable === 0;
   if (noFinding && input.failingChecks !== null) {
     for (const check of await input.failingChecks()) {
-      const id = externalFindingId({ source: "check", id: check.name });
+      const removal = check.queueRemoval;
+      const id = externalFindingId({
+        source: "check",
+        id: removal === undefined ? check.name : `${check.name}@${removal}`,
+      });
       if (await input.declinedAt(id)) {
         declinedChecks += 1;
         continue;
@@ -362,11 +366,16 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       if (blockingIds.includes(id)) continue;
       const title = `Required check "${check.name}" failed`.slice(0, 200);
       const where = check.url === undefined ? "" : ` Its result: ${check.url}`;
+      // The queue's commit has a newer base. A test that passes here is not a fix.
+      const body =
+        removal === undefined
+          ? `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`
+          : `${title} on the commit of the merge queue. That commit had a newer base branch than this one. Run the failing test first. When it passes in the working copy, change nothing and defer this finding, and give that as the reason.${where}`;
       findings.push({
         id,
         severity: EXTERNAL_SEVERITY,
         title,
-        body: `${title}. Find the cause in this change and repair it. Do not weaken the check.${where}`,
+        body,
         fingerprint: fingerprintFinding({ title }, "external"),
       });
       checks.push(check);

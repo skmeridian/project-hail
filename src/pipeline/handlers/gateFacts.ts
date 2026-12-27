@@ -114,12 +114,25 @@ export interface GateRuleFacts {
   readonly scripts?: ScanInput;
 }
 
+/** One check at a queue commit, including one that passed. Never a workflow run's conclusion. */
+export interface QueueCheckView {
+  readonly name: string;
+  /** `CheckRun.sourceId`: who produced it. */
+  readonly sourceId?: string;
+  readonly state: "passed" | "failed" | "cancelled" | "pending";
+}
+
 /** The checks at a commit a merge queue built. */
 export interface QueueChecks {
   /** Those that failed or ran out of time. A cancelled one has not failed. */
   readonly failed: readonly FailingCheck[];
   /** Whether any check there has not finished. */
   readonly running: boolean;
+  /**
+   * Every check at the commit whose own result can be named. Absent when the
+   * reader cannot say, which a comparison with a parent commit treats as unreadable.
+   */
+  readonly checks?: readonly QueueCheckView[];
 }
 
 /**
