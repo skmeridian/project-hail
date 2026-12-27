@@ -118,7 +118,7 @@ export class FakeCodeHost implements CodeHost {
         operator: { login: options.operatorLogin ?? "olivia-operator", isBot: false },
         webhookSecret: options.webhookSecret ?? "fake-webhook-secret",
         mayApprove: options.mayApprove ?? [],
-        pullSaysQueued: options.pullSaysQueued ?? true,
+        pullSaysQueued: options.pullSaysQueued ?? false,
       },
       options.now,
     );

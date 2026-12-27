@@ -31,11 +31,8 @@ interface Scene {
 
 /** Reviewed and passed, in manual mode, with the check for another merger. */
 async function reviewed(prepare: (h: StageHarness) => void = () => undefined): Promise<Scene> {
-  // As on GitHub, whose answer about a pull request does not say that it is queued.
-  const host = { pullSaysQueued: false };
   const settings = { reviewCheck: "hail/review", clearCheck: CLEAR };
   const h = createStageHarness({
-    host,
     stages: { internal: "required", external: "off" },
     settings,
   });
@@ -154,6 +151,7 @@ describe("a conflict while Hail's check says that nothing is in the way", () => 
       [{ kind: "ignored", reason: "no-consent", summary: "" }, true],
       [{ kind: "superseded", reason: "head-moved", summary: "" }, true],
       [{ kind: "done", reason: "undecided", summary: "" }, false],
+      [{ kind: "ignored", reason: "not-served", summary: "" }, false],
     ] as const) {
       const s = await reviewed(needsApproval);
       await s.run("run.merge", { headSha: s.pr.headSha });

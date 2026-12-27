@@ -34,7 +34,7 @@ export interface FakeCodeHostOptions {
   readonly mayApprove?: readonly string[];
   /**
    * Whether the answer about a pull request says that it is in the merge
-   * queue. Default true. GitHub's does not: there only `mergeability` and the
+   * queue. Default false, as on GitHub: there only `mergeability` and the
    * queue itself say it.
    */
   readonly pullSaysQueued?: boolean;

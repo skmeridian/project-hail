@@ -12,6 +12,7 @@ import type { Readable } from "../types.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import type { FurtherSendCheck } from "../../util/sendCheck.js";
 
+import { queuedNow } from "./common.js";
 import type { Scope } from "./common.js";
 import { attempt } from "./gateFacts.js";
 import type { GateDeps, GateFacts, GateSetup } from "./gateFacts.js";
@@ -64,7 +65,11 @@ export function prFacts(pr: PullRequest): MergePrFacts {
 
 /** The pull request as read after a merge call. A failed read is unreadable, never a guess. */
 export async function readAfter(scope: Scope): Promise<Readable<MergeAfter>> {
-  const read = await attempt(() => scope.host.prs.get(scope.pr)).catch((): Readable<never> => ({
+  const read = await attempt(async () => {
+    const pull = await scope.host.prs.get(scope.pr);
+    const inMergeQueue = await queuedNow(scope.host, pull);
+    return inMergeQueue === undefined ? pull : { ...pull, inMergeQueue };
+  }).catch((): Readable<never> => ({
     ok: false,
     why: "unreadable",
   }));

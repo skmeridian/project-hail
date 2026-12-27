@@ -15,6 +15,7 @@ import {
   otherLiveJobs,
   readPr,
   scopeOf,
+  queuedNow,
 } from "./common.js";
 import type { Scope } from "./common.js";
 import { coverageOf, WORK_KINDS } from "./carried.js";
@@ -274,12 +275,13 @@ async function lookAtNewEntry(
   threadKey: string,
   pr: PullRequest,
 ): Promise<NewJob[]> {
-  if (pr.inMergeQueue !== true || !publishes(scope)) return [];
+  if (!publishes(scope)) return [];
   if ((await plannedLook(deps, threadKey)) !== undefined) return [];
   // A job that merges, or looks right now, plans the next look itself.
   const others = await otherLiveJobs(deps, ctx.job);
   if (others.some(({ kind, payload }) => kind === "run.merge" && isExecuteJob(payload))) return [];
-  return [lookForGate(threadKey, pr.headSha)];
+  // Last, because it may cost a request.
+  return (await queuedNow(scope.host, pr)) === true ? [lookForGate(threadKey, pr.headSha)] : [];
 }
 
 async function routeConsented(
