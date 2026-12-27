@@ -6,7 +6,6 @@ import { expiryNoticeJob } from "../../../src/core/waits.js";
 import type { PrRef } from "../../../src/forge/types.js";
 import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "../../../src/pipeline/handlers/common.js";
 import { noticeJob } from "../../../src/pipeline/handlers/common.js";
-import { fixLiveNotice } from "../../../src/pipeline/handlers/shared.js";
 import { voidStops } from "../../../src/pipeline/handlers/startOver.js";
 import { BOB, BOT, createHarness } from "./harness.js";
 import type { Harness } from "./harness.js";
@@ -61,15 +60,6 @@ describe("notice handler", () => {
     const [body] = posts(harness, pr.ref);
     assert.match(body ?? "", /Stopped at a limit/u);
     assert.match(body ?? "", /Push a commit\./u);
-    assert.doesNotMatch(body ?? "", /bot:retry/u);
-  });
-
-  it("a fixer that may not run here: the notice says what a person can do and offers no retry", async () => {
-    const { harness, pr, threadKey } = setup();
-    const { why, ...notice } = fixLiveNotice({ threadKey, head: pr.headSha });
-    await harness.run(noticeJob(threadKey, { ...notice, detail: why }));
-    const [body] = posts(harness, pr.ref);
-    assert.match(body ?? "", /Fix the open findings yourself and push/u);
     assert.doesNotMatch(body ?? "", /bot:retry/u);
   });
 

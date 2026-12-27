@@ -35,8 +35,9 @@ describe("trust.bot_authors", () => {
 
   it("refuses a live repository, Hail's own account, a role, and an App id", () => {
     const live = messages({ mode: "live", trust: { bot_authors: [BUILDER] } });
-    assert.match(live, /this build runs shadow mode only/u);
     assert.match(live, /shadow mode until it was tried/u);
+    assert.doesNotMatch(live, /shadow mode only/u);
+    assert.doesNotMatch(live, /only a GitHub repository/u);
 
     assert.match(
       messages({ trust: { bot_authors: [{ id: "4000", login: "hail-bot[bot]" }] } }),

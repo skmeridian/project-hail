@@ -1,6 +1,6 @@
 # Project Hail on Docker Compose: every role as a container, state in Postgres.
 #
-# STATUS: never started. Every command shown exists; `worker` runs in shadow mode only.
+# STATUS: never started. Every command shown exists.
 #
 # Usage, from the repository root:
 #   cp deploy/compose/.env.example deploy/compose/.env   # then fill it in (git ignores .env)

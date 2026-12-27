@@ -73,6 +73,8 @@ import { composeScans } from "./scans.js";
 import {
   assertGitVersion,
   assertRootIsolation,
+  liveSentence,
+  liveWrites,
   servedRepos,
   warnSameTool,
   warnUncheckedFixes,
@@ -322,6 +324,7 @@ export async function composeWorker(
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
     ...{ capabilities: options.capabilities, configDir: options.configDir ?? "." },
+    configNow: () => modes.current.known(),
     ...(window === undefined ? {} : { anotherFixRoundFits: () => window.fits("run.fixer", now()) }),
   }).catch(closeAndThrow);
   if (options.capabilities.has("workspace")) {
@@ -491,6 +494,10 @@ export async function composeWorker(
         });
         // A worker whose log is broken from the start claims nothing: this line has failed by then.
         log.event("worker.starting", { mode: options.mode });
+        for (const line of liveWrites(config)) {
+          log.event("worker.live", { repo: line.repo, steps: [...line.steps] });
+          warn(`${liveSentence(line)}\n`);
+        }
         await runtime.logOutput?.settled();
         const outOfTime = window === undefined ? undefined : closing(window);
         const settings = sharedSettingsOf(config);

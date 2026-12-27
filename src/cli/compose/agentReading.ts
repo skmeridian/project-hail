@@ -160,6 +160,12 @@ export interface AgentReadingInput {
   readonly forges?: ForgeRegistry;
   /** Replaces the look at the home directory. Tests only need this seam. */
   readonly signIns?: () => Promise<readonly string[]>;
+  /**
+   * The configuration as the file says now. A running worker passes the file
+   * it follows, so a change to who may read outside is seen before the next
+   * run. Absent: `config`, the configuration the look was built with.
+   */
+  readonly configNow?: () => HailConfig;
 }
 
 /**
@@ -267,7 +273,12 @@ async function isPublicNow(host: CodeHost, repo: RepoRef): Promise<boolean> {
  *
  * Invariants:
  * - Only a repository that is in shadow mode NOW, by the answer of the write
- *   guard, is let through without a look. That is asked before every turn.
+ *   guard, is let through without a look. That is asked before every turn,
+ *   including after the file moves the repository between shadow and live.
+ *   A process that started in shadow cannot become live: the guard stays the
+ *   stricter of the two, so this look is not the place that would allow it.
+ * - Who may read outside is read from the file as it is now (`configNow`),
+ *   not from the copy taken when the worker was composed.
  * - The code host and each CLI are asked at most once for a look.
  * - No answer of the code host is no permission: it throws, so the job comes
  *   back. A refusal to answer counts as public.
@@ -275,7 +286,7 @@ async function isPublicNow(host: CodeHost, repo: RepoRef): Promise<boolean> {
 export function createReadingLook(
   input: AgentReadingInput & { readonly forges: ForgeRegistry },
 ): () => ReadingLook {
-  const { config, registry, platform, forges } = input;
+  const { registry, platform, forges } = input;
   return () => {
     const versionOf = once((id) => versionNow(registry, id));
     const visible = new Map<string, Promise<boolean>>();
@@ -292,7 +303,8 @@ export function createReadingLook(
       const asked = visible.get(threadKey) ?? isPublicNow(host, repo);
       visible.set(threadKey, asked);
       if (await asked) return "public";
-      const settings = configFor(config, repo.slug);
+      const current = input.configNow?.() ?? input.config;
+      const settings = configFor(current, repo.slug);
       const accepted: readonly string[] =
         settings?.forge === repo.forgeId ? settings.accept_agents_read_worker_files : [];
       if (!accepted.includes(role)) return "not-accepted";

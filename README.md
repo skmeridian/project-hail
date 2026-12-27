@@ -10,7 +10,7 @@ Think of it as Renovate or Prow, but the work is done by coding agents.
 
 > [!WARNING]
 > **Status: pre-alpha, under active construction. Only a [trial in shadow mode](docs/try-shadow-mode.md) is possible.**
-> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode only: it logs what it would write to the code host and sends nothing (see [deployment](docs/deployment.md#what-the-worker-can-do-today)). `hail --help` lists the commands. The loop from review to merge decision has run in tests against a simulated code host. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Where a section below goes further than shadow mode, it describes the design being implemented, not something you can run today.
+> The repository holds the contracts and a growing set of tested building blocks, and `hail worker` runs them in shadow mode unless a repository says `mode: live`: it logs what it would write to the code host and sends nothing. Live mode exists for GitHub and has run in tests alone, against an invented server (see [going live in steps](docs/deployment.md#going-live-in-steps)). `hail --help` lists the commands. The loop from review to merge decision has run in tests against a simulated code host. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. [What is confirmed to work, and what is not](docs/status.md) lists the evidence for every part. Where a section below goes further than these tests, it describes the design being implemented.
 
 ## Contents
 
@@ -96,7 +96,7 @@ These are the invariants the implementation is held to. They are restated as har
 
 ## Where it runs
 
-Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` works in shadow mode only, `hail tick` cleans the database but no disk, and `hail serve` has received no real delivery.
+Hail is designed to run on a virtual machine, in containers, or on serverless infrastructure. The container image, the example manifests and the serverless ingest wrappers are in the tree ([docs/deployment.md](docs/deployment.md)); of the commands they run, `hail worker` has worked for a real repository in shadow mode only, `hail tick` cleans the database but no disk, and `hail serve` has received no real delivery.
 
 | Part           | Design                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -114,7 +114,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 The short version, as of 2026-12-24:
 
-- **The worker runs in shadow mode only and does little.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. Nothing is posted, pushed or merged: the log says what would have been. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
+- **The worker has done real work in shadow mode only.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. In shadow mode nothing is posted, pushed or merged: the log says what would have been. In live mode it is done, which only tests have shown so far. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
 - **On a real code host.** Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. Nothing has been run against a model API called directly or a cloud service.
 - **What has the strongest evidence:** the Postgres job queue and stores (tested against a real Postgres in CI) and the process, workspace and supervisor code (tested with real child processes and real `git` on Linux and Windows).
 
@@ -186,7 +186,7 @@ What those tools have and Hail does not: they exist, they are mature, and many n
 
 ## Quick start
 
-**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. There is no release and no live mode yet.
+**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host. There is no release yet. When its decisions convince you, [go live in steps](docs/deployment.md#going-live-in-steps).
 
 ## Development
 
@@ -205,7 +205,7 @@ pnpm test:db          # integration tests; skipped unless HAIL_TEST_DATABASE_URL
 pnpm cli --help       # run the CLI from source
 pnpm cli config check examples/single-developer.yaml   # validate a configuration and print its effective settings
 HAIL_DATABASE_URL=postgres://... pnpm cli migrate   # apply pending database migrations
-HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job, shadow mode only
+HAIL_DATABASE_URL=postgres://... pnpm cli worker --mode once --config hail.config.yaml   # claim and run one job
 ```
 
 Copy `.env.example` to `.env` for local settings. The source layout and its dependency rules are described in [src/README.md](src/README.md); the reasons behind the design are in [docs/decisions/](docs/decisions/README.md).

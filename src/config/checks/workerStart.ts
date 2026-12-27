@@ -97,11 +97,15 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
         `is set, and Hail cannot read a file from ${String(kind)} yet. Take it out`,
       );
     }
-    if (route !== "live") continue;
+    // A GitHub repository may be live. Another kind stays closed: only the GitHub adapter's
+    // writes were ever tried, and composition says the same kind is not wired, so this is the
+    // one sentence a worker prints (it stops here, before that later check).
+    if (route !== "live" || kind === "github") continue;
+    const which =
+      typeof kind === "string" ? `the writes of ${kind}` : "the writes of another code host";
     add(
       ["repos", slug, "mode"],
-      "is live, and this build runs shadow mode only: the worker does not yet have everything " +
-        "a live run needs (see docs/deployment.md). Set mode: shadow",
+      `is live, and only a GitHub repository can be: ${which} were never tried. Set mode: shadow`,
     );
   }
   problems.push(...botAuthorProblems(config));

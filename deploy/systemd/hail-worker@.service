@@ -3,7 +3,7 @@
 #   systemctl enable --now hail-worker@agent
 # One instance is enough: `agent` takes short jobs as well. A worker also polls
 # and cleans the database by itself, so there is no timer unit.
-# STATUS: never installed on a host. `hail worker` runs in shadow mode only.
+# STATUS: never installed on a host.
 #
 # The agent worker needs git and the agent CLIs you configured on PATH. For a
 # runner that uses a signed-in CLI session, that session's configuration

@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) can review a pull request, ask an outside reviewer, fix what they find, and merge. Each repository chooses which of these run. Any mix is possible.
 
-**Hail is pre-alpha.** The settings on this page load and are checked today. `hail worker` runs them in shadow mode only; [status.md](status.md) says what works. Hail acts only on pull requests that already exist.
+**Hail is pre-alpha.** The settings on this page load and are checked today. `hail worker` runs them; [status.md](status.md) says what works. Hail acts only on pull requests that already exist.
 
 ## The four switches
 
@@ -110,5 +110,5 @@ Rounds, budgets, holds and the opt-in limit the fixer in the same way whether or
 
 ## Not finished yet
 
-- The merge step runs in shadow mode only: `hail worker` says what it would merge.
+- In shadow mode the merge step says what it would merge.
 - The text after `bot:fix` does not reach the fixer. When nothing is open, the command gets an answer that says so. The fixer is shown the open review threads, but only the comments of configured external reviewers and of accounts that may use `bot:fix`; see [authorization.md](authorization.md#whose-review-comments-the-fixer-reads). A review by an account that may use `bot:fix` and that requests changes is work for the fixer; see [merging.md](merging.md#when-a-person-requests-changes).

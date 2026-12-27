@@ -2,7 +2,7 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode only (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). Names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode unless a repository says `mode: live` (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). Names, flags and settings may change before v0.1. Nothing here has been run in production.
 
 ## The simplest set-up
 
@@ -14,7 +14,7 @@ One worker and a Postgres database are a whole installation:
 2. Run `hail migrate`.
 3. Run `hail worker --mode loop --capabilities agent`. It takes short jobs and agent jobs, and needs `git`, a workspace and the agent CLIs you configured (see [What the worker can do today](#what-the-worker-can-do-today)).
 
-By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** It also cleans the disk of its own host. In this build it runs in shadow mode only.
+By itself the worker asks the code host for changes every `polling.interval`, takes back the jobs of dead workers, and deletes old rows from the database. **It needs no timer, no public address and no webhook.** It also cleans the disk of its own host. It writes to the code host only for a repository in `mode: live`.
 
 ### A private repository
 
@@ -106,16 +106,16 @@ A worker acts only on repositories whose ownership lease it holds. It does not s
 
 What it is not yet:
 
-- **Shadow mode only.** A served repository with `mode: live` is refused at start. In shadow mode every write to the code host is logged as `effect.would` and nothing is sent.
-- **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. The handler that reads commands from comments is registered, but no test has run it through the worker yet. Nothing is kept in memory between jobs.
+- **Live mode has run in tests alone,** against an invented server. No worker has written to a real code host. A repository is in shadow mode unless it says `mode: live`: every write to the code host is then logged as `effect.would` and nothing is sent. [Go live in steps](#going-live-in-steps).
+- **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. Nothing is kept in memory between jobs.
 - **A worker whose log cannot be written stops,** because nobody would hear what it goes on doing: the reader of its output is gone (`hail worker | head`), or the disk is full. It notices with the next line it writes. It then interrupts its agents, gives its jobs back without counting the attempt, and exits with code 1. `serve`, `poll`, `tick` and `gc` stop in the same way.
 - **A worker that cannot write its log does not start agents without end** when a supervisor restarts it each time. If the output is broken from the start, it claims nothing. If it breaks during an agent run, the attempt stays free three times for the same pull request, commit and step. After that it counts like a temporary failure: the agent runs once more after a delay, and then the job stops with one notice. `bot:retry` then gives it one more run, and a new commit starts the count again.
 - **An interruption by you or by a service manager is no failed attempt.** A second Ctrl+C or a second stop signal counts as a deferral, and the job ends with one notice when it passes `jobs.max_deferrals` (200) at one commit. A worker that is killed, for example because the grace period ran out, can write nothing any more: after three such ends of the same step at the same commit, the job is not started again and posts one notice.
 - **A wait that runs out is taken up by the next worker run.** A pull request can wait for an answer, for example an external reviewer's. The worker looks for waits that ran out when it starts, about once a minute while it runs, and before a `--mode drain` run ends. A host that runs `hail worker` from a schedule therefore needs no other command for this, but nothing happens between two runs.
 - **The code host must name each repository by an immutable id.** The ownership lease is keyed by that id, read at start, and never by the repository name, which can change hands. The worker refuses to start when the adapter cannot read ids or when not one served repository could be identified; a single repository that cannot be read is logged (`ownership.identity-unknown`), left alone, and tried again at the next lease renewal. **A name that now belongs to another repository is held** until you [confirm it](configuration.md#when-a-repository-name-changes-hands).
-- **GitHub only.** A served repository on another forge kind is refused at start.
-- **Branch updates run in shadow mode only, and Hail settles no merge conflict yet.** An update is merged and checked, and the log says what would have been pushed. A conflict ends in one notice that asks a person.
-- **Reviews and fixes run in shadow mode only.** A fix job in a repository in another mode stops before any agent runs, with one notice (`fix-live-unsupported`). A worker with `--capabilities agent` measures a pull request, then reviews and fixes it within the `limits` section. A fix is made and checked, and the log says what would have been pushed.
+- **GitHub only.** A served repository on another forge kind is refused at start, and `mode: live` on one says so by itself.
+- **No test has pushed a branch update or a settled conflict in live mode through a whole worker.** In shadow mode an update is merged and checked, and the log says what would have been pushed.
+- **Reviews and fixes need `--capabilities agent`.** Such a worker measures a pull request, then reviews and fixes it within the `limits` section. In shadow mode a fix is made and checked, and the log says what would have been pushed.
 - **The object cache is cleaned.** Measuring and the review share one bare copy per repository under `workspace.host_root`. It is recorded with an expiry that each use extends (`workspace.ttl`). A cleaning pass removes one that has expired, or that must go for `workspace.cache.max_size` or `workspace.max_disk`, and never one in use. Set `workspace.cache.enabled: false` to keep none.
 - **Metrics are off until you choose an exporter.** A run-once worker needs `otlp`, because no scrape finds it. See [metrics.md](metrics.md).
 - **Cleaning needs no timer.** A worker removes what its own jobs made when they end. What a crashed worker left goes when a worker runs on that host again, or with `hail gc` there ([cleanup.md](cleanup.md#running-it)). In a container that means the same container or volume; the files of a container that is gone went with it.
@@ -123,6 +123,33 @@ What it is not yet:
 - It makes its directories in those two and marks each as this installation's (`.hail-root`). It refuses to start when one belongs to another installation or is itself a link ([cleanup.md](cleanup.md)). After you made the database anew, the old directories belong to another installation too: [what to do then](cleanup.md#a-new-database-with-old-directories).
 - It also checks at start that agents cannot write the host root (`workspace.root`, `workspace.host_root`) and refuses to start when the check fails, unless `workspace.accept_detection_only` is set.
 - For a `live` repository it also refuses to start when an agent in use can read files outside its checkout ([what an agent can read](runners.md#what-an-agent-can-read-outside-its-checkout)).
+
+### Going live in steps
+
+Shadow mode shows what Hail decides, not what its writes do. No worker has written to a real code host yet, so go one step at a time, on one repository, and take the next step only when the last one held.
+
+Before the first step:
+
+- Run the repository in [shadow mode](try-shadow-mode.md) until you agree with the decisions. `hail decisions show` prints them.
+- Protect the default branch at GitHub: required checks, and a pull request before merging. Hail's gate is not meant to be the only one. **Do not put Hail's App on the list of those who may bypass the rules.** Nothing at GitHub holds a merge back then.
+- Give the App only what the next step needs. Without write access to contents it can neither push nor merge, whatever the file says.
+- Use `merge.strategy: squash`, `merge` or `rebase`, and `merge.mode: manual`, `direct` or `queue`. The others are refused at the start.
+- Run the worker under an account of the operating system that nobody else uses and that holds no other sign-ins. A process that an agent leaves behind [can get away](cleanup.md#a-process-that-gets-away), and then it can read what that account can read.
+- Read what your agents can read [outside their checkout](runners.md#what-an-agent-can-read-outside-its-checkout). On a public repository Hail starts no such agent in live mode, and no setting changes that.
+
+| Step              | Settings                                                                       | Watch for                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Reviews        | `mode: live`, `fix.enabled: false`, `merge.mode: manual`, `sync.policy: never` | One review for each commit, and one answer to `off`. Each opted-in pull request has a job, a wait or a notice in `hail status`.        |
+| 2. Fixes          | `fix.enabled: true`, the rest as before                                        | Only the finding is changed. A commit that a person pushes meanwhile stays.                                                            |
+| 3. Merges         | `merge.mode: direct`, one pull request at a time                               | The merged commit is the reviewed one. A hold in the last minute stops it.                                                             |
+| 4. Merge queue    | `merge.mode: queue`, where GitHub has one                                      | An entry leaves the queue after a hold.                                                                                                |
+| 5. Branch updates | `sync.policy: merge-base`                                                      | A commit that a person pushes meanwhile stays. No test has pushed an update or a settled conflict in live mode through a whole worker. |
+
+**Write all four settings of step 1.** Without them `mode: live` alone allows everything at once. The worker says at its start what it will write to each live repository: in step 1 the line must say `posts` and nothing else.
+
+**The way back is one word.** Write `mode: shadow` into the file, or take `mode` out. A running worker sends nothing more after its next look at the file, and a job in between gives itself back. `mode: live` for a repository that was in shadow mode counts at the next start only. To stop every merge at once, without the file, use `hail kill-switch on`.
+
+A pull request that was worked on in shadow mode is reviewed again in live mode, at its real head. A commit that only shadow mode made is never pushed.
 
 Every job kind declares what it needs. A worker claims only what it can run, chosen with `--capabilities`. The default is `short`. If no worker runs with `--capabilities agent`, review and fix jobs stay in the queue, and after a while a running worker posts one message on the pull request ([a step that no worker starts](#a-step-that-no-worker-starts)). `hail config check` says so when a repository has such jobs, and a `short` worker prints a warning when it starts; when you run both kinds of worker, that warning is expected. A repository that uses only an external review needs one worker with `--capabilities agent` too: each change is measured with git before a reviewer is asked.
 

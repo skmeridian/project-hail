@@ -10,8 +10,6 @@ const PULL = `/repos/${SLUG}/pulls/7`;
 const ISSUE = `/repos/${SLUG}/issues/7`;
 const PAGE = { hasNextPage: false, endCursor: null };
 const ALICE = { login: "alice", id: 101, type: "User" };
-const BODY = "Adds a widget.";
-
 /**
  * One pull request on a code host. Git is the only record of commits, so the
  * API and a clone never disagree. It knows no write: one that reaches the
@@ -23,8 +21,23 @@ export class WidgetHost implements FakeGitHubWorld {
   /** What an external reviewer that answers with a check reported at every commit; null: nothing yet. */
   secondOpinion: "success" | "failure" | null = null;
 
+  /** When the pull request last changed. A comment moves it, as on the real code host. */
+  updatedAt = "2026-01-02T00:00:00Z";
+
+  /** What the author wrote as the pull request's description. */
+  description = "Adds a widget.";
+
   /** Whether the pull request was closed without a merge. */
   closed = false;
+
+  /**
+   * Comments the GraphQL list returns, oldest first. Empty until a test or a
+   * host that accepts writes adds one, so a read-only host answers as before.
+   */
+  readonly comments: Record<string, unknown>[] = [];
+
+  /** Set when the pull request was merged. Null leaves `merged_at` as the fixture's null. */
+  mergedAt: string | null = null;
 
   private constructor(origin: Origin, base: string) {
     this.gitDir = origin.url;
@@ -64,14 +77,20 @@ export class WidgetHost implements FakeGitHubWorld {
     const files = this.numstat();
     const sum = (key: "additions" | "deletions") => files.reduce((all, file) => all + file[key], 0);
     return pullJson({
-      updated_at: "2026-01-02T00:00:00Z",
-      ...{ user: ALICE, body: BODY, labels: [{ name: "bot" }] },
+      updated_at: this.updatedAt,
+      ...{ user: ALICE, body: this.description, labels: [{ name: "bot" }] },
       head: { ref: BRANCH, sha: this.head, repo },
       base: { ref: "main", sha: this.base, repo },
       ...{ changed_files: files.length, additions: sum("additions"), deletions: sum("deletions") },
       merge_commit_sha: null,
       ...(this.closed ? { state: "closed", closed_at: "2026-01-02T01:00:00Z" } : {}),
+      ...(this.mergedAt === null ? {} : { merged_at: this.mergedAt, state: "closed" }),
     });
+  }
+
+  /** Points the pull-request ref at the branch, so a later fetch sees a push. */
+  alignPullRef(): void {
+    this.git("update-ref", "refs/pull/7/head", this.head);
   }
 
   private checkRuns(sha: string): unknown {
@@ -105,7 +124,7 @@ export class WidgetHost implements FakeGitHubWorld {
       case `/repos/${SLUG}/rules/branches/main`:
         return [];
       case `/repos/${SLUG}/pulls`:
-        return [this.pull()];
+        return this.mergedAt === null ? [this.pull()] : [];
       case PULL:
         return accept.includes("diff") ? `${this.git("diff", range)}\n` : this.pull();
       case `${PULL}/files`:
@@ -145,7 +164,7 @@ export class WidgetHost implements FakeGitHubWorld {
         pullRequest: {
           ...{ id: "PR_node7", headRefOid: this.head, isDraft: false, isInMergeQueue: false },
           ...{ mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null },
-          ...{ body: BODY, author: alice, editor: null, lastEditedAt: null },
+          ...{ body: this.description, author: alice, editor: null, lastEditedAt: null },
           userContentEdits: { totalCount: 0, nodes: [] },
           latestOpinionatedReviews: { pageInfo: PAGE, nodes: [] },
           reviewThreads: { pageInfo: PAGE, nodes: [] },
@@ -154,7 +173,7 @@ export class WidgetHost implements FakeGitHubWorld {
           ...{ __typename: "PullRequest", author: alice, editor: null, lastEditedAt: null },
           comments: {
             pageInfo: PAGE,
-            nodes: [],
+            nodes: this.comments,
           },
           labels: { pageInfo: PAGE, nodes: [{ name: "bot" }] },
           timelineItems: {

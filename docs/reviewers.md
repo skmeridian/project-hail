@@ -2,16 +2,16 @@
 
 An external reviewer gives a second opinion on a pull request, from outside Hail's own agent run. This page is the setup guide. The [reference](#reference-how-it-works-inside) for people who work on Hail is in the second half.
 
-**What works today: the worker reads the reviewers you configure, in shadow mode only.** `hail worker` builds them from the file and runs the external step, but it refuses a live repository, so it logs the request it would post and asks nobody. Everything is tested against invented data only; no real review service was ever asked. [status.md](status.md) has the evidence.
+**What works today: the worker reads the reviewers you configure.** `hail worker` builds them from the file and runs the external step. In shadow mode it logs the request it would post and asks nobody. Everything is tested against invented data only; no real review service was ever asked. [status.md](status.md) has the evidence.
 
-| Part                                                    | Today                                                                                                          |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| The settings on this page                               | Load, and `hail config check` checks them                                                                      |
-| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker; shadow mode only                                                                      |
-| An agent that Hail runs itself as the external reviewer | Connected to the worker; shadow mode only. Tested with a scripted agent, never with a real model               |
-| Taking turns between reviewers                          | Connected to the worker; shadow mode only                                                                      |
-| Agents taking turns inside one reviewer                 | Connected to the worker; shadow mode only                                                                      |
-| Requiring a different agent than the fixer's            | Connected, for a reviewer that is an agent; shadow mode only. Vendors are only compared by `hail config check` |
+| Part                                                    | Today                                                                                        |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| The settings on this page                               | Load, and `hail config check` checks them                                                    |
+| Asking a reviewer, reading the answer, blocking a merge | Connected to the worker                                                                      |
+| An agent that Hail runs itself as the external reviewer | Connected to the worker. Tested with a scripted agent, never with a real model               |
+| Taking turns between reviewers                          | Connected to the worker                                                                      |
+| Agents taking turns inside one reviewer                 | Connected to the worker                                                                      |
+| Requiring a different agent than the fixer's            | Connected, for a reviewer that is an agent. Vendors are only compared by `hail config check` |
 
 ## Is it worth having?
 
@@ -81,7 +81,7 @@ Sources: Codex [reviews][codex] and [pricing][codex-pricing]; Claude [overview][
 
 ## Quick setup
 
-**All five steps work, in shadow mode only:** Hail says what it would merge, and merges nothing.
+**All five steps work in shadow mode:** Hail says what it would merge, and merges nothing. No test has taken an external reviewer through live mode.
 
 This gives you one reviewer: a person. It is the shortest path because an approval by a person needs no wording to recognise, no extra token and no paid service.
 
@@ -129,7 +129,7 @@ gh api repos/OWNER/REPO/commits/SHA/check-runs --jq '.check_runs[] | {name, sour
 
 ## Full setup
 
-**Works today:** every setting below loads and is checked. The worker acts on them in shadow mode only: it reads reviewers and posts nothing.
+**Works today:** every setting below loads and is checked. The worker acts on them. In shadow mode it reads reviewers and posts nothing.
 
 The complete file is [`examples/external-review-full.yaml`](../examples/external-review-full.yaml): a hosted service that is asked by comment, one that reports a check, and a person, where two of the three must approve.
 

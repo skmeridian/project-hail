@@ -264,8 +264,6 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "file-list-unreadable": "The list of changed files could not be read.",
   "findings-not-decreasing": "The number of findings does not go down from round to round.",
   "fix-answer-not-posted": "The answers of the fixer could not be posted.",
-  "fix-live-unsupported":
-    "The findings were not fixed: this version of Hail fixes in shadow mode only.",
   "fix-too-large": "The fix is larger than a size limit leaves room for, so it was not pushed.",
   "forge-not-found": "The code host did not find what was to be merged.",
   "forge-not-mergeable": "The code host says that it cannot be merged.",

@@ -1,6 +1,6 @@
 # Kubernetes manifests
 
-**Status:** never applied to a cluster. Every command shown exists, `hail worker` in shadow mode only. A test checks the commands and their flags; the manifests are not validated against a Kubernetes schema.
+**Status:** never applied to a cluster. Every command shown exists. A test checks the commands and their flags; the manifests are not validated against a Kubernetes schema.
 
 | File                        | Kind                | Role                                                                          |
 | --------------------------- | ------------------- | ----------------------------------------------------------------------------- |
