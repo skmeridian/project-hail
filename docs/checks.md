@@ -204,12 +204,13 @@ It is a success only when the reviews passed at exactly this commit, the pull re
 | `unreadable`   | Hail could not read whether there is a hold.                     |
 | `not-reviewed` | The reviews of this commit are not finished, or ask for changes. |
 | `new-head`     | The same, and an earlier commit was reviewed.                    |
-| `fixing`       | A failed merge test is being fixed.                              |
+| `fixing`       | A fixer is queued or at work for this commit.                    |
 | `merge-test`   | The merge queue removed this commit, and a person decides.       |
 
 - **A hold and an `off` take a success back,** also when the opt-in is gone ([ADR 0017](decisions/0017-a-check-for-another-merger.md)). A removed label alone does not.
 - **The merger has to read it right.** It accepts only a check by Hail's App, by that exact name, at the exact head commit, that is completed with success. It looks again until the pull request is merged, and takes it out of its queue when the check is no success any more. Between a hold and the check lies the time until Hail hears of the hold: seconds with webhooks, up to the polling interval without them.
 - **Keep a worker free for it.** A hold reaches the check when a worker takes the job. Run one worker with `--capabilities short` beside the one that runs agents, so that a long review does not delay it.
+- **While a fixer is queued or at work for the commit,** the check says `fixing`. Hail takes a success back before the fixer starts, and only then takes the pull request out of a merge queue, so that the other merger does not queue it again meanwhile. When the round ends without a new commit, the check may become a success again.
 - **When GitHub does not answer,** the check goes back at the second failed try, about 45 seconds after the first, and at once when GitHub names a rate limit. While GitHub refuses everything, Hail cannot change the check either.
 - **It does not repeat what the code host shows.** Drafts, open review threads, a person's request for changes, tests and required approvals are not in it.
 - **An operator's stop starts no look by itself.** Hail shows it at its next look at the pull request. Stop the other merger as well.

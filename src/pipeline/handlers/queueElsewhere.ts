@@ -16,7 +16,8 @@
  * - The failure row is recorded before the fixer is queued. A repeated job
  *   after a crash queues the fixer again.
  * - One round of the fixer for a removal. After it a person decides; their
- *   retry lets the queue try the commit once more, and a new failure starts anew.
+ *   retry makes the clear check a success again. Whether the other program then
+ *   queues the commit is up to that program. A new failure starts anew.
  * - A conflict, a merge and a removal by hand are not handled here. A failure
  *   outside the code, or one that already failed on the parent commit, is left
  *   to the other program: no fixer and no notice. What cannot be told asks a

@@ -5,6 +5,7 @@ import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { JsonObject } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
+import type { OwnCheck } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId } from "../../../src/pipeline/handlers/fixWork.js";
 import { QUEUE_FAILURE_ELSEWHERE_EFFECT } from "../../../src/pipeline/handlers/queueElsewhere.js";
@@ -1468,6 +1469,29 @@ test("a queued pull request leaves the merge queue before a fixer starts, or not
     assert.equal((await run(w)).reason, "fix-pushed");
     assert.equal(outAtStart, 1);
     assert.equal(inQueue, 2);
+  });
+  await t.test("the check for another merger goes back before that", async () => {
+    const cleared = async (): Promise<World> => {
+      const w = await queued();
+      assert.ok(w.harness.settings !== null);
+      w.harness.settings = { ...w.harness.settings, clearCheck: "hail/clear" };
+      const said = { name: "hail/clear", sha: w.head(), summary: "clear: ok" };
+      await w.host.checks.publishOwn?.(w.pr.repo, { ...said, state: "success" });
+      return w;
+    };
+    const w = await cleared();
+    assert.equal((await run(w)).reason, "fix-pushed");
+    const order = w.host
+      .writes()
+      .filter(({ op }) => op === "checks.publishOwn" || op === "mergeQueue.dequeue")
+      .map(({ op, args }) => (op === "mergeQueue.dequeue" ? "out" : (args[1] as OwnCheck).state));
+    assert.deepEqual(order.slice(0, 3), ["success", "pending", "out"]);
+
+    const stuck = await cleared();
+    stuck.host.fail("checks.publishOwn", "transient", { times: 1 });
+    await assert.rejects(run(stuck), HostError);
+    assert.deepEqual([stuck.agents.calls.length, pushed(stuck)], [0, false]);
+    assert.equal(stuck.host.callsTo("mergeQueue.dequeue").length, 0, "it stays in the queue");
   });
   for (const op of ["mergeQueue.dequeue", "mergeQueue.entry"] as const) {
     await t.test(`${op} fails`, async () => {
