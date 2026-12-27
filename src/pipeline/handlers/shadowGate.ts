@@ -19,7 +19,6 @@ import { markFinished } from "./finished.js";
 import { readGateFacts } from "./gateFacts.js";
 import type { GateFacts } from "./gateFacts.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_LOOK_MS, ROLE_UNREAD } from "./newComments.js";
-import { DECLINE_SOURCE } from "./reviewAtHead.js";
 import { leftBehind, stillUnpushed, unpushedCommitOf } from "./reviewSubject.js";
 import {
   judge,
@@ -30,7 +29,6 @@ import {
 } from "./shadowDecision.js";
 import type { DecisionTarget } from "./shadowDecision.js";
 import {
-  acceptedAt,
   COMMIT_GONE,
   firstShadowCommit,
   newestUnpushedAt,
@@ -165,10 +163,6 @@ async function factsAt(
   const history = snapshot.pr.ok ? await deps.verdicts.history(threadKey) : [];
   const branch = snapshot.pr.ok ? snapshot.pr.value.baseBranch : "";
   const review = newestUnpushedAt(history, commit, branch);
-  const accepted = review !== null && (await acceptedAt(deps, scope, threadKey, commit));
-  const internal = accepted
-    ? { ...review, source: DECLINE_SOURCE, verdict: "pass" as const }
-    : review;
 
   const first = await firstShadowCommit(deps, scope, threadKey, at.head);
   const threads = snapshot.threads.ok ? snapshot.threads.value : [];
@@ -202,7 +196,7 @@ async function factsAt(
         : snapshot.approval,
       checks: unreadable(),
       threads: snapshot.threads.ok ? readable(open) : snapshot.threads,
-      internalVerdict: readable(internal),
+      internalVerdict: readable(review),
       // A verdict for the pushed head says nothing about this commit, and nobody can be asked.
       externalVerdict: unreadable(),
     },

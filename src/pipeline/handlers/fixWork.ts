@@ -27,6 +27,8 @@ import { isSizeFinding, isSuperseded } from "./shared.js";
  * agreed to anything.
  */
 export const EXTERNAL_DECLINED_EFFECT = "fix-external-declined";
+/** The record, per finding, that a round at this head answered it without a change and left it open. */
+export const LEFT_OPEN_EFFECT = "fix-left-open";
 
 /** An external reviewer states no severity; its request for changes ranks as this one. */
 const EXTERNAL_SEVERITY: Severity = "MAJOR";
@@ -224,7 +226,6 @@ export interface FixWorkInput {
   readonly stages: ReviewStagePolicy;
   /** `review.blocking_severities`: which advisory findings are worth a fix round. */
   readonly fixSeverities: readonly Severity[];
-  readonly shadow: boolean;
   /** The base of the pull request now: a review on another one is not worked on. */
   readonly present: PresentBase;
   /** True when a round at this head already answered the advisory findings. */
@@ -294,12 +295,11 @@ export function internalWork(
  *   open: a fix moves the head, and the checks then run again anyway.
  */
 export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
-  const { scope, pull, history, stages, shadow, present } = input;
+  const { scope, pull, history, stages, present } = input;
   const head = pull.headSha;
   const wantsAdvisory = advisoryFilter(input);
 
-  const internal =
-    stages.internal === "off" ? null : newestReviewAt(history, head, shadow, present);
+  const internal = stages.internal === "off" ? null : newestReviewAt(history, head, present);
   const own = internalWork(internal, input);
   const { findings, blockingIds: internalBlockingIds } = own;
   if (internalBlockingIds.length > 0 && own.open.some(isSuperseded)) {

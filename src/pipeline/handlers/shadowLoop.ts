@@ -37,8 +37,6 @@ export const FIX_SHADOWED_EFFECT = "fix-shadowed";
 
 /** The effect row with the fixer's summary of a round on a commit of shadow mode. Keyed by the commit it started from. */
 export const SHADOW_FIX_SUMMARY_EFFECT = "shadow-fix-summary";
-/** The record that a person's instruction covers every blocking finding of a commit, keyed by that commit. */
-const SHADOW_ACCEPTED_EFFECT = "shadow-accepted";
 /** What the secret scan of the whole change found at a commit, keyed by that commit: `{ outcome }`. */
 const SHADOW_SCAN_EFFECT = "shadow-scan";
 
@@ -266,21 +264,6 @@ export async function keepFixSummary(
 ): Promise<void> {
   const row = rowAt(scene, SHADOW_FIX_SUMMARY_EFFECT, commit);
   await recordShadow(deps.kit, row, shadowText(summary));
-}
-
-/** Records that every blocking finding of the review of `commit` was declined on a trusted instruction. */
-export async function markAccepted(deps: AgentStepDeps, scene: Scene, commit: string) {
-  await markDone(deps.kit, scene.scope, rowAt(scene, SHADOW_ACCEPTED_EFFECT, commit));
-}
-
-/** Whether {@link markAccepted} recorded `commit`. */
-export function acceptedAt(
-  deps: HandlerDeps,
-  scope: Scope,
-  threadKey: string,
-  commit: string,
-): Promise<boolean> {
-  return isDone(deps, scope, rowAt({ threadKey }, SHADOW_ACCEPTED_EFFECT, commit));
 }
 
 /**

@@ -516,8 +516,7 @@ export async function readGateFacts(
       }),
       attempt(async () => {
         if (stages.internal === "off") return null;
-        const shadow = writeModeOf(host, repo) === "shadow";
-        return reviewAtHead(deps.verdicts, scope, pull, threadKey, shadow);
+        return reviewAtHead(deps.verdicts, scope, pull, threadKey);
       }),
       attempt(() => readActivity(deps, host, pull, threadKey, listed)),
     ]);

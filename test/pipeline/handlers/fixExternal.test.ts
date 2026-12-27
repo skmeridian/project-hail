@@ -233,16 +233,15 @@ test("a reviewer that withdraws after the decline lets the thread move on", asyn
   });
 });
 
-test("both declined: the internal pass is recorded, the external one never is", async () => {
+test("both declined: the external stage looks again, the internal finding is for a person", async () => {
   const { w, thread } = await asked([F1]);
   answersOnly(w);
   w.agents.script(says([decline("F1"), decline(thread.id)]));
-  assert.equal((await run(w)).reason, "fix-answered");
-  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
-  assert.deepEqual(pass?.detail["declined"], [
-    { finding: "F1", answer: `Declined. Spec: ${SPEC}` },
-  ]);
-  assert.equal((await run(w)).reason, "external-declined");
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "findings-open");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.match(JSON.stringify(notices(outcome)[0]), /1 blocking finding/u);
+  assert.ok((await w.verdicts.atHead(THREAD, w.head())).every((row) => row.verdict !== "pass"));
 });
 
 test("a deferred external finding stays open: a person is told once", async () => {

@@ -145,9 +145,10 @@ export function claimOfThread(
   return judged.find((claim) => claim.finding === threadId) ?? null;
 }
 
-/** A judged claim as `decideThreadResolution` takes it. A deferral, like silence, closes nothing. */
-function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | "accepted" | null {
-  if (claim === null || claim.judgement === "deferred") return null;
+/** A judged claim as `decideThreadResolution` takes it. A decline or a deferral, like silence, closes nothing. */
+function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | null {
+  if (claim === null || claim.judgement === "deferred" || claim.judgement === "accepted")
+    return null;
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
