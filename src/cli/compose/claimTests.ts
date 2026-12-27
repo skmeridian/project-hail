@@ -169,11 +169,14 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     cwd: string,
     env: Readonly<Record<string, string>>,
     { jobId, signal, onActivity }: TestTarget,
-    onLeft: () => void,
+    { repoDir, scratchDir, leave }: CleanTree,
   ): Promise<boolean | null> => {
     // Output is progress: without it a long run looks like a job that hangs. It is not a result.
     const onLine = (): void => onActivity?.();
-    const at = { ...{ cwd, env, jobId, signal, event: "claim.command" }, onLeft, onLine };
+    const at = {
+      ...{ cwd, ownDirs: [repoDir, scratchDir], env, jobId, signal },
+      ...{ event: "claim.command", onLeft: leave, onLine },
+    };
     const end = await runHostCommand(options, command, at);
     return end === "passed" ? true : end === "failed" ? false : null;
   };
@@ -187,7 +190,7 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     const broken = (detail: string): RunOutcome => ({ kind: "infra-error", detail });
     const env = await commandEnv(options, tree);
     for (const step of setup) {
-      if ((await runOne(step, tree.repoDir, env, claim, tree.leave)) !== true) {
+      if ((await runOne(step, tree.repoDir, env, claim, tree)) !== true) {
         return broken(`the setup command "${step.name}" failed`);
       }
     }
@@ -197,7 +200,7 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
     const run = fillCommand(command.run, { file, name: claim.testName, report }, platform);
     if (run === null) return broken("the test's name cannot be passed to a command");
     const cwd = path.join(tree.repoDir, root);
-    if ((await runOne({ ...command, run }, cwd, env, claim, tree.leave)) === null) {
+    if ((await runOne({ ...command, run }, cwd, env, claim, tree)) === null) {
       return broken("the test did not finish");
     }
     const written = await readReport(command.report, report);

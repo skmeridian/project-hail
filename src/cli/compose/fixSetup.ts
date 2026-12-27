@@ -61,7 +61,8 @@ export function createFixSetup(
     let left = false;
     const obstacle = await prepare(setup, async (command) => ({
       end: await runHostCommand(options, command, {
-        ...{ cwd: workspace.path, env, jobId, signal, event: "fix.setup" },
+        ...{ cwd: workspace.path, ownDirs: [dirs.scratchDir], env, jobId, signal },
+        event: "fix.setup",
         onLeft: () => {
           left = true;
           onLeft();
