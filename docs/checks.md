@@ -163,12 +163,12 @@ The check is named `hail/review` (`checks.publish.review`) and says one of three
 | pending | Anything else: a review is missing, still running, or belongs to an older commit. A review that could not be read just now leaves the check as it is. |
 
 - **It is about reviews and nothing else.** Tests, holds, approvals, scans, open review threads and an instruction that still waits for an answer are not in it. The merge gate checks those itself, but the gate only decides what Hail merges.
-- **A person can merge past a hold.** When the check is green and nothing else stands in the way on the code host, its merge button works, whatever Hail still waits for. Pair the check with the code host's own rules: your tests as required checks, required approvals where people review, and on GitHub "Require conversation resolution before merging" for open threads. No rule of the code host knows a hold of Hail.
+- **A person can merge past a hold.** When the check is green and nothing else stands in the way on the code host, its merge button works, whatever Hail still waits for. Pair the check with the code host's own rules: your tests as required checks, required approvals where people review, and on GitHub "Require conversation resolution before merging" for open threads. No rule of the code host knows a hold of Hail; a [second check](#when-something-else-merges) can show it.
 - **The gate's settings do not change what a pass means.** The internal review always counts, and the external one where `review.external` is `required`. The merge mode, waiting times, optional rules and `merge.allow_unreviewed` have no influence.
 - **A pass can be taken back.** When a later review of the same commit asks for changes, the check fails, also when the gate had passed, waits for something else, or a person was told a stop. Hail looks again after a review on the code host at once, and two minutes after a comment or a check, because some reviewers answer that way. However many arrive, it looks at most once in two minutes, and it starts no agent for it. It needs the event for that: a lost event is made up for by the hourly look of a waiting gate, but not after a stop. A merge that happened before the answer stays.
 - **Another base branch takes it back too.** When a pull request with a published answer is pointed at another branch and would change something else there, the check goes back to pending as soon as Hail sees the change, before the new review starts. Hail needs the event for that: until it has arrived, the code host still shows the earlier answer.
 - **Fixed words only.** No text from the pull request and no model output is published in it.
-- **Consent holds here too.** Nothing is published in shadow mode, or on a pull request that did not opt in or lost its consent. One exception takes a success back [in a merge queue](#in-a-merge-queue).
+- **Consent holds here too.** Nothing is published in shadow mode, or on a pull request that did not opt in or lost its consent. Two exceptions take a success back: [in a merge queue](#in-a-merge-queue), and in the check [for another merger](#when-something-else-merges).
 - **Hail does not wait for its own check.** It is left out of the checks Hail requires, also when the code host or `checks.required` names it, because the gate asks for the same reviews itself. A failed one is never given to the fixer as a failed test. If it is the only required check, no check is left, and `checks.allow_no_checks` decides what that means.
 
 To use it on GitHub:
@@ -182,6 +182,34 @@ Know this before you require it:
 - **It is required for every pull request to that branch,** also for those Hail does not act on. Nobody publishes the check there, so they wait.
 - **A check belongs to a commit, not to a pull request.** Two pull requests with the same head commit share it: the answer Hail published last stands for both, whatever their base branches are, and also for one that did not opt in. So a pass given to one can let somebody merge the other; give each a head commit of its own where you require the check.
 - **In a merge queue** the same holds for every pull request ahead; see [below](#in-a-merge-queue).
+
+### When something else merges
+
+Hail can review and fix while another program or a person merges. That merger cannot see a hold of Hail. Name a second check for it:
+
+```yaml
+checks:
+  publish:
+    enabled: true
+    clear: hail/clear
+```
+
+It is a success only when the reviews passed at exactly this commit, the pull request is opted in, and there is no hold, no `off` and no operator's stop. Otherwise it is pending, and its title begins with the reason:
+
+| Reason         | Meaning                                                          |
+| -------------- | ---------------------------------------------------------------- |
+| `off`          | A person switched Hail off with a comment.                       |
+| `hold`         | A hold is in force, in a comment or in the description.          |
+| `stopped`      | An operator stopped all merging.                                 |
+| `unreadable`   | Hail tried twice and could not read whether there is a hold.     |
+| `not-reviewed` | The reviews of this commit are not finished, or ask for changes. |
+| `new-head`     | The same, and an earlier commit was reviewed.                    |
+
+- **A hold and an `off` take a success back,** also when the opt-in is gone ([ADR 0017](decisions/0017-a-check-for-another-merger.md)). A removed label alone does not.
+- **The merger has to read it right.** It accepts only a check by Hail's App, by that exact name, at the exact head commit, that is completed with success. It looks again until the pull request is merged, and takes it out of its queue when the check is no success any more. Between a hold and the check lies the time until Hail hears of the hold: seconds with webhooks, up to the polling interval without them.
+- **It does not repeat what the code host shows.** Drafts, open review threads, a person's request for changes, tests and required approvals are not in it.
+- **An operator's stop starts no look by itself.** Hail shows it at its next look at the pull request. Stop the other merger as well.
+- **Set `merge.mode: manual`,** so that only one of the two merges.
 
 ### In a merge queue
 

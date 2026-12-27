@@ -328,6 +328,7 @@ export function mapCheckRun(json: unknown, workflow?: WorkflowOrigin): GitHubChe
     pipelineId: suite === undefined ? undefined : String(suite),
     annotationsId: String(reqInt(json, "id", WHAT)),
     url: optString(json, "html_url", WHAT) ?? optString(json, "details_url", WHAT),
+    title: optString(json, "output.title", WHAT),
     completedAt: optString(json, "completed_at", WHAT),
     headSha: reqSha(json, "head_sha", WHAT),
     origin: "check-run",

@@ -61,6 +61,14 @@ describe("Hail's own check among the required ones", () => {
     assert.equal(await verdict([CI], [], named), "green");
   });
 
+  it("leaves out the check for another merger too, only where Hail publishes it", async () => {
+    const CLEAR = "hail/clear";
+    const two = repoWith({ publish: { enabled: true, clear: CLEAR } });
+    const both = [...asked, { name: CLEAR, sourceId: OWN_SOURCE }];
+    assert.equal(await verdict([CI], both, two), "green");
+    assert.equal(await verdict([CI], both), "pending");
+  });
+
   it("stays required where another producer has to report it, or Hail publishes none", async () => {
     const other = [{ name: "unit" }, { name: NAME, sourceId: "app:9999" }];
     assert.equal(await verdict([CI], other), "pending");

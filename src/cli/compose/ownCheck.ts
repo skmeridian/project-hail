@@ -2,20 +2,21 @@ import type { RepoConfig } from "../../config/types.js";
 import type { CheckRun, CodeHost, RequiredChecks } from "../../forge/types.js";
 import type { Readable } from "../../pipeline/types.js";
 
-/** Hail's own check, told apart from another app's check of the same name. */
+/** Hail's own checks, told apart from another app's checks of the same names. */
 export interface OwnCheckId {
-  readonly name: string;
+  readonly names: readonly string[];
   readonly sourceId: string;
 }
 
-/** The check Hail publishes for a repository (`checks.publish`), or null when it publishes none. */
+/** The checks Hail publishes for a repository (`checks.publish`), or null when it publishes none. */
 export async function ownCheckOf(
   host: Pick<CodeHost, "checks">,
   repo: RepoConfig,
 ): Promise<OwnCheckId | null> {
-  const { enabled, review } = repo.checks.publish;
+  const { enabled, review, clear } = repo.checks.publish;
   if (!enabled || host.checks.ownSource === undefined) return null;
-  return { name: review, sourceId: await host.checks.ownSource() };
+  const names = clear === undefined ? [review] : [review, clear];
+  return { names, sourceId: await host.checks.ownSource() };
 }
 
 /** What the evaluation of the required checks takes in. */
@@ -40,7 +41,7 @@ export function withoutOwnCheck(own: OwnCheckId | null, material: ChecksMaterial
   if (own === null) return material;
   const { repo, runs, host } = material;
   const isOwn = (name: string, sourceId: string | undefined): boolean =>
-    name === own.name && (sourceId === undefined || sourceId === own.sourceId);
+    own.names.includes(name) && (sourceId === undefined || sourceId === own.sourceId);
   return {
     repo: {
       ...repo,
@@ -55,7 +56,7 @@ export function withoutOwnCheck(own: OwnCheckId | null, material: ChecksMaterial
       ? {
           ok: true,
           value: runs.value.filter(
-            (run) => !(run.name === own.name && run.sourceId === own.sourceId),
+            (run) => !(own.names.includes(run.name) && run.sourceId === own.sourceId),
           ),
         }
       : runs,

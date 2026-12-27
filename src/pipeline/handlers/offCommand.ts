@@ -13,6 +13,7 @@ import type { HandlerDeps } from "./deps.js";
 import { isDone, isShadowRow } from "./effect.js";
 import { commentJob } from "./newComments.js";
 import { readConsentOrRetry } from "./post.js";
+import { lookAtClearNow } from "./reviewCheck.js";
 import { standDown } from "./route.js";
 import { UNSURE_STOP, activeStops, offSaidAt, placeStop, stopsDue } from "./stops.js";
 import type { DueStop } from "./stops.js";
@@ -166,7 +167,8 @@ export async function endAfterOff(
   if (!answered) await voidAnswer(act);
   ctx.log.event("command.done", { ran: "off", follow_ups: left.length + again.length });
   const summary = "consent was withdrawn by command";
-  return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...again] };
+  const look = lookAtClearNow(scope.settings, threadKey);
+  return { kind: "done", summary, reason: "consent-off", followUps: [...left, ...look, ...again] };
 }
 
 /**
