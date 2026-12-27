@@ -11,7 +11,7 @@ import type { ConsentDecision } from "../consent/index.js";
 
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { effect, SHADOW_FLAG, standingRow } from "./effect.js";
+import { effect, EffectUnsettledError, SHADOW_FLAG, standingRow } from "./effect.js";
 import type { OffAct } from "./offCommand.js";
 import { requireAbsent } from "./postAbsent.js";
 
@@ -228,10 +228,9 @@ async function postWith(
     ...(post.head === undefined ? {} : { head: post.head }),
     text: post.body,
   };
-  const ownComments = async (): Promise<Comment[]> => {
-    const comments = await scope.host.comments.list(target);
-    return comments.filter(({ author: { id } }) => id !== undefined && selfIds.includes(id));
-  };
+  const isOwn = ({ author: { id } }: Comment): boolean => id !== undefined && selfIds.includes(id);
+  const ownComments = async (): Promise<Comment[]> =>
+    (await scope.host.comments.list(target)).filter(isOwn);
   if (post.earlier !== undefined) {
     const row = await standingRow(deps, scope, { ...key, key: post.earlier.effectKey });
     if (row !== null && row.state !== "reserved" && row.detail?.[SHADOW_FLAG] !== true) {
@@ -246,8 +245,12 @@ async function postWith(
     key,
     () => scope.host.comments.post(target, post.body),
     async () => {
-      if ((await ownComments()).some(post.isThisPost)) return { happened: true };
+      const comments = await scope.host.comments.list(target);
+      if (comments.filter(isOwn).some(post.isThisPost)) return { happened: true };
       await requireAbsent(deps, key);
+      // It is there, and the code host does not say whose it is: neither found nor absent.
+      const unnamed = comments.filter(({ author: { id } }) => id === undefined || id === "");
+      if (unnamed.some(post.isThisPost)) throw new EffectUnsettledError(key.kind);
       return { happened: false };
     },
     mayLeave,

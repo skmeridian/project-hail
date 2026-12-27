@@ -4,7 +4,7 @@ import type { PipelineRun } from "../../forge/types.js";
 import { decideRerun } from "../merge/rerun.js";
 import type { RerunNote } from "../merge/rerun.js";
 
-import { effect, isDone, recordFact, standingRow } from "./effect.js";
+import { effect, EffectUnsettledError, isDone, recordFact, standingRow } from "./effect.js";
 import type { EffectKey } from "./effect.js";
 import { attempt } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
@@ -124,7 +124,8 @@ async function withheld(run: MergeRun): Promise<HeldBack | null> {
  * outcome is unknown is settled by reading the run, not by sending it again: it
  * was taken when the run is going or has more attempts than the round recorded,
  * so one that finished in the meantime is not started twice, and only two
- * spaced reads prove that it was not ({@link requireAbsent}); in shadow mode
+ * spaced reads prove that it was not ({@link requireAbsent}). Without the
+ * attempts of the run they prove nothing, and it is not sent again; in shadow mode
  * nothing is sent and each request is recorded as held back.
  *
  * @returns null when the runs were started, now or before.
@@ -149,6 +150,9 @@ async function send(run: MergeRun, round: Round): Promise<HeldBack | null> {
       const running = runs.some((one) => one.id === id && one.status !== "completed");
       // One read may be behind: that the request never arrived takes two, as for a comment.
       if (!more && !running) await requireAbsent(deps, key);
+      // Without both counts nothing says whether the run was started again.
+      const counted = before !== undefined && after !== undefined;
+      if (!running && !counted) throw new EffectUnsettledError(key.kind);
       return { happened: more || running };
     };
     try {
@@ -163,6 +167,10 @@ async function send(run: MergeRun, round: Round): Promise<HeldBack | null> {
       if (status === "shadowed") shadowed = true;
     } catch (error) {
       if (error instanceof ConsentWithdrawnError) return NO_JOBS;
+      if (error instanceof EffectUnsettledError) {
+        ctx.log.event("merge.queue-rerun", { head, round: round.n, status: "unknown" });
+        return NO_JOBS;
+      }
       // The code host said no, for example because the permission is missing. Asking again is useless.
       if (!isHostError(error) || error.retryClass !== "fatal") throw error;
       ctx.log.event("merge.queue-rerun", { head, round: round.n, status: error.kind });

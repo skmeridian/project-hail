@@ -231,6 +231,16 @@ describe("effect and scope helpers", () => {
     assert.equal(await post(), "posted");
   });
 
+  it("does not post again beside the same text whose author the code host does not name", async () => {
+    const { harness, pr, post, threadKey } = setup();
+    harness.host.addComment({ kind: "pr", ...pr.ref }, { login: "" }, "Hello from the host.");
+    harness.effects.seed(threadKey, "test.post", "k1", "attempted");
+    await assert.rejects(post(), { name: "PostUnsettledError" });
+    harness.clock.advance(45_000);
+    await assert.rejects(post(), { name: "EffectUnsettledError", retryClass: "fatal" });
+    assert.equal(harness.host.callsTo("comments.post").length, 0);
+  });
+
   it("never posts on a pull request that is not opted in", async () => {
     const { harness, pr, post } = setup();
     harness.host.editPr(pr.ref, { labels: [] });
