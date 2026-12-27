@@ -453,6 +453,8 @@ export interface CheckRun {
   readonly annotationsId?: string;
   readonly url?: string;
   readonly completedAt?: IsoTime;
+  /** The one line the producer shows as its result, where the host gives it. Untrusted text. */
+  readonly title?: string;
   /** The commit the result is for. A result for another commit says nothing about the head. */
   readonly headSha?: Sha;
   /** Attempt number of the run at this commit, starting at 1. Only the newest attempt of a name counts. */

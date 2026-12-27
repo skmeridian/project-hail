@@ -12,7 +12,7 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
-import { publishReviewCheck } from "./reviewCheck.js";
+import { lookAtClearNow, publishReviewCheck } from "./reviewCheck.js";
 import { diffHash } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import {
@@ -253,7 +253,10 @@ export async function publish(
     kind: "done",
     reason,
     summary: `review of ${headSha.slice(0, 12)}: ${verdict}${advisory ? " (advisory)" : ""}`,
-    followUps: [next],
+    followUps: [
+      next,
+      ...(verdict === "changes" ? lookAtClearNow(scene.scope.settings, threadKey, headSha) : []),
+    ],
   });
   const routed = afterVerdict(settings, verdict, findings);
   if (routed.next === "onward") return done(routed.reason, onward);

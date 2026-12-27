@@ -288,6 +288,26 @@ describe("GitHub checks", () => {
     check_runs: list,
   });
 
+  it("reads the title a producer gives its result, where there is one", async () => {
+    const { transport, api } = setup();
+    transport
+      .on("GET", `${R}/commits/${HEAD}/check-runs?filter=latest&per_page=100`, {
+        json: runs([
+          checkRunJson({ id: 1, name: "hail/clear", output: { title: "hold: Lift the hold." } }),
+          checkRunJson({ id: 2, name: "lint", output: { title: null } }),
+        ]),
+      })
+      .on("GET", `${R}/commits/${HEAD}/statuses?per_page=100`, { json: [] });
+    const found = await createChecks(api).atCommit(repo, HEAD);
+    assert.deepEqual(
+      found.map(({ name, title }) => [name, title]),
+      [
+        ["hail/clear", "hold: Lift the hold."],
+        ["lint", undefined],
+      ],
+    );
+  });
+
   it("merges check runs and commit statuses, newest per name and source", async () => {
     const { transport, api } = setup();
     transport

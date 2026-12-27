@@ -583,11 +583,12 @@ export async function readGateFacts(
   const rules = kept?.rules ?? { ...(await readRules()), ...(scripts && { scripts }) };
 
   // Without consent Hail merges nothing, and no command waits to be heard. But a queue may still
-  // merge on Hail's own check, which an `off` takes back (ADR 0011).
+  // merge on Hail's own check, and so may another merger, which an `off` takes back (ADR 0011, 0017).
   const mayStillMerge =
-    scope.settings.reviewCheck !== undefined &&
-    host.mergeQueue?.line !== undefined &&
-    pull.inMergeQueue !== false;
+    scope.settings.clearCheck !== undefined ||
+    (scope.settings.reviewCheck !== undefined &&
+      host.mergeQueue?.line !== undefined &&
+      pull.inMergeQueue !== false);
   const history = new Map(kept?.history);
   const [checksInput, news, stopped, pendingInstruction, verifiedFixes, settledReplies] =
     await Promise.all([
