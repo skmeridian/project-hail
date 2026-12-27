@@ -11,6 +11,7 @@ import { aiSkippedEvent } from "../aiSkip.js";
 import { repoContentTrusted } from "../consent/types.js";
 import { buildNotice, fixRejectedNotice, tagHint } from "../notices.js";
 import type { Notice } from "../types.js";
+import { advisoryRoundOpen, endAdvisoryRound } from "./advisoryFix.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
@@ -219,11 +220,12 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       ...{ threadKey, kind: LEFT_OPEN_EFFECT, head: headSha },
       key: `${headSha}:${id}:${diffHash(JSON.stringify([fingerprint.path, fingerprint.line, fingerprint.titleHash]))}`,
     });
-    const allLeftOpen = async (open: readonly StoredFinding[]): Promise<boolean> => {
+    const notLeftOpen = async (open: readonly StoredFinding[]): Promise<StoredFinding[]> => {
+      const left: StoredFinding[] = [];
       for (const finding of open) {
-        if (!(await isDone(kit, scope, leftOpenRow(finding)))) return false;
+        if (!(await isDone(kit, scope, leftOpenRow(finding)))) left.push(finding);
       }
-      return open.length > 0;
+      return left;
     };
     const openNotice = (count?: number): Notice =>
       stopNotice(
@@ -240,13 +242,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         ],
       );
     const trust = fixTrust(kit, scope);
+    const forExternal = await advisoryRoundOpen(kit, scope, threadKey, headSha);
     const work = await readFixWork({
       trust,
       ...{ scope, pull, history, present },
       stages: settings.stages,
       fixSeverities: settings.fixSeverities,
       answeredBefore: await answeredAt(deps, scope, threadKey, headSha),
-      forExternal: job.payload["source"] === "external",
+      forExternal,
       declinedAt: (id) => isDone(kit, scope, declinedRow(id)),
       failingChecks: fix === null ? null : () => fix.failingChecks(pull),
     });
@@ -274,7 +277,11 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
             findings: work.findings,
             starts: startedBy.length > 0,
           });
-    const findings = [...work.findings, ...requested.map(({ finding }) => finding)];
+    const all = [...work.findings, ...requested.map(({ finding }) => finding)];
+    // What an earlier round left open is a person's now. Beside new findings it is not asked again.
+    const asksAgain = requested.length > 0 || answerIsAsked(job);
+    const fresh = asksAgain ? all : await notLeftOpen(all);
+    const findings = fresh.length === 0 ? all : fresh;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
       const unreadable = work.unreadable > 0;
       const reason = unreadable ? "external-unreadable" : "external-declined";
@@ -384,7 +391,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped("hold");
       return held;
     }
-    if (requested.length === 0 && !answerIsAsked(job) && (await allLeftOpen(findings))) {
+    if (!asksAgain && fresh.length === 0) {
       skipped("findings-open");
       return stopWith(openNotice(), "an earlier round answered these findings; nothing was run");
     }
@@ -540,6 +547,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return after;
     }
     if (mode === "answered") {
+      if (forExternal) await endAdvisoryRound(kit, scope, threadKey, headSha);
       // An external reviewer still has its own say, so a decline hands its finding back to that stage.
       // Nobody looks at a declined finding of the internal review again, so it stays open for a person.
       const handedBack = judged

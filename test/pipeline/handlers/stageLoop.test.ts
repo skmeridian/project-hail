@@ -221,7 +221,7 @@ describe("the findings of an advisory external review that the repository has fi
   it("are answered once; one that the fixer leaves stays open, and one notice tells a person", async () => {
     const mix: Mix = { internal: "required", external: "advisory", fixer: true, merge: "manual" };
     const h = setUp(mix, undefined, []);
-    h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push" };
+    h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: "" };
     assert.ok(h.settings);
     const reader = { login: "second-reader[bot]", id: "9100", isBot: true };
     h.settings = { ...h.settings, fixesAdvisory: true, externalReviewerIds: [reader.id] };

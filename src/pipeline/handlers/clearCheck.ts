@@ -110,7 +110,7 @@ export async function showClear(
   threadKey: string,
   head: string,
   facts: GateFacts | null,
-): Promise<ReviewCheckResult> {
+): Promise<ReviewCheckResult | "unread"> {
   const { clearCheck } = scope.settings;
   if (clearCheck === undefined) return "off";
   const stages = deps.stages(scope.repo);

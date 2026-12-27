@@ -59,6 +59,35 @@ export async function takeAdvisoryFix(
   return row?.detail?.["job"] === id;
 }
 
+/** Effect kind: the fixer answered in that round. Key as for {@link ADVISORY_FIX_EFFECT}. */
+export const ADVISORY_ANSWERED_EFFECT = "external-advisory-answered";
+
+/**
+ * Whether the fix round for an advisory answer was given out at this commit and
+ * is not answered yet. Read from the records, not from the job: a fixer job
+ * that another one replaces takes nothing over from its payload.
+ */
+export async function advisoryRoundOpen(
+  deps: Pick<HandlerDeps, "effects">,
+  { host, repo }: { readonly host: CodeHost; readonly repo: RepoRef },
+  threadKey: string,
+  head: string,
+): Promise<boolean> {
+  const key = keyOf(host, repo, head);
+  if ((await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, key)) === null) return false;
+  return (await deps.effects.get(threadKey, ADVISORY_ANSWERED_EFFECT, key)) === null;
+}
+
+/** Records that the fixer answered in the round for an advisory answer. */
+export function endAdvisoryRound(
+  deps: Pick<HandlerDeps, "effects">,
+  { host, repo }: { readonly host: CodeHost; readonly repo: RepoRef },
+  threadKey: string,
+  head: string,
+): Promise<unknown> {
+  return deps.effects.record(threadKey, ADVISORY_ANSWERED_EFFECT, keyOf(host, repo, head), {});
+}
+
 /** Whether a fixer of this thread is queued or at work. */
 export async function fixerAtWork(
   deps: Pick<HandlerDeps, "jobs">,

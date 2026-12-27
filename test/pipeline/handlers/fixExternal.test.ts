@@ -6,6 +6,7 @@ import type { Actor, ReviewThread } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
+import { takeAdvisoryFix } from "../../../src/pipeline/handlers/advisoryFix.js";
 import type { Finding } from "../../../src/pipeline/types.js";
 import { BOB } from "./harness.js";
 import { THREAD, answer, followUpKinds, listReviewer, notices, world } from "./support.js";
@@ -204,13 +205,36 @@ test("an advisory external finding has a round of its own after one at the same 
   await internal(w, []);
   const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
   await external(w, [refOf(thread)]);
-  assert.equal((await run(w)).reason, "nothing-to-fix", "an ordinary job is not given it");
+  assert.equal(
+    (await run(w)).reason,
+    "nothing-to-fix",
+    "it is given only once the round is given out",
+  );
 
+  const target = { host: w.deps.forges.get("main"), repo: w.pr.repo };
+  // The round is on record. A job of another origin that replaced the first is given it too.
+  await takeAdvisoryFix(w.deps, w.context("run.external-review"), target, w.head());
   w.agents.script(says([defer(thread.id)]));
-  const context = w.context("run.fixer", { source: "external" });
-  assert.equal((await createFixHandler(w.deps)(context)).reason, "fix-answered");
+  assert.equal((await run(w)).reason, "fix-answered");
   assert.equal(w.agents.calls.length, 2);
   assert.ok(w.agents.calls[1]?.request.prompt.includes("Leaks a handle."));
+  assert.equal((await run(w)).reason, "nothing-to-fix", "answered once");
+});
+
+test("a finding that an earlier round left open is not asked again beside a new one", async () => {
+  const w = world();
+  listReviewer(w, READER.id);
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  await internal(w, [F1]);
+  w.agents.script(says([decline("F1")]));
+  assert.equal((await run(w)).reason, "findings-open");
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(says([defer(thread.id)]));
+  assert.equal((await run(w)).reason, "findings-open", "it still waits for a person");
+  const prompt = w.agents.calls[1]?.request.prompt ?? "";
+  assert.ok(prompt.includes("Leaks a handle.") && !prompt.includes(F1.body));
 });
 
 test("a declined external finding ends the loop: the stage looks once more, then one notice", async () => {
