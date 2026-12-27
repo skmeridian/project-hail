@@ -106,7 +106,7 @@ A worker acts only on repositories whose ownership lease it holds. It does not s
 
 What it is not yet:
 
-- **Live mode has run in tests alone,** against an invented server. No worker has written to a real code host. A repository is in shadow mode unless it says `mode: live`: every write to the code host is then logged as `effect.would` and nothing is sent. [Go live in steps](#going-live-in-steps).
+- **The whole loop has run live in tests alone,** against an invented server. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host. A repository is in shadow mode unless it says `mode: live`: every write to the code host is then logged as `effect.would` and nothing is sent. [Go live in steps](#going-live-in-steps).
 - **All state is in Postgres.** Jobs, threads, waits, effects, holds, retry budgets, the ownership lease, the audit log, command spend, opt-in times, limit grants, command consent, verdicts and step counts are kept in Postgres. Nothing is kept in memory between jobs.
 - **A worker whose log cannot be written stops,** because nobody would hear what it goes on doing: the reader of its output is gone (`hail worker | head`), or the disk is full. It notices with the next line it writes. It then interrupts its agents, gives its jobs back without counting the attempt, and exits with code 1. `serve`, `poll`, `tick` and `gc` stop in the same way.
 - **A worker that cannot write its log does not start agents without end** when a supervisor restarts it each time. If the output is broken from the start, it claims nothing. If it breaks during an agent run, the attempt stays free three times for the same pull request, commit and step. After that it counts like a temporary failure: the agent runs once more after a delay, and then the job stops with one notice. `bot:retry` then gives it one more run, and a new commit starts the count again.
@@ -126,7 +126,7 @@ What it is not yet:
 
 ### Going live in steps
 
-Shadow mode shows what Hail decides, not what its writes do. No worker has written to a real code host yet, so go one step at a time, on one repository, and take the next step only when the last one held.
+Shadow mode shows what Hail decides, not what its writes do. Only step 1 was tried on a real code host so far: on 2026-12-27, on one pull request in a private repository made for that. Each of three commits got one review, `off` got one answer, and a commit pushed after it got nothing until an `on`. So go one step at a time, on one repository, and take the next step only when the last one held.
 
 Before the first step:
 
