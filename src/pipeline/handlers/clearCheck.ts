@@ -1,15 +1,15 @@
-import { RateLimited, isHostError } from "../../forge/types.js";
+import { RateLimited, currentChecks, isHostError } from "../../forge/types.js";
 import type { OwnCheckState } from "../../forge/types.js";
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
-import type { StagePolicy } from "./deps.js";
+import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { Scope } from "./common.js";
 import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { readGateFacts } from "./gateFacts.js";
 import { hasUnheard, mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
 import { queueFailureHeld } from "./queueElsewhere.js";
-import { publishReviewCheck, reviewCheckState } from "./reviewCheck.js";
+import { publishReviewCheck, reviewCheckState, standingState } from "./reviewCheck.js";
 import type { ReviewCheckResult } from "./reviewCheck.js";
 
 /** Why the check that nothing holds the pull request back says what it says. A fixed list: people and programs read it. */
@@ -33,7 +33,7 @@ const WORDS: Readonly<Record<ClearReason, string>> = {
   unreadable: "Hail could not read whether somebody holds the pull request.",
   "not-reviewed": "The reviews of this commit are not finished, or ask for changes.",
   "new-head": "This commit is new. Its reviews are not finished.",
-  fixing: "A failed merge test is being fixed.",
+  fixing: "A fix is being made at this commit.",
   "merge-test": "The merge queue removed this commit. A person decides.",
 };
 
@@ -131,10 +131,12 @@ export async function showClear(
   const clear = clearState(facts, await killSwitch(), stages, newHead);
   // A failure in the merge queue takes a success back, also without the opt-in (ADR 0018).
   const failed = await queueFailureHeld({ deps, scope, threadKey, head });
-  const shown =
-    failed !== null && clear?.stops !== true
-      ? { state: "pending" as const, reason: failed, stops: true }
-      : clear;
+  let shown = clear;
+  if (failed !== null && clear?.stops !== true) {
+    shown = { state: "pending", reason: failed, stops: true };
+  } else if (clear?.state === "success" && (await fixerAtWork(deps, threadKey, head))) {
+    shown = { state: "pending", reason: "fixing", stops: false };
+  }
   if (shown === null) return "off";
   const { state, reason, stops } = shown;
   const still = async (): Promise<boolean> => {
@@ -149,9 +151,11 @@ export async function showClear(
     const { pr } = now.snapshot;
     if (pr.ok && pr.value.headSha !== head) return false;
     const held = await queueFailureHeld({ deps, scope, threadKey, head });
-    if (reason === "fixing" || reason === "merge-test") return held === reason;
-    // A success must not land while that failure stands.
-    if (held !== null && reason === "clear") return false;
+    if (reason === "merge-test") return held === reason;
+    const busy = held === "fixing" || (await fixerAtWork(deps, threadKey, head));
+    if (reason === "fixing") return busy;
+    // A success must not land while that failure stands, or beside a fixer.
+    if (reason === "clear" && (held !== null || busy)) return false;
     const next = clearState(now, await killSwitch(), stages, newHead);
     return stops ? next?.reason !== "clear" : next?.reason === reason;
   };
@@ -163,6 +167,44 @@ export async function showClear(
   if (reason === "unreadable") return "unread";
   if (published !== "stands") return published;
   return reason === "clear" || reason === "fixing" || reason === "merge-test" ? reason : published;
+}
+
+/** Whether a fixer is queued or runs for this head. */
+async function fixerAtWork(deps: HandlerDeps, threadKey: string, head: string): Promise<boolean> {
+  const jobs = await deps.jobs.list({
+    threadKey,
+    kinds: ["run.fixer"],
+    states: ["queued", "claimed"],
+  });
+  return jobs.some(({ payload }) => payload["headSha"] === head);
+}
+
+/**
+ * Takes a success back before a fixer starts at the head. Another merger could
+ * otherwise merge the commit, or queue it again, while it is being fixed. The
+ * next look says clear again when the round ended without a push.
+ *
+ * Invariant: returns only when no success stands. Otherwise it throws, so the
+ * fixer does not start and does not take the pull request out of the queue.
+ */
+export async function holdBackForFix(
+  deps: HandlerDeps,
+  ctx: Pick<HandlerContext, "lease" | "log" | "job">,
+  scope: Scope,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const { host, repo, settings } = scope;
+  const { clearCheck: name } = settings;
+  if (name === undefined || host.checks.ownSource === undefined) return;
+  const source = await host.checks.ownSource();
+  const runs = currentChecks(await host.checks.atCommit(repo, head), head);
+  if (standingState(runs, name, source) !== "success") return;
+  const clear = { name, reason: "fixing", title: clearTitle("fixing"), takesBack: false } as const;
+  const state = "pending" as const;
+  const said = await publishReviewCheck(deps, ctx, scope, { threadKey, head, state, runs, clear });
+  if (said !== "stands")
+    throw new TransientError("the check for the other merger was not taken back");
 }
 
 const isRateLimit = (error: unknown): boolean =>

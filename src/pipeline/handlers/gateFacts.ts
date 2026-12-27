@@ -5,6 +5,7 @@ import type {
   BotAccounts,
   ChangedFile,
   CheckRun,
+  Mergeability,
   PullRequest,
   RepoRef,
   ReviewThread,
@@ -402,6 +403,16 @@ async function acceptedLosses(
 }
 
 /**
+ * The pull request with what the mergeability says about the merge queue. On
+ * GitHub only that answer has it. What the pull request says itself counts.
+ */
+function withQueue(pull: PullRequest, mergeability: Readable<Mergeability>): PullRequest {
+  const inMergeQueue =
+    pull.inMergeQueue ?? (mergeability.ok ? mergeability.value.inMergeQueue : undefined);
+  return inMergeQueue === undefined ? pull : { ...pull, inMergeQueue };
+}
+
+/**
  * Reads every fact of a gate decision fresh, from the code host and the
  * stores, immediately before the decision.
  *
@@ -662,7 +673,7 @@ export async function readGateFacts(
       ref: pull.ref,
       threadKey,
       takenAt,
-      pr,
+      pr: readable(withQueue(pull, mergeability)),
       labels: readable(pull.labels),
       consent,
       bodyTrust,

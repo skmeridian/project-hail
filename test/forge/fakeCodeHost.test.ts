@@ -305,7 +305,13 @@ describe("FakeCodeHost forge behaviour", () => {
     });
     await host.need("mergeQueue").enqueue(pr.ref, pr.headSha);
     assert.equal((await host.prs.mergeability(pr.ref)).inMergeQueue, true);
-    assert.equal((await host.prs.get(pr.ref)).inMergeQueue, true);
+    assert.equal((await host.prs.get(pr.ref)).inMergeQueue, undefined, "as on GitHub");
+    const says = new FakeCodeHost({ pullSaysQueued: true });
+    const other = says.addPr();
+    says.enableMergeQueue(other.ref.repo, other.baseBranch);
+    assert.equal((await says.prs.get(other.ref)).inMergeQueue, false);
+    await says.need("mergeQueue").enqueue(other.ref, other.headSha);
+    assert.equal((await says.prs.get(other.ref)).inMergeQueue, true);
   });
 
   it("posts as the operator identity when asked", async () => {

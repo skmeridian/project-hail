@@ -356,6 +356,22 @@ describe("the check that nothing holds the pull request back", () => {
     assert.deepEqual(s.published(), []);
   });
 
+  it("is pending while a fixer is queued or at work for the commit, whatever started it", async () => {
+    const s = await cleared();
+    const look = (): Promise<RunReport> => s.event("run.review-check");
+    await s.h.store.supersedeQueued(s.key, "test");
+    await s.h.store.enqueue(s.h.jobFor("run.fixer", s.pr.ref, { headSha: "c".repeat(40) }, "old"));
+    await look();
+    assert.deepEqual(s.published(), ["success clear"], "a fixer of another commit does not count");
+    await s.h.store.enqueue(s.h.jobFor("run.fixer", s.pr.ref, { headSha: s.pr.headSha }, "now"));
+    await look();
+    await look();
+    assert.deepEqual(s.published(), ["success clear", "pending fixing"]);
+    await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+    await look();
+    assert.deepEqual(s.published(), ["success clear", "pending fixing", "success clear"]);
+  });
+
   it("stays pending while a failed merge test is being fixed", async () => {
     const s = await cleared();
     const head = s.pr.headSha;

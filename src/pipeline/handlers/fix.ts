@@ -23,6 +23,7 @@ import { answerFixCommand, answerIsAsked } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
 import type { FixPromptInput } from "./fixPrompt.js";
+import { holdBackForFix } from "./clearCheck.js";
 import { FIX_STEP, leaveMergeQueue } from "./fixPush.js";
 import type { FixScene } from "./fixPush.js";
 import { answeredAt } from "./fixClaims.js";
@@ -463,6 +464,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     // A queued pull request could merge with the findings still open, and its branch takes no push.
     // Before the ticket: when this fails, no run and no budget has to be given back.
     if (writeModeOf(host, pr.repo) === "live") {
+      await holdBackForFix(kit, ctx, scope, threadKey, headSha);
       await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
     }
     const turn: TurnInput = {

@@ -2,7 +2,7 @@ import type { HandlerContext, NewJob } from "../../core/types.js";
 import type { PullRequest } from "../../forge/types.js";
 
 import { isLoopStep } from "./carried.js";
-import { baseTipOf, otherLiveJobs } from "./common.js";
+import { baseTipOf, otherLiveJobs, queuedNow } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { recordFact, standingRow } from "./effect.js";
@@ -13,7 +13,12 @@ import { stepJob } from "./stages.js";
 export const CLEAR_CONFLICT_EFFECT = "clear-conflict";
 
 /** Reasons a conflict step ends with before it did anything for the conflict. What it met then may be over. */
-const NOT_TRIED: ReadonlySet<string> = new Set(["hold", "in-merge-queue", "no-conflict"]);
+const NOT_TRIED: ReadonlySet<string> = new Set([
+  "hold",
+  "in-merge-queue",
+  "no-conflict",
+  "no-consent",
+]);
 
 /**
  * Whether the last conflict step at the head ended without a try: it was
@@ -25,7 +30,7 @@ async function untried(deps: HandlerDeps, threadKey: string, head: string): Prom
   const steps = await deps.jobs.list({ threadKey, kinds: [...kinds], limit: 20 });
   const outcome = steps.find(({ payload }) => payload["headSha"] === head)?.outcome;
   if (outcome === undefined || outcome === null) return false;
-  return outcome.kind !== "done" || NOT_TRIED.has(outcome.reason ?? "");
+  return outcome.kind === "superseded" || NOT_TRIED.has(outcome.reason ?? "");
 }
 
 /**
@@ -43,8 +48,9 @@ async function untried(deps: HandlerDeps, threadKey: string, head: string): Prom
  * - It ends no wait and tells nobody. The step itself reads consent, the
  *   holds, the limits and the budget, and tells a person when it cannot go on.
  * - Not while the pull request is in a merge queue, or may be: a push would
- *   take it out. The mergeability says it, because GitHub's answer about the
- *   pull request does not. Nothing is recorded, so a later look starts the step.
+ *   take it out. The mergeability or the queue says it, because GitHub's
+ *   answer about the pull request does not. A failed read ends the look.
+ *   Nothing is recorded, so a later look starts the step.
  */
 export async function conflictWhileClear(
   deps: HandlerDeps,
@@ -55,7 +61,8 @@ export async function conflictWhileClear(
 ): Promise<NewJob[]> {
   const { mergeability } = facts.snapshot;
   if (!mergeability.ok || mergeability.value.conflicts !== "conflicting") return [];
-  if (scope.host.mergeQueue !== undefined && mergeability.value.inMergeQueue !== false) return [];
+  const { inMergeQueue } = mergeability.value;
+  if ((await queuedNow(scope.host, { ref: pull.ref, inMergeQueue })) === true) return [];
   if ((await otherLiveJobs(deps, job)).some(isLoopStep)) return [];
   const { threadKey } = job;
   const head = pull.headSha;

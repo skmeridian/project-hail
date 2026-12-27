@@ -1,3 +1,4 @@
+import { queuedNow } from "./common.js";
 import { standingRow } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
 import { finishMerged } from "./mergeAfter.js";
@@ -80,7 +81,8 @@ export async function foreignEntryLeft(
   const { pr } = facts.snapshot;
   if (!pr.ok || pr.value.inMergeQueue !== false) return null;
   const now = await scope.host.prs.get(scope.pr);
-  if (now.headSha !== head || now.state === "closed" || now.inMergeQueue === true) return null;
+  if (now.headSha !== head || now.state === "closed") return null;
+  if ((await queuedNow(scope.host, now)) === true) return null;
   if (now.state === "merged") {
     await storeMergeState(run, "queue", "merged");
     return finishMerged(run);
