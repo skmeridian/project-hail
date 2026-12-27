@@ -311,6 +311,34 @@ describe("GitHost and a conflicted merge", () => {
     assert.deepEqual(await settle(all, secret), ["secret-literal"]);
   });
 
+  it("lets both sides add tests at the same place, and nothing else", async () => {
+    const one = (name: string, value: number): string =>
+      `\ntest("${name}", () => {\n  assert.equal(widget(), ${String(value)});\n});\n`;
+    const head = `import { widget } from "../src/w.js";\n${one("first", 1)}`;
+    const [ours, theirs] = [one("ours", 2), one("theirs", 3)];
+    const file = "test/w.test.js";
+    const sides = both({ [file]: head }, { [file]: head + ours }, { [file]: head + theirs });
+    const settle = async (text: string): Promise<string[]> => {
+      let rules: string[] = [];
+      await scene(sides, async (s) => {
+        await s.write(file, text);
+        await s.write("src/a.txt", "both\n");
+        assert.equal((await s.conclude()).kind, "merged");
+        rules = await broken(s);
+      });
+      return rules;
+    };
+    assert.deepEqual(await settle(head + ours + theirs), []);
+    const refused = [
+      head + ours + one("theirs", 4),
+      head + one("ours", 4) + theirs,
+      `${head}widget.fake = true;\n${ours}${theirs}`,
+    ];
+    for (const text of refused) {
+      assert.ok((await settle(text)).includes("test-expectation-changed"), text);
+    }
+  });
+
   it("lets the lockfile of a merge through that only a lockfile stopped", async () => {
     await origin.branch("locks", "main");
     await origin.commit("locks", { "deps.lock": "seed\n" }, "seed");
