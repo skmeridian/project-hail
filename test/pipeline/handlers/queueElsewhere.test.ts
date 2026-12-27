@@ -41,7 +41,11 @@ interface Scene {
 }
 
 function scene(config: Partial<MergeConfig> = { mode: "manual" }): Scene {
-  const h = createStageHarness({ stages: { internal: "required", external: "off" } });
+  const h = createStageHarness({
+    // As on GitHub, whose answer about a pull request does not say that it is queued.
+    host: { pullSaysQueued: false },
+    stages: { internal: "required", external: "off" },
+  });
   h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
   h.mergeConfig = { ...h.mergeConfig, ...config };
   const pr = h.addOptedInPr();

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Job, JobKind } from "../../../src/core/types.js";
+import type { Job, JobKind, Outcome } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import { BOB, MONA } from "./harness.js";
@@ -20,6 +20,8 @@ interface Scene {
   readonly pr: PullRequest;
   readonly key: string;
   run(kind: JobKind, payload?: Record<string, string>): Promise<RunReport>;
+  /** How a conflict step ended that a look queued. Tried and not settled, if not said. */
+  ended: Outcome;
   /** One regular look, with nothing else queued. What it queued. */
   look(): Promise<JobKind[]>;
   conflict(): void;
@@ -29,8 +31,14 @@ interface Scene {
 
 /** Reviewed and passed, in manual mode, with the check for another merger. */
 async function reviewed(prepare: (h: StageHarness) => void = () => undefined): Promise<Scene> {
+  // As on GitHub, whose answer about a pull request does not say that it is queued.
+  const host = { pullSaysQueued: false };
   const settings = { reviewCheck: "hail/review", clearCheck: CLEAR };
-  const h = createStageHarness({ stages: { internal: "required", external: "off" }, settings });
+  const h = createStageHarness({
+    host,
+    stages: { internal: "required", external: "off" },
+    settings,
+  });
   h.gateConfig = { ...h.gateConfig, internalReview: "required", allowUnreviewed: false };
   h.mergeConfig = { ...h.mergeConfig, mode: "manual" };
   prepare(h);
@@ -48,8 +56,17 @@ async function reviewed(prepare: (h: StageHarness) => void = () => undefined): P
     ...{ cycle: 1, detail: ON_MAIN },
   });
   await h.store.supersedeQueued(key, "test");
-  return {
+  // No conflict step runs here. The scene says how one ended.
+  const list = h.store.list.bind(h.store);
+  h.store.list = async (filter) =>
+    (await list(filter)).map((job) =>
+      job.kind === "run.resolve-conflict" && job.state === "done"
+        ? { ...job, outcome: scene.ended }
+        : job,
+    );
+  const scene: Scene = {
     ...{ h, pr, key, run },
+    ended: { kind: "done", reason: "undecided", summary: "" },
     look: async () => {
       await h.store.supersedeQueued(key, "test");
       h.clock.advance(10 * 60_000);
@@ -65,6 +82,7 @@ async function reviewed(prepare: (h: StageHarness) => void = () => undefined): P
         .filter(({ name }) => name === CLEAR)
         .at(-1)?.state,
   };
+  return scene;
 }
 
 const needsApproval = (h: StageHarness): void => {
@@ -118,7 +136,36 @@ describe("a conflict while Hail's check says that nothing is in the way", () => 
     assert.equal(s.says(), "pending");
   });
 
-  it("is left alone while another step is queued, in a merge queue, and once it is merged", async () => {
+  it("waits until the pull request has left the merge queue", async () => {
+    const s = await reviewed(needsApproval);
+    await s.run("run.merge", { headSha: s.pr.headSha });
+    s.conflict();
+    s.h.host.setQueueState(s.pr.ref, "queued");
+    assert.deepEqual(await s.look(), []);
+    s.h.host.setQueueState(s.pr.ref, null);
+    assert.deepEqual(await s.look(), ["run.resolve-conflict"], "the first look left no record");
+    assert.deepEqual(await s.look(), []);
+  });
+
+  it("is tried again after a step that ended before it tried anything", async () => {
+    for (const [outcome, again] of [
+      [{ kind: "done", reason: "in-merge-queue", summary: "" }, true],
+      [{ kind: "done", reason: "hold", summary: "" }, true],
+      [{ kind: "ignored", reason: "no-consent", summary: "" }, true],
+      [{ kind: "superseded", reason: "head-moved", summary: "" }, true],
+      [{ kind: "done", reason: "undecided", summary: "" }, false],
+    ] as const) {
+      const s = await reviewed(needsApproval);
+      await s.run("run.merge", { headSha: s.pr.headSha });
+      s.conflict();
+      assert.deepEqual(await s.look(), ["run.resolve-conflict"]);
+      s.ended = outcome;
+      const next = await s.look();
+      assert.deepEqual(next, again ? ["run.resolve-conflict"] : [], outcome.reason);
+    }
+  });
+
+  it("is left alone while another step is queued, and once it is merged", async () => {
     const s = await reviewed(needsApproval);
     await s.run("run.merge", { headSha: s.pr.headSha });
     s.conflict();

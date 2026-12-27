@@ -3,6 +3,7 @@ import type { JobStore, TickTask } from "../core/types.js";
 import { prRefFromThreadKey } from "../forge/types.js";
 import type { RepoRef } from "../forge/types.js";
 
+import { SHADOW_EFFECT_FLAG } from "../forge/writeGuard.js";
 import { REVIEW_CHECK_EFFECT } from "./handlers/reviewCheck.js";
 
 /** Id of the task built by {@link createClearLookTask}. */
@@ -14,10 +15,13 @@ export const CLEAR_LOOKS_PER_RUN = 50;
 
 /**
  * The open, opted-in pull requests of the given repositories where the last
- * thing Hail said in its check for another merger (`checks.publish.clear`) at
- * the present head is that nothing holds them back, or that a failed merge
+ * thing Hail is known to have said in its check for another merger
+ * (`checks.publish.clear`) at the present head is that nothing holds them back, or that a failed merge
  * test is being fixed. The one whose last look is longest ago comes first. One
  * with a look that is queued or runs is left out.
+ *
+ * A write that was begun and never confirmed does not count: it may not have
+ * arrived, and the look reads the code host and corrects either case.
  */
 export async function clearToMerge(
   db: Pick<Db, "query">,
@@ -34,6 +38,7 @@ export async function clearToMerge(
               SELECT e.key FROM effect e
                WHERE e.thread_key = t.thread_key AND e.kind = $3 AND e.head = t.head_sha
                  AND e.key LIKE t.head_sha || ':clear:%'
+                 AND e.state = 'confirmed' AND COALESCE(e.detail->>$5, '') <> 'true'
                ORDER BY e.updated_at DESC, e.key DESC
                LIMIT 1) said
       WHERE t.closed_at IS NULL
@@ -51,6 +56,7 @@ export async function clearToMerge(
       repos.map(({ slug }) => slug),
       REVIEW_CHECK_EFFECT,
       CLEAR_LOOKS_PER_RUN,
+      SHADOW_EFFECT_FLAG,
     ],
   );
   return rows.map(({ thread_key }) => thread_key);

@@ -28,7 +28,7 @@
 import { RateLimitedError, TransientError } from "../../core/types.js";
 import type { JsonObject, NewJob } from "../../core/types.js";
 import { isHostError } from "../../forge/types.js";
-import type { QueueRemoval, Sha } from "../../forge/types.js";
+import type { MergeQueue, QueueRemoval, Sha } from "../../forge/types.js";
 import { noticeKey, tagHint } from "../notices.js";
 import type { Notice } from "../types.js";
 
@@ -92,6 +92,15 @@ function retryable(error: unknown, signal: AbortSignal): boolean {
   return isHostError(error, "rate_limited") || isHostError(error, "transient");
 }
 
+async function stillQueued({ scope, ctx }: Look, queue: MergeQueue): Promise<boolean> {
+  try {
+    return (await queue.entry(scope.pr)) !== null;
+  } catch (error) {
+    if (retryable(error, ctx.signal)) throw error;
+    throw new TransientError("the merge queue's entry could not be read");
+  }
+}
+
 /** A removal that counts now, or null. Reads only. A failed read is retried. */
 async function qualifyingRemoval(run: Look): Promise<QueueRemoval | null> {
   const { deps, scope, threadKey, head, ctx } = run;
@@ -106,8 +115,10 @@ async function qualifyingRemoval(run: Look): Promise<QueueRemoval | null> {
   }
   if (removal === null || Number.isNaN(Date.parse(removal.at))) return null;
   const pull = await scope.host.prs.get(scope.pr);
-  // Still queued: this removal has not let it go. Leave it unmarked, so a later one counts.
-  if (pull.state !== "open" || pull.headSha !== head || pull.inMergeQueue !== false) return null;
+  if (pull.state !== "open" || pull.headSha !== head) return null;
+  // Queued again: this removal has not let it go. Leave it unmarked, so a later one counts.
+  // The queue is asked, because GitHub's answer about the pull request does not say it.
+  if (await stillQueued(run, queue)) return null;
   const seen = await headSince(deps, scope, threadKey, head);
   return Date.parse(removal.at) > seen.getTime() ? removal : null;
 }

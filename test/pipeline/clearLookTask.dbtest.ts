@@ -47,6 +47,13 @@ describe("the regular look at a check that says clear", () => {
        VALUES ($1, $2, $3, 'confirmed', $4, now() - make_interval(mins => $5))`,
       [key, REVIEW_CHECK_EFFECT, `${head}:clear:${reason}:${String(turn)}`, head, minutes],
     );
+  /** A write of another kind of certainty, five minutes ago. */
+  const wrote = (key: string, reason: string, state: string, detail: object = {}) =>
+    scratch.db.query(
+      `INSERT INTO effect (thread_key, kind, key, state, head, detail, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now() - interval '5 minutes')`,
+      [key, REVIEW_CHECK_EFFECT, `${HEAD}:clear:${reason}:9`, state, HEAD, JSON.stringify(detail)],
+    );
   const due = () => clearToMerge(scratch.db, [WIDGETS], "main");
 
   it("finds those where the last word at the present head is clear", async () => {
@@ -71,6 +78,15 @@ describe("the regular look at a check that says clear", () => {
 
     await scratch.db.query("UPDATE thread SET closed_at = now() WHERE thread_key = $1", [clear]);
     assert.deepEqual(await due(), [again, fixing]);
+  });
+
+  it("goes by what Hail is known to have said", async () => {
+    const unsure = await thread(1);
+    await said(unsure, "clear", 20);
+    await wrote(unsure, "hold", "reserved");
+    await wrote(await thread(2), "clear", "reserved");
+    await wrote(await thread(3), "clear", "confirmed", { shadow: true });
+    assert.deepEqual(await due(), [unsure]);
   });
 
   it("queues one look for each, however often it runs", async () => {
