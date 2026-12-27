@@ -22,6 +22,11 @@ import {
   createUnseenTask,
   takeUnseen,
 } from "../../pipeline/poll/index.js";
+import {
+  CLEAR_LOOK_EVERY_MS,
+  clearToMerge,
+  createClearLookTask,
+} from "../../pipeline/clearLookTask.js";
 import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
@@ -133,6 +138,27 @@ export function holdReminderTasksOf(config: HailConfig, { forges, db }: TaskBase
   return [
     createHoldReminderTask({
       due: () => dueReminders(db, repos, defaultForgeId, seconds),
+      jobs: ingestQueueOf(config, db),
+      defaultForgeId,
+    }),
+  ];
+}
+
+/**
+ * The regular look at pull requests that another merger may merge on Hail's
+ * check (`checks.publish.clear`). No task when no live repository names one.
+ */
+export function clearLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  const modeOf = writeModeFor(config);
+  const repos = servedRefs(config).filter((ref) => {
+    const publish = config.repos[ref.slug]?.checks.publish;
+    return publish?.enabled === true && publish.clear !== undefined && modeOf(ref) === "live";
+  });
+  if (repos.length === 0) return [];
+  const { defaultForgeId } = forges;
+  return [
+    createClearLookTask({
+      due: () => clearToMerge(db, repos, defaultForgeId),
       jobs: ingestQueueOf(config, db),
       defaultForgeId,
     }),
@@ -258,6 +284,7 @@ export async function runScheduled(
     unseenTaskOf(config, base),
     ...reconcileTasksOf(config, base),
     ...holdReminderTasksOf(config, base),
+    ...clearLookTasksOf(config, base),
     retentionTaskOf(config, base),
   ]);
 }
@@ -274,6 +301,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
     ...reconcileTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
+    ...clearLookTasksOf(config, base).map((task) => ({ task, everyMs: CLEAR_LOOK_EVERY_MS })),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
 }

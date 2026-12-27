@@ -285,6 +285,8 @@ describe("the check that nothing holds the pull request back", () => {
     };
     await run();
     assert.deepEqual(s.published(), ["success clear", "pending unreadable"]);
+    const [waiting] = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
+    assert.equal(waiting?.kind, "run.review-check", "it comes back by itself");
     await s.gate();
     await run();
     await s.gate();

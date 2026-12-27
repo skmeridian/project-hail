@@ -110,7 +110,7 @@ export async function showClear(
   threadKey: string,
   head: string,
   facts: GateFacts | null,
-): Promise<ReviewCheckResult> {
+): Promise<ReviewCheckResult | "unread" | "clear"> {
   const { clearCheck } = scope.settings;
   if (clearCheck === undefined) return "off";
   const stages = deps.stages(scope.repo);
@@ -132,12 +132,15 @@ export async function showClear(
     const { pr } = now.snapshot;
     if (pr.ok && pr.value.headSha !== head) return false;
     const next = clearState(now, await killSwitch(), stages, newHead);
-    return stops ? next?.stops === true : next?.reason === reason;
+    return stops ? next?.reason !== "clear" : next?.reason === reason;
   };
-  return publishReviewCheck(deps, ctx, scope, {
+  const shown = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state, still },
     clear: { name: clearCheck, reason, title: clearTitle(reason), takesBack: stops },
   });
+  // Said, and not settled: a caller that can come back does.
+  if (reason === "unreadable") return "unread";
+  return shown === "stands" && state === "success" ? "clear" : shown;
 }
 
 const isRateLimit = (error: unknown): boolean =>

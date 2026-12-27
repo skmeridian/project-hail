@@ -184,6 +184,8 @@ export interface WorldConfig {
   readonly webhookSecret: string;
   /** Ids of the accounts the host says may approve. For any other it does not say. */
   readonly mayApprove: readonly string[];
+  /** Whether a read of a pull request says that it is in the merge queue. */
+  readonly pullSaysQueued: boolean;
 }
 
 /**
@@ -287,7 +289,9 @@ export class World {
     return copy({
       ...record.pr,
       ...(caps.editHistory ? { bodyLastEditor: lastEditorOf(record) } : {}),
-      ...(caps.mergeQueue ? { inMergeQueue: record.queue !== null } : {}),
+      ...(caps.mergeQueue && this.config.pullSaysQueued
+        ? { inMergeQueue: record.queue !== null }
+        : {}),
     });
   }
 

@@ -9,6 +9,7 @@ import {
   retryExternal,
 } from "../../../src/pipeline/handlers/externalChain.js";
 import type { RepoSettings } from "../../../src/pipeline/handlers/deps.js";
+import type { ExternalReviewSetup } from "../../../src/pipeline/handlers/stageKit.js";
 import { EXTERNAL_PENDING } from "../../../src/pipeline/handlers/externalReview.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import { sameFinding } from "../../../src/pipeline/types.js";
@@ -355,6 +356,10 @@ describe("run.external-review handler", () => {
       assert.ok(h.settings !== null);
       return h.settings;
     };
+    const setupOf = ({ h }: Scene): ExternalReviewSetup => {
+      assert.ok(h.setup !== null);
+      return h.setup;
+    };
     const fixing = (): Scene => {
       const s = scene("advisory");
       s.h.settings = { ...settingsOf(s), fixesAdvisory: true };
@@ -419,6 +424,79 @@ describe("run.external-review handler", () => {
         assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
       });
     }
+
+    describe("while the gate waits for an approval", () => {
+      /** The gate is parked, the external reviewer opens a thread, and its event has arrived. */
+      const woken = async (): Promise<Scene> => {
+        const s = fixing();
+        s.h.settings = { ...settingsOf(s), externalReviewerIds: [HELPER.id] };
+        s.h.setup = { ...setupOf(s), waitMs: 20 * MINUTE };
+        const asks = { approvals: 1, extraForBotAuthor: false, codeOwners: false };
+        const terms = { ...asks, methods: null, queue: false, signed: false };
+        s.h.world.hostRules = {
+          ...{ state: "read", hidden: null, unsigned: null },
+          sources: [{ rules: [], mayBypass: false, confirmable: true, terms }],
+          lastPusher: { ok: true, value: CAROL },
+        };
+        await s.h.run(s.h.jobFor("pr.opened", s.pr.ref, {}, "opened"));
+        await idle(s);
+        await s.run();
+        s.h.clock.advance(21 * MINUTE);
+        await s.h.waits.takeExpired(s.h.clock.now(), 10);
+        await s.run();
+        await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }));
+        assert.deepEqual(await reasons(s), ["approvals-missing"]);
+        await idle(s);
+        s.h.host.addThread(s.pr.ref, { author: HELPER });
+        await s.h.run(s.h.jobFor("review", s.pr.ref, {}, "r1"));
+        return s;
+      };
+      const reasons = async (s: Scene): Promise<string[]> =>
+        (await s.h.waits.list(s.key)).map(({ reason }) => reason);
+      /** Runs what is queued, but the fixer, always the job of `first` before the others. */
+      const drain = async (s: Scene, first: JobKind): Promise<JobKind[]> => {
+        const ran: JobKind[] = [];
+        for (;;) {
+          assert.ok(ran.length < 10, ran.join(" > "));
+          const due = (await s.h.store.list({ threadKey: s.key, states: ["queued"] })).filter(
+            ({ kind }) => kind !== "run.fixer",
+          );
+          // The oldest of a kind first, as the store hands them out.
+          const next = due.findLast(({ kind }) => kind === first) ?? due.at(-1);
+          if (next === undefined) return ran;
+          const early = next.availableAt.getTime() - s.h.clock.now().getTime();
+          s.h.clock.advance(Math.max(0, early));
+          ran.push(next.kind);
+          await s.h.run(again(next, s.key));
+        }
+      };
+
+      for (const first of ["run.merge", "run.external-review"] as const) {
+        it(`the fixer comes before the notice, whichever job runs first (${first})`, async () => {
+          const s = await woken();
+          const ran = await drain(s, first);
+          assert.ok(ran.includes("run.merge") && ran.includes("run.external-review"));
+          assert.ok(!ran.includes("run.notice"), ran.join(" > "));
+          const left = await s.h.store.list({ threadKey: s.key, states: ["queued"] });
+          assert.deepEqual(kinds(left), ["run.fixer"]);
+          // The fixer left the thread open and hands on to the gate: now a person is told, once.
+          await idle(s);
+          const { job, queued } = await s.h.run(s.h.jobFor("run.merge", s.pr.ref));
+          assert.equal(job.outcome?.reason, "threads-unresolved");
+          assert.deepEqual(kinds(queued), ["run.notice"]);
+        });
+      }
+
+      it("a person is told when a limit keeps the fixer away, once", async () => {
+        const s = await woken();
+        s.h.governor = ({ step }) =>
+          step === "fix"
+            ? { action: "stop", reason: "limit-fix-rounds", detail: "8 of 8" }
+            : { action: "continue" };
+        const ran = await drain(s, "run.merge");
+        assert.equal(ran.filter((kind) => kind === "run.notice").length, 1, ran.join(" > "));
+      });
+    });
 
     it("are looked for late without asking a reviewer that is still due", async () => {
       const second = { login: "second[bot]", id: "9002", isBot: true };
