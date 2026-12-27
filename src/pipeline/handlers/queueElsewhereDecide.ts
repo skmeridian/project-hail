@@ -29,11 +29,17 @@ export interface StoredCheck {
 /**
  * How the fixer's round stood to the newest base. `newest`: it worked with
  * it. `never`: the base branch never got the commit the queue had built on.
- * `conflict`: the two conflict. In the last two no fixer ran.
+ * `conflict`: the two conflict. `limit`: such failures were worked on as often
+ * as the repository allows. In the last three no fixer ran.
  */
-export type QueueRoundBase = "newest" | "never" | "conflict";
+export type QueueRoundBase = "newest" | "never" | "conflict" | "limit";
 
-const ROUND_BASES: readonly unknown[] = ["newest", "never", "conflict"] satisfies QueueRoundBase[];
+const ROUND_BASES: readonly unknown[] = [
+  "newest",
+  "never",
+  "conflict",
+  "limit",
+] satisfies QueueRoundBase[];
 
 export interface FailureDetail {
   readonly batchSha: string;

@@ -335,6 +335,8 @@ export interface FixSettings {
    * on in a checkout with the newest base, where it shows.
    */
   readonly mergesBase: boolean;
+  /** `fix.max_queue_repairs`: at how many commits of a pull request a failure of the merge queue is worked on. */
+  readonly maxQueueRepairs: number;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
 }

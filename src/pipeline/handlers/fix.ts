@@ -45,7 +45,7 @@ import { readRequestedWork, recordRequestsAnswered } from "./fixRequests.js";
 import { EXTERNAL_DECLINED_EFFECT, LEFT_OPEN_EFFECT, objectorsAt, readFixWork } from "./fixWork.js";
 import { endQueueRound, queueFailingChecks } from "./queueElsewhere.js";
 import type { QueueRoundBase } from "./queueElsewhereDecide.js";
-import { checkoutOnNewestBase } from "./queueRound.js";
+import { checkoutOnNewestBase, countRepair, mayRepair } from "./queueRound.js";
 import {
   CHANGES_REQUESTED,
   recordHandedOn,
@@ -498,8 +498,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         },
       });
     // Before the ticket too: a round that cannot show the failure costs nothing.
-    const newest = ofQueue && fix.mergesBase && writeModeOf(host, pr.repo) === "live";
+    const queueLive = ofQueue && writeModeOf(host, pr.repo) === "live";
+    const newest = queueLive && fix.mergesBase;
     const bound = { deps: kit, scope, threadKey, head: headSha };
+    if (queueLive && !(await mayRepair(bound, fix.maxQueueRepairs))) {
+      skipped("queue-repair-limit");
+      queue.base = "limit";
+      return leftOpen("the limit of repairs for the merge queue is reached; nothing was run");
+    }
     if (newest) {
       const placed = await checkoutOnNewestBase(bound, ctx, () => acquire(true));
       if ("outcome" in placed) return placed.outcome;
@@ -524,6 +530,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
+    // Only now: a round that a budget refused is no repair.
+    if (queueLive) await countRepair(bound);
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings, startSha: headSha },
       specLines: instructions.specLines,
@@ -642,6 +650,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const goesOn = end === "tried" && next.includes("run.fixer");
     if (queue.at !== undefined && next.length > 0 && !goesOn) {
       const { scope, threadKey, head } = queue.at;
+      // To count: `findings-open` on the `newest` base is a failure that did not show again.
+      const base = queue.base ?? null;
+      ctx.log.event("fix.queue-round", { head, base, reason: told.reason ?? null });
       await endQueueRound({ deps: kit, scope, threadKey, head }, end, queue.base);
     }
     return told;

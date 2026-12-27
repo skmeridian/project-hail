@@ -457,6 +457,7 @@ describe("a merge queue that is not Hail's", () => {
       ["newest", /with the newest base branch merged in, and changed nothing/],
       ["never", /never got that commit.*ran no fixer/],
       ["conflict", /conflicts with.*ran no fixer/],
+      ["limit", /as often as `fix\.max_queue_repairs` allows, so Hail ran none/],
     ] as const;
     for (const [base, text] of texts) {
       const s = scene();

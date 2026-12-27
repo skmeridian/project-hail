@@ -80,6 +80,12 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     const author = await w.effects.get(THREAD, "fix-author", w.head());
     assert.deepEqual(author?.detail?.["commits"], [w.head(), BASE_MERGE]);
     assert.equal(author.detail["startHead"], before);
+    const counted = await w.effects.list("queue-repair", { threadKey: THREAD });
+    assert.deepEqual(
+      counted.map(({ key }) => key),
+      [before],
+      "a round that ran counts as a repair of that commit",
+    );
   });
 
   it("pushes nothing when the fixer changed nothing, and leaves the person to the look", async () => {
@@ -135,8 +141,10 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     assert.equal(w.fixCheckouts.released, 2);
   });
 
-  it("leaves a conflict with the newest base to the gate", async () => {
+  it("leaves a conflict with the newest base to the gate, however late the job runs", async () => {
     const w = await removed();
+    // The agent was paused, or no worker ran: the removal is long ago.
+    w.clock.advance(3 * 60 * 60_000);
     w.fixCheckouts.onBase = { kind: "conflict", baseSha: TIP };
     const outcome = await run(w);
     assert.equal(outcome.reason, "queue-base-conflict");
@@ -170,10 +178,39 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     assert.equal(w.fixCheckouts.acquired[0]?.onNewestBase, undefined);
   });
 
-  it("gives the checkout back when the budget refuses the round", async () => {
+  it("stops at the limit of repairs over the life of the pull request, and counts a commit once", async () => {
+    const w = await removed();
+    await w.effects.record(THREAD, "queue-repair", "7".repeat(40));
+    // The same commit again: a retry, or a job that died.
+    await w.effects.record(THREAD, "queue-repair", w.head());
+    w.agents.script(says(w.removalAt, { kind: "fixed", sha: FIX }));
+    assert.equal((await run(w)).reason, "fix-pushed");
+
+    const spent = await removed();
+    for (const digit of ["7", "8"]) {
+      await spent.effects.record(THREAD, "queue-repair", digit.repeat(40));
+    }
+    const outcome = await run(spent);
+    assert.deepEqual(followUpKinds(outcome), ["run.review-check"], "the look tells a person");
+    assert.deepEqual(
+      [(await failure(spent))?.["tried"], (await failure(spent))?.["base"]],
+      [true, "limit"],
+    );
+    assert.equal(spent.agents.calls.length + spent.fixCheckouts.acquired.length, 0);
+  });
+
+  it("does not count a round that only waits", async () => {
+    const w = await removed();
+    w.fixCheckouts.contained = [];
+    await run(w);
+    assert.deepEqual(await w.effects.list("queue-repair", { threadKey: THREAD }), []);
+  });
+
+  it("gives the checkout back when the budget refuses the round, and counts no repair", async () => {
     const w = await removed();
     w.budget.refuse = true;
     assert.equal((await run(w)).reason, "budget-exhausted");
+    assert.deepEqual(await w.effects.list("queue-repair", { threadKey: THREAD }), []);
     assert.equal(w.fixCheckouts.released, 1);
     assert.equal(w.agents.calls.length, 0);
   });

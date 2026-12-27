@@ -513,6 +513,19 @@ describe("composeCheckouts", () => {
       });
     });
 
+    it("never pushes the merge with commits that change nothing together", async () => {
+      const { request } = await behind({ "src/undone.txt": "u\n" });
+      await withFix(await compose(), request, async (checkout) => {
+        const before = await readFile(path.join(checkout.cwd, "src", "a.txt"), "utf8");
+        await commitFiles(root.git, checkout.cwd, { "src/a.txt": "changed\n" }, "a change");
+        await commitFiles(root.git, checkout.cwd, { "src/a.txt": before }, "taken back");
+        const head = await checkout.head();
+        assert.notEqual(head, checkout.start);
+        assert.equal((await checkout.push("send", head)).kind, "nothing-to-push");
+        assert.equal(await remoteHead(request.branch), request.headSha);
+      });
+    });
+
     it("pushes nothing over a commit that somebody pushed meanwhile", async () => {
       const { request } = await behind({ "src/meanwhile.txt": "m\n" });
       await withFix(await compose(), request, async (checkout) => {

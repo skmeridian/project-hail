@@ -448,7 +448,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           throw new Error("a commit of shadow mode is never pushed");
         }
         // The base merge alone is no fix: it would move the head and cost a review for nothing.
-        if (onBase?.kind === "merged" && commit === start) {
+        // Nor is it with an empty commit, or with a change that was taken back.
+        if (
+          onBase?.kind === "merged" &&
+          (await hostGit.sameFiles(workspace, start, commit, signal))
+        ) {
           return { kind: "nothing-to-push", head: remoteSha };
         }
         const check = { commit, baseTip, expectedRemoteHead: remoteSha, signal };
