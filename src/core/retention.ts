@@ -266,6 +266,8 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       timeColumn: "created_at",
       where: `NOT ${LASTING_EFFECT}`,
       keep: UNSETTLED,
+      // Includes fix-author, update-push and resolve-push. Those vouch for
+      // Hail's commits while the pull request is open, so they stay until it is closed.
       pullRequest: "must-be-closed",
       keepDays: days.effect,
     },

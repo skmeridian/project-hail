@@ -82,6 +82,25 @@ test("an agent that began the fix before a failover counts as an author too", as
   assert.equal((await review(w)).reason, "no-usable-runner");
 });
 
+test("a fix records every commit the push brings before the push is sent", async () => {
+  const w = world({ runners: [fakeRunner("alpha")], roleRunners: ["alpha"] });
+  const head = "e".repeat(40);
+  const earlier = "d".repeat(40);
+  w.fixCheckouts.brought = [head, earlier];
+  w.fixCheckouts.pushOutcome = { kind: "pushed", head, files: 1 };
+  let recorded: unknown;
+  w.fixCheckouts.duringInspect = async () => {
+    const row = await w.effects.get(THREAD, FIX_AUTHOR_EFFECT, head);
+    recorded = row?.detail?.["commits"];
+  };
+  w.agents.script(reviewed("changes"));
+  w.agents.script(fixed);
+  await review(w);
+  await fix(w);
+  assert.deepEqual(recorded, [head, earlier]);
+  assert.equal(w.fixCheckouts.calls.includes("broughtCommits"), false);
+});
+
 test("the push is on record with the commit the fix began at, and only once it is certain", async () => {
   const w = world({ runners: TWO, roleRunners: ["alpha"] });
   const before = w.head();

@@ -271,6 +271,26 @@ export class GitHost implements HostGit {
     return splitOutput(listed.stdout, "line");
   }
 
+  async commitsBrought(
+    workspace: Workspace,
+    from: string,
+    to: string,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    // Untrusted ids never become revision syntax. The range is every commit
+    // the push brings, not the first-parent line alone.
+    assertFullSha(from, "the start");
+    assertFullSha(to, "the head");
+    await this.sync(workspace, signal);
+    const listed = await this.options.git.run(
+      ["rev-list", `${from}..${to}`],
+      at(workspace, signal),
+    );
+    const shas = splitOutput(listed.stdout, "line");
+    for (const sha of shas) assertFullSha(sha, "a commit the push brings");
+    return shas;
+  }
+
   async remoteHead(
     workspace: Workspace,
     auth: GitAuth,

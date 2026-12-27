@@ -12,6 +12,7 @@ import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
 import type { PermissionLookup, PullRequests, RepoMeta } from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
+import { createBranchChanges } from "./branchChanges.js";
 import { createBranchSync } from "./branchSync.js";
 import { createChecks } from "./checks.js";
 import type { GitHubChecks } from "./checks.js";
@@ -111,7 +112,12 @@ export interface GitHubCodeHost extends CodeHost {
   readonly kind: "github";
   readonly prs: GitHubPullRequestReads &
     GitHubPullRequestWrites &
-    Required<Pick<PullRequests, "behindBase" | "commits" | "lastPusher" | "unsignedCommits">>;
+    Required<
+      Pick<
+        PullRequests,
+        "behindBase" | "branchChanges" | "commits" | "lastPusher" | "unsignedCommits"
+      >
+    >;
   readonly comments: CommentReads & CommentWrites;
   readonly reviews: GitHubReviewReads &
     Partial<GitHubReviewWrites> &
@@ -200,6 +206,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       lastPusher: createLastPusher(api),
       unsignedCommits: createUnsignedCommits(api),
       commits: createPullCommits(api),
+      branchChanges: createBranchChanges(api),
       behindBase: createBehindBase(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer }),
     },

@@ -10,9 +10,9 @@ import { readable, unreadable } from "../types.js";
  * - `author-untrusted`: the author is not on the allowlist; nothing else was looked at.
  * - `not-opted-in`: the policy's signal is absent.
  * - `foreign-commit`: a listed bot's pull request has an opt-in signal, and a
- *   commit is linked to another account, or to none. The opt-in does not
- *   count while that commit is there. A fork and a branch name stay
- *   `not-opted-in`.
+ *   commit is not the listed bot's and not Hail's by exact id, or a change of
+ *   the branch is not one that opt-in allows. The opt-in does not count while
+ *   that stands. A fork and a branch name stay `not-opted-in`.
  * - `granter-untrusted`: `label` mode, the label is present, and the account
  *   that applied it may not opt a pull request in (or is the bot, or the
  *   forge named nobody). A label is not consent by existing.
@@ -134,8 +134,10 @@ export interface ConsentFacts {
   /** True when the head is in a fork. Set from a pull request that was read. */
   readonly headIsFork?: boolean;
   /**
-   * Whether every commit the host lists is linked only to the listed bot.
-   * Read only for a listed bot, and only when an opt-in signal is present.
+   * Whether the commits, and the changes of the branch, let a listed bot's
+   * opt-in count. Read only for a listed bot, and only when an opt-in signal
+   * is present. False is `foreign-commit`. A host that cannot list the
+   * changes leaves this unreadable.
    */
   readonly botCommits?: Readable<boolean>;
   /**

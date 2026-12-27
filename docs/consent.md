@@ -137,9 +137,12 @@ This is the weakest policy: the opt-in is a naming convention, and on an open pu
 - The account holds no role. It cannot opt a pull request in, give a command, approve, hold or lift a hold, waive a rule, or have its title, body, commit messages or comments trusted. When a person edits the body, lines the bot brought in stay untrusted.
 - The opt-in is read from the code host with the id of who gave it: who added the label, who requested the bot as a reviewer, or who wrote the command. A label or request from a bot, from the listed bot itself, or from an account the host does not identify, is not an opt-in.
 - The head has to be in the same repository. A fork is not opted in.
-- The opt-in stays while the listed bot pushes more commits that the host links only to that bot. A commit linked to any other account, or to none, means the opt-in does not count (`foreign-commit`). That includes a commit linked to Hail or to a trusted person. A commit that is still on the pull request is not cleared by a later opt-in. Putting the opt-in label back does not start Hail while that commit is there.
+- The opt-in stays while the listed bot pushes more commits that the host links only to that bot. A commit linked to any other account, or to none, means the opt-in does not count (`foreign-commit`), unless that commit's exact id is in Hail's record of a push to this pull request. A name or an email never counts. A commit that is still on the pull request is not cleared by a later opt-in. Putting the opt-in label back does not start Hail while that commit is there. The record of a closed pull request goes with the rest of its history after the retention time, so when it is reopened later, Hail's own commits count as somebody else's.
+- Hail's record is written before the push. `fix-author` names the head and, when the row lists them, every commit that push brings; an older row without that list vouches for the head only. `update-push` and `resolve-push` name the merge commit. The record has to be for this pull request. A row written in shadow mode vouches for nothing, because that commit was never pushed. A row whose push was refused or never sent matches nothing here. A record that cannot be read leaves consent unreadable.
+- Who pushed is read as well, and only after the commits are acceptable. From the newest creation of the branch up to the live head, the changes have to follow one another, and each is by the listed bot or by Hail landing a recorded commit. Anyone else, a missing account, a merge the host recorded, any other kind, a gap, no record of the branch being created, or a list cut off after 10 pages ends the opt-in, each with its own sentence. A list that does not yet reach the head, or a head that moved while it was read, is unreadable for the moment and is asked again: a new entry can show up about half a second after the push. It is not judged foreign. A push by somebody else stays in that list, also after the commit is gone: only a new branch by the listed bot starts afresh. A renamed branch starts a new list with one creation at its head by whoever renamed it, so earlier pushes are not visible then.
+- A code host that cannot list those changes leaves the opt-in unreadable. GitHub can (`GET /repos/{owner}/{repo}/activity`, Contents read; pages follow the `Link` header). GitLab and the others do not. Only commits of the pull request itself are judged, so a merge of the base does not put the base's own commits on trial. Hail merges locally and records the merge commit. An update made by the code host's own call is not that record.
 
-A commit's author and committer are what its maker wrote, so they can be forged. Hail does not read yet who pushed each change of the branch, which is one reason why this works in shadow mode only. It uses the accounts the host links to the author and the committer of each commit. A commit the host links only to the listed bot is not treated as foreign. A commit it cannot link is foreign. This does not catch a commit the host links to the listed bot even though somebody else pushed it. The commits are read when consent is read, and only when the author is a listed bot and an opt-in signal is present.
+The commits, and then the branch changes, are read when consent is read, and only when the author is a listed bot and an opt-in signal is present. That is one request for the commits and one or more for the branch changes, and only then. A pull request with 250 commits or more is refused, because GitHub does not list more. None of this opens live mode: a worker still does not start while a repository in live mode lists a bot.
 
 ## Reading consent
 
@@ -152,16 +155,16 @@ A commit's author and committer are what its maker wrote, so they can be forged.
 
 A decision carries a reason code:
 
-| Reason             | Meaning                                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------------------- |
-| `granted`          | The opt-in was observed and Hail may work for this author                                                 |
-| `author-untrusted` | The author is not on the allowlist                                                                        |
-| `not-opted-in`     | The policy's signal is absent                                                                             |
-| `foreign-commit`   | A listed bot's pull request carries a commit of another account, or of none, so the opt-in does not count |
-| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                 |
-| `unreadable`       | A needed fact could not be read                                                                           |
-| `rate-limited`     | A needed fact could not be read because of a rate limit                                                   |
-| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                   |
+| Reason             | Meaning                                                                                                         |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `granted`          | The opt-in was observed and Hail may work for this author                                                       |
+| `author-untrusted` | The author is not on the allowlist                                                                              |
+| `not-opted-in`     | The policy's signal is absent                                                                                   |
+| `foreign-commit`   | A listed bot's pull request has an opt-in, and a commit or a change of the branch is not one that opt-in allows |
+| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                       |
+| `unreadable`       | A needed fact could not be read                                                                                 |
+| `rate-limited`     | A needed fact could not be read because of a rate limit                                                         |
+| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                         |
 
 Only `granted` permits a side effect.
 
