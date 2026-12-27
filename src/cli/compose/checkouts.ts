@@ -280,8 +280,13 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         : { regenerate: (job) => rebuildLockfile({ ...job, ...forJob, signal }) }),
     };
   };
-  /** Merges the tip of the base branch into the workspace. Nothing is pushed. */
+  /**
+   * Merges the tip of the base branch into the workspace. Nothing is pushed.
+   *
+   * @param hostGit The one that pushes later: it remembers which lockfiles it rebuilt here.
+   */
   const mergeBaseInto = async (
+    hostGit: HostGit,
     request: Omit<CheckoutRequest, "profile">,
     workspace: Workspace,
     merging: MergeOptions,
@@ -290,7 +295,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
     const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
     const { baseBranch } = request.pull;
-    return options.hostGitFor(repo).mergeBase(workspace, baseBranch, auth, merging);
+    return hostGit.mergeBase(workspace, baseBranch, auth, merging);
   };
 
   const syncCheckout = (
@@ -321,7 +326,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       release: (given) => lease.release(given),
       mergeBase: async (signal) => {
         made = null;
-        const merged = await mergeBaseInto(request, workspace, merging(signal));
+        const merged = await mergeBaseInto(hostGit, request, workspace, merging(signal));
         const { kind, theirs: baseSha } = merged;
         theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
@@ -383,6 +388,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     lease: WorkspaceLease,
     workspace: Workspace = lease.workspace,
     onBase: FixCheckout["onBase"] = null,
+    hostGit = options.hostGitFor(request.pull.ref.repo),
   ): FixCheckout => {
     const remoteSha = request.headSha;
     const start = workspace.headSha;
@@ -390,7 +396,6 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     const unpushed = start !== remoteSha && onBase?.kind !== "merged";
     const { signal } = request;
     const { repo } = request.pull.ref;
-    const hostGit = options.hostGitFor(repo);
     /** The head the host pushed or would have pushed; claims are measured against nothing else. */
     let landed: string | null = null;
     /** The commit a dry run accepted: the only one that may be kept. */
@@ -606,12 +611,12 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
           const { workspace } = lease;
           const { jobId, onActivity, signal } = request;
           const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
-          const merged = await mergeBaseInto(request, workspace, mergeOptions(forJob, signal));
-          const { kind, theirs: baseSha } = merged;
-          if (kind !== "merged") return fixCheckout(request, lease, workspace, { kind, baseSha });
           const hostGit = options.hostGitFor(request.pull.ref.repo);
-          const placed = hostGit.startingAt(workspace, merged.head);
-          return fixCheckout(request, lease, placed, { kind, baseSha });
+          const merging = mergeOptions(forJob, signal);
+          const merged = await mergeBaseInto(hostGit, request, workspace, merging);
+          const { kind, theirs: baseSha } = merged;
+          const start = kind === "merged" ? hostGit.startingAt(workspace, merged.head) : workspace;
+          return fixCheckout(request, lease, start, { kind, baseSha }, hostGit);
         } catch (error) {
           await lease.release();
           throw error;
