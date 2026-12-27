@@ -1,0 +1,1 @@
+Fixed: When two pull requests had added tests at the same place of one file, Hail settled the conflict and then refused its own result as a changed test. It now pushes it when the file keeps every line of both sides.

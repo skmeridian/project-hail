@@ -1,0 +1,1 @@
+Fixed: When a merge queue of GitHub removed a pull request that another program had queued, Hail could not read the commit the queue had built on. It then always asked a person whose failure it was. It now sees that the base branch was broken already, and leaves the pull request alone.

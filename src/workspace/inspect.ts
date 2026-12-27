@@ -1,12 +1,13 @@
 import { findSecrets } from "../util/redact.js";
 import type { MergedPair } from "./conflict.js";
 import { countRemovedMarkers } from "./conflict.js";
-import type { GitRunner } from "./git.js";
+import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
 import { readMergedBase } from "./lostBase.js";
 import { comparisonTree, readTestFacts } from "./ownChange.js";
 import type { LineRef, PushedFile, PushFacts, SecretHit } from "./policy.js";
 import type { Insertion } from "./testChanges.js";
+import { addsOnlyTests } from "./testChanges.js";
 
 const STATUS: Readonly<Record<string, PushedFile["status"]>> = {
   A: "added",
@@ -135,6 +136,20 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     isTest: (file) => input.isTest(file),
     support: input.support,
   });
+  const settled = new Set<string>();
+  for (const { file } of pending) {
+    if (
+      input.merge === undefined ||
+      file.status !== "modified" ||
+      tests.onlyNewTests.has(file.path)
+    )
+      continue;
+    if (
+      input.isTest(file.path) &&
+      (await keepsBothSides(git, local, file.path, newHead, input.merge))
+    )
+      settled.add(file.path);
+  }
   const rebuiltByHost = pending.flatMap(({ file, blob }) =>
     blob !== null && input.rebuilt?.get(file.path) === blob ? [file.path] : [],
   );
@@ -155,7 +170,9 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     files: pending.map(({ file, blob }) => ({
       ...file,
       bytes: blob === null ? 0 : (sizes.get(blob) ?? 0),
-      ...(tests.onlyNewTests.has(file.path) ? { onlyNewTests: true } : {}),
+      ...(tests.onlyNewTests.has(file.path) || settled.has(file.path)
+        ? { onlyNewTests: true }
+        : {}),
     })),
     rebuiltByHost,
     secrets: scanned.secrets,
@@ -164,6 +181,37 @@ export async function readPushFacts(git: GitRunner, input: PushFactsInput): Prom
     testHelpers: tests.testHelpers,
     mergedBase: await readMergedBase(git, local, input, input.baseTip, rebuiltByHost),
   };
+}
+
+/**
+ * Whether a test file of a settled merge holds every line of both sides, and
+ * beyond either side only complete tests. Two branches that each added tests
+ * at the same place conflict, and git's markers may cut such a test in half:
+ * read against the marked file alone, keeping both looks like a change.
+ */
+async function keepsBothSides(
+  git: GitRunner,
+  at: GitRunOptions,
+  file: string,
+  newHead: string,
+  { ours, theirs }: MergedPair,
+): Promise<boolean> {
+  const found = await git.run(["cat-file", "blob", `${newHead}:${file}`], at);
+  for (const side of [ours, theirs]) {
+    const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text"];
+    const range = ["--unified=0", side, newHead, "--", `:(literal)${file}`];
+    const { stdout } = await git.run(["diff", ...flags, ...range], at);
+    const hunks = [...stdout.matchAll(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gmu)];
+    // The very file of this side: nothing of it is lost.
+    if (hunks.length === 0) continue;
+    if (hunks.some(([, removed]) => removed !== "0")) return false;
+    const inserted = hunks.map(([, , from, count]) => ({
+      from: Number(from),
+      count: count === undefined ? 1 : Number(count),
+    }));
+    if (!addsOnlyTests(file, found.stdout, inserted)) return false;
+  }
+  return true;
 }
 
 // Ways a test is switched off without deleting it: skip/only/todo markers of

@@ -21,6 +21,24 @@ describe("GitHub merge queue", () => {
     enqueuer: { __typename: "Bot", login: "hail-bot", databaseId: 41 },
   };
 
+  it("reads which commit the queue built on", async () => {
+    const [first, second] = ["b".repeat(40), "c".repeat(40)];
+    const ask = (answer: unknown, batch = HEAD) => {
+      const { transport, host } = setup();
+      const reply = answer instanceof HostError ? answer : { json: answer };
+      transport.on("GET", `${R}/git/commits/${HEAD}`, reply);
+      return host.mergeQueue.builtOn(repo, batch);
+    };
+    const parents = [{ sha: first }, { sha: second }];
+    assert.equal(await ask({ sha: HEAD, parents }), first);
+    assert.equal(await ask({ sha: HEAD, parents: [] }), null);
+    await assert.rejects(ask({ sha: first, parents }), (err) => isHostError(err, "transient"));
+    await assert.rejects(ask({ sha: HEAD }), (err) => isHostError(err));
+    await assert.rejects(ask({}, "main"), (err) => isHostError(err, "validation"));
+    const gone = new HostError("not_found", "Not Found", 404);
+    await assert.rejects(ask(gone), (err) => isHostError(err, "not_found"));
+  });
+
   it("reads the queue entry and whether a branch has a queue", async () => {
     const { transport, host } = setup();
     transport
