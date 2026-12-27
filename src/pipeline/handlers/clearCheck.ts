@@ -8,12 +8,21 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { readGateFacts } from "./gateFacts.js";
 import { hasUnheard, mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
+import { queueFailureHeld } from "./queueElsewhere.js";
 import { publishReviewCheck, reviewCheckState } from "./reviewCheck.js";
 import type { ReviewCheckResult } from "./reviewCheck.js";
 
 /** Why the check that nothing holds the pull request back says what it says. A fixed list: people and programs read it. */
 export type ClearReason =
-  "clear" | "off" | "hold" | "stopped" | "unreadable" | "not-reviewed" | "new-head";
+  | "clear"
+  | "off"
+  | "hold"
+  | "stopped"
+  | "unreadable"
+  | "not-reviewed"
+  | "new-head"
+  | "fixing"
+  | "merge-test";
 
 /** What the check says after its reason. Fixed words: nothing from the pull request or a model is published. */
 const WORDS: Readonly<Record<ClearReason, string>> = {
@@ -24,6 +33,8 @@ const WORDS: Readonly<Record<ClearReason, string>> = {
   unreadable: "Hail could not read whether somebody holds the pull request.",
   "not-reviewed": "The reviews of this commit are not finished, or ask for changes.",
   "new-head": "This commit is new. Its reviews are not finished.",
+  fixing: "A failed merge test is being fixed.",
+  "merge-test": "The merge queue removed this commit. A person decides.",
 };
 
 /** The blocks of a queued pull request that hold back this check too, strongest first. */
@@ -110,7 +121,7 @@ export async function showClear(
   threadKey: string,
   head: string,
   facts: GateFacts | null,
-): Promise<ReviewCheckResult | "unread" | "clear"> {
+): Promise<ReviewCheckResult | "unread" | "clear" | "fixing" | "merge-test"> {
   const { clearCheck } = scope.settings;
   if (clearCheck === undefined) return "off";
   const stages = deps.stages(scope.repo);
@@ -118,8 +129,14 @@ export async function showClear(
   const last = await deps.verdicts.latest(threadKey, "internal");
   const newHead = last !== null && last.headSha !== head;
   const clear = clearState(facts, await killSwitch(), stages, newHead);
-  if (clear === null) return "off";
-  const { state, reason, stops } = clear;
+  // A failure in the merge queue takes a success back, also without the opt-in (ADR 0018).
+  const failed = await queueFailureHeld({ deps, scope, threadKey, head });
+  const shown =
+    failed !== null && clear?.stops !== true
+      ? { state: "pending" as const, reason: failed, stops: true }
+      : clear;
+  if (shown === null) return "off";
+  const { state, reason, stops } = shown;
   const still = async (): Promise<boolean> => {
     let now: GateFacts;
     try {
@@ -131,16 +148,21 @@ export async function showClear(
     }
     const { pr } = now.snapshot;
     if (pr.ok && pr.value.headSha !== head) return false;
+    const held = await queueFailureHeld({ deps, scope, threadKey, head });
+    if (reason === "fixing" || reason === "merge-test") return held === reason;
+    // A success must not land while that failure stands.
+    if (held !== null && reason === "clear") return false;
     const next = clearState(now, await killSwitch(), stages, newHead);
     return stops ? next?.reason !== "clear" : next?.reason === reason;
   };
-  const shown = await publishReviewCheck(deps, ctx, scope, {
+  const published = await publishReviewCheck(deps, ctx, scope, {
     ...{ threadKey, head, state, still },
     clear: { name: clearCheck, reason, title: clearTitle(reason), takesBack: stops },
   });
   // Said, and not settled: a caller that can come back does.
   if (reason === "unreadable") return "unread";
-  return shown === "stands" && state === "success" ? "clear" : shown;
+  if (published !== "stands") return published;
+  return reason === "clear" || reason === "fixing" || reason === "merge-test" ? reason : published;
 }
 
 const isRateLimit = (error: unknown): boolean =>

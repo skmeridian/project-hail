@@ -275,6 +275,14 @@ export interface FailingCheck {
   readonly pipelineId?: string;
   /** `CheckRun.annotationsId`: names the remarks of the check. */
   readonly annotationsId?: string;
+  /** `CheckRun.sourceId`, for a check on a merge queue's commit: who produced it. */
+  readonly sourceId?: string;
+  /**
+   * When the check failed on a merge queue's commit: the time that queue
+   * removed the pull request. The finding then names that commit, and a later
+   * removal is a different finding.
+   */
+  readonly queueRemoval?: string;
 }
 
 /** How the log of a failing check may be handed to the fixer. */

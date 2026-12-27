@@ -6,6 +6,8 @@ import type { JsonObject } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { externalFindingId } from "../../../src/pipeline/handlers/fixWork.js";
+import { QUEUE_FAILURE_ELSEWHERE_EFFECT } from "../../../src/pipeline/handlers/queueElsewhere.js";
 import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
@@ -1667,3 +1669,73 @@ for (const advice of ["Set the example setting.", undefined]) {
     assert.ok(!text.includes("printed by the tool"));
   });
 }
+
+test("a failure on the merge queue's commit that the fixer leaves unchanged tells a person once", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  await recordVerdict(w, "pass", []);
+  const head = w.head();
+  const removal = "2026-12-27T00:00:00.000Z";
+  const finding = externalFindingId({ source: "check", id: `heavy@${removal}` });
+  await w.effects.reserve(THREAD, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, head);
+  await w.effects.confirm(THREAD, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
+    batchSha: "b".repeat(40),
+    removalAt: removal,
+    told: false,
+    checks: [
+      {
+        name: "heavy",
+        url: "https://ci.example.test/77",
+        pipelineId: "77",
+        annotationsId: "5",
+      },
+    ],
+  });
+  w.host.addPipeline(
+    w.pr.repo,
+    { id: "77", key: "ci", ref: "queue", headSha: head, status: "completed" },
+    "AssertionError: expected 3\n",
+  );
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(
+    fixed({
+      dispositions: [{ finding, kind: "deferred", note: "The test passed here.", tracking: "#12" }],
+    }),
+  );
+  // Not the job the queue's removal sent: another one may have replaced it.
+  const outcome = await run(w, { headSha: head });
+
+  assert.equal(outcome.reason, "findings-open");
+  assert.deepEqual(
+    notices(outcome).map((payload) => payload["reason"]),
+    ["findings-open"],
+  );
+  const prompt = w.agents.calls[0]?.request.prompt ?? "";
+  assert.match(prompt, /failed on the commit of the merge queue/u);
+  assert.match(prompt, /newer base branch/u);
+  assert.match(prompt, /change nothing and defer this finding/u);
+  assert.ok(w.host.callsTo("ci.failedLog").length > 0, "the log is read through the pipeline id");
+  assert.equal(
+    (await w.effects.get(THREAD, QUEUE_FAILURE_ELSEWHERE_EFFECT, head))?.detail?.["told"],
+    true,
+  );
+
+  const again = await run(w, { source: "queue", headSha: head });
+  assert.equal(again.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 1, "the same removal is not worked on again");
+});
+
+test("a repository without a fixer records that the round for the merge queue's failure changed nothing", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  await recordVerdict(w, "pass", []);
+  const head = w.head();
+  const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
+  const checks = [{ name: "heavy" }];
+  const row = { batchSha: "b".repeat(40), removalAt: "2026-12-27T00:00:00.000Z" };
+  await w.effects.reserve(THREAD, kind, head, head);
+  await w.effects.confirm(THREAD, kind, head, { ...row, tried: false, told: false, checks });
+  w.agent.fixSettings = null;
+  const outcome = await run(w, { source: "queue", headSha: head });
+  assert.equal(outcome.reason, "no-fixer");
+  const detail = (await w.effects.get(THREAD, kind, head))?.detail;
+  assert.deepEqual([detail?.["tried"], detail?.["told"]], [true, false]);
+});

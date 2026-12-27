@@ -99,7 +99,11 @@ describe("Hail's own check among the required ones", () => {
     // Alone it says nothing about the tests, so they are not known.
     await assert.rejects(read(), /no check reported/u);
     at(run("unit", "app:15368", "success"));
-    assert.deepEqual(await read(), { failed: [], running: false });
+    assert.deepEqual(await read(), {
+      failed: [],
+      running: false,
+      checks: [{ name: "unit", state: "passed", sourceId: "app:15368" }],
+    });
     at(run("unit", "app:15368", "failure"));
     // Pending while something is in the way: nobody may wait for it to end.
     host.setCheck(pull.ref.repo, BUILT, {
