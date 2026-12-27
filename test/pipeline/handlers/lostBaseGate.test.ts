@@ -27,7 +27,7 @@ interface Scene {
 }
 
 /** A pull request that passes every other condition, with a merge that lost a change of the base. */
-async function scene(mode: "block" | "report"): Promise<Scene> {
+function scene(mode: "block" | "report"): Scene {
   const h = createStageHarness({ stages: { internal: "off", external: "off" } });
   h.gateConfig = { ...h.gateConfig, lostBaseChanges: mode };
   assert.ok(h.settings);
@@ -73,13 +73,13 @@ async function scene(mode: "block" | "report"): Promise<Scene> {
       const { id } = h.host.addComment(target, ALICE, body);
       await h.run(h.jobFor("comment", pr.ref, { commentId: id }, id));
     },
-    sent: () => h.host.callsTo("merge.merge").length,
+    sent: () => h.host.callsTo("prs.merge").length,
   };
 }
 
 describe("a change of the base that a merge lost, from the gate to the merge", () => {
   it("stops with one notice, whose command, pasted with a reason, lets the merge go on", async () => {
-    const s = await scene("block");
+    const s = scene("block");
     const first = await s.gate();
     assert.match(first.job.outcome?.reason ?? "", /^base-changes-lost-[0-9a-f]{12}$/u);
     await s.notices();
@@ -94,15 +94,16 @@ describe("a change of the base that a merge lost, from the gate to the merge", (
   });
 
   it("does not merge when the loss was found after the gate had passed", async () => {
-    const s = await scene("block");
+    const s = scene("block");
     assert.notEqual((await s.merge()).job.outcome?.reason, "merged");
     assert.equal(s.sent(), 0);
     await s.accept();
     assert.equal((await s.merge()).job.outcome?.reason, "merged");
+    assert.equal(s.sent(), 1);
   });
 
   it("with `report` says it once and merges", async () => {
-    const s = await scene("report");
+    const s = scene("report");
     assert.equal((await s.gate()).job.outcome?.reason, "gate-pass");
     await s.gate();
     const told = s.said().filter((body) => body.includes("left out a change of the base"));
