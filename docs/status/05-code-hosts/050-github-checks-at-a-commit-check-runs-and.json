@@ -9,5 +9,5 @@
     "test/forge/github/checks.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Read-only run against github.com on 2026-12-24, with a user token, on a public repository. Never run with an App installation token. Re-running a check is not built."
+  "limits": "Read-only run against github.com on 2026-12-24, with a user token, on a public repository. Never run with an App installation token. `ciReruns.rerun` is declared in src/forge/writeOps.ts. The merge queue calls it when re-runs are allowed (src/pipeline/handlers/queueRerun.ts). scripts/live-check does not try it."
 }
