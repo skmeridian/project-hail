@@ -200,10 +200,11 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     assert.deepEqual(await w.effects.list("queue-repair", { threadKey: THREAD }), []);
   });
 
-  it("gives the checkout back when the budget refuses the round", async () => {
+  it("gives the checkout back when the budget refuses the round, and counts no repair", async () => {
     const w = await removed();
     w.budget.refuse = true;
     assert.equal((await run(w)).reason, "budget-exhausted");
+    assert.deepEqual(await w.effects.list("queue-repair", { threadKey: THREAD }), []);
     assert.equal(w.fixCheckouts.released, 1);
     assert.equal(w.agents.calls.length, 0);
   });

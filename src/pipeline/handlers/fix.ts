@@ -513,7 +513,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       if ("gone" in placed) return leftOpen("the failure cannot be seen here; nothing was run");
       queue.checkout = placed.checkout;
     }
-    if (queueLive) await countRepair(bound);
     const turn: TurnInput = {
       ...(await fixTurn(
         deps,
@@ -531,6 +530,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       skipped(refusalReason(ticket));
       return refusalStop(ticket, at);
     }
+    // Only now: a round that a budget refused is no repair.
+    if (queueLive) await countRepair(bound);
     const scene: FixScene = {
       ...{ ctx, scope, threadKey, settings, fix, pull, findings, startSha: headSha },
       specLines: instructions.specLines,

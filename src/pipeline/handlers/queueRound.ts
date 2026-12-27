@@ -39,7 +39,7 @@ export async function mayRepair({ deps, threadKey, head }: Bound, max: number): 
   return rows.filter(({ key }) => key !== head).length < max;
 }
 
-/** Counts this head. Called when the fixer can start, not for a round that waits. */
+/** Counts this head. Called when the fixer can start, not for a round that waits or that a budget refused. */
 export async function countRepair({ deps, threadKey, head }: Bound): Promise<void> {
   await deps.effects.record(threadKey, QUEUE_REPAIR_EFFECT, head);
 }
