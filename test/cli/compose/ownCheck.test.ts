@@ -102,7 +102,7 @@ describe("Hail's own check among the required ones", () => {
     assert.deepEqual(await read(), {
       failed: [],
       running: false,
-      checks: [{ name: "unit", state: "passed" }],
+      checks: [{ name: "unit", state: "passed", sourceId: "app:15368" }],
     });
     at(run("unit", "app:15368", "failure"));
     // Pending while something is in the way: nobody may wait for it to end.

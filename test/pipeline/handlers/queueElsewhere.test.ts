@@ -14,6 +14,7 @@ import {
   QUEUE_REMOVAL_HANDLED_EFFECT,
 } from "../../../src/pipeline/handlers/queueElsewhere.js";
 import { MONA } from "./harness.js";
+import { attribute } from "../../../src/pipeline/handlers/queueElsewhereDecide.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -111,6 +112,24 @@ function arm(
 }
 
 const handledKey = (s: Scene, at: string): string => `${s.head()}:${at}`;
+
+describe("whose failure a check of the queue is", () => {
+  const failed = { ...HEAVY, sourceId: "app:1", line: null, outsideCode: false };
+  const there = (state: QueueCheckView["state"], sourceId: string): QueueCheckView => ({
+    ...{ name: HEAVY.name, state, sourceId },
+  });
+  const kind = (...parent: QueueCheckView[]) => attribute([failed], new Set(), parent, false).kind;
+
+  it("counts a pass on the parent commit only from the same producer", () => {
+    assert.equal(kind(there("passed", "app:1")), "ours");
+    assert.equal(kind(there("passed", "app:2")), "notice");
+    assert.equal(kind(there("passed", "app:2"), there("failed", "app:1")), "skip");
+  });
+
+  it("does not guess when two results of the same check differ", () => {
+    assert.equal(kind(there("passed", "app:1"), there("failed", "app:1")), "notice");
+  });
+});
 
 describe("a merge queue that is not Hail's", () => {
   it("ignores a removal from before this head, and one from an earlier head", async () => {

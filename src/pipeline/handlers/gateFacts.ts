@@ -116,6 +116,8 @@ export interface GateRuleFacts {
 /** One check at a queue commit, including one that passed. Never a workflow run's conclusion. */
 export interface QueueCheckView {
   readonly name: string;
+  /** `CheckRun.sourceId`: who produced it. */
+  readonly sourceId?: string;
   readonly state: "passed" | "failed" | "cancelled" | "pending";
 }
 

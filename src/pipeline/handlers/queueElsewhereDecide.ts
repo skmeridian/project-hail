@@ -145,10 +145,14 @@ export function attribute(
       unclear = true;
       continue;
     }
-    const there = parent.find((item) => item.name === check.name);
-    if (there === undefined || there.state === "cancelled") unclear = true;
-    else if (there.state === "pending") wait = true;
-    else if (there.state === "passed") ours.push(storedCheck(check));
+    // The same check: its name and its producer. Two results that differ say nothing.
+    const same = parent.filter(
+      ({ name, sourceId }) => name === check.name && sourceId === check.sourceId,
+    );
+    const [there, ...more] = new Set(same.map(({ state }) => state));
+    if (there === undefined || there === "cancelled" || more.length > 0) unclear = true;
+    else if (there === "pending") wait = true;
+    else if (there === "passed") ours.push(storedCheck(check));
     else elsewhere = true;
   }
   if (ours.length > 0) return { kind: "ours", checks: ours };

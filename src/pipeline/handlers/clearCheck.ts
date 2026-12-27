@@ -129,10 +129,10 @@ export async function showClear(
   const last = await deps.verdicts.latest(threadKey, "internal");
   const newHead = last !== null && last.headSha !== head;
   const clear = clearState(facts, await killSwitch(), stages, newHead);
-  // A failure in the merge queue takes a success back. Where Hail may say nothing, it stays silent.
+  // A failure in the merge queue takes a success back, also without the opt-in (ADR 0018).
   const failed = await queueFailureHeld({ deps, scope, threadKey, head });
   const shown =
-    failed !== null && clear !== null && !clear.stops
+    failed !== null && clear?.stops !== true
       ? { state: "pending" as const, reason: failed, stops: true }
       : clear;
   if (shown === null) return "off";

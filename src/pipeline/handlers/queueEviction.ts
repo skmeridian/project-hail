@@ -32,6 +32,8 @@ export interface EvictionFacts {
 export interface QueueFailure extends FailedInQueue, RerunCandidate {
   /** Where the check published its result. Kept for the fixer; never logged. */
   readonly url?: string;
+  /** `CheckRun.sourceId`: who produced it. */
+  readonly sourceId?: string;
   /** `CheckRun.annotationsId`. Kept for the fixer; never logged. */
   readonly annotationsId?: string;
 }
@@ -221,6 +223,7 @@ export async function readFailed(
       ...(check.url === undefined ? {} : { url: check.url }),
       ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
       ...(check.annotationsId === undefined ? {} : { annotationsId: check.annotationsId }),
+      ...(check.sourceId === undefined ? {} : { sourceId: check.sourceId }),
     });
   }
   return { running, failed: failures };

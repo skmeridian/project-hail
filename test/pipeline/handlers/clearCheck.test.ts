@@ -383,6 +383,15 @@ describe("the check that nothing holds the pull request back", () => {
     assert.equal(s.published().at(-1), "pending merge-test", "a person was told");
     await settleQueueFailure(s.h.deps, s.key, head);
     await republish();
+    assert.equal(s.published().at(-1), "success clear");
+    const labels = [...s.h.host.peekPr(s.pr.ref).labels];
+    s.h.host.editPr(s.pr.ref, { labels: [] }, MONA);
+    await open(true);
+    await republish();
+    assert.equal(s.published().at(-1), "pending merge-test", "also when the opt-in is gone");
+    s.h.host.editPr(s.pr.ref, { labels }, MONA);
+    await settleQueueFailure(s.h.deps, s.key, head);
+    await republish();
     assert.equal(s.published().at(-1), "success clear", "a trusted retry settled it");
     await open(false);
     await settleQueueFailure(s.h.deps, s.key, head);
