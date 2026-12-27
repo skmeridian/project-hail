@@ -187,7 +187,7 @@ const nothingProved = ({ claimed, judgement }: JudgedClaim): boolean =>
   claimed === "fixed" && (judgement === "unproven" || judgement === "infra-error");
 
 const PERSON_DECIDES =
-  "No test proves this fix, so Hail leaves the thread open. If the change is right, somebody with write access replies here and then resolves the thread. Resolving it without a reply is not enough.";
+  "No test proves this fix, so Hail leaves the thread open. If the change is right, a trusted account (by default one with write access) replies here, and then the thread is resolved. Resolving it without a reply is not enough.";
 
 /**
  * Renders a thread reply: a host-written first line, a line naming the head
