@@ -1755,6 +1755,7 @@ test("a failure on the merge queue's commit that the fixer leaves unchanged tell
 
 test("where another program merges, a round that left the merge queue's failure open goes to the look that knows the queue", async () => {
   const w = world({ stages: { internal: "off", external: "off" } });
+  assert.ok(w.harness.settings !== null);
   w.harness.settings = { ...w.harness.settings, clearCheck: "hail/clear" };
   await recordVerdict(w, "pass", []);
   const head = w.head();
