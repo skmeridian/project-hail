@@ -301,6 +301,83 @@ describe("accept-base-loss", () => {
     assert.deepEqual(await accepted(unread), []);
   });
 
+  it("joins the lines of one merge in one comment, and keeps two merges apart", async () => {
+    const s = await setup();
+    showComparison(s, [lost("src/a.ts"), lost("src/b.ts"), lost("src/c.ts", MERGE_B)]);
+    allowWrite(s, ALICE.id ?? "");
+    const report = await s.say(
+      ALICE,
+      [
+        command(MERGE, ["src/a.ts"], "first reason"),
+        command(MERGE.slice(0, 12), ["src/b.ts"], "second reason"),
+        command(MERGE_B, ["src/c.ts"], "first reason"),
+      ].join("\n"),
+    );
+    assert.equal(report.job.outcome?.kind, "done");
+    const rows = await accepted(s);
+    assert.equal(rows.length, 2);
+    const one = rows.find((row) => row.detail?.["merge"] === MERGE);
+    assert.deepEqual(one?.detail?.["paths"], ["src/a.ts", "src/b.ts"]);
+    assert.equal(one?.detail?.["reason"], "first reason; second reason");
+    assert.equal(one?.detail?.["whole"], undefined);
+    const other = rows.find((row) => row.detail?.["merge"] === MERGE_B);
+    assert.deepEqual(other?.detail?.["paths"], ["src/c.ts"]);
+    const told = posts(s).join("\n");
+    assert.match(told, /src\/a\.ts/u);
+    assert.match(told, /src\/b\.ts/u);
+    assert.match(told, /src\/c\.ts/u);
+  });
+
+  it("records all and the named paths of one merge as one acceptance", async () => {
+    const s = await setup();
+    showComparison(s, [
+      lost("src/a.ts"),
+      lost("all"),
+      { what: "not-judged", merge: MERGE, because: "no-common-commit" },
+    ]);
+    allowWrite(s, ALICE.id ?? "");
+    await s.say(
+      ALICE,
+      [
+        `bot:accept-base-loss ${MERGE} all -- could not compare`,
+        command(MERGE, ["src/a.ts", "all"], "put the lines back"),
+      ].join("\n"),
+    );
+    const rows = await accepted(s);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.detail?.["whole"], true);
+    assert.equal(rows[0]?.detail?.["files"], true);
+    assert.deepEqual(rows[0]?.detail?.["paths"], ["src/a.ts", "all"]);
+    const told = posts(s).join("\n");
+    assert.match(told, /could not be compared/u);
+    assert.match(told, /src\/a\.ts/u);
+  });
+
+  it("two comments about one merge stay two records", async () => {
+    const s = await setup();
+    showComparison(s, [lost("src/a.ts"), lost("src/b.ts")]);
+    allowWrite(s, ALICE.id ?? "");
+    await s.say(ALICE, command(MERGE, ["src/a.ts"], "the first comment"));
+    await s.say(ALICE, command(MERGE, ["src/b.ts"], "the second comment"));
+    const rows = await accepted(s);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(
+      rows.map((row) => row.detail?.["paths"]),
+      [["src/a.ts"], ["src/b.ts"]],
+    );
+  });
+
+  it("does not notify from a path or a reason", async () => {
+    const s = await setup();
+    const path = "src/@octo-user/a.ts";
+    showComparison(s, [lost(path)]);
+    allowWrite(s, ALICE.id ?? "");
+    await s.say(ALICE, command(MERGE, [path], "ask @octo-user"));
+    const body = posts(s).join("\n");
+    assert.equal(body.includes("@octo-user"), false);
+    assert.ok(body.includes(`@${"\u200B"}octo-user`));
+  });
+
   it("sends no stop from the command while the repository is in shadow mode", async () => {
     const s = await setup();
     showComparison(s, [lost("src/widget.ts")]);

@@ -331,7 +331,9 @@ async function evaluate(
         target.settings.tags.acceptBaseLoss,
       );
       if (remark !== null) {
-        await advise(deps, ctx, target, facts.snapshot.threadKey, [{ ...remark, head }]);
+        await advise(deps, ctx, target, facts.snapshot.threadKey, [
+          { ...remark, head, untrusted: true },
+        ]);
       }
     }
     const { internal, external } = deps.stages(target.repo);
@@ -411,7 +413,9 @@ async function evaluate(
  * Invariants: an advisory never changes the decision; it is posted through
  * `postOnce` (consent re-read, the effect ledger, held back in shadow mode),
  * its text is the rule's fixed wording through the outbound guard, and it is
- * not posted at all when the gate ended on absent consent.
+ * not posted at all when the gate ended on absent consent. An advisory marked
+ * untrusted holds text of the pull request: that prose is guarded first, and
+ * the host marker is added afterwards so the marker itself is not defanged.
  */
 async function advise(
   deps: GateDeps,
@@ -425,11 +429,23 @@ async function advise(
     const { once } = advisory;
     const about = once === undefined ? `head=${advisory.head}` : `once=${once}`;
     const marker = `<!-- ${prefix}: advisory reason=${advisory.reason} ${about} -->`;
-    const text = [advisory.what, advisory.why, ...advisory.actions.map((line) => `- ${line}`)];
-    const body = guardOutbound(`${text.join("\n\n")}\n\n${marker}`, {
+    const tags = Object.values(target.settings.tags);
+    const prose = [
+      advisory.what,
+      advisory.why,
+      ...advisory.actions.map((line) => `- ${line}`),
+    ].join("\n\n");
+    const said = advisory.untrusted
+      ? guardOutbound(prose, {
+          origin: "untrusted",
+          maxChars: DEFAULT_MAX_COMMENT_CHARS,
+          commandTags: tags,
+        }).text
+      : prose;
+    const body = guardOutbound(`${said}\n\n${marker}`, {
       origin: "host",
       maxChars: DEFAULT_MAX_COMMENT_CHARS,
-      commandTags: Object.values(target.settings.tags),
+      commandTags: tags,
     }).text;
     const result = await postOnce(deps, ctx, target, {
       threadKey,

@@ -157,6 +157,10 @@ export interface ScanInput {
  *   same answer (`no-common-commit`, `too-many-merges`). A run that ran out of
  *   time is not this and is not stored: with nothing lost it is asked again,
  *   and with a lost change it blocks without being the answer for the head.
+ *   A plain loss is never this. `path-not-readable` and `too-many-files` are
+ *   an older stored form of {@link BaseChange} `unnamed`, and still block.
+ * - `unnamed`: plain losses of that merge that could not all be stored by
+ *   path. `left` is how many. Nothing accepts them.
  * - `more`: there is more than can be named.
  */
 export type BaseChange =
@@ -175,6 +179,7 @@ export type BaseChange =
     }
   | { readonly what: "gone"; readonly merge: string; readonly path: string }
   | { readonly what: "not-judged"; readonly merge: string; readonly because: string }
+  | { readonly what: "unnamed"; readonly merge: string; readonly left: number }
   | { readonly what: "more" };
 
 /** The budget module's decision for this thread. */
@@ -231,6 +236,13 @@ export interface GateInputs {
   readonly acceptedBaseLoss?: readonly {
     readonly merge: string;
     readonly paths: readonly string[];
+    /** The bare word `all`. It clears a lasting failure to compare, not a file. */
+    readonly whole?: boolean;
+    /**
+     * A whole acceptance that also named files. Without it, paths `["all"]`
+     * are the word, not a file of that name.
+     */
+    readonly named?: boolean;
   }[];
   readonly budget: BudgetInput;
   /** Whether Hail merges into the branch the pull request points at. */

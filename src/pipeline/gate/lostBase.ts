@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 
 import { quotedPath } from "../limits/conflictTries.js";
+import { MAX_NOTICE_FIELD_CHARS } from "../notices.js";
 
 import type { Notice } from "../types.js";
 import type { BaseChange, ScanInput } from "./inputs.js";
@@ -32,12 +33,15 @@ export const BASE_LOSS_REFUSED_EFFECT = "command.base-loss-refused";
 /**
  * One acceptance of named paths, or of a merge that could not be compared.
  * `whole` is the bare word `all`. A file whose name is `all` is an ordinary
- * path and does not set it.
+ * path and does not set it. `named` is set when a whole acceptance also names
+ * files. The stored marker `["all"]` does not, so that word never clears a
+ * file named `all`.
  */
 export interface AcceptedLoss {
   readonly merge: string;
   readonly paths: readonly string[];
   readonly whole?: boolean;
+  readonly named?: boolean;
 }
 
 /** What still stands against the merge after the acceptances. */
@@ -51,6 +55,12 @@ export type Outstanding =
       readonly lines?: number;
     }
   | { readonly kind: "uncompared"; readonly merge: string; readonly because: string }
+  /**
+   * Plain losses of one merge that could not all be stored by path. `left`
+   * is how many; null is an older stored row that did not keep the number.
+   * Nothing accepts them.
+   */
+  | { readonly kind: "unnamed"; readonly merge: string; readonly left: number | null }
   | { readonly kind: "more" }
   /** The comparison stopped early (`too-long`). It is asked again and clears nothing. */
   | { readonly kind: "again" };
@@ -94,17 +104,40 @@ function cutIsOnlyGuesses(changes: readonly BaseChange[]): boolean {
 }
 
 /**
+ * Older stored causes that hid a plain loss inside one `not-judged` row.
+ * They are not a failure to compare, and `all` does not accept them.
+ */
+const HIDES_LOSS = new Set(["path-not-readable", "too-many-files"]);
+
+/**
+ * The files one acceptance clears. The bare word `all`, stored as the only
+ * path of a whole acceptance, is not a file. A whole acceptance that also
+ * named files clears those files too.
+ */
+function filesOf(one: AcceptedLoss): readonly string[] {
+  if (
+    one.whole === true &&
+    one.named !== true &&
+    one.paths.length === 1 &&
+    one.paths[0] === "all"
+  ) {
+    return [];
+  }
+  return one.paths;
+}
+
+/**
  * What of the stored comparison still stands.
  * An acceptance clears only the paths it names, of that one merge. `all`
- * clears only a lasting failure to compare that merge. Nothing clears `more`
- * or a run that stopped early.
+ * clears only a lasting failure to compare that merge. Nothing clears an
+ * unnamed count, `more`, or a run that stopped early.
  */
 export function outstandingOf(
   changes: readonly BaseChange[],
   accepted: readonly AcceptedLoss[],
 ): Outstanding[] {
   const cleared = (merge: string, path: string): boolean =>
-    accepted.some((one) => one.merge === merge && one.whole !== true && one.paths.includes(path));
+    accepted.some((one) => one.merge === merge && filesOf(one).includes(path));
   const whole = (merge: string): boolean =>
     accepted.some((one) => one.merge === merge && one.whole === true);
   const guessesCut = cutIsOnlyGuesses(changes);
@@ -121,8 +154,12 @@ export function outstandingOf(
         ...{ kind: "lost", merge: change.merge, path: change.path, missing: change.missing },
         ...partial,
       });
+    } else if (change.what === "unnamed") {
+      items.push({ kind: "unnamed", merge: change.merge, left: change.left });
     } else if (change.what === "not-judged" && change.because === "too-long") {
       items.push({ kind: "again" });
+    } else if (change.what === "not-judged" && HIDES_LOSS.has(change.because)) {
+      items.push({ kind: "unnamed", merge: change.merge, left: null });
     } else if (change.what === "not-judged" && !whole(change.merge)) {
       items.push({ kind: "uncompared", merge: change.merge, because: change.because });
     } else if (change.what === "more" && !guessesCut) {
@@ -137,6 +174,7 @@ export function digestOf(items: readonly Outstanding[]): string {
   const lines = items.map((item) => {
     if (item.kind === "lost") return JSON.stringify(["lost", item.merge, item.path]);
     if (item.kind === "uncompared") return JSON.stringify(["uncompared", item.merge, item.because]);
+    if (item.kind === "unnamed") return JSON.stringify(["unnamed", item.merge, item.left]);
     if (item.kind === "again") return JSON.stringify(["again"]);
     return JSON.stringify(["more"]);
   });
@@ -152,7 +190,7 @@ function judged(items: readonly Outstanding[]): LostJudgement {
   }
   const hash = digestOf(standing);
   // Written out, so the reader of reason codes can name each one.
-  if (standing.some((item) => item.kind === "lost")) {
+  if (standing.some((item) => item.kind === "lost" || item.kind === "unnamed")) {
     return { kind: "lost", hash, reason: `base-changes-lost-${hash}` };
   }
   return { kind: "uncompared", hash, reason: `base-changes-uncompared-${hash}` };
@@ -179,8 +217,6 @@ export function judgeLostBase(
 const BECAUSE: Readonly<Record<string, string>> = {
   "no-common-commit": "the commits share no parent",
   "too-many-merges": "there are more merges than can be compared",
-  "too-many-files": "the merge changes more files than can be named",
-  "path-not-readable": "a path could not be read",
   "commit-gone": "the commit is no longer there",
 };
 
@@ -195,9 +231,49 @@ function becauseWords(because: string): string {
 /** The words the offered command uses until a person writes the reason. */
 export const REASON_PLACEHOLDER = "the reason in words";
 
-/** A path inside the command, as a JSON string, so a space or a backtick stays data. */
+/**
+ * Room under the notice field cap. A posted action is cut at that cap, and
+ * the cut keeps the end, which is the reason. A command has to be shorter.
+ */
+const COMMAND_BUDGET = MAX_NOTICE_FIELD_CHARS - 200;
+
+const PASTE_LEAD = "Paste this comment and replace the reason: ";
+
+/** A letter, a digit, or one of `/ . _`. A hyphen is decided with its run. */
+function isSafeUnit(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 46 ||
+    code === 47 ||
+    code === 95
+  );
+}
+
+/**
+ * A path as one JSON string. Every UTF-16 unit outside letters, digits and
+ * `/ . _ -` is `\u` and four hex digits, and so is each hyphen in a run of
+ * two or more. Posting then cannot change the path: a mention, a space, a
+ * quote, a backtick, a comment or a command word stays data.
+ */
 function commandToken(path: string): string {
-  return JSON.stringify(path).replaceAll("`", "\\u0060");
+  let out = '"';
+  let index = 0;
+  while (index < path.length) {
+    if (path.charAt(index) === "-") {
+      let end = index + 1;
+      while (end < path.length && path.charAt(end) === "-") end += 1;
+      if (end - index === 1) out += "-";
+      else for (let unit = index; unit < end; unit += 1) out += "\\u002d";
+      index = end;
+      continue;
+    }
+    const code = path.charCodeAt(index);
+    out += isSafeUnit(code) ? path.charAt(index) : `\\u${code.toString(16).padStart(4, "0")}`;
+    index += 1;
+  }
+  return `${out}"`;
 }
 
 /**
@@ -215,6 +291,46 @@ export function pasteCommand(
   return `${tag} ${merge} ${tokens.join(" ")} -- ${REASON_PLACEHOLDER}`;
 }
 
+/** The offered comment, as one action. `whole` is the bare word `all`. */
+function pasteAction(tag: string, merge: string, paths: readonly string[], whole = false): string {
+  return `${PASTE_LEAD}\`${pasteCommand(tag, merge, paths, whole)}\``;
+}
+
+/**
+ * One command per batch of paths, each complete and under the field cap.
+ * A single path that cannot fit is not cut: the action says it has to be repaired.
+ */
+function commandActions(tag: string, merge: string, paths: readonly string[]): string[] {
+  const actions: string[] = [];
+  let batch: string[] = [];
+  const flush = (): void => {
+    if (batch.length === 0) return;
+    actions.push(pasteAction(tag, merge, batch));
+    batch = [];
+  };
+  for (const path of paths) {
+    if (pasteAction(tag, merge, [path]).length > COMMAND_BUDGET) {
+      flush();
+      actions.push(
+        `The command for ${quotedPath(path)} cannot be offered. This path has to be repaired.`,
+      );
+      continue;
+    }
+    if (batch.length > 0 && pasteAction(tag, merge, [...batch, path]).length > COMMAND_BUDGET) {
+      flush();
+    }
+    batch.push(path);
+  }
+  flush();
+  return actions;
+}
+
+/** How many changes of one merge could not be named, in the notice's words. */
+function unnamedSentence(merge: string, left: number | null): string {
+  const count = left === null ? "changes" : `${String(left)} changes`;
+  return `Merge ${merge} left out ${count} that cannot all be named. The merge has to be repaired, or the setting changed.`;
+}
+
 /** The why and the actions of the one notice, or of the remark that stops nothing. */
 export function lostBaseWords(
   items: readonly Outstanding[],
@@ -222,10 +338,11 @@ export function lostBaseWords(
 ): { readonly why: string; readonly actions: readonly string[] } {
   const lost = items.filter((item) => item.kind === "lost");
   const unread = items.filter((item) => item.kind === "uncompared");
+  const unnamed = items.filter((item) => item.kind === "unnamed");
   const more = items.some((item) => item.kind === "more");
   const shown = lost.slice(0, SHOWN);
   const parts: string[] = [];
-  if (lost.length > 0) parts.push(LOST_MESSAGE);
+  if (lost.length > 0 || unnamed.length > 0) parts.push(LOST_MESSAGE);
   if (unread.length > 0 || more) parts.push(UNCOMPARED_MESSAGE);
   for (const item of shown) {
     const bits = [`Merge ${item.merge} left out ${quotedPath(item.path)}.`];
@@ -239,6 +356,7 @@ export function lostBaseWords(
   }
   const hidden = lost.length - shown.length;
   if (hidden > 0) parts.push(`${String(hidden)} more paths were left out of this notice.`);
+  for (const item of unnamed) parts.push(unnamedSentence(item.merge, item.left));
   for (const item of unread) {
     parts.push(`Merge ${item.merge} could not be compared: ${becauseWords(item.because)}.`);
   }
@@ -248,19 +366,18 @@ export function lostBaseWords(
     );
   }
   const actions: string[] = [];
-  if (lost.length > 0)
+  if (lost.length > 0) {
     actions.push("Merge the base again and keep its side, or restore the lines.");
+  }
   const byMerge = new Map<string, string[]>();
   for (const item of shown) {
     const list = byMerge.get(item.merge) ?? [];
     list.push(item.path);
     byMerge.set(item.merge, list);
   }
-  const paste = (merge: string, paths: readonly string[], whole = false): string =>
-    `Paste this comment and replace the reason: \`${pasteCommand(tag, merge, paths, whole)}\``;
-  for (const [merge, paths] of byMerge) actions.push(paste(merge, paths));
-  for (const item of unread) actions.push(paste(item.merge, [], true));
-  if (more) actions.push("Repair the merge, or change the setting.");
+  for (const [merge, paths] of byMerge) actions.push(...commandActions(tag, merge, paths));
+  for (const item of unread) actions.push(pasteAction(tag, item.merge, [], true));
+  if (unnamed.length > 0 || more) actions.push("Repair the merge, or change the setting.");
   return { why: parts.join(" "), actions };
 }
 
@@ -315,12 +432,42 @@ export type ParsedAccept =
   | { readonly ok: false; readonly sentence: string };
 
 /**
+ * Where ` -- ` splits the paths from the reason. A separator inside a JSON
+ * string is part of a path. An unclosed quote hides every later separator,
+ * so the line is refused rather than cut in the middle of a path.
+ */
+function separatorAt(rest: string): number {
+  let quoted = false;
+  let index = 0;
+  while (index < rest.length) {
+    const char = rest.charAt(index);
+    if (quoted) {
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      if (char === '"') quoted = false;
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      quoted = true;
+      index += 1;
+      continue;
+    }
+    if (rest.startsWith(" -- ", index)) return index;
+    index += 1;
+  }
+  return -1;
+}
+
+/**
  * The words after the tag: a merge commit, paths, then ` -- ` and a reason.
  * A path with a space or a backtick is a JSON string. The bare word `all`
- * is only that word, alone.
+ * is only that word, alone. The separator is read only outside quotes.
  */
 export function parseAcceptRest(rest: string): ParsedAccept {
-  const at = rest.indexOf(" -- ");
+  const at = separatorAt(rest);
   if (at < 0) return { ok: false, sentence: "The command needs a reason after --." };
   const reason = rest.slice(at + 4).trim();
   if (reason === "") return { ok: false, sentence: "The command needs a reason after --." };
@@ -447,7 +594,10 @@ export function acceptanceOf(
   }
   const lasting = changes.some(
     (change) =>
-      change.what === "not-judged" && change.merge === merge && change.because !== "too-long",
+      change.what === "not-judged" &&
+      change.merge === merge &&
+      change.because !== "too-long" &&
+      !HIDES_LOSS.has(change.because),
   );
   if (request.whole === true) {
     if (!lasting) {

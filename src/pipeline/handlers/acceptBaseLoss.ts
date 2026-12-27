@@ -122,12 +122,44 @@ function accountWords(actor: { readonly id: string; readonly login: string }): s
   return login === "" ? id : `${id} (\`${login}\`)`;
 }
 
+/**
+ * The lines of one comment that name one merge, as one acceptance.
+ * Paths are joined, and a reason is kept once. Two different reasons are
+ * both kept. `all` together with paths names the files and the whole merge.
+ */
+function joined(lines: readonly Taken[]): Taken[] {
+  const order: string[] = [];
+  const groups = new Map<string, Taken[]>();
+  for (const line of lines) {
+    const group = groups.get(line.merge);
+    if (group === undefined) {
+      order.push(line.merge);
+      groups.set(line.merge, [line]);
+    } else group.push(line);
+  }
+  return order.map((merge) => {
+    const group = groups.get(merge) ?? [];
+    const whole = group.some((line) => line.whole);
+    const paths: string[] = [];
+    for (const line of group) {
+      if (line.whole) continue;
+      for (const path of line.paths) if (!paths.includes(path)) paths.push(path);
+    }
+    const reasons: string[] = [];
+    for (const line of group) if (!reasons.includes(line.reason)) reasons.push(line.reason);
+    return { merge, paths, reason: reasons.join("; "), whole };
+  });
+}
+
 function toldLine(line: Taken, who: string): string {
   const reason = quotedPath(line.reason);
+  const paths = line.paths.map((path) => quotedPath(path)).join(", ");
+  if (line.whole && line.paths.length > 0) {
+    return `Merge ${line.merge} could not be compared, paths ${paths}. Account ${who} accepted that. Reason: ${reason}.`;
+  }
   if (line.whole) {
     return `Merge ${line.merge} could not be compared. Account ${who} accepted that. Reason: ${reason}.`;
   }
-  const paths = line.paths.map((path) => quotedPath(path)).join(", ");
   return `Merge ${line.merge}, paths ${paths}. Account ${who} accepted that. Reason: ${reason}.`;
 }
 
@@ -188,7 +220,11 @@ export async function acceptBaseLoss(
   // Read again at the moment of the write. One read is the record's source.
   const ready = await settle(act, lines);
   if (typeof ready === "string") return refuseLine(ready);
-  for (const line of ready) {
+  // One record per merge. A second line of this comment would not be stored:
+  // the key is the comment and the merge, and a stored row is not updated.
+  const taken = joined(ready);
+  for (const line of taken) {
+    const files = line.paths;
     await markDone(
       act.deps,
       scope,
@@ -200,13 +236,14 @@ export async function acceptBaseLoss(
       {
         by: act.actor.id,
         merge: line.merge,
-        paths: [...line.paths],
+        paths: line.whole && files.length === 0 ? ["all"] : [...files],
         ...(line.whole ? { whole: true } : {}),
+        ...(line.whole && files.length > 0 ? { files: true } : {}),
         reason: line.reason,
         commentId: comment.id,
       },
     );
   }
-  await tell(act, ready);
+  await tell(act, taken);
   return again(act);
 }

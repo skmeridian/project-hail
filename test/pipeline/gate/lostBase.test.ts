@@ -141,12 +141,7 @@ describe("lost base changes", () => {
   });
 
   it("blocks a lasting failure to compare with its own sentence", () => {
-    for (const because of [
-      "no-common-commit",
-      "too-many-merges",
-      "commit-gone",
-      "path-not-readable",
-    ]) {
+    for (const because of ["no-common-commit", "too-many-merges", "commit-gone"]) {
       const blocker = blockedReason([{ what: "not-judged", merge: MERGE, because }]);
       assert.equal(blocker?.stop, "refuse");
       assert.equal(blocker?.message, UNCOMPARED_MESSAGE);
@@ -287,7 +282,10 @@ describe("lost base changes", () => {
     assert.match(words.why, /src\\\\widget\.ts/u);
     assert.ok(!words.why.includes("\nkeep"));
     const command = pasteCommand(TAG, MERGE, [path]);
-    assert.match(command, /"src\\\\widget\.ts"/u);
+    const offered = parseAcceptRest(
+      `${command.slice(TAG.length).trim().replace(REASON_PLACEHOLDER, "kept the base")}`,
+    );
+    assert.equal(offered.ok && offered.paths[0], path);
     const parsed = parseAcceptRest(`${MERGE} ${JSON.stringify(path)} -- kept the base`);
     assert.equal(parsed.ok && parsed.paths[0], path);
   });
@@ -332,6 +330,10 @@ describe("lost base changes", () => {
     assert.equal(quoted.ok && quoted.whole, false);
     const bare = parseAcceptRest(`${MERGE} all -- could not compare`);
     assert.equal(bare.ok && bare.whole, true);
+    const inside = parseAcceptRest(`${MERGE} "src/a -- b.ts" -- because it was rewritten`);
+    assert.equal(inside.ok && inside.paths[0], "src/a -- b.ts");
+    assert.equal(inside.ok && inside.reason, "because it was rewritten");
+    assert.equal(parseAcceptRest(`${MERGE} "src/a -- b.ts -- no reason yet`).ok, false);
   });
 
   it("second person: the author, the maker of the merge, and a third person", () => {
@@ -458,5 +460,169 @@ describe("lost base changes", () => {
     assert.equal(bot.allowed, false);
     if (!person.allowed) assert.equal(person.reason, "not-a-command");
     if (!bot.allowed) assert.equal(bot.reason, "not-a-command");
+  });
+
+  it("counts losses it cannot name, and all does not accept them", () => {
+    const changes: BaseChange[] = [lost("src/a.ts"), { what: "unnamed", merge: MERGE, left: 2 }];
+    const blocker = blockedReason(changes);
+    assert.equal(blocker?.message, LOST_MESSAGE);
+    assert.match(blocker?.reason ?? "", /^base-changes-lost-[0-9a-f]{12}$/u);
+    const words = lostBaseWords(outstandingOf(changes, []), TAG);
+    assert.match(words.why, /left out 2 changes that cannot all be named/u);
+    assert.match(words.why, /repaired, or the setting changed/u);
+    assert.match(words.actions.join("\n"), /Repair the merge, or change the setting/u);
+    assert.equal(
+      words.actions.some((line) => line.includes(" all ")),
+      false,
+    );
+    assert.equal(
+      judgeLostBase(scan(changes), HEAD, "block", [{ merge: MERGE, paths: ["src/a.ts"] }]).kind,
+      "lost",
+    );
+    const all = acceptanceOf(changes, { merge: MERGE, paths: ["all"], whole: true });
+    assert.equal(all.ok, false);
+    const beside: BaseChange[] = [
+      { what: "unnamed", merge: MERGE, left: 1 },
+      { what: "not-judged", merge: MERGE, because: "no-common-commit" },
+    ];
+    const taken = acceptanceOf(beside, { merge: MERGE, paths: ["all"], whole: true });
+    assert.equal(taken.ok, true);
+    assert.equal(
+      judgeLostBase(scan(beside), HEAD, "block", [{ merge: MERGE, paths: ["all"], whole: true }])
+        .kind,
+      "lost",
+    );
+    const remark = lostBaseRemark(
+      scan([{ what: "unnamed", merge: MERGE, left: 3 }]),
+      [],
+      HEAD,
+      TAG,
+    );
+    assert.equal(remark?.what, "This stops nothing.");
+    assert.match(remark?.why ?? "", /left out 3 changes that cannot all be named/u);
+    assert.equal(judgeLostBase(scan(beside), HEAD, "report", []).kind, "pass");
+  });
+
+  it("an older stored row that hid a plain loss does not pass by accepting all", () => {
+    for (const because of ["path-not-readable", "too-many-files"]) {
+      const changes: BaseChange[] = [{ what: "not-judged", merge: MERGE, because }];
+      const blocker = blockedReason(changes);
+      assert.equal(blocker?.message, LOST_MESSAGE);
+      assert.match(blocker?.reason ?? "", /^base-changes-lost-[0-9a-f]{12}$/u);
+      const words = lostBaseWords(outstandingOf(changes, []), TAG);
+      assert.match(words.why, /left out changes that cannot all be named/u);
+      assert.match(words.why, /repaired, or the setting changed/u);
+      assert.equal(
+        words.actions.some((line) => line.includes(TAG)),
+        false,
+      );
+      const all = acceptanceOf(changes, { merge: MERGE, paths: ["all"], whole: true });
+      assert.equal(all.ok, false);
+      assert.equal(
+        judgeLostBase(scan(changes), HEAD, "block", [{ merge: MERGE, paths: ["all"], whole: true }])
+          .kind,
+        "lost",
+      );
+    }
+  });
+
+  it("a whole acceptance that also names the file all clears that file", () => {
+    assert.equal(
+      outstandingOf([lost("all")], [{ merge: MERGE, paths: ["all"], whole: true, named: true }])
+        .length,
+      0,
+    );
+    assert.equal(
+      outstandingOf(
+        [lost("src/a.ts"), { what: "not-judged", merge: MERGE, because: "commit-gone" }],
+        [{ merge: MERGE, paths: ["src/a.ts"], whole: true, named: true }],
+      ).length,
+      0,
+    );
+  });
+
+  /** The notice as it is posted, then each offered command with a real reason. */
+  function posted(changes: readonly BaseChange[]): string {
+    const blocker = blockedReason(changes);
+    const notice: Notice = {
+      kind: "gate-blocked",
+      threadKey: "octo-org/widgets#7",
+      head: HEAD,
+      reason: blocker?.reason ?? "",
+      what: "The pull request was not merged.",
+      why: LOST_MESSAGE,
+      actions: ["Resolve the condition above."],
+    };
+    return renderNotice(lostBaseNotice(notice, scan(changes), [], HEAD, TAG), {
+      commandTags: Object.values(DEFAULT_COMMAND_TAG_SET),
+      markerNamespace: "hail",
+    });
+  }
+
+  function offeredCommands(body: string): string[] {
+    return [...body.matchAll(new RegExp(`\`(${TAG} [^\`]*)\``, "gu"))].flatMap((hit) =>
+      hit[1] === undefined ? [] : [hit[1]],
+    );
+  }
+
+  function roundTrip(changes: readonly BaseChange[]): string[] {
+    const body = posted(changes);
+    const found: string[] = [];
+    for (const command of offeredCommands(body)) {
+      assert.equal(command.includes("\n") || command.includes("\t"), false);
+      const action = `Paste this comment and replace the reason: \`${command}\``;
+      assert.ok(action.length <= 800, String(action.length));
+      const at = command.lastIndexOf(REASON_PLACEHOLDER);
+      assert.ok(at >= 0, command);
+      const rest = `${command.slice(0, at)}kept the base on purpose`.slice(TAG.length).trim();
+      const parsed = parseAcceptRest(rest);
+      assert.equal(parsed.ok, true, command);
+      if (!parsed.ok) continue;
+      const taken = acceptanceOf(changes, parsed);
+      assert.equal(taken.ok, true);
+      if (taken.ok) found.push(...taken.paths);
+    }
+    return found;
+  }
+
+  it("the offered command still accepts the path after the notice is posted", () => {
+    const groups = [
+      [
+        "src/@core/a.ts",
+        "src/a  b.ts",
+        " src/a.ts ",
+        "src/a -- b.ts",
+        "src/a`b.ts",
+        'src/a"b.ts',
+        "src\\a.ts",
+        "src/<!--/a.ts",
+      ],
+      ["bot:off", "docs/файл.ts", "src/\u{1F642}.ts", "src/a\tb.ts", "src/a\nb.ts"],
+    ];
+    for (const group of groups) {
+      const changes = group.map((path) => lost(path));
+      const body = posted(changes);
+      for (const tag of Object.values(DEFAULT_COMMAND_TAG_SET)) {
+        if (typeof tag !== "string") continue;
+        assert.equal(mentionsTag(body, tag), false, tag);
+      }
+      assert.deepEqual(roundTrip(changes), group);
+      assert.equal(outstandingOf(changes, [{ merge: MERGE, paths: group }]).length, 0);
+    }
+    const long = Array.from(
+      { length: 8 },
+      (_, n) => `${"p".repeat(246)}${String(n).padStart(4, "0")}`,
+    );
+    assert.ok(long.every((path) => path.length === 250));
+    const many = long.map((path) => lost(path));
+    assert.equal(offeredCommands(posted(many)).length, 4);
+    assert.deepEqual(roundTrip(many), long);
+    assert.equal(outstandingOf(many, [{ merge: MERGE, paths: long }]).length, 0);
+    const huge = " ".repeat(200);
+    const mixed = [lost(huge), lost("src/ok.ts")];
+    const mixedBody = posted(mixed);
+    assert.match(mixedBody, /cannot be offered/u);
+    assert.match(mixedBody, /This path has to be repaired/u);
+    assert.deepEqual(roundTrip(mixed), ["src/ok.ts"]);
   });
 });

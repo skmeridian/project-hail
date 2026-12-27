@@ -64,12 +64,18 @@ A guess is only a remark. It never blocks, in either setting below.
 
 With `merge.lost_base_changes: block` (the default) a plain loss refuses the merge, and so does a comparison that will not succeed on another try. One notice names the merge and the paths. With `report` the same words are a remark: Hail says "This stops nothing." once, and the merge goes on.
 
+When Hail found plain losses but cannot name every one, the notice says the merge left out N changes that cannot all be named. The paths it could name are listed. The number is the rest: a path that cannot be stored, or more losses than the list can hold. That refuses the merge. The word `all` does not accept it, and accepting the named paths does not clear it. Repair the merge, or change the setting. `report` says the same and does not block.
+
 A run that stopped early is asked again. It never passes on its own. When the stored list was cut off and a plain loss or a lasting failure can be among what was left out, the merge is refused until that merge is repaired or the setting is changed. Nothing accepts the cut-off.
 
 Two ways out of a block:
 
 - Merge the base again and keep its side, or put the lines back.
-- Accept the named paths of that one merge: `bot:accept-base-loss <merge commit> <path> ... -- <reason>`. Replace the words `the reason in words`. A path is a JSON string, so a space stays in the path. The bare word `all` accepts only a merge that lastingly cannot be compared. A file named `all` is written as `"all"`.
+- Accept the named paths of that one merge: `bot:accept-base-loss <merge commit> <path> ... -- <reason>`. Replace the words `the reason in words`. A path is a JSON string, so a space stays in the path. The comment Hail offers writes any other unusual character as `\u` and four hex digits, so the path still matches after the comment is posted. The bare word `all` accepts only a merge that lastingly cannot be compared. It does not accept one that left out changes that cannot all be named. A file named `all` is written as `"all"`.
+
+An acceptance cannot be taken back. Deleting the comment changes nothing. Use a hold instead.
+
+A person who puts the pull request into the merge queue by hand passes this stop. Hail's check in the queue is only about the reviews, so the queue can merge the pull request while this notice still stands. Take that entry out by hand.
 
 Write access on the repository counts as the role `contributor` and nothing higher. A repository that sets a higher role for `accept-base-loss` is obeyed. The acceptance stays when the head moves, while that merge is still in the pull request. With `merge.lost_base_changes_second_person` the person is somebody other than the author of the pull request and other than an author or committer of the merge. When those accounts cannot be read, the command does not count.
 

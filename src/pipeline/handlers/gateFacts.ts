@@ -74,7 +74,11 @@ export interface GateSetup {
   notice?(notice: Notice): Notice;
 }
 
-/** One advisory finding of an optional rule, in fixed wording: never pull request text. */
+/**
+ * One advisory finding of an optional rule, in fixed wording.
+ * `what`, `why` and `actions` are never pull request text, unless `untrusted`
+ * is set: then they may be, and they are guarded as such before the marker.
+ */
 export interface GateAdvisory {
   /** Stable lowercase reason; the advisory is posted once per (`reason`, `head`). */
   readonly reason: string;
@@ -84,6 +88,8 @@ export interface GateAdvisory {
   readonly what: string;
   readonly why: string;
   readonly actions: readonly string[];
+  /** Paths, lines or a reason from the pull request. Guarded before the host marker. */
+  readonly untrusted?: boolean;
 }
 
 /**
@@ -353,22 +359,28 @@ async function acceptedLosses(
     });
   }
   const live = writeModeOf(scope.host, scope.repo) === "live";
-  const byMerge = new Map<string, { paths: Set<string>; whole: boolean }>();
+  const byMerge = new Map<string, { paths: Set<string>; whole: boolean; named: boolean }>();
   for (const row of rows) {
     if (row.state !== "confirmed" || (isShadowRow(row) && live)) continue;
     const merge = row.detail?.["merge"];
     const paths = stringsOf(row.detail?.["paths"]);
     if (typeof merge !== "string" || paths === null) continue;
-    const have = byMerge.get(merge) ?? { paths: new Set<string>(), whole: false };
+    const have = byMerge.get(merge) ?? { paths: new Set<string>(), whole: false, named: false };
     // The bare word `all` is `whole`. It is not a file, even one named all.
+    // A row that also names files sets `files`, and those paths do count.
+    const namesFiles = row.detail?.["files"] === true || row.detail?.["whole"] !== true;
     if (row.detail?.["whole"] === true) have.whole = true;
-    else for (const path of paths) have.paths.add(path);
+    if (namesFiles) {
+      have.named = true;
+      for (const path of paths) have.paths.add(path);
+    }
     byMerge.set(merge, have);
   }
   return [...byMerge].map(([merge, have]) => ({
     merge,
     paths: [...have.paths],
     ...(have.whole ? { whole: true } : {}),
+    ...(have.whole && have.named ? { named: true } : {}),
   }));
 }
 
