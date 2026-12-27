@@ -328,16 +328,19 @@ export async function finishInCheckout(
     if (gone !== null) ctx.log.event("fix.request-gone", { head: pull.headSha });
     return gone;
   };
+  /** The outcome when the pull request was closed or moved on, or its request is gone, else null. */
+  const movedOn = async (fresh: PullRequest): Promise<OutcomeWithFollowUps | null> => {
+    if (fresh.state !== "open") return replan(null);
+    // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
+    if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
+    return fresh.headSha === pull.headSha ? requestGone() : replan(fresh.headSha);
+  };
   /** The outcome that ends the job here, or null while the push is still wanted. */
   const noLongerWanted = async (): Promise<OutcomeWithFollowUps | null> => {
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
     await stillOwned();
-    const fresh = await host.prs.get(pr);
-    if (fresh.state !== "open") return replan(null);
-    // Read after the run: a commit of shadow mode is never sent, also not once the repository is live.
-    if (unpushed && !stillUnpushed(scene, fresh, pull.headSha)) return leftBehind(scene, fresh);
-    return fresh.headSha === pull.headSha ? requestGone() : replan(fresh.headSha);
+    return movedOn(await host.prs.get(pr));
   };
   const unwanted = await noLongerWanted();
   if (unwanted !== null) return unwanted;
@@ -388,11 +391,14 @@ export async function finishInCheckout(
   const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
   if (held !== null) return held;
   // The default branch and the base branch may have changed since the start.
-  const shared = await sharedHead(scope, now);
-  if (shared !== null) {
+  const sharedStop = async (pull: PullRequest): Promise<OutcomeWithFollowUps | null> => {
+    const shared = await sharedHead(scope, pull);
+    if (shared === null) return null;
     const notice = fixRejectedNotice(at, SHARED_BRANCH, shared);
     return stopWith(notice, "the head is a branch others work from; nothing was pushed");
-  }
+  };
+  const shared = await sharedStop(now);
+  if (shared !== null) return shared;
   const gone = await requestGone();
   if (gone !== null) return gone;
   // Read here too, so a repository that changed hands ends the job by name and not as a refused write.
@@ -417,14 +423,18 @@ export async function finishInCheckout(
     }
   }
   // An unhandled off, then consent, then a hold. The off is first, so one that also
-  // took consent away ends the job by the off and not as absent consent. Whatever
-  // cannot be read throws, so nothing is sent.
+  // took consent away ends the job by the off and not as absent consent. Then whether the
+  // pull request is still open at this commit, and last whether others work from the
+  // branch by now. Whatever cannot be read throws, so nothing is sent.
   const leavingLook = async (): Promise<OutcomeWithFollowUps | null> => {
     await endOnOff(deps.kit, ctx, scope, threadKey);
     const consent = await readConsentOrRetry(deps.kit, pr);
     if (!consent.granted) return withoutConsent(consent);
     const now = await host.prs.get(pr);
-    return heldStop(deps.kit, scope, at, ctx.log, "push", now);
+    const moved = await movedOn(now);
+    if (moved !== null) return moved;
+    const held = await heldStop(deps.kit, scope, at, ctx.log, "push", now);
+    return held ?? sharedStop(now);
   };
   // Ownership is asked again inside the send. Right before the commits leave, those reads
   // run once more, and only while this push is live.

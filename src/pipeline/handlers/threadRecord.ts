@@ -71,7 +71,7 @@ export function isSettledReply(
  * and that count at the head of `pull`: written at this head, or at one that
  * it has in its history (looked up only when `laterHeads`).
  *
- * `earlier` holds what the same job found for this head before.
+ * `known` and `history` hold what the same job found for this head before.
  *
  * Invariant: a record that cannot be understood is none, and a read that may
  * work next time throws.
@@ -84,11 +84,11 @@ export async function readSettledReplies(
   threads: readonly ReviewThread[],
   known: Pick<GateInputs["replyAuthors"], "botId" | "settledReplies">,
   laterHeads: boolean,
+  history: Map<string, boolean>,
 ): Promise<readonly SettledReplyInput[]> {
   if (known.botId === null) return [];
   const { threadKey } = ctx.job;
   const settled: SettledReplyInput[] = [];
-  const contained = new Map<string, boolean>();
   for (const { id: thread, replies } of threads) {
     for (const { id: reply, author } of replies) {
       if (reply === undefined || author?.id !== known.botId) continue;
@@ -106,8 +106,7 @@ export async function readSettledReplies(
       const { head } = read.data;
       if (head === pull.headSha) settled.push({ thread, reply, at: "measured" });
       else if (laterHeads) {
-        const has = contained.get(head) ?? (await headContains(deps, ctx, pull, head));
-        contained.set(head, has);
+        const has = await headContains(deps, ctx, pull, head, history);
         if (has) settled.push({ thread, reply, at: "contained" });
       }
     }

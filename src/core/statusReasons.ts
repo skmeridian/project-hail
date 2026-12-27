@@ -62,6 +62,9 @@ const NOBODY: Readonly<Record<string, string>> = {
   "fix-pushed": "Hail pushed a fix.",
   "fix-shadowed": "A fix was made in shadow mode. It was not pushed.",
   "fix-unusable-retry": "The fixer gave no usable answer. Hail tries again.",
+  "facts-changed":
+    "Something changed right before the merge, so Hail looks at every condition again.",
+  "facts-changed-often": "Something changed right before the merge each time.",
   "gate-pass": "Every condition for the merge holds.",
   granted: "The pull request is opted in.",
   "head-moved": "A new commit arrived, and Hail works on that one.",
@@ -86,6 +89,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-turn": "Another pull request for the same base branch was ready first and goes first.",
   "merge-turn-over": "It held others back for too long, so the next pull request goes first.",
   "mergeability-unknown": "The code host is still computing whether it can be merged.",
+  "merge-mode": "The setting for how Hail merges here changed.",
   "merge-waited": "The merge had to wait behind other requests, so Hail checks everything again.",
   "merge-waited-often": "The merge had to wait too long behind other requests each time.",
   merged: "It was merged.",

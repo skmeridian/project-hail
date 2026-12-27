@@ -21,6 +21,7 @@ import { composeGate } from "../../../src/policy/compose.js";
 import { toRulePredicates } from "../../../src/policy/rules/index.js";
 import type { RuleFacts } from "../../../src/policy/rules/index.js";
 import type { MemoryEffectLedger } from "../../fakes/memoryEffectLedger.js";
+import { MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -91,6 +92,23 @@ function atTheEnd(change: (s: Scene) => unknown, config: Partial<MergeConfig> = 
     },
   }));
   betweenPlanAndWrite(s, () => (planned = true));
+  return s;
+}
+
+/** A scene in which `change` happens after every read, as the request leaves. */
+function asItLeaves(change: (s: Scene) => unknown, config: Partial<MergeConfig> = {}): Scene {
+  const s = scene(config);
+  const markLeaving = s.h.effects.markLeaving.bind(s.h.effects);
+  let changed = false;
+  s.h.effects.markLeaving = async (...args) => {
+    const marked = await markLeaving(...args);
+    // Once: a change that is a write itself comes by here again.
+    if (!changed) {
+      changed = true;
+      await change(s);
+    }
+    return marked;
+  };
   return s;
 }
 
@@ -258,7 +276,7 @@ describe("run.merge handler: the merge executor", () => {
   });
 
   it("the call itself names the expected head, so a head that moves after every read is not merged", async () => {
-    const s = atTheEnd((scene) => scene.h.host.pushHead(scene.pr.ref));
+    const s = asItLeaves((scene) => scene.h.host.pushHead(scene.pr.ref));
     const { job, queued } = await s.merge();
     assert.equal(s.sent("prs.merge"), 1, "sent, and refused by the code host");
     assert.equal(s.h.host.peekPr(s.pr.ref).state, "open");
@@ -516,10 +534,10 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("repo.deleteBranch"), 0);
     });
 
-    it("is kept when somebody pushes to it after the last read", async () => {
+    it("is kept when somebody pushes to it after it was found safe", async () => {
       const s = scene();
       const once = s.h.effects.once.bind(s.h.effects);
-      // The deletion is recorded as the next thing to do: every read before it is over.
+      // The deletion is recorded as the next thing to do, and everything is read again when its turn comes.
       s.h.effects.once = (threadKey, kind, ...rest) => {
         if (kind === BRANCH_DELETE_EFFECT) {
           s.h.host.setBranch(s.pr.ref.repo, s.pr.headBranch, "f".repeat(40));
@@ -527,7 +545,7 @@ describe("run.merge handler: the merge executor", () => {
         return once(threadKey, kind, ...rest);
       };
       assert.equal((await s.merge()).job.outcome?.reason, "merged");
-      assert.equal(s.sent("repo.deleteBranch"), 1, "the code host refused it");
+      assert.equal(s.sent("repo.deleteBranch"), 0);
       const tip = await s.h.host.repo.branchHead(s.pr.ref.repo, s.pr.headBranch);
       assert.equal(tip, "f".repeat(40));
       assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
@@ -538,9 +556,49 @@ describe("run.merge handler: the merge executor", () => {
       assert.equal(s.sent("repo.deleteBranch"), 1);
       const ops = s.h.host.calls.map(({ op }) => op);
       const deletion = ops.indexOf("repo.deleteBranch");
-      const last = ["prs.get", "repo.branchHead", "repo.defaultBranch", "prs.list", "prs.list"];
-      assert.deepEqual(ops.slice(deletion - last.length, deletion), last);
+      const last = ops.slice(ops.lastIndexOf("prs.merge", deletion), deletion).slice(-12);
+      for (const op of ["repo.branchHead", "repo.defaultBranch", "prs.list", "comments.list"]) {
+        assert.ok(last.includes(op as (typeof last)[number]), op);
+      }
     });
+
+    for (const [what, reason, change] of [
+      [
+        "the opt-in ends",
+        "no-consent",
+        ({ h, pr }: Scene) => h.host.editPr(pr.ref, { labels: [] }),
+      ],
+      [
+        "somebody says off, and no event of it arrived",
+        "no-consent",
+        ({ h, pr }: Scene) => {
+          h.clock.advance(1_000);
+          h.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:off");
+        },
+      ],
+      [
+        "another pull request is pointed at it",
+        "has-dependent-pull-requests",
+        ({ h, pr }: Scene) => h.host.addPr({ baseBranch: pr.headBranch }),
+      ],
+      [
+        "somebody pushes to it",
+        "branch-moved",
+        ({ h, pr }: Scene) => {
+          h.host.setBranch(pr.ref.repo, pr.headBranch, "f".repeat(40));
+        },
+      ],
+    ] as const) {
+      it(`is kept when ${what} while the deletion waits for its turn`, async () => {
+        const s = scene();
+        s.h.host.whileWaiting("repo.deleteBranch", () => change(s));
+        assert.equal((await s.merge()).job.outcome?.reason, "merged");
+        assert.equal(s.sent("repo.deleteBranch"), 0);
+        assert.equal(await s.row(BRANCH_DELETE_EFFECT), null);
+        const told = s.h.log.events.filter(({ name }) => name === "merge.branch").at(-1)?.fields;
+        assert.deepEqual([told?.["delete"], told?.["reason"]], [false, reason]);
+      });
+    }
   });
 
   it("shadow: forecasts no deletion of a branch another open pull request targets or that it cannot check", async () => {
@@ -577,6 +635,22 @@ describe("run.merge handler: the merge executor", () => {
     });
     assert.equal((await s.merge()).job.outcome?.reason, "hold");
     assert.deepEqual(s.h.host.writes(), []);
+  });
+
+  it("manual mode: what changes while the comment waits keeps the pull request from being called ready", async () => {
+    const by = { id: "u-mona", login: "mona" };
+    for (const [reason, change] of [
+      ["hold", (s: Scene) => s.h.holds.place(s.key, "comment:9", "held by command", by)],
+      ["facts-changed", (s: Scene) => (s.h.world.checks = "red")],
+    ] as const) {
+      const s = scene({ mode: "manual" });
+      s.h.host.whileWaiting("comments.post", () => change(s));
+      const { job, queued } = await s.merge();
+      assert.equal(job.outcome?.reason, reason);
+      assert.equal(merges(queued).length, 1, "the gate looks again");
+      assert.equal(s.sent("comments.post"), 0);
+      assert.equal(await s.row(READY_EFFECT), null);
+    }
   });
 
   it("manual mode: one comment, however often the job runs", async () => {
@@ -910,7 +984,7 @@ describe("run.merge handler: the merge executor", () => {
     });
 
     it("follows an entry that is already in the queue when the code host refuses a second one", async () => {
-      const s = atTheEnd(
+      const s = asItLeaves(
         async (scene) => {
           if (scene.sent("mergeQueue.enqueue") > 0) return;
           await scene.h.host.need("mergeQueue").enqueue(scene.pr.ref, scene.pr.headSha);
