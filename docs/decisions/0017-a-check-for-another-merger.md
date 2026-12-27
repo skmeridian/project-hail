@@ -16,7 +16,7 @@ Hail can publish a **second check** at the head of a pull request (`checks.publi
 - A hold and an `off` take a success back to pending **also when the opt-in is gone**. An `off` ends the opt-in itself, so the check could otherwise never show it. This extends the exception of [ADR 0011](0011-taking-back-the-check-on-a-queue-commit.md) from the commit of a merge queue to the head: only Hail's own check, only from success, only to pending, only with fixed words.
 - A removed label alone takes nothing back, as in ADR 0011. It says who drives the pull request, not that the change must not be merged. Hail gives no new success without consent.
 - A hold and an `off` count from the moment they are written, whether or not Hail has handled the comment. Another command that is not handled yet only delays a new success.
-- When the code host does not answer, the first try takes nothing back, because it is mostly over within seconds. From the second try on, what cannot be read counts as a hold.
+- When the code host does not answer, the first try takes nothing back, because it is mostly over within seconds. From the second try on, about 45 seconds later, what cannot be read counts as a hold. At a rate limit it does at once, because the end of one can be far away.
 - What the code host shows itself is not in the check: drafts, open review threads, a person's request for changes, tests, required approvals. The merger reads those there.
 - Right before the write everything is read once more, and any difference publishes nothing.
 - In shadow mode nothing is published.

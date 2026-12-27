@@ -1,5 +1,6 @@
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { OwnCheckState } from "../../forge/types.js";
+import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { StagePolicy } from "./deps.js";
 import type { Scope } from "./common.js";
@@ -129,12 +130,20 @@ export async function showClear(
   });
 }
 
+const isRateLimit = (error: unknown): boolean =>
+  error instanceof RateLimited || isHostError(error, "rate_limited");
+
+/** Whether a read failed because the code host gave no answer. */
+const isUnread = (error: unknown): boolean =>
+  isHostError(error) || error instanceof RateLimited || error instanceof TransientError;
+
 /**
  * The facts of a look, for a caller that calls {@link showClear} with them.
  * Where the code host does not give them, the job is tried again. From its
  * second try on, a success goes back first: a hold that cannot be read counts
  * as there. The first failure alone takes nothing back, because it is mostly
- * over within seconds and a merger would drop the pull request for it.
+ * over within seconds and a merger would drop the pull request for it. A rate
+ * limit is no such failure: its end may be far away.
  */
 export async function factsOrTakeBack(
   deps: GateDeps,
@@ -146,8 +155,14 @@ export async function factsOrTakeBack(
   try {
     return await readGateFacts(deps, ctx, scope);
   } catch (error) {
-    const unread = isHostError(error) || error instanceof RateLimited;
-    if (unread && ctx.job.attempts > 1) await showClear(deps, ctx, scope, threadKey, head, null);
+    if (isUnread(error) && (ctx.job.attempts > 1 || isRateLimit(error))) {
+      try {
+        await showClear(deps, ctx, scope, threadKey, head, null);
+      } catch (second) {
+        if (!isUnread(second)) throw second;
+        ctx.log.event("checks.publish-refused", { repo: scope.repo.slug, head, reason: "unread" });
+      }
+    }
     throw error;
   }
 }
@@ -161,7 +176,7 @@ async function readAgain(
   try {
     return await readGateFacts(deps, ctx, scope);
   } catch (error) {
-    if (isHostError(error) || error instanceof RateLimited) return null;
+    if (isUnread(error)) return null;
     throw error;
   }
 }

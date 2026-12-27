@@ -203,6 +203,25 @@ describe("the check that nothing holds the pull request back", () => {
     assert.deepEqual(lost.published().at(-1), "pending unreadable");
   });
 
+  it("goes back at once at a rate limit, and never becomes a success on a failed read", async () => {
+    const limited = await cleared();
+    limited.h.host.fail("comments.list", "rate_limited", { times: 99 });
+    await limited.gate();
+    assert.deepEqual(limited.published().at(-1), "pending unreadable");
+
+    const s = scene();
+    await s.gate();
+    await s.verdict("pass");
+    s.h.host.fail("comments.list", "transient", { times: 99 });
+    const job = s.h.jobFor("run.merge", s.pr.ref, { headSha: s.pr.headSha }, "lost");
+    await s.h.store.supersedeQueued(s.key, "test");
+    for (let tries = 0; tries < 3; tries += 1) {
+      const { job: ran } = await s.h.run(job);
+      s.h.clock.advance(ran.availableAt.getTime() - s.h.clock.now().getTime());
+    }
+    assert.ok(!s.published().some((said) => said.startsWith("success")));
+  });
+
   it("writes nothing in shadow mode, and nothing at first without consent", async () => {
     const shadow = scene();
     shadow.h.mode = "shadow";
