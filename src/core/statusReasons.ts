@@ -344,7 +344,11 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "queue-entry-wrong-head": "The merge queue holds another commit.",
   "queue-evicted": "The merge queue took it out.",
   "queue-failed-at-head": "The merge queue already refused this commit once.",
+  "queue-failure-open":
+    "A check failed in the merge queue, and the fixer's round ended without a change.",
   "queue-not-left": "It should leave the merge queue, and that is not confirmed.",
+  "queue-removal-unclear":
+    "The merge queue removed the pull request, and Hail could not tell whether this change failed the check.",
   "queue-stuck": "It has been in the merge queue for too long.",
   refused: "Hail did not repeat a fix that had failed.",
   "repeated-finding": "The same finding came back after it was fixed.",

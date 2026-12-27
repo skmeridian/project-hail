@@ -119,7 +119,11 @@ describe("the checks that failed on the commit of a merge queue", () => {
   it("are the required ones where one of them failed", async () => {
     assert.deepEqual(await at(batch(), batch({ name: "optional" })), {
       running: false,
-      failed: [{ name: "unit", pipelineId: "77", url: "https://ci.example.test/77" }],
+      failed: [{ name: "unit", pipelineId: "77", url: "https://ci.example.test/77", sourceId: CI }],
+      checks: [
+        { name: "unit", state: "failed", sourceId: CI },
+        { name: "optional", state: "failed", sourceId: CI },
+      ],
     });
   });
 

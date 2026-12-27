@@ -5,6 +5,7 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { clearTitle } from "../../../src/pipeline/handlers/clearCheck.js";
 import type { ClearReason } from "../../../src/pipeline/handlers/clearCheck.js";
+import { settleQueueFailure } from "../../../src/pipeline/handlers/queueElsewhere.js";
 import { showPassNow } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import type { RunReport } from "./harness.js";
@@ -353,5 +354,61 @@ describe("the check that nothing holds the pull request back", () => {
     await s.gate();
     assert.ok(written);
     assert.deepEqual(s.published(), []);
+  });
+
+  it("stays pending while a failed merge test is being fixed", async () => {
+    const s = await cleared();
+    const head = s.pr.headSha;
+    const row = {
+      batchSha: "b".repeat(40),
+      removalAt: "2026-12-27T00:00:00.000Z",
+      told: false,
+      checks: [{ name: "heavy" }],
+    };
+    const open = async (told: boolean): Promise<void> => {
+      await s.h.effects.reserve(s.key, "queue-failure-elsewhere", head, head);
+      await s.h.effects.confirm(s.key, "queue-failure-elsewhere", head, { ...row, told });
+    };
+    const republish = async (): Promise<void> => {
+      const at = String(s.h.clock.now().getTime());
+      await s.h.store.enqueue(s.h.jobFor("run.review-check", s.pr.ref, {}, `fixing-${at}`));
+      assert.equal(await s.look(), 1);
+    };
+    await open(false);
+    await republish();
+    assert.equal(s.published().at(-1), "pending fixing");
+    await open(true);
+    await republish();
+    assert.equal(s.published().at(-1), "pending merge-test", "a person was told");
+    await settleQueueFailure(s.h.deps, s.key, head);
+    await republish();
+    assert.equal(s.published().at(-1), "success clear");
+    const labels = [...s.h.host.peekPr(s.pr.ref).labels];
+    s.h.host.editPr(s.pr.ref, { labels: [] }, MONA);
+    await open(true);
+    await republish();
+    assert.equal(s.published().at(-1), "pending merge-test", "also when the opt-in is gone");
+    s.h.host.editPr(s.pr.ref, { labels }, MONA);
+    await settleQueueFailure(s.h.deps, s.key, head);
+    await republish();
+    assert.equal(s.published().at(-1), "success clear", "a trusted retry settled it");
+    await open(false);
+    await settleQueueFailure(s.h.deps, s.key, head);
+    await republish();
+    assert.equal(s.published().at(-1), "pending fixing", "the fixer still has it");
+
+    await open(false);
+    const before = s.h.host.callsTo("checks.publishOwn").length;
+    s.h.host.pushHead(s.pr.ref);
+    const next = s.h.host.peekPr(s.pr.ref).headSha;
+    await s.h.store.supersedeQueued(s.key, "test", ["run.merge"]);
+    await s.h.run(s.h.jobFor("run.merge", s.pr.ref, { headSha: next }, "new-head"));
+    const published = s.h.host
+      .callsTo("checks.publishOwn")
+      .slice(before)
+      .map(({ args }) => args[1] as { name: string; sha: string; summary: string })
+      .filter(({ name, sha }) => name === CLEAR && sha === next);
+    assert.ok(published.length > 0);
+    assert.ok(published.every(({ summary }) => !summary.startsWith(clearTitle("fixing"))));
   });
 });

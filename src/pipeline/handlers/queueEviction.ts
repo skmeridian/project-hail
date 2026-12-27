@@ -11,7 +11,7 @@ import type { RerunCandidate } from "../merge/rerun.js";
 
 import { readCheckOutputs } from "./checkLogs.js";
 import type { FailingCheck } from "./fixPorts.js";
-import type { MergeRun } from "./mergeRun.js";
+import type { MergeJob, MergeRun } from "./mergeRun.js";
 
 /** A check that failed on the commit the queue tested, with what its output says. All text is untrusted. */
 export interface FailedInQueue {
@@ -29,7 +29,14 @@ export interface EvictionFacts {
 }
 
 /** A failed check of the queue's commit: what the notice says of it, and what a re-run is decided on. */
-export interface QueueFailure extends FailedInQueue, RerunCandidate {}
+export interface QueueFailure extends FailedInQueue, RerunCandidate {
+  /** Where the check published its result. Kept for the fixer; never logged. */
+  readonly url?: string;
+  /** `CheckRun.sourceId`: who produced it. */
+  readonly sourceId?: string;
+  /** `CheckRun.annotationsId`. Kept for the fixer; never logged. */
+  readonly annotationsId?: string;
+}
 
 /** {@link EvictionFacts} with what a re-run is decided on. */
 export interface Eviction extends EvictionFacts {
@@ -137,7 +144,7 @@ function lineOf(output: string | null): FailingLine | null {
 
 /** Where the check itself says that it failed; empty when it says nothing or cannot be read. */
 async function readPlaces(
-  { ctx, scope }: MergeRun,
+  { ctx, scope }: MergeJob,
   { annotationsId }: FailingCheck,
   locate: SecretLocator,
 ): Promise<readonly FailurePlace[]> {
@@ -159,7 +166,7 @@ async function readPlaces(
  * A run that cannot be read has no entry, so its checks count as real failures.
  */
 async function readBrokenOff(
-  { ctx, scope }: MergeRun,
+  { ctx, scope }: MergeJob,
   runIds: ReadonlySet<string>,
 ): Promise<ReadonlyMap<string, BrokenOffJob["step"]>> {
   const found = new Map<string, BrokenOffJob["step"]>();
@@ -174,8 +181,8 @@ async function readBrokenOff(
   return found;
 }
 
-async function readFailed(
-  run: MergeRun,
+export async function readFailed(
+  run: MergeJob,
   batchSha: string,
 ): Promise<{ failed: readonly QueueFailure[]; running: boolean } | null> {
   const { deps, ctx, scope } = run;
@@ -213,7 +220,10 @@ async function readFailed(
       line: withPlace(lineOf(outputs[index]?.text ?? null), places),
       // A check that names a file of the repository failed because of the code.
       outsideCode: noise && places.length === 0,
+      ...(check.url === undefined ? {} : { url: check.url }),
       ...(check.pipelineId === undefined ? {} : { pipelineId: check.pipelineId }),
+      ...(check.annotationsId === undefined ? {} : { annotationsId: check.annotationsId }),
+      ...(check.sourceId === undefined ? {} : { sourceId: check.sourceId }),
     });
   }
   return { running, failed: failures };

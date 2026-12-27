@@ -14,7 +14,7 @@ import type { ChecksVerdict, RequiredSpec } from "../../pipeline/checks/index.js
 import type { UnboundCheck } from "../../pipeline/gate/index.js";
 import { comparedBase } from "../../pipeline/handlers/baseFacts.js";
 import type { FailingCheck } from "../../pipeline/handlers/fixPorts.js";
-import type { QueueChecks } from "../../pipeline/handlers/gateFacts.js";
+import type { QueueCheckView, QueueChecks } from "../../pipeline/handlers/gateFacts.js";
 import type { Readable } from "../../pipeline/types.js";
 import { toChecksConfig } from "./loop.js";
 import { ownCheckOf, withoutOwnCheck } from "./ownCheck.js";
@@ -185,6 +185,15 @@ function toFailing(
   };
 }
 
+const producer = ({ sourceId }: Pick<CheckRun, "sourceId">) =>
+  sourceId === undefined ? {} : { sourceId };
+
+/** With its producer: at another commit, the same name from somebody else is another check. */
+const named = (check: Parameters<typeof toFailing>[0] & Pick<CheckRun, "sourceId">) => ({
+  ...toFailing(check),
+  ...producer(check),
+});
+
 /**
  * The checks on a commit a merge queue built, read now.
  *
@@ -217,12 +226,26 @@ export async function queueChecksAt(
   const others = left.runs.ok ? left.runs.value : [];
   if (others.length === 0) throw new Error("no check reported at the commit of the merge queue");
   const running = others.some(({ status }) => status !== "completed");
+  // Each check's own result. A workflow run can be cancelled although a test failed.
+  const checks = others.flatMap((run): QueueCheckView[] => {
+    const state =
+      run.status !== "completed"
+        ? "pending"
+        : run.conclusion === "success"
+          ? "passed"
+          : run.conclusion === "failure" || run.conclusion === "timed_out"
+            ? "failed"
+            : run.conclusion === "cancelled" || run.conclusion === "skipped"
+              ? "cancelled"
+              : null;
+    return state === null ? [] : [{ name: run.name, state, ...producer(run) }];
+  });
   const required = requiredChecksOf(left.repo, commit, left.runs, left.host).failing.filter(
     ({ state }) => state !== "cancelled",
   );
-  if (known && required.length > 0) return { failed: required.map(toFailing), running };
+  if (known && required.length > 0) return { failed: required.map(named), running, checks };
   const failed = others
     .filter(({ conclusion }) => conclusion === "failure" || conclusion === "timed_out")
-    .map(toFailing);
-  return { failed, running };
+    .map(named);
+  return { failed, running, checks };
 }
