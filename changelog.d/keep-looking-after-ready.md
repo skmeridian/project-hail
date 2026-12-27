@@ -1,0 +1,1 @@
+Added: where another program merges (`checks.publish.clear`), Hail looks every 10 minutes at each pull request that its check calls clear, whatever else it waits for, and resolves a conflict that comes up before the merge.

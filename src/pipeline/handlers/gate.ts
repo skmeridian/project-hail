@@ -17,6 +17,7 @@ import {
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker, Notice } from "../types.js";
 
+import { THREADS_FIRST, fixedBeforeThreads } from "./advisoryFix.js";
 import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
@@ -348,6 +349,18 @@ async function evaluate(
     decision.kind === "skip" ? [] : await scansFinished(deps, target, threadKey, head, facts.scans);
   const scanTold = await scanStop(deps, target, threadKey, head, decision);
   decision = scanTold.decision;
+  const look = inQueue ? [lookForGate(threadKey, head)] : [];
+  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
+  const fixed = await fixedBeforeThreads(deps, ctx, target, { threadKey, head }, decision, facts);
+  if (fixed !== null) {
+    ctx.log.event("gate.blocked", { head, reason: THREADS_FIRST, stop: "route" });
+    return {
+      kind: "done",
+      reason: THREADS_FIRST,
+      summary: "the fixer answers the open threads before a person is told",
+      followUps: [...turn.wake, ...tell, ...fixed, ...look, ...lost],
+    };
+  }
   let said: Notice | null = null;
   const limits: Blocker[] = [];
   const acted = await act(deps, ctx, decision, {
@@ -378,8 +391,6 @@ async function evaluate(
   const goesOn = (acted.followUps ?? []).length > 0 && said === null;
   const outcome = { ...acted, followUps: [...turn.wake, ...tell, ...(acted.followUps ?? [])] };
   if (decision.kind === "merge" && goesOn) return outcome;
-  const look = inQueue ? [lookForGate(threadKey, head)] : [];
-  const lost = decision.kind === "skip" ? [] : (facts.newComments?.jobs ?? []);
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
     const context = { threadKey, head, retryTag: target.settings.tags.retry };
