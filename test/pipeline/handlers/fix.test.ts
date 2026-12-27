@@ -1740,7 +1740,11 @@ test("a failure on the merge queue's commit that the fixer leaves unchanged tell
   );
   const prompt = w.agents.calls[0]?.request.prompt ?? "";
   assert.match(prompt, /failed on the commit of the merge queue/u);
-  assert.match(prompt, /or read them where you may run none/u, "an agent may be forbidden to run tests");
+  assert.match(
+    prompt,
+    /or read them where you may run none/u,
+    "an agent may be forbidden to run tests",
+  );
   assert.match(prompt, /change nothing and defer this finding/u);
   assert.ok(w.host.callsTo("ci.failedLog").length > 0, "the log is read through the pipeline id");
   assert.equal(
