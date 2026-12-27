@@ -454,7 +454,12 @@ export async function finishInCheckout(
   );
   if (!sent.sent) return sent.outcome;
   const push = sent.value;
-  ctx.log.event("fix.push", { outcome: push.kind, head: headSha });
+  const refusedBy =
+    push.kind === "refused" ? [...new Set(push.violations.map(({ rule }) => rule))] : null;
+  ctx.log.event("fix.push", {
+    ...{ outcome: push.kind, head: headSha },
+    ...(refusedBy === null ? {} : { rules: refusedBy }),
+  });
   if (settles && push.kind !== "unknown") {
     // Without this, a push that was refused looks like one nobody knows the end of (`headAuthors`).
     await notePushOutcome(deps.kit, scope, ended, push.kind);
