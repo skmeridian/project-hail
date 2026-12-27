@@ -132,6 +132,9 @@ describe("hail worker with an agent, in shadow mode", () => {
           [`/repos/${SLUG}/pulls/7`]: accept.includes("diff") ? diff : pull,
           [`/repos/${SLUG}/pulls/7/files`]: [{ ...file, changes: 2, patch }],
           [`/repos/${SLUG}/pulls/7/reviews`]: [],
+          [`/repos/${SLUG}/pulls/7/commits`]: [
+            { sha: head, parents: [{ sha: base }], commit: { message: "add a widget" } },
+          ],
           [`/repos/${SLUG}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { sha: base } },
           [`/repos/${SLUG}/commits/${head}/check-runs`]: { total_count: 1, check_runs: [build] },
           [`/repos/${SLUG}/commits/${head}/statuses`]: [],
@@ -1079,7 +1082,14 @@ describe("hail worker with an agent, in shadow mode", () => {
         ["effect.would"],
       );
       // No audit command is configured: that is said, and is not called clean.
-      assert.deepEqual(scansIn(first), ["pending", "not-scanned", "clean", "not-scanned"]);
+      assert.deepEqual(scansIn(first), [
+        "pending",
+        "not-scanned",
+        "pending",
+        "clean",
+        "not-scanned",
+        "clean",
+      ]);
       assert.equal(eventsOf(first).filter((line) => line["event"] === "scan.done").length, 1);
       const stored = await scratch.db.query("SELECT kind, head_sha, outcome FROM scan_result");
       assert.deepEqual(stored.rows, [{ kind: "secrets", head_sha: head, outcome: "clean" }]);
@@ -1093,7 +1103,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       // A worker without a workspace judges the same head by the stored result.
       await gateAgain();
       const { text } = await hail("worker", "--mode", "drain");
-      assert.deepEqual(scansIn(text), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(text), ["clean", "not-scanned", "clean"]);
       assert.equal(
         (await jobs()).filter((job) => JSON.stringify(job).includes("run.scan")).length,
         0,
@@ -1175,7 +1185,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       const first = await hail("worker", "--mode", "drain");
       const waiting = { kind: "run.scan", state: "queued", attempts: 0, reason: null };
       assert.deepEqual(await jobs(), [...reviewed, pending, overdue, waiting], first.text);
-      assert.deepEqual(scansIn(first.text), ["pending", "not-scanned"]);
+      assert.deepEqual(scansIn(first.text), ["pending", "not-scanned", "pending"]);
       assertNothingWritten(first.text);
 
       // Move the start of the wait past any limit and look again.
@@ -1228,7 +1238,7 @@ describe("hail worker with an agent, in shadow mode", () => {
       await gateAgain();
       await hail("worker", "--mode", "drain");
       const late = await drainAgent();
-      assert.deepEqual(scansIn(late).slice(0, 2), ["clean", "not-scanned"]);
+      assert.deepEqual(scansIn(late).slice(0, 3), ["clean", "not-scanned", "clean"]);
     });
   });
 
