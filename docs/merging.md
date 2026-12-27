@@ -224,14 +224,14 @@ The request itself goes on blocking the merge until one of the ways above lifts 
 
 ## Strategy and mode
 
-**Strategy** is per repository: `squash`, `merge`, `rebase` or `fast-forward`. It is validated against what the repository allows. `fast-forward` always needs an up-to-date branch.
+**Strategy** is per repository: `squash`, `merge`, `rebase` or `fast-forward`. It is validated against what the repository allows. `fast-forward` is not built yet. `fast-forward` always needs an up-to-date branch.
 
 **Mode** says who performs the merge:
 
 | Mode         | What Hail does                                                                 |
 | ------------ | ------------------------------------------------------------------------------ |
 | `direct`     | Calls the code host's merge, naming the expected head commit.                  |
-| `auto-merge` | Arms the code host's own auto-merge.                                           |
+| `auto-merge` | Arms the code host's own auto-merge. Not built yet.                            |
 | `queue`      | Adds the pull request to the code host's merge queue and tracks the entry.     |
 | `manual`     | Only marks the pull request ready (status, label or comment). A person merges. |
 | `dry-run`    | Writes nothing and logs the plan.                                              |
@@ -384,8 +384,8 @@ These are the keys the logic expects. [configuration.md](configuration.md) is th
 
 | Key                             | Meaning                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------- |
-| `merge.mode`                    | `direct`, `auto-merge`, `queue`, `manual` or `dry-run`.                      |
-| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward`.                               |
+| `merge.mode`                    | `direct`, `auto-merge` (not built yet), `queue`, `manual` or `dry-run`.      |
+| `merge.strategy`                | `squash`, `merge`, `rebase` or `fast-forward` (not built yet).               |
 | `merge.base_branches`           | Branches merged into besides the default branch.                             |
 | `merge.delete_branch`           | Delete the head branch after a merge, where safe.                            |
 | `merge.protected_branches`      | Names or globs of branches never deleted or pushed to. `*` also matches `/`. |

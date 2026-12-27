@@ -490,6 +490,30 @@ describe("GitHost", () => {
     }
   });
 
+  it("reports a moved head before anything is pushed", async () => {
+    const topic = await freshBranch({ "src/topic.txt": "v1\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const ws = lease.workspace;
+      await commitFiles(root.git, ws.path, { "src/fix.txt": "agent\n" }, "agent fix");
+      const theirs = await origin.commit(
+        topic.name,
+        { "src/human.txt": "human\n" },
+        "a human pushes",
+      );
+      root.exec.calls.length = 0;
+      assert.deepEqual(await rig.host.push(ws, { auth, host: liveHost }), {
+        kind: "head-moved",
+        remoteHead: theirs,
+      });
+      assert.equal(await remoteSha(topic.name), theirs);
+      const pushes = root.exec.calls.filter((call) => call.args.includes("push"));
+      assert.equal(pushes.length, 0);
+    } finally {
+      await lease.release();
+    }
+  });
+
   it("resolves a push that was cut off by reading the remote, and says so when it cannot", async () => {
     const real = new NodeExec();
     let mode: "abort-after-push" | "fail-push-then-reads" = "abort-after-push";

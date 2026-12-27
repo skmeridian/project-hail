@@ -97,6 +97,18 @@ describe("a merge that waits for its turn", () => {
     assert.deepEqual([s.sent(), await s.row()], [0, null]);
   });
 
+  it("reads nothing further when the ownership is already lost at the start of the last look", async () => {
+    const s = waiting();
+    let listed = 0;
+    s.whileWaiting(() => {
+      listed = s.h.host.callsTo("comments.list").length;
+      s.h.epoch += 1;
+    });
+    await s.merge();
+    assert.deepEqual([s.sent(), await s.row()], [0, null]);
+    assert.equal(s.h.host.callsTo("comments.list").length, listed);
+  });
+
   it("is not sent when the look fails, and is tried again", async () => {
     const s = waiting();
     s.whileWaiting(() => {
