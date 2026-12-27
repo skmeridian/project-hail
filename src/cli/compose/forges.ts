@@ -73,6 +73,8 @@ export function forgesInUse(config: HailConfig): string[] {
 interface GitHubTokenSet {
   readonly read: TokenProvider;
   readonly write: TokenProvider;
+  /** For comments and labels: it can neither push nor merge. Present only for an App, whose tokens can be narrowed. */
+  readonly post?: TokenProvider;
   /**
    * For `git fetch`. Present only when the credential cannot write, which is
    * what lets a shadowed repository be cloned; the write guard withholds any
@@ -140,6 +142,7 @@ async function githubTokens(
     return {
       read: tokens.forUse("read"),
       write: tokens.forUse("write"),
+      post: tokens.forUse("post"),
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
       checks: { tokens: tokens.forUse("checks"), appId: () => tokens.appId() },
@@ -236,6 +239,7 @@ async function githubHost(
     forgeId,
     defaultForgeId,
     transport: transport(tokens.write),
+    ...(tokens.post === undefined ? {} : { postTransport: transport(tokens.post) }),
     // A cache key names the identity but not the token, so a cache belongs to one transport of one
     // forge: what one credential read is never served to another.
     readTransport: transport(tokens.read, new MemoryEtagCache(READ_CACHE)),

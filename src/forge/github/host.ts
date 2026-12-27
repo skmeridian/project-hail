@@ -56,6 +56,11 @@ export interface GitHubCodeHostOptions {
    */
   readonly readTransport?: HttpTransport;
   /**
+   * A transport for comments and labels, whose token can neither push nor
+   * merge (the `post` use of the token provider). Defaults to `transport`.
+   */
+  readonly postTransport?: HttpTransport;
+  /**
    * A transport that may start a workflow run again (the `ci-rerun` use of
    * the token provider), and is used for nothing else. Absent, the default:
    * the host has no `ciReruns`, and nothing is ever re-run.
@@ -185,6 +190,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
     });
   const api = apiOver(options.transport);
+  const posts = options.postTransport === undefined ? api : apiOver(options.postTransport);
   const pacer = options.pacer ?? createWritePacer({ clock });
   const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
   const botAccount = options.botAccount ?? "app";
@@ -210,7 +216,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       behindBase: createBehindBase(api),
       ...createPullRequestWrites({ api, reads: pullReads, pacer }),
     },
-    comments: { ...createCommentReads(api), ...createCommentWrites(api, pacer) },
+    comments: { ...createCommentReads(api), ...createCommentWrites(posts, pacer) },
     reviews: {
       ...createReviewReads(api),
       approve: (pr, body, guard) => reviewWrites.approve(pr, body, guard),
@@ -244,7 +250,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       secrets: options.webhookSecrets,
       selfLogins,
     }),
-    labels: { ...createLabelReads(api), ...createLabelWrites(api, pacer) },
+    labels: { ...createLabelReads(api), ...createLabelWrites(posts, pacer) },
     branchSync: createBranchSync(api, pullReads, pacer),
     mergeQueue: createMergeQueue(api, pacer),
     ci: createCi(api),

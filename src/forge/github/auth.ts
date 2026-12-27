@@ -139,7 +139,8 @@ export function splitGitHubSlug(slug: string): { owner: string; name: string } {
 }
 
 /** What an installation token will be used for. Each use gets its own token with its own permissions. */
-export type GitHubTokenUse = "read" | "write" | "checks" | "git-fetch" | "git-push" | "ci-rerun";
+export type GitHubTokenUse =
+  "read" | "post" | "write" | "checks" | "git-fetch" | "git-push" | "ci-rerun";
 
 /** The `permissions` object of a token request: permission name to access level. */
 export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
@@ -152,9 +153,12 @@ export type GitHubTokenPermissions = Readonly<Record<string, "read" | "write">>;
  *   `actions` is what lets a check run made by GitHub Actions be traced to
  *   the workflow that produced it; without it such a run has no workflow
  *   source and can never satisfy a required check bound to one.
- * - `write`: the host's API writes. Comments and labels (`issues`), reviews
- *   and pull request edits (`pull_requests`), merging and deleting a branch
- *   (`contents`).
+ * - `post`: comments and labels. It can neither push nor merge; GitHub would
+ *   also let it review, edit and close a pull request, which Hail does not do
+ *   with it. Apart from `write` for the same reason as `checks` below: an App
+ *   that may not write contents can still post.
+ * - `write`: the host's other API writes. Reviews and pull request edits
+ *   (`pull_requests`), merging, updating and deleting a branch (`contents`).
  * - `checks`: publishing Hail's own check, and nothing else. Apart from
  *   `write`, because GitHub refuses the whole request for a token when the
  *   app lacks one of its permissions: an app without this one can do all else.
@@ -180,6 +184,7 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
     statuses: "read",
     actions: "read",
   },
+  post: { metadata: "read", issues: "write", pull_requests: "write" },
   write: {
     metadata: "read",
     contents: "write",
@@ -192,6 +197,12 @@ export const GITHUB_TOKEN_PERMISSIONS: Readonly<Record<GitHubTokenUse, GitHubTok
   "git-fetch": { metadata: "read", contents: "read" },
   "git-push": { metadata: "read", contents: "write" },
   "ci-rerun": { metadata: "read", actions: "write" },
+};
+
+/** What an app without a permission cannot do, and what it needs, for the uses a small app may lack. */
+const REFUSED: Readonly<Partial<Record<GitHubTokenUse, string>>> = {
+  checks: "publish checks; the App needs the repository permission Checks: write",
+  post: "post comments and labels; the App needs the repository permissions Issues: write and Pull requests: write",
 };
 
 /** Options for {@link GitHubAppTokens}. */
@@ -433,13 +444,10 @@ export class GitHubAppTokens implements TokenProvider {
       },
     });
     const response = await asked.catch((error: unknown) => {
-      // GitHub's answer to a permission the app does not hold. Every other use is needed to run at all.
-      if (use === "checks" && isHostError(error, "validation")) {
-        throw new HostError(
-          "forbidden",
-          "GitHub gave no token that may publish checks; the App needs the repository permission Checks: write",
-          error.status,
-        );
+      // GitHub's answer to a permission the app does not hold.
+      const lacking = REFUSED[use];
+      if (lacking !== undefined && isHostError(error, "validation")) {
+        throw new HostError("forbidden", `GitHub gave no token that may ${lacking}`, error.status);
       }
       throw error;
     });
