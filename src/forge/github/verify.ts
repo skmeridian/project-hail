@@ -171,6 +171,11 @@ export async function verifyGitHubReads(
     const readme = await host.repo.fileAt(repo, "README.md", at, 1_000_000);
     return `null for a missing file; README.md: ${readme?.kind ?? "none"}`;
   });
+  await step("mergeQueue.builtOn", "GET /repos/{owner}/{repo}/git/commits/{sha}", async () => {
+    const at = await host.repo.branchHead(repo, defaultBranch);
+    if (at === null) throw new Error("no commit to read the parent of");
+    return (await host.mergeQueue.builtOn(repo, at)) === null ? "no parent" : "one commit id";
+  });
   await step("identity.whoami", "GraphQL query viewer", async () => {
     const me = await host.identity.whoami("bot", repo);
     if (!host.identity.isSelf(me.login)) throw new Error("whoami is not recognised as self");

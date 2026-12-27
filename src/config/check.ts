@@ -5,7 +5,7 @@ import { able, familyNotes } from "./checks/families.js";
 import { sameToolWarnings } from "./checks/sameTool.js";
 import { botsAsPeopleWarnings } from "./checks/botsAsPeople.js";
 import { ciRerunNotes } from "./checks/ciReruns.js";
-import { claimTestNotes } from "./checks/claimTests.js";
+import { claimTestNotes, claimTestWarnings } from "./checks/claimTests.js";
 import { fixCheckNotes, uncheckedFixWarnings } from "./checks/fixChecks.js";
 import { geminiSettingsNotes } from "./checks/geminiSettings.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
@@ -336,6 +336,7 @@ export function checkConfig(
     ...checkFindings.warnings,
     ...startWarnings(config),
     ...uncheckedFixWarnings(config),
+    ...claimTestWarnings(config),
     ...noEffectWarnings(config),
     ...mergeMessageWarnings(config),
     ...shortTurnWarnings(config),
