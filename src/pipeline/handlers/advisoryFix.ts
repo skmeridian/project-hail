@@ -44,7 +44,8 @@ const keyOf = (host: CodeHost, repo: RepoRef, head: string): string =>
  * Invariant: at most one job does for a commit. An advisory finding that the
  * fixer declined still stands, and would otherwise start it again and again.
  * The same job repeated after a crash gets the same answer. Asked last, so
- * that a round which a limit stopped is not spent.
+ * that a round which a limit stopped is not spent. A trusted retry gives a
+ * round that was never answered out again (`reopenAdvisoryRound`).
  */
 export async function takeAdvisoryFix(
   deps: Pick<HandlerDeps, "effects">,
@@ -54,9 +55,29 @@ export async function takeAdvisoryFix(
 ): Promise<boolean> {
   const { threadKey, id } = ctx.job;
   const key = keyOf(host, repo, head);
-  await deps.effects.record(threadKey, ADVISORY_FIX_EFFECT, key, { job: id });
-  const row = await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, key);
-  return row?.detail?.["job"] === id;
+  // Bound to the head, so that a retry can clear it.
+  const held = await deps.effects.reserve(threadKey, ADVISORY_FIX_EFFECT, key, head);
+  if (!held.reserved && held.existing.state === "confirmed") {
+    return held.existing.detail?.["job"] === id;
+  }
+  await deps.effects.confirm(threadKey, ADVISORY_FIX_EFFECT, key, { job: id });
+  return true;
+}
+
+/**
+ * Gives the fix round of this commit out again when a person asks for another
+ * try and the fixer never answered in it: a budget refused it, or it ended
+ * without a result. An answered round stays spent: the reasons stand in the
+ * threads, and a person has to look at them.
+ */
+export async function reopenAdvisoryRound(
+  deps: Pick<HandlerDeps, "effects">,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const answered = await deps.effects.list(ADVISORY_ANSWERED_EFFECT, { threadKey });
+  if (answered.some(({ key }) => key.startsWith(`${head}:`))) return;
+  await deps.effects.clearHead(threadKey, ADVISORY_FIX_EFFECT, head);
 }
 
 /** Effect kind: the fixer answered in that round. Key as for {@link ADVISORY_FIX_EFFECT}. */

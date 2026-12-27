@@ -1,0 +1,1 @@
+Fixed: With `review.advisory_findings: fix`, a trusted `retry` starts the fixer for the findings of an external reviewer again when the first try never answered them, for example because a budget was used up. Until now the retry led only to a notice about the open thread.
