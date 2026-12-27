@@ -1,0 +1,1 @@
+Changed: When the fixer cannot repair a failure that a merge queue saw, the notice now names the commit of the queue and its base and says what to try next, instead of speaking of a declined finding. The check for the other merger stops saying "fixing" at once.
