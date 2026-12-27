@@ -1,13 +1,14 @@
 import { HostError, isHostError } from "../types.js";
 import type { MergeQueue, MergeQueueEntry, PrRef, QueueRemoval } from "../types.js";
 import type { QueueLine, QueueRemovalReason, QueuedOther, RepoRef, Sha } from "../types.js";
-import { ownerAndName } from "./api.js";
+import { ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optSha, optString, reqArray, reqInt, reqSha, reqString } from "./json.js";
 import { withoutUndefined } from "./json.js";
 import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 import type { WritePacer } from "./pacing.js";
 import { pullNode, pullVariables } from "./pulls.js";
+import { isFullCommitId } from "../../util/commitId.js";
 import { ownValue } from "../../util/ownValue.js";
 
 const WHAT = "GitHub response";
@@ -155,6 +156,20 @@ export function createMergeQueue(api: GitHubApi, pacer: WritePacer): Required<Me
   }
 
   return {
+    async builtOn(repo: RepoRef, batch: Sha): Promise<Sha | null> {
+      if (!isFullCommitId(batch)) {
+        throw new HostError("validation", "a commit of the queue is read at its full id");
+      }
+      const path = `${repoPath(repo)}/git/commits/${batch}`;
+      const json = await api.json({ method: "GET", path, repo });
+      // An answer about another commit says nothing about this one.
+      if (reqSha(json, "sha", WHAT) !== batch) {
+        throw new HostError("transient", "GitHub answered with another commit");
+      }
+      const [first] = reqArray(json, "parents", WHAT);
+      return first === undefined ? null : reqSha(first, "sha", WHAT);
+    },
+
     async enabledFor(repo: RepoRef, baseBranch: string): Promise<boolean> {
       const data = await api.graphql(
         ENABLED_QUERY,

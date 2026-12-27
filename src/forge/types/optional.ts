@@ -182,6 +182,13 @@ export interface MergeQueue {
    * about that commit.
    */
   line?(pr: PrRef): Promise<QueueLine | null>;
+  /**
+   * The commit that the queue built `batch` on: the base branch, or what it
+   * built for the entries ahead. Null for a commit without a parent; throws
+   * `not_found` for one that is not there. Absent: whose failure a check on
+   * `batch` is stays open, and a person is asked.
+   */
+  builtOn?(repo: RepoRef, batch: Sha): Promise<Sha | null>;
 }
 
 /** One version of a body: its text after an edit, and who made the edit. */

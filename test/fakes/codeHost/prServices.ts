@@ -400,6 +400,12 @@ export function queueLast(world: World, { repo, number }: PrRef): void {
 export function fakeMergeQueue(world: World): MergeQueue {
   let entries = 0;
   return settled<MergeQueue>({
+    builtOn: (repo, batch) => {
+      world.enter("mergeQueue.builtOn", repo, batch);
+      const found = world.repo(repo).commits.get(batch);
+      if (found === undefined) throw new HostError("not_found", `no commit ${batch}`, 404);
+      return Promise.resolve(found.parents[0] ?? null);
+    },
     enabledFor: (repo, baseBranch) => {
       world.enter("mergeQueue.enabledFor", repo, baseBranch);
       return Promise.resolve(world.repo(repo).queueBranches.has(baseBranch));
