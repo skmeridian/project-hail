@@ -12,7 +12,7 @@ import type { Scope } from "./common.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
 import { postOnce } from "./post.js";
 import type { PostResult } from "./post.js";
-import { lookAtClearNow, publishReviewCheck } from "./reviewCheck.js";
+import { lookAtClearNow, publishReviewCheck, showPassNow } from "./reviewCheck.js";
 import { diffHash } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import {
@@ -249,13 +249,16 @@ export async function publish(
     await publishReviewCheck(deps.kit, scene.ctx, scene.scope, shown);
   }
   const onward = stepJob(nextStageKind("internal", settings.stages), threadKey, headSha);
+  // The gate comes only after an advisory external review, which may itself wait for this check.
+  const showPass =
+    settings.stages.external === "advisory" ? showPassNow(scene.scope.settings, threadKey) : [];
   const done = (reason: string, next: NewJob): OutcomeWithFollowUps => ({
     kind: "done",
     reason,
     summary: `review of ${headSha.slice(0, 12)}: ${verdict}${advisory ? " (advisory)" : ""}`,
     followUps: [
       next,
-      ...(verdict === "changes" ? lookAtClearNow(scene.scope.settings, threadKey) : []),
+      ...(verdict === "changes" ? lookAtClearNow(scene.scope.settings, threadKey) : showPass),
     ],
   });
   const routed = afterVerdict(settings, verdict, findings);

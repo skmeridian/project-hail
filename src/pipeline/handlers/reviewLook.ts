@@ -9,7 +9,7 @@ import type { GateDeps } from "./gateFacts.js";
 import { showAtQueue } from "./queueCheck.js";
 import { plannedLook } from "./queueHold.js";
 import { factsOrTakeBack, showClear } from "./clearCheck.js";
-import { showReviews, standingState } from "./reviewCheck.js";
+import { FIRST_ANSWER, showReviews, standingState } from "./reviewCheck.js";
 
 /** Log event of a look that had nothing to do. */
 const EVENT = "review-check.ignored";
@@ -70,6 +70,7 @@ export async function lookAtReviewCheck(
  *   review, so it never counts as something that carries the thread.
  * - It reads no more than the check itself until Hail has published one at the
  *   head: before that the gate has not looked, and it publishes when it does.
+ *   Only a look that a passed review asked for (`showPassNow`) may be the first.
  * - A pass that is in doubt goes back to pending, and an answer that settles
  *   it counts from there, so pending is brought up to date like the others.
  * - Reviews that cannot be read bring the job back: the answer that stands
@@ -92,7 +93,8 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const head = pull.headSha;
     const runs = currentChecks(await host.checks.atCommit(repo, head), head);
     const source = await host.checks.ownSource();
-    if (standingState(runs, settings.reviewCheck, source) === null) {
+    const first = ctx.job.payload[FIRST_ANSWER] === true;
+    if (!first && standingState(runs, settings.reviewCheck, source) === null) {
       return ignore(ctx, EVENT, "no-check", "Hail has published no check at this commit");
     }
     const facts = await factsOrTakeBack(deps, ctx, scope, ctx.job.threadKey, head);

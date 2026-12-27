@@ -826,6 +826,18 @@ test("a verdict that asks for changes takes back an earlier pass on the code hos
   assert.deepEqual(passes.host.callsTo("checks.publishOwn"), [], "a pass is the gate's to show");
 });
 
+test("a pass is shown before an advisory external review, whose reviewer may wait for it", async () => {
+  const kindsWith = async (external: "advisory" | "required", reviewCheck?: string) => {
+    const w = world({ stages: { external }, ...(reviewCheck && { reviewCheck }) });
+    w.agents.script(review("pass"));
+    return followUpKinds(await run(w));
+  };
+  const shown = await kindsWith("advisory", "hail/review");
+  assert.deepEqual(shown, ["run.external-review", "run.review-check"]);
+  assert.deepEqual(await kindsWith("required", "hail/review"), ["run.external-review"]);
+  assert.deepEqual(await kindsWith("advisory"), ["run.external-review"]);
+});
+
 for (const advice of ["Set the example setting.", undefined]) {
   const shown = advice === undefined ? "nothing the tool printed" : "the adapter's own sentence";
   test(`a run that failed is told with ${shown}`, async () => {

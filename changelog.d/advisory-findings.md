@@ -1,0 +1,1 @@
+Added: `external_review.advisory_findings: fix` sends the findings of an advisory external review to the fixer, once for a commit. The pass of the internal review is now shown on the code host before an advisory external review is waited for.

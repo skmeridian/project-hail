@@ -279,6 +279,24 @@ export function lookAtClearNow(
   return [{ kind, threadKey, dedupeKey: `${threadKey}:${kind}:now`, payload: {} }];
 }
 
+/** Payload field of a look at Hail's own checks that may publish the first answer at a commit. */
+export const FIRST_ANSWER = "first";
+
+/**
+ * The look that publishes the pass of a review now, without the gate. Empty
+ * where Hail publishes no check. For an external review that somebody else
+ * asks for once this check is a success, while Hail waits for the answer.
+ */
+export function showPassNow(
+  { reviewCheck }: Pick<RepoSettings, "reviewCheck">,
+  threadKey: string,
+): NewJob[] {
+  if (reviewCheck === undefined) return [];
+  const kind = "run.review-check";
+  const payload = { [FIRST_ANSWER]: true };
+  return [{ kind, threadKey, dedupeKey: `${threadKey}:${kind}:first`, payload }];
+}
+
 /** The stop for a commit whose passed reviews could not be shown on the code host. */
 export function unpublishedBlocker(name: string): Blocker {
   return {

@@ -141,6 +141,8 @@ function setupOf(
     ...{ chain, reviewers, waitMs: externalWaitMs(config, repo), unreported },
     ...(agents.size === 0 ? {} : { agents }),
     rotateEveryRounds: repo.external_review.rotate_every_rounds,
+    // Without a fixer they stay what they are: advice.
+    fixAdvisory: repo.external_review.advisory_findings === "fix" && repo.fix.enabled,
     baseBranches: repo.merge.base_branches,
   };
 }

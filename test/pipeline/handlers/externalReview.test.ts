@@ -349,6 +349,23 @@ describe("run.external-review handler", () => {
     assert.equal((await s.h.verdicts.history(s.key))[0]?.verdict, "changes");
   });
 
+  it("sends advisory findings to the fixer once for a commit where the repository asks for it", async () => {
+    const s = scene("advisory");
+    assert.ok(s.h.setup !== null);
+    s.h.setup = { ...s.h.setup, fixAdvisory: true };
+    s.h.host.addThread(s.pr.ref, { author: HELPER });
+    const first = await s.run();
+    assert.deepEqual(kinds(first.queued), ["run.fixer"]);
+    assert.equal(first.queued[0]?.payload["source"], "external");
+    // The fixer declined it, so the reviewer still asks for the change.
+    await s.h.store.supersedeQueued(s.key, "test");
+    assert.deepEqual(kinds((await s.run()).queued), ["run.merge"]);
+    // What shadow mode did not send to anybody starts afresh once live.
+    await s.h.store.supersedeQueued(s.key, "test");
+    s.h.mode = "shadow";
+    assert.deepEqual(kinds((await s.run()).queued), ["run.fixer"]);
+  });
+
   it("settles a summon whose outcome was never learned by reading back, not by posting again", async () => {
     const s = scene();
     const head = s.pr.headSha;

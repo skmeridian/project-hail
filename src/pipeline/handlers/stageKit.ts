@@ -30,6 +30,8 @@ export interface ExternalReviewSetup {
    * all of them are asked. See `externalSeat.ts`.
    */
   readonly rotateEveryRounds?: number;
+  /** Findings of an `advisory` stage go to the fixer, once for a commit. Omitted: they are only recorded. */
+  readonly fixAdvisory?: boolean;
   /**
    * Reviewers whose answer no event reports here, such as a check in a
    * repository without webhooks. While one of them is awaited the step looks

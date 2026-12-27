@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
-import type { Handler, JsonObject, Logger, NewJob } from "../../core/types.js";
+import type { Handler, HandlerContext, JsonObject, Logger, NewJob } from "../../core/types.js";
+import { writeModeOf } from "../../forge/writeGuard.js";
 import type { MemberState } from "../../reviewers/chain.js";
 import type { AgentReviewRecord, FindingRef } from "../../reviewers/types.js";
 import { buildNotice, retryAction } from "../notices.js";
@@ -35,6 +36,9 @@ const MIN_WAIT_MS = 60_000;
 /** Log event of a job this handler ended without acting. */
 const EVENT = "external.skipped";
 
+/** Effect kind: an advisory answer sent the thread to the fixer. Key `<commit>:<mode>`, detail `{ job }`. */
+export const ADVISORY_FIX_EFFECT = "external-advisory-fix";
+
 /** Longest stored text of an agent reviewer's finding. */
 const MAX_STORED_BODY = 10_000;
 
@@ -66,6 +70,27 @@ function findingDetail(finding: FindingRef, keepBody: boolean): JsonObject {
     fingerprint: { ...print },
     ...(keepBody ? { body: finding.body.slice(0, MAX_STORED_BODY) } : {}),
   };
+}
+
+/**
+ * Whether this job may send the thread to the fixer for an advisory answer.
+ *
+ * Invariant: at most one job does for a commit. An advisory finding that the
+ * fixer declined still stands, and would otherwise start it again and again.
+ * The same job repeated after a crash gets the same answer. A round of shadow
+ * mode does not stand for a live one.
+ */
+async function firstFix(
+  deps: StageDeps,
+  ctx: Pick<HandlerContext, "job">,
+  { host, repo }: StageTarget,
+  head: string,
+): Promise<boolean> {
+  const { threadKey, id } = ctx.job;
+  const key = `${head}:${writeModeOf(host, repo)}`;
+  await deps.effects.record(threadKey, ADVISORY_FIX_EFFECT, key, { job: id });
+  const row = await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, key);
+  return row?.detail?.["job"] === id;
 }
 
 /**
@@ -180,7 +205,8 @@ async function recordVerdicts(
  *   (`run.external-agent`), queued with this job's ending.
  * - On another base branch than the one last seen at this head nothing is
  *   asked or recorded: the thread starts over, with the internal review first.
- * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate.
+ * - `advisory`: verdicts are recorded and never block; the thread goes on to the gate. Where the
+ *   repository has the findings fixed (`fixAdvisory`), it goes to the fixer first, once for a commit.
  */
 export function externalReviewHandler(deps: StageDeps): Handler {
   return async (ctx): Promise<StageOutcome> => {
@@ -319,9 +345,14 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       case "approved":
         return done(`approved by ${verdict.by.join(", ")}`, toGate);
       case "changes": {
-        if (mode === "advisory") return done("findings recorded (advisory)", toGate);
-        // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
-        await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
+        if (mode === "advisory") {
+          if (configured.fixAdvisory !== true || !(await firstFix(deps, ctx, target, head))) {
+            return done("findings recorded (advisory)", toGate);
+          }
+        } else {
+          // This may go to the fixer without the gate, and an earlier pass must not stand meanwhile.
+          await publishReviewCheck(deps, ctx, target, { threadKey, head, state: "failure" });
+        }
         const limited = await govern("fix");
         if (limited !== null) return limited;
         const fix = stepJob("run.fixer", threadKey, head);

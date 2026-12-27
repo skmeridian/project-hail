@@ -5,6 +5,7 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { clearTitle } from "../../../src/pipeline/handlers/clearCheck.js";
 import type { ClearReason } from "../../../src/pipeline/handlers/clearCheck.js";
+import { showPassNow } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -117,6 +118,16 @@ describe("the check that nothing holds the pull request back", () => {
     await s.verdict("changes");
     await s.gate();
     assert.deepEqual(s.published().at(-1), "pending not-reviewed");
+  });
+
+  it("may be the first answer at a commit when a passed review asks for the look", async () => {
+    const s = scene();
+    await s.verdict("pass");
+    await s.event("run.review-check");
+    assert.deepEqual(s.published(), [], "any other look only corrects");
+    for (const job of showPassNow({ reviewCheck: REVIEW }, s.key)) await s.h.store.enqueue(job);
+    assert.equal(await s.look(), 1);
+    assert.deepEqual(s.published(), ["success clear"]);
   });
 
   it("says that the commit is new when an earlier one was reviewed", async () => {
