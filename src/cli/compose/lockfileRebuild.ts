@@ -83,7 +83,13 @@ export function createLockfileRebuild(deps: LockfileRebuildDeps): RebuildLockfil
         deps,
         { name: "lockfile", run: command, timeoutMs },
         {
-          ...{ cwd, env, jobId: request.jobId, signal: request.signal },
+          ...{
+            cwd,
+            ownDirs: [copy.repoDir, copy.scratchDir],
+            env,
+            jobId: request.jobId,
+            signal: request.signal,
+          },
           ...{ event: "lockfile.command", onLeft: copy.leave },
           onLine: () => onActivity?.(),
         },

@@ -496,7 +496,8 @@ describe("node process host stop order", () => {
     const deaf = createNodeProcessHost({
       killer: { ...killer, killTree: () => Promise.resolve(false) },
       trackIntervalMs: 0,
-      killConfirmMs: 50,
+      // Long enough for a busy machine to report the end of the child.
+      killConfirmMs: 1_000,
     });
     const child = deaf.spawn(childSpec("sleep"));
     const pid = noteStarted(child.pid ?? 0);

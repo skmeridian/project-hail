@@ -109,7 +109,8 @@ export function withCheckCopy<T>(
         deps,
         { ...command, run: args },
         {
-          ...{ cwd: tree.repoDir, env, jobId, signal, event, onLeft: tree.leave },
+          ...{ cwd: tree.repoDir, ownDirs: [tree.scratchDir], env, jobId, signal },
+          ...{ event, onLeft: tree.leave },
           onExit: (exit) => {
             code = exit;
           },

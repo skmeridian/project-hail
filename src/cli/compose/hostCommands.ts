@@ -72,6 +72,8 @@ export function runHostCommand(
   command: HostCommand,
   at: {
     readonly cwd: string;
+    /** The run's checkout and scratch folder: what the command leaves working there goes with it. */
+    readonly ownDirs: readonly string[];
     readonly env: Readonly<Record<string, string>>;
     readonly jobId: string;
     readonly signal: AbortSignal;
@@ -95,7 +97,7 @@ export function runHostCommand(
       onLeft: at.onLeft,
     },
     {
-      ...{ command: file, args, cwd, env, signal },
+      ...{ command: file, args, cwd, ownDirs: at.ownDirs, env, signal },
       limits: {
         wallClockMs: command.timeoutMs,
         maxStdoutBytes: MAX_OUTPUT_BYTES,
