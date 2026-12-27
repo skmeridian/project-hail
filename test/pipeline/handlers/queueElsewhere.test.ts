@@ -395,6 +395,10 @@ describe("a merge queue that is not Hail's", () => {
     const { said, queued } = await s.look();
     assert.equal(said, "notice queue-failure-open");
     assert.deepEqual([notices(queued), fixers(queued)], [["queue-failure-open"], []]);
+    const words = JSON.stringify(queued.find(({ kind: job }) => job === "run.notice")?.payload);
+    for (const sha of [BATCH, PARENT, s.head()]) assert.ok(words.includes(sha.slice(0, 12)), sha);
+    assert.match(words, /changed nothing/);
+    assert.match(words, /Merge the base branch/);
     assert.equal((await s.h.effects.get(s.key, kind, s.head()))?.detail?.["told"], true);
   });
 

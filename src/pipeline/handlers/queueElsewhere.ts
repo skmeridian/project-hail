@@ -163,10 +163,46 @@ function personNotice(run: Look, reason: PersonReason): Notice {
   return noticeOf(run, stopNotice(run, reason, why, actions));
 }
 
-function tellPerson(run: Look, reason: PersonReason): NewJob[] {
-  const { why, actions } = words(run, reason);
+/** The commit the queue built its commit on, or undefined when it cannot be read. */
+async function builtOn(run: Look, batchSha: Sha): Promise<Sha | undefined> {
+  try {
+    return (await run.scope.host.graph?.commit(run.scope.repo, batchSha))?.parents[0];
+  } catch (error) {
+    if (retryable(error, run.ctx.signal)) throw error;
+    return undefined;
+  }
+}
+
+/**
+ * What a person needs after a round without a change. The fixer worked at the
+ * head and not on the newer base. Hail does not know that the test passes
+ * there, so the notice says what was tried and not more.
+ */
+async function unfixedWords(
+  run: Look,
+  batchSha: Sha | undefined,
+): Promise<{ why: string; first: string }> {
+  const parent = batchSha === undefined ? undefined : await builtOn(run, batchSha);
+  if (batchSha === undefined || parent === undefined) return { why: UNFIXED_WHY, first: LOOK };
+  const [head, batch, base] = [run.head, batchSha, parent].map((sha) => `\`${sha.slice(0, 12)}\``);
+  return {
+    why: `A check failed on the merge queue's commit ${batch}, which was built on ${base}: a commit of the base branch, or of a pull request ahead in the queue. The fixer worked at the pull request's own head ${head}, without the newer commits of the base branch, and changed nothing.`,
+    first: `If the test passes at ${head}, it fails only together with newer changes. Merge the base branch into this branch once it has them: the new commit starts the loop again.`,
+  };
+}
+
+async function tellPerson(
+  run: Look,
+  reason: PersonReason,
+  batchSha: Sha | undefined,
+): Promise<NewJob[]> {
   const { scope, threadKey } = run;
-  return [tell(run, reason, why, actions), ...lookAtClearNow(scope.settings, threadKey, reason)];
+  const { why, actions } = words(run, reason);
+  const look = lookAtClearNow(scope.settings, threadKey, reason);
+  if (reason !== UNFIXED) return [tell(run, reason, why, actions), ...look];
+  const { why: tried, first } = await unfixedWords(run, batchSha);
+  const steps = first === LOOK ? actions : [first, ...actions];
+  return [tell(run, reason, tried, steps), ...look];
 }
 
 async function noticeStanding(run: Look, reason: PersonReason): Promise<boolean> {
@@ -208,10 +244,9 @@ async function parentChecks(
   base: string,
 ): Promise<"unread" | readonly QueueCheckView[]> {
   const { scope, deps, ctx } = run;
-  const graph = scope.host.graph;
-  if (graph === undefined || deps.facts.queueChecks === undefined) return "unread";
+  if (deps.facts.queueChecks === undefined) return "unread";
   try {
-    const parent = (await graph.commit(scope.repo, batchSha)).parents[0];
+    const parent = await builtOn(run, batchSha);
     if (parent === undefined) return "unread";
     const found = await deps.facts.queueChecks(scope.repo, parent, base);
     // No per-check states: a required-only failure list cannot show a pass.
@@ -295,7 +330,7 @@ async function carryOut(
     });
     await markHandled(run, removal, "notice", judgement.reason);
     ctx.log.event("merge.queue-elsewhere", { head, decision: "notice", why: judgement.reason });
-    return tellPerson(run, judgement.reason);
+    return tellPerson(run, judgement.reason, removal.batchSha);
   }
   await putRow(run, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
     ...{ batchSha: removal.batchSha ?? "", removalAt: removal.at },
@@ -320,7 +355,7 @@ async function carryOn(
   const reason = text(handled?.["reason"]);
   if (decision === "notice" && (reason === UNCLEAR || reason === UNFIXED)) {
     if ((await noticeStanding(run, reason)) || !(await mayGoOn(run))) return [];
-    return tellPerson(run, reason);
+    return tellPerson(run, reason, removal.batchSha);
   }
   if (decision !== "fix" || row.told || (await fixerPending(run))) return [];
   if (!(await mayGoOn(run))) return [];
