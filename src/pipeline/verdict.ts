@@ -9,6 +9,7 @@ export type VerdictReason =
   | "wrong-head"
   | "changes-without-findings"
   | "uncovered-files"
+  | "repaired-pass"
   | "unknown-scope";
 
 /**
@@ -22,6 +23,11 @@ export interface ReviewContext {
   readonly changedFiles: readonly string[] | null;
   /** Files whose changes the prompt held whole, not cut and not left out. */
   readonly suppliedInFull: readonly string[];
+  /**
+   * Whether the run that gave the answer was given the change at all. A turn
+   * that only puts an unreadable answer into the right form was not.
+   */
+  readonly heldChange: boolean;
   /** Files the run read, from its recorded tool events. `null`: the runner cannot report reads. */
   readonly filesRead: readonly string[] | null;
 }
@@ -83,6 +89,12 @@ function coverageGap(context: ReviewContext): VerdictDecision | null {
   if (context.changedFiles === null) {
     return unparseable("unknown-scope", "The files under review could not be listed.");
   }
+  if (!context.heldChange) {
+    return unparseable(
+      "repaired-pass",
+      "Only the run that repaired an unreadable answer said pass, and it was not given the change.",
+    );
+  }
   const { uncovered } = coverageOf(context);
   return uncovered.length === 0
     ? null
@@ -109,7 +121,8 @@ function coverageGap(context: ReviewContext): VerdictDecision | null {
  * - A pass must rest on the whole change. Every changed file must have been
  *   held whole in the prompt or read by the run; reading some other file, or
  *   only some of the changed files, does not make up for the rest. When the
- *   changed files are not known, nothing can pass. Findings stand
+ *   changed files are not known, nothing can pass. Neither can an answer of
+ *   a run that was not given the change (`heldChange`). Findings stand
  *   regardless: partial context can show a problem, it cannot show the
  *   absence of one.
  */

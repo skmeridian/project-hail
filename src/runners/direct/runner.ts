@@ -210,6 +210,7 @@ export async function reportRun(
     finalMessage,
     usage: run.session.usage(),
     ...(model === undefined ? {} : { model }),
+    ...(run.session.withoutTask ? { answeredApart: true } : {}),
   };
 }
 

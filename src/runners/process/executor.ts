@@ -226,6 +226,7 @@ export function createAgentExecutor(deps: ExecutorDeps): AgentExecutor {
         ...(ending.resultPath === undefined ? {} : { resultPath: ending.resultPath }),
         ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
         ...(ending.finalMessageTruncated === true ? { finalMessageTruncated: true } : {}),
+        ...(ending.answeredApart === true ? { answeredApart: true } : {}),
         ...(neverStarted(ending, observer) ? { neverStarted: true } : {}),
       };
     },

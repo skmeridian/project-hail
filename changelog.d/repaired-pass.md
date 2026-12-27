@@ -1,0 +1,1 @@
+Fixed: a review counts as passed only when the run that says so was given the change. When a review ends without a readable result, a short second run is asked to put the answer into the right form without seeing the change; its findings still count, a pass from it no longer does, and the review runs again in full.

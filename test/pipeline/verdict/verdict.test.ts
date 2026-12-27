@@ -23,7 +23,12 @@ const finding = (id: string, severity: Finding["severity"]): Finding => ({
   body: "b",
 });
 const decideVerdict = (parsed: ParsedResult<ReviewResult>, expected: string) =>
-  decide(parsed, expected, { changedFiles: [], suppliedInFull: [], filesRead: null });
+  decide(parsed, expected, {
+    changedFiles: [],
+    suppliedInFull: [],
+    heldChange: true,
+    filesRead: null,
+  });
 const ok = (value: ReviewResult): ParsedResult<ReviewResult> => ({ ok: true, value });
 const result = (verdict: ReviewResult["verdict"], findings: Finding[]): ReviewResult => ({
   verdict,
@@ -112,7 +117,15 @@ describe("decideVerdict: a pass must cover every changed file", () => {
   const context = (
     suppliedInFull: readonly string[],
     filesRead: readonly string[] | null,
-  ): ReviewContext => ({ changedFiles, suppliedInFull, filesRead });
+  ): ReviewContext => ({ changedFiles, suppliedInFull, heldChange: true, filesRead });
+
+  it("takes no pass from a run that was not given the change, and takes its findings", () => {
+    const apart = { ...context(changedFiles, null), heldChange: false };
+    const passed = decide(clean, head, apart);
+    assert.deepEqual([passed.verdict, passed.reason], ["unparseable", "repaired-pass"]);
+    const found = ok(result("changes", [finding("F1", "MAJOR")]));
+    assert.equal(decide(found, head, apart).verdict, "changes");
+  });
 
   it("passes when the prompt held every changed file whole", () => {
     assert.equal(decide(clean, head, context(changedFiles, null)).verdict, "pass");
