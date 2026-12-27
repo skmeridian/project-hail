@@ -9,6 +9,7 @@ import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
 import { answer } from "./agentFakes.js";
 import type { ScriptedStep } from "./agentFakes.js";
+import { MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
@@ -125,17 +126,7 @@ async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest
     h.agent.failingChecks = [{ name: "build" }];
   }
   await h.store.enqueue(h.jobFor("pr.labeled", pr.ref));
-  const ran: string[] = [];
-  const reasons: string[] = [];
-  for (;;) {
-    const [job] = await h.store.list({ threadKey: key, states: ["queued"] });
-    if (job === undefined) break;
-    assert.ok(ran.length < 15, `the loop does not end: ${ran.join(" > ")}`);
-    const { kind, dedupeKey, payload } = job;
-    const { job: ended } = await h.run({ kind, threadKey: key, dedupeKey, payload });
-    ran.push(job.kind);
-    reasons.push(ended.outcome?.reason ?? "none");
-  }
+  const { ran, reasons } = await rest(h, key);
   const count = (kind: string): number => ran.filter((name) => name === kind).length;
   return {
     ran,
@@ -147,6 +138,22 @@ async function play(h: StageHarness, mix: Mix, event: Event, known?: PullRequest
     prompt: h.agent.agents.calls[0]?.request.prompt ?? "",
     writes: h.host.writes(),
   };
+}
+
+/** Runs what is queued for the thread until nothing is. */
+async function rest(h: StageHarness, key: string): Promise<{ ran: string[]; reasons: string[] }> {
+  const ran: string[] = [];
+  const reasons: string[] = [];
+  for (;;) {
+    const [job] = await h.store.list({ threadKey: key, states: ["queued"] });
+    if (job === undefined) break;
+    assert.ok(ran.length < 15, `the loop does not end: ${ran.join(" > ")}`);
+    const { kind, dedupeKey, payload } = job;
+    const { job: ended } = await h.run({ kind, threadKey: key, dedupeKey, payload });
+    ran.push(job.kind);
+    reasons.push(ended.outcome?.reason ?? "none");
+  }
+  return { ran, reasons };
 }
 
 function endsOnce(end: Awaited<ReturnType<typeof play>>, mix: Mix): void {
@@ -218,12 +225,11 @@ describe("in shadow mode every pull request that stops has a row that says why",
 });
 
 describe("the findings of an advisory external review that the repository has fixed", () => {
-  it("are answered once; one that the fixer leaves stays open, and one notice tells a person", async () => {
-    const mix: Mix = { internal: "required", external: "advisory", fixer: true, merge: "manual" };
+  const mix: Mix = { internal: "required", external: "advisory", fixer: true, merge: "manual" };
+  const reader = { login: "second-reader[bot]", id: "9100", isBot: true };
+  const reviewed = (): StageHarness => {
     const h = setUp(mix, undefined, []);
-    h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: "" };
     assert.ok(h.settings);
-    const reader = { login: "second-reader[bot]", id: "9100", isBot: true };
     h.settings = {
       ...h.settings,
       ...{ fixesAdvisory: true, externalReviewerIds: [reader.id] },
@@ -246,6 +252,11 @@ describe("the findings of an advisory external review that the repository has fi
       reviewers: createReviewerRegistry([reviewer]),
       waitMs: 1_200_000,
     };
+    return h;
+  };
+
+  it("are answered once; one that the fixer leaves stays open, and one notice tells a person", async () => {
+    const h = reviewed();
     const pr = h.addOptedInPr();
     h.agent.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: pr.headSha };
     const thread = h.host.addThread(pr.ref, { author: reader });
@@ -280,6 +291,27 @@ describe("the findings of an advisory external review that the repository has fi
       queued.map(({ kind }) => kind),
       ["run.resolve-conflict"],
     );
+  });
+
+  it("get their round again on a retry when a budget had refused it", async () => {
+    const h = reviewed();
+    const pr = h.addOptedInPr();
+    h.host.addThread(pr.ref, { author: reader });
+    h.agent.budget.refuse = true;
+    const refused = await play(h, mix, "all is well", pr);
+    const trail = `${refused.ran.join(" > ")} (${refused.reasons.join(", ")})`;
+    assert.equal(refused.agentRuns, 0, trail);
+    assert.ok(refused.reasons.includes("budget-exhausted"), trail);
+    assert.equal(refused.notices, 1, trail);
+
+    // The notice says: raise the budget, then retry.
+    h.agent.budget.refuse = false;
+    h.clock.advance(60_000);
+    const { id } = h.host.addComment({ kind: "pr", ...pr.ref }, MONA, "bot:retry");
+    await h.store.enqueue(h.jobFor("comment", pr.ref, { commentId: id }, id));
+    const again = await rest(h, h.threadKey(pr.ref));
+    assert.ok(again.ran.includes("run.fixer"), again.ran.join(" > "));
+    assert.ok(h.agent.agents.calls.length > 0, "the fixer ran");
   });
 });
 
