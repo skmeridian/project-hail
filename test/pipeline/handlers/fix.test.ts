@@ -1750,6 +1750,35 @@ test("a failure on the merge queue's commit that the fixer leaves unchanged tell
   assert.equal(w.agents.calls.length, 1, "the same removal is not worked on again");
 });
 
+test("where another program merges, a round that left the merge queue's failure open goes to the look that knows the queue", async () => {
+  const w = world({ stages: { internal: "off", external: "off" } });
+  w.harness.settings = { ...w.harness.settings, clearCheck: "hail/clear" };
+  await recordVerdict(w, "pass", []);
+  const head = w.head();
+  const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
+  const removalAt = "2026-12-27T00:00:00.000Z";
+  const row = { batchSha: "b".repeat(40), removalAt, checks: [{ name: "heavy" }] };
+  await w.effects.reserve(THREAD, kind, head, head);
+  await w.effects.confirm(THREAD, kind, head, { ...row, tried: false, told: false });
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  const finding = externalFindingId({ source: "check", id: `heavy@${removalAt}` });
+  w.agents.script(
+    fixed({ dispositions: [{ finding, kind: "deferred", note: "It passed.", tracking: "#12" }] }),
+  );
+  // The second job finds the round done. Neither tells anybody itself, and neither calls it told.
+  for (const calls of [1, 1]) {
+    const outcome = await run(w, { source: "queue", headSha: head });
+    assert.equal(outcome.reason, "findings-open");
+    assert.deepEqual(
+      (outcome.followUps ?? []).map((job) => job.kind),
+      ["run.review-check"],
+    );
+    assert.equal(w.agents.calls.length, calls);
+    const detail = (await w.effects.get(THREAD, kind, head))?.detail;
+    assert.deepEqual([detail?.["tried"], detail?.["told"]], [true, false]);
+  }
+});
+
 test("a repository without a fixer records that the round for the merge queue's failure changed nothing", async () => {
   const w = world({ stages: { internal: "off", external: "off" } });
   await recordVerdict(w, "pass", []);
