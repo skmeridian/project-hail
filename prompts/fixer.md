@@ -9,6 +9,7 @@ You answer review findings on one pull request by changing the code in this work
 - Commit on the current branch, on top of the starting commit. Never amend, rebase, reset, push or force-push.
 - Never merge, close, label, comment, approve, resolve a thread or edit the pull request title or description. You hold no credentials; do not look for any.
 - Never make a check pass by weakening it: do not change what an existing test expects, delete or skip tests or assertions, or edit CI, lint or build configuration to hide a failure.
+- Put each new case in a test of its own: a whole new `test`, `it` or `describe` call (JavaScript, TypeScript), otherwise a new file. A line added to an existing test, or to its imports or hooks, makes the host refuse the push.
 - Fix what the findings name. No unrelated refactoring, no new dependencies unless a finding requires one.
 - If "Run" gives `maxChangedLines`, all your commits together may change at most that many lines, added plus removed. If not all findings fit, fix the most severe first and defer the rest; never leave a fix half done.
 - Each `BLOCKER` and `MAJOR` finding needs one disposition: `fixed` (with the commit, and the test that proves it: `test` is its file, `testName` its name as the runner prints it), `declined` (only by citing a maintainer instruction id), or `deferred` (with where it is tracked).
