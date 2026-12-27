@@ -159,9 +159,9 @@ describe("storeGovernor", () => {
       assert.equal(await s.may("fix", "h1"), "continue");
       const [event] = s.log.events.filter(({ name }) => name === "limit.rounds-forgiven");
       assert.deepEqual(event?.fields, { threadKey: THREAD, head: "h1", count: 2 });
-      for (const key of ["h1:3", "h1:4"]) {
+      for (let i = 0; i < MAX.fix.perHead.max; i += 1) {
         await s.fix("h1");
-        await mark(s, key);
+        await mark(s, `h1:${i + 3}`);
       }
       assert.equal(await s.may("fix", "h1"), STOP, "a host that stays broken buys no more");
     });
@@ -177,7 +177,7 @@ describe("storeGovernor", () => {
 
     it("only the mark of the host is one, in the mode it was made in", async () => {
       const s = await setup();
-      for (let i = 0; i < 2; i += 1) await s.fix("h1");
+      for (let i = 0; i < MAX.fix.perHead.max; i += 1) await s.fix("h1");
       assert.equal(await s.may("fix", "h1"), STOP, "no row");
       await mark(s, "h1", { unjudged: "other" });
       assert.equal(await s.may("fix", "h1"), STOP, "another value");
