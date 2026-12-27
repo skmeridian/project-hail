@@ -17,6 +17,7 @@ import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
 import type { ConflictCheckout } from "../../../src/pipeline/handlers/syncPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
 import { HeadMovedError } from "../../../src/workspace/types.js";
+import type { LockfileRegeneration } from "../../../src/workspace/types.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import type { Origin, TempRoot } from "../../workspace/support/harness.js";
@@ -48,6 +49,8 @@ describe("composeCheckouts", () => {
   let workerEnv: NodeJS.ProcessEnv = process.env;
   /** What `checks.commands` holds in the test that runs. */
   let checks: readonly HostCommand[] = [];
+  /** What `sync.lockfiles` holds in the test that runs. */
+  let locks: readonly LockfileRegeneration[] = [];
   let branchNo = 0;
 
   before(async () => {
@@ -70,6 +73,7 @@ describe("composeCheckouts", () => {
     log = new MemoryLogger();
     exec = new RecordingExec();
     checks = [];
+    locks = [];
   });
   after(async () => {
     assert.deepEqual(await readdir(path.join(roots.workRoot, "jobs")), []);
@@ -107,7 +111,7 @@ describe("composeCheckouts", () => {
       identity: TEST_IDENTITY,
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
       pushPolicyFor: () => TEST_POLICY,
-      lockfilesFor: () => [],
+      lockfilesFor: () => locks,
       maxPatchBytes: 100_000,
       exec,
       fixChecks: {
@@ -480,6 +484,22 @@ describe("composeCheckouts", () => {
           `${head} ${checkout.start}`,
           `${checkout.start} ${request.headSha} ${baseSha}`,
         ]);
+      });
+    });
+
+    it("pushes a fix whose merge rebuilt a lockfile that both sides changed", async () => {
+      const rebuild = `require("fs").writeFileSync("deps.lock", "rebuilt\\n");`;
+      locks = [{ lockfile: "deps.lock", command: [process.execPath, "-e", rebuild] }];
+      const request = await requestFor({ "deps.lock": "ours\n" });
+      await origin.commit("main", { "deps.lock": "theirs\n" }, "their lock");
+      await withFix(await compose(), { ...request, onNewestBase: true }, async (checkout) => {
+        assert.equal(checkout.onBase?.kind, "merged");
+        const lock = path.join(checkout.cwd, "deps.lock");
+        assert.equal(await readFile(lock, "utf8"), "rebuilt\n");
+        await writeFile(path.join(checkout.cwd, "src", "a.txt"), "fixed\n", "utf8");
+        await checkout.commitLeftovers();
+        const head = await checkout.head();
+        assert.deepEqual(await checkout.push("send", head), { kind: "pushed", head, files: 2 });
       });
     });
 
