@@ -72,12 +72,14 @@ describe("the regular look at a check that says clear", () => {
     await said(await thread(6, { repo: "octo-org/gadgets" }), "clear", 20);
     const fixing = await thread(8);
     await said(fixing, "fixing", 5);
-    await said(await thread(9), "merge-test", 5);
+    const told = await thread(9);
+    await said(told, "merge-test", 5);
+    await said(await thread(10), "merge-test", 70);
     await thread(7);
-    assert.deepEqual(await due(), [clear, again, fixing]);
+    assert.deepEqual(await due(), [clear, again, fixing, told]);
 
     await scratch.db.query("UPDATE thread SET closed_at = now() WHERE thread_key = $1", [clear]);
-    assert.deepEqual(await due(), [again, fixing]);
+    assert.deepEqual(await due(), [again, fixing, told]);
   });
 
   it("goes by what Hail is known to have said", async () => {

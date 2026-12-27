@@ -337,7 +337,7 @@ async function carryOut(
     const row = await failureRow(run);
     await putRow(run, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
       ...{ batchSha: removal.batchSha ?? "", removalAt: removal.at },
-      ...{ tried: true, told: true },
+      ...{ tried: true, told: true, reason: judgement.reason },
       checks: checksDetail(judgement.reason === UNCLEAR ? [] : (row?.checks ?? [])),
     });
     await markHandled(run, removal, "notice", judgement.reason);
@@ -358,18 +358,13 @@ async function carryOut(
 async function carryOn(
   run: Look,
   removal: QueueRemoval,
+  row: FailureDetail | null,
   handled: JsonObject | null,
 ): Promise<NewJob[]> {
-  const row = await failureRow(run);
   // Not this pull request's failure, or a person settled it with a retry.
   if (row === null) return [];
   const decision = text(handled?.["decision"]);
-  const reason = text(handled?.["reason"]);
-  if (decision === "notice" && (reason === UNCLEAR || reason === UNFIXED)) {
-    if ((await noticeStanding(run, reason)) || !(await mayGoOn(run))) return [];
-    return tellPerson(run, reason, removal.batchSha);
-  }
-  if (decision !== "fix" || row.told || (await fixerPending(run))) return [];
+  if (decision !== "fix" || (await fixerPending(run))) return [];
   if (!(await mayGoOn(run))) return [];
   // Its round ended and changed nothing. Another one would end the same way.
   if (row.tried) return carryOut(run, removal, { kind: "notice", reason: UNFIXED });
@@ -378,7 +373,7 @@ async function carryOn(
 
 /**
  * What another program's removal asks for. Called by every look at a check
- * that says clear or fixing (`checks.publish.clear`), whatever the gate waits
+ * that says clear, fixing or merge-test (`checks.publish.clear`), whatever the gate waits
  * for: that program does not wait for the gate.
  */
 export async function onQueueRemoval(run: Look): Promise<NewJob[]> {
@@ -390,7 +385,16 @@ export async function onQueueRemoval(run: Look): Promise<NewJob[]> {
     key: `${run.head}:${removal.at}`,
     head: run.head,
   });
-  if (handled?.state === "confirmed") return carryOn(run, removal, handled.detail ?? null);
+  const row = await failureRow(run);
+  if (row?.told === true) {
+    // A person decides now, also about a later removal. But the row says so before the notice is
+    // queued: a job that died in between tells them here.
+    if (row.reason === undefined || row.removalAt !== removal.at) return [];
+    if ((await noticeStanding(run, row.reason)) || !(await mayGoOn(run))) return [];
+    await markHandled(run, removal, "notice", row.reason);
+    return tellPerson(run, row.reason, removal.batchSha);
+  }
+  if (handled?.state === "confirmed") return carryOn(run, removal, row, handled.detail ?? null);
   const { baseBranch } = await run.scope.host.prs.get(run.scope.pr);
   const judgement = await judge(run, removal, baseBranch);
   if (judgement.kind === "wait") {

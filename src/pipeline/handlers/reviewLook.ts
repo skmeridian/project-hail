@@ -113,7 +113,7 @@ export function reviewCheckHandler(deps: GateDeps): Handler {
     const setup = deps.gateFor(repo, facts.rules);
     // Where Hail merges itself, its gate and its own queue entry see to both.
     const elsewhere = setup?.merge.mode === "manual";
-    if (elsewhere && (cleared === "clear" || cleared === "fixing")) {
+    if (elsewhere && (cleared === "clear" || cleared === "fixing" || cleared === "merge-test")) {
       const { threadKey } = ctx.job;
       told.push(...(await onQueueRemoval({ deps, ctx, scope, setup, threadKey, head })));
     }

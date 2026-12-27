@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Job } from "../../../src/core/types.js";
+import { TransientError } from "../../../src/core/types.js";
 import type { PullRequest, QueueRemovalReason } from "../../../src/forge/types.js";
 import type { QueueCheckView } from "../../../src/pipeline/handlers/gateFacts.js";
 import type { MergeConfig } from "../../../src/pipeline/merge/types.js";
@@ -240,6 +241,36 @@ describe("a merge queue that is not Hail's", () => {
     s.h.effects.confirm = confirm;
     const again = await s.look();
     assert.equal(fixers(again.queued).length, 1);
+  });
+
+  it("tells a person once, also when the job dies before the notice is queued", async () => {
+    for (const reason of ["queue-removal-unclear", "queue-failure-open"]) {
+      const s = scene();
+      arm(s, reason === "queue-failure-open" ? "passed" : "missing");
+      if (reason === "queue-failure-open") {
+        assert.equal((await s.look()).said, "fix");
+        await s.h.store.supersedeQueued(s.key, "test", ["run.fixer"]);
+        const row = await s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head());
+        assert.ok(row?.detail !== undefined && row.detail !== null);
+        const tried = { ...row.detail, tried: true };
+        await s.h.effects.confirm(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head(), tried);
+      }
+      const confirm = s.h.effects.confirm.bind(s.h.effects);
+      s.h.effects.confirm = async (threadKey, kind, key, detail) => {
+        await confirm(threadKey, kind, key, detail);
+        if (kind === QUEUE_FAILURE_ELSEWHERE_EFFECT) throw new TransientError("killed");
+      };
+      const died = await s.look();
+      assert.notEqual(died.job.state, "done");
+      assert.deepEqual(notices(died.queued), []);
+      s.h.effects.confirm = confirm;
+      assert.deepEqual(notices((await s.look()).queued), [reason]);
+      // Once: the notice waits to be posted.
+      await s.h.store.supersedeQueued(s.key, "test", ["run.review-check"]);
+      const again = await s.h.run(s.h.jobFor("run.review-check", s.pr.ref, {}, "again"));
+      assert.deepEqual(notices(again.queued), [reason]);
+      assert.equal(fixers(again.queued).length, 0);
+    }
   });
 
   it("leaves a merge, a removal by hand and a conflict to the gate", async () => {

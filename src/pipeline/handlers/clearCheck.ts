@@ -121,7 +121,7 @@ export async function showClear(
   threadKey: string,
   head: string,
   facts: GateFacts | null,
-): Promise<ReviewCheckResult | "unread" | "clear" | "fixing"> {
+): Promise<ReviewCheckResult | "unread" | "clear" | "fixing" | "merge-test"> {
   const { clearCheck } = scope.settings;
   if (clearCheck === undefined) return "off";
   const stages = deps.stages(scope.repo);
@@ -166,7 +166,7 @@ export async function showClear(
   // Said, and not settled: a caller that can come back does.
   if (reason === "unreadable") return "unread";
   if (published !== "stands") return published;
-  return reason === "clear" || reason === "fixing" ? reason : published;
+  return reason === "clear" || reason === "fixing" || reason === "merge-test" ? reason : published;
 }
 
 /** Whether a fixer is queued or runs for this head. */
