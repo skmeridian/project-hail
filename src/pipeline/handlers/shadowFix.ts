@@ -26,7 +26,6 @@ import { openUnpushed } from "./reviewSubject.js";
 import { governRound, heldStop, refusalStop, stopNotice, stopWith } from "./shared.js";
 import type { StepEntry } from "./shared.js";
 import {
-  markAccepted,
   toShadowGate,
   endShadowRound,
   keepFixSummary,
@@ -147,16 +146,10 @@ export async function runShadowFix(
     const text = renderFixSummary(...summary, mode !== "answered", checks);
     await keepFixSummary(deps, scene, commit, text);
     if (ended.mode === "answered") {
-      const settled = ended.judged.filter((claim) => claim.judgement === "accepted");
-      const open = blockingIds.filter((id) => !settled.some((claim) => claim.finding === id));
-      if (open.length === 0) {
-        await markAccepted(deps, scene, commit);
-        return toShadowGate(scene, pull, commit);
-      }
       const notice = stopNotice("gate-blocked", at, {
         reason: "findings-open",
         what: "The fixer answered every finding without changing the code, and some stay open.",
-        why: `${String(open.length)} blocking finding(s) of this shadow run were deferred or cannot be fixed by an agent; only a person can accept that.`,
+        why: `${String(blockingIds.length)} blocking finding(s) of this shadow run were declined, deferred or cannot be fixed by an agent; only a person can accept that.`,
       });
       return stopWith(notice, "the round is finished and findings stay open");
     }

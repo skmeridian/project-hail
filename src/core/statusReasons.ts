@@ -19,7 +19,6 @@ const NOBODY: Readonly<Record<string, string>> = {
   "account-busy": "Hail waits for a free place in the account of the AI agent.",
   "all-carried": "Hail looked at every open pull request, and none had lost its work.",
   already: "The notice about this stop had been posted before.",
-  "already-answered": "Every finding already had an answer.",
   "already-armed": "The code host already has the order to merge it.",
   "already-merged": "It was merged already.",
   "already-queued": "It is in the merge queue already.",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
+import type { JsonObject } from "../../../src/core/types.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
@@ -15,6 +16,7 @@ import type { Finding } from "../../../src/pipeline/types.js";
 import { formatMarker } from "../../../src/util/markers.js";
 import { sharedHead } from "../../../src/pipeline/handlers/sharedHead.js";
 import { unpushedReviewJob } from "../../../src/pipeline/handlers/shadowLoop.js";
+import { voidStops } from "../../../src/pipeline/handlers/startOver.js";
 import { BOT, MONA } from "./harness.js";
 import {
   THREAD,
@@ -111,8 +113,8 @@ async function ready(
   return w;
 }
 
-function run(w: World) {
-  return createFixHandler(w.deps)(w.context(KIND));
+function run(w: World, payload: JsonObject = {}) {
+  return createFixHandler(w.deps)(w.context(KIND, payload));
 }
 
 test("a fix is committed, scanned and pushed by the host, then the thread goes back to review", async () => {
@@ -677,7 +679,7 @@ test("a second round at a head that did not move keeps a record of its own", asy
   const judged: unknown[] = [];
   for (const key of [head, `${head}:2`]) {
     w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
-    await run(w);
+    await run(w, { askedIn: "comment-9" });
     const row = await w.effects.get(THREAD, "fix-claims", key);
     judged.push((row?.detail?.["claims"] as { judged: unknown }[] | undefined)?.[0]?.judged);
   }
@@ -930,7 +932,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   for (const { id } of [named, nearby, untested]) assert.equal(await settled(id), false);
 });
 
-test("a thread declined on a trusted instruction is answered in the canonical form and resolved", async () => {
+test("a thread declined on a trusted instruction is answered in the canonical form and left open", async () => {
   const w = await ready();
   w.agent.instructions = { specLines: [SPEC] };
   const thread = w.host.addThread(w.pr, { author: MONA });
@@ -946,13 +948,13 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
   );
   await run(w);
   const [after] = w.host.peekThreads(w.pr);
-  assert.equal(after?.resolved, true);
+  assert.equal(after?.resolved, false, "whoever wrote it decides");
   assert.match(after?.replies[0]?.body ?? "", /^Declined\. Spec: .*keep the loop bound/u);
   const answers = () => w.host.peekThreads(w.pr)[0]?.replies ?? [];
   const recorded = (id = "") => w.effects.has(THREAD, "thread-settled", `${thread.id}:${id}`);
   assert.equal(await recorded(answers()[0]?.id), true, "the gate's record, for this very reply");
 
-  // Hail opened the thread again for a comment: the next round answers it anew, also at this head.
+  // Somebody comments: the next round answers it anew, also at this head.
   const head = w.head();
   const comment = { id: "c1", author: MONA, body: "Are you sure?", published: true, edited: false };
   w.host.changeThread(w.pr, thread.id, { resolved: false, replies: [...answers(), comment] });
@@ -976,7 +978,7 @@ test("a thread declined on a trusted instruction is answered in the canonical fo
     [BOT.login, MONA.login, BOT.login],
   );
   assert.equal(await recorded(answers()[2]?.id), true);
-  assert.equal(w.host.peekThreads(w.pr)[0]?.resolved, true);
+  assert.equal(w.host.peekThreads(w.pr)[0]?.resolved, false);
 });
 
 test("a reply in a thread cannot ask a reviewer or an agent for work, whatever the fixer writes", async () => {
@@ -1177,36 +1179,54 @@ test("a fix says in the log that `Spec:` lines were not used", async () => {
   assert.ok(w.log.names().includes("instructions.ignored"));
 });
 
-test("accepted declines are that head's pass, and the head is not handed to a model again", async () => {
+test("the fixer cannot answer for the review: a declined finding stays open and a person is told once", async () => {
+  // The line it cites is in force. Whether it has anything to do with the finding, nobody has judged.
   const w = await answering(decline(SPEC));
   const head = w.head();
   const outcome = await run(w);
 
-  assert.equal(outcome.reason, "fix-answered");
-  assert.equal(notices(outcome).length, 0, "a success, not a stop");
-  assert.deepEqual(followUpKinds(outcome), ["run.external-review"]);
-  assert.equal(outcome.followUps?.[0]?.payload["headSha"], head);
-  const pass = (await w.verdicts.atHead(THREAD, head)).find((row) => row.source === "decline");
-  assert.equal(pass?.verdict, "pass");
-  assert.equal(pass.detail["shadow"], undefined);
+  assert.equal(outcome.reason, "findings-open");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"], "no next stage and no merge");
+  assert.match(JSON.stringify(notices(outcome)[0]), /1 blocking finding\(s\) were declined/u);
+  const rows = await w.verdicts.atHead(THREAD, head);
+  assert.deepEqual(
+    rows.map(({ source, verdict }) => [source, verdict]),
+    [["internal", "changes"]],
+  );
   assert.equal(await w.steps.read({ threadKey: THREAD, headSha: head, step: "fix-run" }), 1);
   assert.match(w.posted()[0] ?? "", /nothing to push/u);
 
   const again = await run(w);
-  assert.equal(again.reason, "already-answered");
-  assert.deepEqual(followUpKinds(again), ["run.external-review"]);
-  assert.equal(w.agents.calls.length, 1);
+  assert.equal(again.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 1, "no model is asked the same again");
+  assert.equal(
+    again.followUps?.[0]?.dedupeKey,
+    outcome.followUps?.[0]?.dedupeKey,
+    "and nobody is told twice",
+  );
 });
 
-test("a pass from accepted declines keeps the base branch of the review it stands on", async () => {
-  const w = await answering(decline(SPEC));
-  const [review] = w.verdicts.rows;
-  assert.ok(review !== undefined);
-  const base = { branch: "main", diff: "d".repeat(64), tip: "a".repeat(40) };
-  await w.verdicts.record({ ...review, detail: { ...review.detail, base } });
-  assert.equal((await run(w)).reason, "fix-answered");
-  const pass = (await w.verdicts.atHead(THREAD, w.head())).find((row) => row.source === "decline");
-  assert.deepEqual(pass?.detail["base"], base);
+test("findings a round left open are worked on again when a person asks, and new ones at once", async () => {
+  const left = async (): Promise<World> => {
+    const w = await answering(decline(SPEC));
+    await run(w);
+    w.agents.script(fixed({ dispositions: [decline(SPEC)] }));
+    return w;
+  };
+  const retried = await left();
+  await voidStops(retried.harness.deps, THREAD, retried.head(), false);
+  await run(retried);
+  assert.equal(retried.agents.calls.length, 2, "a retry voids it");
+
+  const asked = await left();
+  await run(asked, { askedIn: "comment-9" });
+  assert.equal(asked.agents.calls.length, 2, "the fix command");
+
+  // Another review of the same commit numbers its findings from F1 again.
+  const other = await left();
+  await recordVerdict(other, "changes", [{ ...F1, title: "Another defect" }]);
+  await run(other);
+  assert.equal(other.agents.calls.length, 2, "the same id, another finding");
 });
 
 test("a rejected decline is not an answer: one notice, no pass", async () => {
@@ -1238,25 +1258,13 @@ test("a finding that stays open gives no pass: a person is told once", async (t)
     assert.match(w.posted()[0] ?? "", /F1: claimed deferred, deferred/u);
   });
 
-  await t.test("a size finding beside an accepted decline", async () => {
+  await t.test("a size finding beside a declined one", async () => {
     const size: Finding = { ...F1, id: "S1", title: "Too large", category: "size" };
     const w = await answering(decline(SPEC), [F1, size]);
     const outcome = await run(w);
     assert.equal(outcome.reason, "findings-open");
     assert.equal((await w.verdicts.atHead(THREAD, w.head())).length, 1);
   });
-});
-
-test("a pass from declines made in shadow mode does not count once the repository is live", async () => {
-  const w = await answering(decline(SPEC));
-  w.harness.mode = "shadow";
-  await run(w);
-  assert.equal((await run(w)).reason, "already-answered");
-  w.harness.mode = "live";
-  w.agents.script(fixed({ dispositions: [decline(SPEC)] }));
-  assert.equal((await run(w)).reason, "fix-answered");
-  assert.equal(w.agents.calls.length, 2);
-  assert.equal(w.posted().length, 1);
 });
 
 test("shadow mode: every step runs as a recorded, held-back effect and the round ends terminally", async () => {

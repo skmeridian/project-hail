@@ -3,7 +3,7 @@ import { INTERNAL_SOURCE, UNPUSHED_SOURCE } from "../handlers/reviewAtHead.js";
 import type { ClaimJudgement, FindingFingerprint } from "../types.js";
 import type { ReviewRound } from "./progress.js";
 
-/** Verdict sources that are not a review: a pass recorded because the fixer's declines were accepted. */
+/** Verdict sources that are not a review: an older version recorded the fixer's declines as a pass. */
 const NOT_REVIEWS: readonly string[] = ["decline"];
 
 /** Rounds of one step: at one head, and over the life of the pull request. */

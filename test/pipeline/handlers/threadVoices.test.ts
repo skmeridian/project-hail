@@ -18,8 +18,8 @@ const says = (author: Actor, body: string, id = "c1"): ThreadReply => ({
   ...{ id, author, body, published: true, edited: false },
 });
 
-/** One round that claims F1 fixed and answers a maintainer's thread, by a decline unless stated. */
-function scene(kind: "declined" | "fixed" = "declined", replies: ThreadReply[] = []) {
+/** One round that claims F1 fixed and answers a maintainer's thread, by a fix unless stated. */
+function scene(kind: "declined" | "fixed" = "fixed", replies: ThreadReply[] = []) {
   const w = world();
   w.agent.instructions = { specLines: [SPEC] };
   const { id } = w.host.addThread(w.pr, { author: MONA, body: "Rename this.", replies });
@@ -95,15 +95,17 @@ describe("a comment written while a fix round runs", () => {
         await s.run();
         assert.equal(s.mine().length, 1, "the reply is posted all the same");
         assert.equal(await s.recorded(), !holds);
-        assert.equal(s.now().resolved, !holds);
-        assert.deepEqual(left(s.w), holds ? ["comment-not-shown"] : []);
+        // A decline never resolves a thread, whoever wrote in it.
+        assert.equal(s.now().resolved, !holds && kind === "fixed");
+        const why = kind === "declined" ? ["no-claim"] : holds ? ["comment-not-shown"] : [];
+        assert.deepEqual(left(s.w), why);
       });
     }
   }
 
   it("counts also when it is a change of a comment the fixer was shown", async () => {
     for (const change of ["reply", "opening", "none"] as const) {
-      const s = scene("declined", [says(MONA, "Is it needed?")]);
+      const s = scene("fixed", [says(MONA, "Is it needed?")]);
       whileFixing(s.w, () => {
         if (change === "reply") {
           s.w.host.changeThread(s.w.pr, s.id, { replies: [says(MONA, "It is needed.")] });
@@ -122,7 +124,7 @@ describe("a comment written while a fix round runs", () => {
     const confirm = effects.confirm.bind(effects);
     // The reply was read back when its record is made; what follows is the resolve.
     effects.confirm = (threadKey, kind, ...rest) => {
-      if (kind === "thread-settled") s.say(says(MONA, "No, wrong."));
+      if (kind === "fix-verified") s.say(says(MONA, "No, wrong."));
       return confirm(threadKey, kind, ...rest);
     };
     await s.run();
@@ -133,7 +135,7 @@ describe("a comment written while a fix round runs", () => {
 
   it("is not overruled by the answer that a crash held back", async () => {
     for (const objects of [false, true]) {
-      const s = scene();
+      const s = scene("declined");
       whileFixing(s.w, () => {
         throw new Error("the worker was killed");
       });
@@ -142,7 +144,6 @@ describe("a comment written while a fix round runs", () => {
       await createFixHandler(s.w.deps)(s.w.context("run.fixer"));
       assert.equal(s.mine().length, 1);
       assert.equal(await s.recorded(), !objects);
-      assert.equal(s.now().resolved, !objects);
     }
   });
 
@@ -165,7 +166,7 @@ describe("a comment written while a fix round runs", () => {
 });
 
 it("a comment withheld from the fixer is not overruled when its author can write here", async () => {
-  const s = scene("declined", [says(BOB, "This breaks the callers.")]);
+  const s = scene("fixed", [says(BOB, "This breaks the callers.")]);
   s.w.harness.permissions.setPermission(BOB.id ?? "", "write");
   await s.run();
   assert.equal(await s.recorded(), false);
@@ -177,7 +178,7 @@ it("a comment without an author is not overruled when it came after an answer of
     [[says(BOT, "Declined. Spec: keep it.", "a1"), { ...says(BOB, "No."), author: null }], false],
     [[{ ...says(BOB, "No."), author: null }, says(BOT, "Declined. Spec: keep it.", "a1")], true],
   ] as const) {
-    const s = scene("declined", [...replies]);
+    const s = scene("fixed", [...replies]);
     await s.run();
     assert.equal(s.mine().length, 2);
     assert.equal(await s.recorded(), settles);
@@ -185,17 +186,16 @@ it("a comment without an author is not overruled when it came after an answer of
   }
 });
 
-it("a thread that a person opened again is answered and resolved again, also at the same commit", async () => {
-  const s = scene();
+it("a declined thread is answered again after a person's comment, also at the same commit, and stays open", async () => {
+  const s = scene("declined");
   await s.run();
-  assert.equal(s.now().resolved, true);
+  assert.equal(await s.recorded(), true);
   const head = s.w.head();
-  s.w.host.changeThread(s.w.pr, s.id, { resolved: false });
   s.say(says(MONA, "Are you sure?"));
   s.w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
   await s.run(false);
   assert.equal(s.w.head(), head);
   assert.equal(s.mine().length, 2);
   assert.equal(await s.recorded(), true);
-  assert.equal(s.now().resolved, true);
+  assert.equal(s.now().resolved, false);
 });

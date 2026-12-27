@@ -11,7 +11,7 @@ import type { CheckRun } from "../../../src/pipeline/handlers/fixPorts.js";
 import { agentStepDeps } from "../../../src/pipeline/handlers/ports.js";
 import type { StepHandler } from "../../../src/pipeline/handlers/ports.js";
 import { createReviewHandler } from "../../../src/pipeline/handlers/review.js";
-import { DECLINE_SOURCE, UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
+import { UNPUSHED_SOURCE } from "../../../src/pipeline/handlers/reviewAtHead.js";
 import {
   FIX_SHADOWED_EFFECT,
   SHADOW_FIX_SUMMARY_EFFECT,
@@ -299,7 +299,7 @@ test("a budget that is spent ends the loop in one notice", async () => {
   assert.equal(w.unpushedCheckouts.acquired.length, 2);
 });
 
-test("findings that need no commit end the loop without a pass", async () => {
+test("findings declined or deferred end the loop with one notice and no pass", async () => {
   for (const kind of ["declined", "deferred"] as const) {
     const w = await shadowWorld();
     w.agent.instructions = { specLines: [SPEC] };
@@ -308,14 +308,11 @@ test("findings that need no commit end the loop without a pass", async () => {
       return fixes(kind)(runner, request);
     });
     const { last } = await loop(w);
-    assert.equal(last.reason, kind === "declined" ? "shadow-to-gate" : "findings-open");
-    assert.equal(notices(last).length, kind === "declined" ? 0 : 1);
+    assert.equal(last.reason, "findings-open", kind);
+    assert.equal(notices(last).length, 1);
     const passes = w.verdicts.rows.filter((row) => row.verdict === "pass");
     assert.deepEqual(passes, []);
     assert.notEqual(await summaryAt(w, commit(1)), "");
-    const accepted = await w.effects.has(THREAD, "shadow-accepted", commit(1));
-    assert.equal(accepted, kind === "declined", "only a declined finding is settled");
-    assert.ok(!w.verdicts.rows.some((row) => row.source === DECLINE_SOURCE));
   }
 });
 

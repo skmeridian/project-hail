@@ -185,6 +185,9 @@ export function identifySpecLines(specLines: readonly string[]): SpecLine[] {
  * nothing. The fixer's `reason` is prose and carries no authority; with no
  * trusted lines, every decline is rejected.
  *
+ * Whether the line has anything to do with the finding is not judged here. So
+ * an accepted decline is an answer somebody else can weigh, never a pass.
+ *
  * @returns the matched line when the decline is accepted, otherwise a rejection.
  */
 export function judgeDecline(
@@ -227,9 +230,10 @@ export interface ThreadResolutionInput {
  * Decides whether the host resolves a review thread.
  *
  * Invariant: the host resolves a thread only when the fixer asked for it,
- * the claim behind the reply was verified (or a decline accepted), and the
- * reply was read back as published, visible to everyone. An unreadable or
- * unpublished reply leaves the thread open.
+ * the claim behind the reply was verified, and the reply was read back as
+ * published, visible to everyone. An unreadable or unpublished reply leaves
+ * the thread open. `accepted` is for the merge gate, about a thread somebody
+ * else resolved: the host never passes it to resolve one itself.
  */
 export function decideThreadResolution(
   input: ThreadResolutionInput,
