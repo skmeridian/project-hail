@@ -691,6 +691,7 @@ describe("evaluation order", () => {
         "pending-instruction",
         "secrets-clean",
         "vulns-within-policy",
+        "lost-base-changes",
         "checks-green",
         "base-branch",
         "host-rules",

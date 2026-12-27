@@ -86,6 +86,7 @@ defaults:
     hold: "hail:hold-merge"
     unhold: "hail:unhold"
     clear_review: "hail:clear-review"
+    accept_base_loss: "hail:accept-base-loss"
     approve: "hail:approve"
     waive: "hail:waive"
     require_evidence: "hail:require-evidence"
@@ -94,7 +95,7 @@ defaults:
     reviewers: [second-opinion]
 ```
 
-- **The label and the command words must be Hail's own.** The defaults are common words: the label `bot`, and `bot:fix`, `bot:review`, `bot:retry`, `bot:extend`, `bot:hold-merge`, `bot:unhold`, `bot:clear-review`, `bot:approve`, `bot:waive` and `bot:require-evidence`. If both bots know them, one label opts a pull request into both, and one comment commands both. Hail also reads `require_evidence` in descriptions, so it would obey one that was written for the other bot. While `foreign_bots` names a bot, `hail config check` lists in a note every word that is still a default. Create the label `hail` and use it wherever a page here says `bot`.
+- **The label and the command words must be Hail's own.** The defaults are common words: the label `bot`, and `bot:fix`, `bot:review`, `bot:retry`, `bot:extend`, `bot:hold-merge`, `bot:unhold`, `bot:clear-review`, `bot:accept-base-loss`, `bot:approve`, `bot:waive` and `bot:require-evidence`. If both bots know them, one label opts a pull request into both, and one comment commands both. Hail also reads `require_evidence` in descriptions, so it would obey one that was written for the other bot. While `foreign_bots` names a bot, `hail config check` lists in a note every word that is still a default. Create the label `hail` and use it wherever a page here says `bot`.
 - **One hold stops both bots, unless you switch that off.** `bot:hold` in a comment, and `bot:hold-merge` in a comment or the description, hold for Hail as well. [One hold for both bots, or one each](#one-hold-for-both-bots-or-one-each) says when to change that. What lifts a hold for Hail is only `hail:unhold`, and for one in the description also that a person who may lift it removes the line.
 - **Enter the user id of the other bot, not its App ID.** Open `https://api.github.com/users/OTHER-BOT%5Bbot%5D` in a browser, with the bot's name in small letters, and take `id`. Or read it from something that the bot wrote:
 

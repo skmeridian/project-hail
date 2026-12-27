@@ -2,7 +2,11 @@
   "item": "Merge gate predicates",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
-  "evidence": ["test/pipeline/gate/gate.test.ts", "test/e2e/workerReview.dbtest.ts"],
-  "limits": ""
+  "date": "2026-12-26",
+  "evidence": [
+    "test/pipeline/gate/gate.test.ts",
+    "test/pipeline/gate/lostBase.test.ts",
+    "test/e2e/workerReview.dbtest.ts"
+  ],
+  "limits": "A change of the base that a merge left out is tested over invented findings. With `block` (the default) a plain loss refuses the merge. With `report` the same finding is said once and stops nothing. It was not tried on a pull request of a real code host."
 }

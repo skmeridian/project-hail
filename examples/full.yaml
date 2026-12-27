@@ -190,6 +190,7 @@ defaults:
     default_hold_words: true
     unhold: hail:unhold
     clear_review: hail:clear-review
+    accept_base_loss: hail:accept-base-loss
     approve: hail:approve
     waive: hail:waive
     require_evidence: hail:require-evidence

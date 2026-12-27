@@ -68,7 +68,8 @@ describe("explainReason", () => {
       .map((line) => line.split(": ")[1] ?? "");
     const handled = [
       ...["**", "*-expired", "*-rate-limited", "*-stale", "*-too-long", "*-transient"],
-      ...["*-unreadable", "drift-*", "external-*", "external-agent-*", "kill-switch-*", "limit-*"],
+      ...["*-unreadable", "base-changes-lost-*", "base-changes-uncompared-*", "drift-*"],
+      ...["external-*", "external-agent-*", "kill-switch-*", "limit-*"],
       ...["merge-*", "no-progress-*", "no-worker-for-*"],
     ];
     assert.ok(shapes.length > 5, "the reader of the syntax tree found the shapes");

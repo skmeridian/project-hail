@@ -11,8 +11,14 @@ import type { BaseMerges, JudgedMerge, UnjudgedCause } from "../../workspace/bas
 import type { MissingFile } from "../../workspace/stillMissing.js";
 import { MISSING_SHOWN } from "../../workspace/plainlyGone.js";
 
-/** Raise it when merges are compared in another way: older results then no longer count. */
-const COMPARISON_VERSION = 1;
+/**
+ * Raise it when a stored result would no longer mean what this code reads.
+ * Older results then no longer count.
+ *
+ * 2: a plain loss is kept by path, and what cannot be named is counted on that
+ * merge. Version 1 could hide those losses in one `not-judged` row.
+ */
+const COMPARISON_VERSION = 2;
 
 /** Lost findings that keep the text of the lines. The rest keep the counts only, so the row stays small. */
 const LOST_LINES_KEPT = 3;
@@ -40,11 +46,23 @@ const jsonbLine = (line: string): string =>
 const countsOf = (
   file: MissingFile,
   lines: boolean,
-): Pick<StoredFinding, "found" | "distinctive" | "missing"> => ({
-  found: file.found,
-  distinctive: file.distinctive,
-  missing: lines ? file.missing.slice(0, MISSING_SHOWN.lines).map(jsonbLine) : [],
-});
+): {
+  readonly found: number;
+  readonly distinctive: number;
+  readonly missing: readonly string[];
+  readonly compared?: number;
+  readonly lines?: number;
+} => {
+  const counted = {
+    found: file.found,
+    distinctive: file.distinctive,
+    missing: lines ? file.missing.slice(0, MISSING_SHOWN.lines).map(jsonbLine) : [],
+  };
+  if (file.compared !== undefined && file.lines !== undefined && file.compared < file.lines) {
+    return { ...counted, compared: file.compared, lines: file.lines };
+  }
+  return counted;
+};
 
 /** Only the first lost findings of the list that is stored keep their lines. */
 const limitLines = (findings: readonly StoredFinding[]): StoredFinding[] => {
@@ -76,9 +94,10 @@ export interface JudgedBaseMerges extends JudgedScan {
  * lost change it is `blocked`; without one it is `unreadable`, and it is
  * asked again.
  *
- * Invariant: what is stored is complete or says that it is not. A merge whose
- * files cannot all be named exactly is in it as one that was not judged; when
- * even the merges are too many, the last entry is `more`.
+ * Invariant: what is stored is complete or says that it is not. Every plain
+ * loss whose path can be stored is a `lost` row, as many as fit. What cannot
+ * be named is one `unnamed` row for that merge, with how many. When even
+ * those rows do not fit, the last entry is `more`.
  */
 export function judgeBaseMerges({ found, unjudged }: BaseMerges): JudgedBaseMerges {
   const whole = (merge: string, because: string): StoredFinding => ({
@@ -86,21 +105,53 @@ export function judgeBaseMerges({ found, unjudged }: BaseMerges): JudgedBaseMerg
     what: "not-judged",
     because,
   });
-  const lostFindings = (few: boolean): StoredFinding[] =>
-    found.flatMap(({ merge, lost }) => {
-      if (!lost.every((file) => canBeNamed(file.path))) return [whole(merge, "path-not-readable")];
-      if (few && lost.length > 1) return [whole(merge, "too-many-files")];
-      return lost.map((file) => ({
+  const pieces = new Map<string, { named: StoredFinding[]; unnamed: number }>();
+  for (const { merge, lost } of found) {
+    const piece = pieces.get(merge) ?? { named: [], unnamed: 0 };
+    for (const file of lost) {
+      if (!canBeNamed(file.path)) {
+        piece.unnamed += 1;
+        continue;
+      }
+      piece.named.push({
         ...{ merge, what: "lost", path: file.path },
         ...countsOf(file, true),
-      }));
-    });
+      });
+    }
+    pieces.set(merge, piece);
+  }
   const lasting = (because: UnjudgedCause): boolean => because !== "too-long";
   const rest = unjudged
     .filter(({ because }) => lasting(because))
     .map(({ merge, because }) => whole(merge, because));
-  const all = [...lostFindings(false), ...rest];
-  const blocking = all.length <= MAX_FINDINGS ? all : [...lostFindings(true), ...rest];
+  const kept = [...pieces].map(([merge, piece]) => ({ merge, ...piece }));
+  const rows = (): number =>
+    rest.length +
+    kept.reduce((sum, piece) => sum + piece.named.length + (piece.unnamed > 0 ? 1 : 0), 0);
+  // Drop named losses into that merge's count until the list fits. One loss
+  // that is the merge's only row cannot shrink the list; it stays named.
+  while (rows() > MAX_FINDINGS) {
+    const before = rows();
+    let donor = kept[0];
+    for (const piece of kept) {
+      if (donor === undefined || piece.named.length >= donor.named.length) donor = piece;
+    }
+    const path = donor?.named.pop();
+    if (donor === undefined || path === undefined) break;
+    donor.unnamed += 1;
+    if (rows() >= before && donor.named.length > 0) {
+      const again = donor.named.pop();
+      if (again !== undefined) donor.unnamed += 1;
+    }
+    if (rows() >= before) break;
+  }
+  const blocking: StoredFinding[] = [];
+  for (const piece of kept) {
+    blocking.push(...piece.named);
+    if (piece.unnamed > 0)
+      blocking.push({ merge: piece.merge, what: "unnamed", left: piece.unnamed });
+  }
+  blocking.push(...rest);
   const capped =
     blocking.length > MAX_FINDINGS
       ? [...blocking.slice(0, MAX_FINDINGS - 1), { merge: "", what: "more" }]
@@ -181,9 +232,17 @@ export function baseChangesOf(findings: readonly StoredFinding[]): readonly Base
         const distinctive = count(finding["distinctive"]);
         const missing = linesOf(finding["missing"]);
         if (found === null || distinctive === null || missing === null) return { what: "more" };
-        return { merge, what, path, found, distinctive, missing };
+        const compared = count(finding["compared"]);
+        const total = count(finding["lines"]);
+        const looked =
+          compared !== null && total !== null && compared < total ? { compared, lines: total } : {};
+        return { merge, what, path, found, distinctive, missing, ...looked };
       }
       if (what === "gone" && typeof path === "string") return { merge, what, path };
+      if (what === "unnamed") {
+        const left = count(finding["left"]);
+        if (left !== null && left >= 1) return { merge, what, left };
+      }
       if (what === "not-judged" && typeof because === "string") return { merge, what, because };
     }
     return { what: "more" };

@@ -114,6 +114,12 @@ export const commands = z
     unhold: tag.default("bot:unhold"),
     /** Clears a review that requests changes: the tag, then the id of the review, or `account:` and an account id. */
     clear_review: tag.default("bot:clear-review"),
+    /**
+     * Accepts that named paths of one merge of the base were left out, or that
+     * the merge could not be compared: the tag, the merge commit, the paths,
+     * then ` -- ` and a reason.
+     */
+    accept_base_loss: tag.default("bot:accept-base-loss"),
     /** Body marker that demands evidence from the fixer. */
     require_evidence: tag.default("bot:require-evidence"),
   })

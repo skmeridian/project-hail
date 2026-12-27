@@ -54,7 +54,7 @@ export function holds({ heldForMs, waits }: LineEntry, { maxWaitMs }: MergeOrder
   return heldForMs < (waits ? 2 * maxWaitMs : maxWaitMs);
 }
 
-const SCANS = ["secrets-clean", "vulns-within-policy"];
+const SCANS = ["secrets-clean", "vulns-within-policy", "lost-base-changes"];
 
 /**
  * Reasons of a `wait`, `retry` or `park` that end without a person: a check, a

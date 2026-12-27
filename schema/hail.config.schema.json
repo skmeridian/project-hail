@@ -940,6 +940,7 @@
               "retry",
               "extend",
               "approve-merge",
+              "accept-base-loss",
               "override-finding",
               "waive",
               "change-budget",
@@ -1075,6 +1076,7 @@
         "default_hold_words": { "default": true, "type": "boolean" },
         "unhold": { "default": "bot:unhold", "$ref": "#/$defs/__schema52" },
         "clear_review": { "default": "bot:clear-review", "$ref": "#/$defs/__schema52" },
+        "accept_base_loss": { "default": "bot:accept-base-loss", "$ref": "#/$defs/__schema52" },
         "require_evidence": { "default": "bot:require-evidence", "$ref": "#/$defs/__schema52" }
       },
       "additionalProperties": false
@@ -2139,6 +2141,8 @@
           }
         },
         "close_linked_issues": { "default": false, "type": "boolean" },
+        "lost_base_changes": { "default": "block", "type": "string", "enum": ["block", "report"] },
+        "lost_base_changes_second_person": { "default": false, "type": "boolean" },
         "notify_on_red_default_branch": { "default": false, "type": "boolean" }
       },
       "additionalProperties": false

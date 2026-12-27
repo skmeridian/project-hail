@@ -49,6 +49,7 @@ describe("the whole loop in shadow mode", () => {
       [
         "checks-green: not-available-for-an-unpushed-commit",
         "external-review: not-available-for-an-unpushed-commit",
+        "lost-base-changes: not-run-for-an-unpushed-commit-yet",
       ],
       why,
     );

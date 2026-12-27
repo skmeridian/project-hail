@@ -57,7 +57,13 @@ const BY_COMMAND = { consent: { mode: "command", on: "own:on", off: "own:off" } 
 it("listens for every configured command word", () => {
   const { tags, holdMarkers } = settingsOf(BY_COMMAND);
   // `bot:hold` always holds a pull request, beside the configured word.
-  assert.deepEqual(tags, { ...WORDS, hold: "bot:hold", on: "own:on", off: "own:off" });
+  assert.deepEqual(tags, {
+    ...WORDS,
+    acceptBaseLoss: "bot:accept-base-loss",
+    hold: "bot:hold",
+    on: "own:on",
+    off: "own:off",
+  });
   assert.deepEqual(holdMarkers, ["own:hold-merge", "bot:hold-merge"]);
   const { on, off } = settingsOf().tags;
   assert.deepEqual([on, off], ["bot:on", "bot:off"]);

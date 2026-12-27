@@ -3,6 +3,7 @@ import { RateLimitedError } from "../../core/types.js";
 import type { Handler, HandlerContext, NewJob, WaitTrigger } from "../../core/types.js";
 import { decideStop } from "../gate/evaluate.js";
 import type { GateDecision } from "../gate/evaluate.js";
+import { lostBaseNotice, lostBaseRemark } from "../gate/lostBase.js";
 import { awaitsScan, BASE_STACKED, lacksScan } from "../gate/predicates.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import { APPROVAL_WAITS } from "../merge/eligibility.js";
@@ -70,6 +71,17 @@ const APPROVALS_MISSING = "approvals-missing";
 function announced(reason: string, on: Pick<ActOn, "tellMissing">): boolean {
   // After Hail's own push, or a change of the base, people may have approved before that.
   return reason === BASE_STACKED || (reason === APPROVALS_MISSING && on.tellMissing);
+}
+
+/** The one notice for a lost change of the base, when this stop is that one. */
+function withLostBase(notice: Notice, facts: GateFacts, head: string, tag: string): Notice {
+  return lostBaseNotice(
+    notice,
+    facts.scans["base-changes"],
+    facts.inputs.acceptedBaseLoss ?? [],
+    head,
+    tag,
+  );
 }
 
 /** Whether the code host names Hail's own account as the last pusher of the head. */
@@ -311,6 +323,19 @@ async function evaluate(
     await tellUncounted(deps, ctx, target, threadKey, passedOver(facts), merging);
     const said = setup.advisories?.(facts.snapshot) ?? [];
     await advise(deps, ctx, target, facts.snapshot.threadKey, said);
+    if (target.settings.lostBaseChanges === "report") {
+      const remark = lostBaseRemark(
+        facts.scans["base-changes"],
+        facts.inputs.acceptedBaseLoss ?? [],
+        head,
+        target.settings.tags.acceptBaseLoss,
+      );
+      if (remark !== null) {
+        await advise(deps, ctx, target, facts.snapshot.threadKey, [
+          { ...remark, head, untrusted: true },
+        ]);
+      }
+    }
     const { internal, external } = deps.stages(target.repo);
     const threads = facts.snapshot.threads.ok ? facts.snapshot.threads.value : [];
     const reviewed = internal === "required" || external === "required";
@@ -330,10 +355,14 @@ async function evaluate(
     stages: deps.stages(target.repo),
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
+    reportLostBase: target.settings.lostBaseChanges === "report",
     scans: facts.scans,
     scanStopTold: scanTold.told,
     tellMissing: pushedBySelf(facts) || facts.snapshot.voided?.noted === true,
-    notice: (notice) => (said = setup.notice?.(notice) ?? notice),
+    notice: (notice) => {
+      const overlaid = withLostBase(notice, facts, head, target.settings.tags.acceptBaseLoss);
+      return (said = setup.notice?.(overlaid) ?? overlaid);
+    },
     // A blocker, not a wait that ends by itself: only a person helps here, and is told now.
     atLimit: ({ reason, detail }) =>
       limits.push({ predicate: "stop", reason, message: detail, stop: "refuse" }),
@@ -352,7 +381,12 @@ async function evaluate(
   if (decision.kind === "refuse") {
     // Told or told already: the row names the notice a live run stands on.
     const context = { threadKey, head, retryTag: target.settings.tags.retry };
-    const built = gateBlockedNotice(context, decision.blockers);
+    const built = withLostBase(
+      gateBlockedNotice(context, decision.blockers),
+      facts,
+      head,
+      target.settings.tags.acceptBaseLoss,
+    );
     said ??= setup.notice?.(built) ?? built;
   }
   const blockers = decision.kind === "merge" ? [NOBODY_MERGES] : decision.blockers;
@@ -379,7 +413,9 @@ async function evaluate(
  * Invariants: an advisory never changes the decision; it is posted through
  * `postOnce` (consent re-read, the effect ledger, held back in shadow mode),
  * its text is the rule's fixed wording through the outbound guard, and it is
- * not posted at all when the gate ended on absent consent.
+ * not posted at all when the gate ended on absent consent. An advisory marked
+ * untrusted holds text of the pull request: that prose is guarded first, and
+ * the host marker is added afterwards so the marker itself is not defanged.
  */
 async function advise(
   deps: GateDeps,
@@ -393,11 +429,23 @@ async function advise(
     const { once } = advisory;
     const about = once === undefined ? `head=${advisory.head}` : `once=${once}`;
     const marker = `<!-- ${prefix}: advisory reason=${advisory.reason} ${about} -->`;
-    const text = [advisory.what, advisory.why, ...advisory.actions.map((line) => `- ${line}`)];
-    const body = guardOutbound(`${text.join("\n\n")}\n\n${marker}`, {
+    const tags = Object.values(target.settings.tags);
+    const prose = [
+      advisory.what,
+      advisory.why,
+      ...advisory.actions.map((line) => `- ${line}`),
+    ].join("\n\n");
+    const said = advisory.untrusted
+      ? guardOutbound(prose, {
+          origin: "untrusted",
+          maxChars: DEFAULT_MAX_COMMENT_CHARS,
+          commandTags: tags,
+        }).text
+      : prose;
+    const body = guardOutbound(`${said}\n\n${marker}`, {
       origin: "host",
       maxChars: DEFAULT_MAX_COMMENT_CHARS,
-      commandTags: Object.values(target.settings.tags),
+      commandTags: tags,
     }).text;
     const result = await postOnce(deps, ctx, target, {
       threadKey,
@@ -426,6 +474,8 @@ interface ActOn {
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
+  /** Report mode still asks for a comparison that has not been stored, and the pass does not wait for it. */
+  readonly reportLostBase: boolean;
   readonly retryTag: string;
   readonly scans: ScanFacts;
   /** True when earlier approvals stopped counting because Hail pushed the head, or because the base branch changed. */
@@ -450,11 +500,15 @@ async function act(
   if (!quiet && decision.kind !== "retry" && !limited) await deps.waits.clear(threadKey);
   if (decision.kind === "merge") {
     ctx.log.event("gate.passed", { head: decision.head, merges: on.canMerge });
+    // Report mode does not wait, so a comparison that is still due is asked for here.
+    const pending = on.scans["base-changes"]?.outcome === "pending";
+    const ask = on.reportLostBase && pending && on.scans.ask !== null ? [on.scans.ask] : [];
+    if (ask.length > 0) ctx.log.event("gate.scan-asked", { head });
     return {
       kind: "done",
       reason: "gate-pass",
       summary: "every gate condition holds",
-      followUps: on.canMerge ? [executeJob(threadKey, decision.head)] : [],
+      followUps: [...(on.canMerge ? [executeJob(threadKey, decision.head)] : []), ...ask],
     };
   }
   const { blocker } = decision;

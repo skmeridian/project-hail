@@ -381,6 +381,19 @@ export function wordsAfterTag(body: string, tag: string): string[] {
     .filter((word) => word !== "");
 }
 
+/**
+ * The rest of each line that issues `tag` (see {@link mentionsTag}), without
+ * the lines on which the tag stands alone. The text is what its author typed.
+ */
+export function restAfterTag(body: string, tag: string): string[] {
+  if (!usableTag(tag)) return [];
+  return scanLines(body)
+    .filter(surelyBegins)
+    .filter((line) => !line.inert && lineStartsWithTag(line.text, tag))
+    .map((line) => line.text.trimStart().slice(tag.length).trim())
+    .filter((rest) => rest !== "");
+}
+
 function defangOnce(text: string, tags: readonly string[]): string {
   return scanLines(text)
     .map((line) => {
