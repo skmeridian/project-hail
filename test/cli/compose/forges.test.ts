@@ -8,7 +8,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import type { ForgeConfig, HailConfig } from "../../../src/config/types.js";
 import { SharedPauses } from "../../../src/forge/sharedPauses.js";
 import type { FetchFn } from "../../../src/forge/transport.js";
-import { RateLimited } from "../../../src/forge/types.js";
+import { RateLimited, isHostError } from "../../../src/forge/types.js";
 import { minimal } from "../../config/fixtures.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { FakeConfigFiles } from "../../fakes/configFiles.js";
@@ -267,6 +267,104 @@ describe("composed forges: signing in as an app", () => {
     assert.equal(cloning.password, "invented-installation-value");
     const permissions = { metadata: "read", contents: "read" };
     assert.deepEqual(asked.at(-1), { repositories: ["widgets"], permissions });
+  });
+});
+
+describe("composed forges: an app that holds few permissions", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const repo = { forgeId: "main", slug: "octo-org/widgets" };
+  const pr = { repo, number: 7 };
+  const issue = "/repos/octo-org/widgets/issues/7";
+
+  /** GitHub with an app that may not write `denied`. `sent` holds each call and whose token it carried. */
+  async function appWithout(denied: string) {
+    const main = {
+      ...{ kind: "github", bot_id: "4000", webhook: { secret: "${env:HOOK}" } },
+      auth: { type: "app", app_id: 4242, private_key: "${env:APP_KEY}" },
+      operator_token: "${env:OPERATOR}",
+    };
+    const config = parseConfig(
+      minimal({ forges: { main }, repos: { "octo-org/widgets": { mode: "live" } } }),
+    );
+    const clock = new FakeClock();
+    const sent: string[] = [];
+    const fetch: FetchFn = (url, init) => {
+      const { pathname } = new URL(url);
+      const at = clock.now().toISOString();
+      const answer = (): [number, unknown] => {
+        if (pathname.endsWith("/installation")) return [200, { id: 77 }];
+        if (pathname.endsWith("/access_tokens")) {
+          const { permissions } = JSON.parse(String(init.body)) as {
+            permissions: Record<string, string>;
+          };
+          // As GitHub: one permission the app does not hold refuses the whole request.
+          if (permissions[denied] === "write") return [422, { message: "not granted" }];
+          const expires_at = new Date(clock.now().getTime() + 3_600_000).toISOString();
+          return [201, { token: "invented-installation-value", expires_at }];
+        }
+        const credential = init.headers["authorization"]?.split(" ")[1];
+        const by = credential === "invented-operator-value" ? "operator" : "app";
+        sent.push(`${init.method} ${pathname} ${by}`);
+        if (pathname.endsWith("/labels")) return [200, []];
+        const user = { id: 4000, login: "hail[bot]", type: "Bot" };
+        return [201, { id: 1, body: "Hello.", created_at: at, updated_at: at, user }];
+      };
+      const [status, body] = answer();
+      const forEach = (callback: (value: string, name: string) => void): void => {
+        callback("application/json", "content-type");
+      };
+      const text = () => Promise.resolve(JSON.stringify(body));
+      return Promise.resolve({ status, headers: { forEach }, text });
+    };
+    const env = {
+      ...{ APP_KEY: pem, HOOK: "invented-webhook-secret-value" },
+      OPERATOR: "invented-operator-value",
+    };
+    const files = new FakeConfigFiles({});
+    const forges = await composeForges(config, {
+      secrets: composeSecrets(config, { env, files, now: () => clock.now() }),
+      ...{ fetch, clock, log: new MemoryLogger() },
+    });
+    // Writes are a second apart, and this clock moves only when told to.
+    return {
+      host: forges.get("main"),
+      sent,
+      wait: () => {
+        clock.advance(1000);
+      },
+    };
+  }
+
+  it("posts comments and labels without write access to contents, and cannot merge", async () => {
+    const { host, sent, wait } = await appWithout("contents");
+    assert.equal((await host.comments.post({ kind: "pr", ...pr }, "Hello.")).id, "1");
+    wait();
+    await host.labels?.add({ kind: "pr", ...pr }, ["bot"]);
+    assert.deepEqual(sent, [`POST ${issue}/comments app`, `POST ${issue}/labels app`]);
+    wait();
+    await assert.rejects(
+      host.prs.merge(pr, { method: "squash", expectedHead: "a".repeat(40) }),
+      (error) => isHostError(error, "validation"),
+    );
+    assert.equal(sent.length, 2, "no merge is sent");
+  });
+
+  it("posts as the operator with the token of the operator", async () => {
+    const { host, sent } = await appWithout("issues");
+    await host.comments.post({ kind: "pr", ...pr }, "Hello.", { as: "operator" });
+    assert.deepEqual(sent, [`POST ${issue}/comments operator`]);
+  });
+
+  it("names the permissions it needs when it may not post", async () => {
+    const { host, sent } = await appWithout("issues");
+    await assert.rejects(
+      host.comments.post({ kind: "pr", ...pr }, "Hello."),
+      (error) =>
+        isHostError(error, "forbidden") &&
+        /Issues: write and Pull requests: write/u.test(error.message),
+    );
+    assert.deepEqual(sent, []);
   });
 });
 
