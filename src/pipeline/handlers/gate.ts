@@ -15,7 +15,7 @@ import {
   roundBrakeNotice,
 } from "../notices.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
-import type { Blocker, Notice } from "../types.js";
+import type { Blocker, GateResult, Notice } from "../types.js";
 
 import { THREADS_FIRST, fixedBeforeThreads } from "./advisoryFix.js";
 import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
@@ -278,7 +278,12 @@ async function evaluate(
   const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
   if (setup === null) return gateMissing(ctx, EVENT, threadKey, head, target.settings.tags.retry);
   await endScanWait(deps, target, threadKey, head, facts.scans);
-  let decision = decideStop(setup.gate.evaluate(facts.snapshot, facts.inputs));
+  const mergedElsewhere = target.settings.clearCheck !== undefined && setup.merge.mode === "manual";
+  const decide = (inputs: GateFacts["inputs"]): GateDecision => {
+    const result = setup.gate.evaluate(facts.snapshot, inputs);
+    return decideStop(mergedElsewhere ? budgetLast(result) : result);
+  };
+  let decision = decide(facts.inputs);
   /** The pull request is in a merge queue that may wait for Hail's own check. */
   let inQueue = false;
   if (
@@ -291,7 +296,7 @@ async function evaluate(
     const { takenAt } = facts.snapshot;
     const since = await waitSince(deps, target, threadKey, head, bound, takenAt);
     const inputs = { ...facts.inputs, waitingSince: { reason, since } };
-    decision = withEarliestExpiry(decideStop(setup.gate.evaluate(facts.snapshot, inputs)), bound);
+    decision = withEarliestExpiry(decide(inputs), bound);
   }
   const { files } = facts.rules;
   const pull = facts.snapshot.pr.ok ? facts.snapshot.pr.value : target.pull;
@@ -370,6 +375,7 @@ async function evaluate(
     stages: deps.stages(target.repo),
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
+    mergedElsewhere,
     reportLostBase: target.settings.lostBaseChanges === "report",
     scans: facts.scans,
     scanStopTold: scanTold.told,
@@ -487,6 +493,8 @@ interface ActOn {
   readonly head: string;
   /** False when no merge executor is registered: a pass is then recorded and nothing is queued. */
   readonly canMerge: boolean;
+  /** Another program merges on the check that nothing holds the pull request back (`checks.publish.clear`). */
+  readonly mergedElsewhere: boolean;
   /** Report mode still asks for a comparison that has not been stored, and the pass does not wait for it. */
   readonly reportLostBase: boolean;
   readonly retryTag: string;
@@ -496,6 +504,18 @@ interface ActOn {
   readonly stages: StagePolicy;
   /** Reads the tip of the base branch. Asked only before an update. */
   baseTip(): Promise<string>;
+}
+
+const isBudget = ({ reason }: Blocker): boolean => reason === "budget-exhausted";
+
+/**
+ * The same result with the budget behind everything else. It pays for agents and for nothing else,
+ * so a wait that ends by itself stays quiet, and an agent that is needed says itself that it cannot run.
+ */
+function budgetLast(result: GateResult): GateResult {
+  if (result.kind === "pass") return result;
+  const others = result.blockers.filter((blocker) => !isBudget(blocker));
+  return { ...result, blockers: [...others, ...result.blockers.filter(isBudget)] };
 }
 
 /** Carries out one gate decision. Exhaustive over the stop taxonomy. */
@@ -560,6 +580,10 @@ async function act(
         reason: blocker.reason,
       });
     case "refuse": {
+      // Nothing is left to pay for, and the other merger goes on: a notice would only stop people.
+      if (on.mergedElsewhere && decision.blockers.every(isBudget)) {
+        return done(`stopped: ${blocker.reason}, and nothing else is missing`);
+      }
       // That the scans of this head did not finish is one stop, whichever scan it is and however it showed.
       if (on.scanStopTold) return done(`stopped: ${blocker.reason}, already told`);
       if (
