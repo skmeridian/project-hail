@@ -195,6 +195,17 @@ export type PreparedCheckout =
  * sees.
  */
 export interface FixCheckout extends Checkout {
+  /** The commit the agent starts from: the requested head, or the host's merge of the base branch into it. */
+  readonly start: string;
+  /**
+   * What `onNewestBase` came to, with the tip of the base branch it read. Null: it was not asked for.
+   * `merged`: `start` is that merge, and a push sends it together with the fix. `up-to-date`: the head
+   * already has the tip. `conflict`: the checkout is at the requested head, and nothing was merged.
+   */
+  readonly onBase: {
+    readonly kind: "merged" | "up-to-date" | "conflict";
+    readonly baseSha: string;
+  } | null;
   /**
    * Runs the operator's setup (`checks.setup`) here, once, before an agent
    * works in the checkout. Nothing it does becomes part of the fix: only
@@ -209,7 +220,7 @@ export interface FixCheckout extends Checkout {
    * one commit adds and a later one removes, and both would be pushed.
    */
   pendingDiff(): Promise<string>;
-  /** The local head: the commit id a push would send. The starting head when nothing was committed. */
+  /** The local head: the commit id a push would send. `start` when nothing was committed. */
   head(): Promise<string>;
   /**
    * Every commit a push of `head` brings that `start` does not already have,
