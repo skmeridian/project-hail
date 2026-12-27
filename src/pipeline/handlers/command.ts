@@ -570,7 +570,7 @@ async function runComment(
           decision = { allowed: false, action, role: decision.role, reason: "role-too-low" };
           denialWhy = "the account does not have write access to the repository";
         } else if (write === "unread") {
-          decision = { allowed: false, action, role: decision.role, reason: "role-too-low" };
+          decision = { allowed: false, action, role: decision.role, reason: "role-unreadable" };
           denialWhy = "the account's permission on the repository could not be read";
         }
       }
@@ -601,10 +601,7 @@ async function runComment(
         decision.reason === "rate-unreadable" ||
         // Without facts the forge does not say who edited: reading again would not help.
         (decision.reason === "editor-unreadable" && facts.editorFacts !== null);
-      // This command answers at once: waiting would look like the loss still stood.
-      const answered = name === "acceptBaseLoss" && decision.reason === "role-unreadable";
-      if (unread && !answered)
-        throw new TransientError(`the command cannot be judged (${decision.reason})`);
+      if (unread) throw new TransientError(`the command cannot be judged (${decision.reason})`);
     }
     // Audited before acting: a command that cannot be audited does not run.
     await recordDecision({ log: ctx.log, audit: deps.audit }, decision, {

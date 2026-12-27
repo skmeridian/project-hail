@@ -349,6 +349,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "retry-brake": "A step failed too often at this commit, and Hail stopped trying.",
   "reviewer-flip-flop": "The reviews contradict each other from round to round.",
   "role-too-low": "The account does not hold the role this command needs.",
+  "role-unreadable": "Whether the account may give this command could not be read.",
   "risky-change-approver-unread":
     "Whether somebody who approved this risky change may approve it could not be read.",
   "risky-change-unapproved": "A risky change needs the approval of a person.",

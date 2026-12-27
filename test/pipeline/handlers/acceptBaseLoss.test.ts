@@ -164,11 +164,17 @@ describe("accept-base-loss", () => {
     assert.match(posts(s).join("\n"), /does not hold the role this command needs/u);
   });
 
-  it("refuses when the account's permission cannot be read", async () => {
+  it("tries again, then refuses, when the account's permission cannot be read", async () => {
     const s = await setup();
     showComparison(s, [lost("src/widget.ts")]);
     s.harness.permissions.failWith = new Error("the forge did not answer");
-    const report = await s.say(ALICE, command(MERGE, ["src/widget.ts"]));
+    let report = await s.say(ALICE, command(MERGE, ["src/widget.ts"]));
+    assert.deepEqual([report.job.state, posts(s)], ["queued", []], "tried again first");
+    while (report.job.state === "queued") {
+      const { kind, threadKey, dedupeKey, payload, availableAt } = report.job;
+      s.harness.clock.advance(availableAt.getTime() - s.harness.clock.now().getTime());
+      report = await s.harness.run({ kind, threadKey, dedupeKey, payload });
+    }
     assert.equal(report.job.outcome?.reason, "denied");
     assert.deepEqual(await accepted(s), []);
     assert.match(posts(s).join("\n"), /permission on the repository could not be read/u);
