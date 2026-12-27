@@ -434,6 +434,7 @@ export class FakeFixCheckouts {
       return value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
     };
     return Promise.resolve({
+      ...{ start: request.headSha, onBase: null },
       cwd: "checkout",
       scratchDir: "scratch",
       contains: () => Promise.resolve(false),

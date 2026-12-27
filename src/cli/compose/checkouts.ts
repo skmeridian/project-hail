@@ -47,6 +47,7 @@ import type {
   CommitIdentity,
   HostGit,
   MergeOptions,
+  MergeOutcome,
   LockfileRegeneration,
   PushOutcome,
   PushPolicy,
@@ -186,6 +187,9 @@ function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
  * - No credential is part of anything handed to an agent.
  * - A commit of shadow mode is checked out only when the stored one was built
  *   on the requested head and passes every check of `unbundleCommit`.
+ * - A fix that starts from a base merge is pushed together with that merge,
+ *   and the merge is never pushed alone. The push still expects the head the
+ *   pull request had.
  * - A base merge is pushed as the merge of the tip this checkout fetched, so
  *   the push policy never judges what the base branch brought in. After an
  *   agent worked on a conflict, only the commit the host made of its files is.
@@ -263,6 +267,32 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     }
   };
 
+  /** How a base merge rebuilds the lockfiles both sides changed. */
+  const mergeOptions = (
+    forJob: { readonly jobId: string; readonly onActivity?: () => void },
+    signal: AbortSignal,
+  ): MergeOptions => {
+    const { rebuildLockfile } = options;
+    return {
+      signal,
+      ...(rebuildLockfile === undefined
+        ? {}
+        : { regenerate: (job) => rebuildLockfile({ ...job, ...forJob, signal }) }),
+    };
+  };
+  /** Merges the tip of the base branch into the workspace. Nothing is pushed. */
+  const mergeBaseInto = async (
+    request: Omit<CheckoutRequest, "profile">,
+    workspace: Workspace,
+    merging: MergeOptions,
+  ): Promise<MergeOutcome> => {
+    const { repo } = request.pull.ref;
+    const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
+    const auth = { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) };
+    const { baseBranch } = request.pull;
+    return options.hostGitFor(repo).mergeBase(workspace, baseBranch, auth, merging);
+  };
+
   const syncCheckout = (
     request: Omit<CheckoutRequest, "profile">,
     lease: WorkspaceLease,
@@ -283,26 +313,15 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     let accepted = false;
     const { jobId, onActivity } = request;
     const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
-    const { rebuildLockfile } = options;
-    const merging = (signal: AbortSignal): MergeOptions => ({
-      signal,
-      ...(rebuildLockfile === undefined
-        ? {}
-        : { regenerate: (job) => rebuildLockfile({ ...job, ...forJob, signal }) }),
-    });
+    const merging = (signal: AbortSignal): MergeOptions => mergeOptions(forJob, signal);
     return {
       cwd: workspace.path,
       scratchDir: workspace.tempDir,
       workspaceId: workspace.resourceId,
       release: (given) => lease.release(given),
       mergeBase: async (signal) => {
-        const credentials = await forges.get(repo.forgeId).identity.gitCredentials(repo);
-        const auth = {
-          url: workspace.remoteUrl,
-          ...(credentials === null ? {} : { credentials }),
-        };
         made = null;
-        const merged = await hostGit.mergeBase(workspace, pull.baseBranch, auth, merging(signal));
+        const merged = await mergeBaseInto(request, workspace, merging(signal));
         const { kind, theirs: baseSha } = merged;
         theirs = baseSha;
         if (kind !== "merged") return { kind, baseSha };
@@ -363,9 +382,12 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     request: CheckoutRequest,
     lease: WorkspaceLease,
     workspace: Workspace = lease.workspace,
+    onBase: FixCheckout["onBase"] = null,
   ): FixCheckout => {
     const remoteSha = request.headSha;
-    const unpushed = workspace.headSha !== remoteSha;
+    const start = workspace.headSha;
+    // A merge the host made here is sent with the fix; a commit of shadow mode never is.
+    const unpushed = start !== remoteSha && onBase?.kind !== "merged";
     const { signal } = request;
     const { repo } = request.pull.ref;
     const hostGit = options.hostGitFor(repo);
@@ -381,6 +403,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
     let setupLeft = false;
     return {
       ...directories(request, lease, workspace),
+      ...{ start, onBase },
       release: (given) => lease.release(setupLeft ? { processLeft: true } : given),
       prepare: async (signal) => {
         const { runFixSetup } = options;
@@ -418,6 +441,10 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       push: async (mode, commit) => {
         if (mode === "send" && unpushed) {
           throw new Error("a commit of shadow mode is never pushed");
+        }
+        // The base merge alone is no fix: it would move the head and cost a review for nothing.
+        if (onBase?.kind === "merged" && commit === start) {
+          return { kind: "nothing-to-push", head: remoteSha };
         }
         const check = { commit, baseTip, expectedRemoteHead: remoteSha, signal };
         const outcome = await pushFrom(workspace, hostGit, mode, check);
@@ -575,7 +602,16 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       acquire: async (request) => {
         const lease = await acquire(request);
         try {
-          return fixCheckout(request, lease);
+          if (request.onNewestBase !== true) return fixCheckout(request, lease);
+          const { workspace } = lease;
+          const { jobId, onActivity, signal } = request;
+          const forJob = { jobId, ...(onActivity === undefined ? {} : { onActivity }) };
+          const merged = await mergeBaseInto(request, workspace, mergeOptions(forJob, signal));
+          const { kind, theirs: baseSha } = merged;
+          if (kind !== "merged") return fixCheckout(request, lease, workspace, { kind, baseSha });
+          const hostGit = options.hostGitFor(request.pull.ref.repo);
+          const placed = hostGit.startingAt(workspace, merged.head);
+          return fixCheckout(request, lease, placed, { kind, baseSha });
         } catch (error) {
           await lease.release();
           throw error;
