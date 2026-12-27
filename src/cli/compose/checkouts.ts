@@ -393,6 +393,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, signal),
       head: () => hostGit.head(workspace, signal),
+      broughtCommits: (start, head) => hostGit.commitsBrought(workspace, start, head, signal),
       measure: async (commit) => {
         const exclusions = options.sizeExclusionsFor(repo);
         const { lockfiles } = exclusions;

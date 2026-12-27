@@ -2,9 +2,11 @@ import { TransientError } from "../../core/types.js";
 import type { Logger } from "../../core/types.js";
 import { RateLimited, isHostError } from "../../forge/types.js";
 import type { Actor, Comment, ConsentGrant, ConsentPolicy, PullCommit } from "../../forge/types.js";
-import type { PrRef, PullRequest, Target } from "../../forge/types.js";
+import type { BranchHistory, PrRef, PullRequest, Target } from "../../forge/types.js";
 import type { Readable } from "../types.js";
 import { readable, unreadable } from "../types.js";
+import { judgeCommits, judgeHistory, vouch } from "./botPush.js";
+import type { PushRecord, Vouched } from "./botPush.js";
 import { commandIn, countsFrom, deriveCommandConsent, unsureText } from "./command.js";
 import type { CommandPolicy, UnsureText } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
@@ -17,6 +19,7 @@ import {
   identified,
   isSelfAccount,
   isTrustedAccount,
+  selfIds,
   withOptInByRole,
 } from "./types.js";
 import type { ListedBotFacts } from "./types.js";
@@ -47,6 +50,18 @@ export interface ConsentReaderDeps extends ConsentContext {
    * that opt-in is unreadable.
    */
   commitsOf?(pull: PullRequest): Promise<readonly PullCommit[]>;
+  /**
+   * Who changed the head branch (`PullRequests.branchChanges`). Read only
+   * where {@link commitsOf} is read, and only once those commits are
+   * acceptable. Without it that opt-in is unreadable: the host cannot say
+   * who pushed.
+   */
+  branchChanges?(pull: PullRequest): Promise<BranchHistory>;
+  /**
+   * Hail's records of pushes to this pull request. Absent: nothing is on record, which is not a failure to read.
+   * A throw means the record cannot be read, and consent is unreadable.
+   */
+  ownPushes?(threadKey: string): Promise<readonly PushRecord[]>;
   /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
   stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
   /** See {@link OptInByRole}. Without it only the installation's own list may opt in. */
@@ -98,7 +113,8 @@ function after(decision: ConsentDecision, failure: Omit<Failure, "read">): Conse
  *   the author's stable account id; an author the forge reported without one
  *   is not trusted and no further read is made. A listed bot is the
  *   exception: the opt-in is read, and the commits are read only when that
- *   signal is present. A person's pull request never asks for either.
+ *   signal is present. Who changed the branch is read only after those
+ *   commits are acceptable. A person's pull request never asks for either.
  * - Under `label`, who applied the label is read from the forge on every
  *   call, and only when the label is present. It is never taken from an event.
  * - A stop by `off` ends consent in every mode, until an opt-in that is known
@@ -147,7 +163,10 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
       );
       const since = grant.read.ok ? (grant.read.value?.at ?? null) : null;
       const failed = commits !== undefined && !commits.read.ok ? commits : (role.failure ?? grant);
-      return after(await unlessStopped(deps, pr, decision, since), failed);
+      return withListedDetail(
+        after(await unlessStopped(deps, pr, decision, since), failed),
+        commits,
+      );
     }
     if (policy.mode === "reviewer" && listed) return readListedReviewer(deps, pr, pull);
     if (policy.mode !== "command" || (!authorTrusted && !listed)) {
@@ -168,7 +187,7 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
     );
     const failed = commits !== undefined && !commits.read.ok ? commits : (role.failure ?? {});
     const decision = after(evaluateConsent(policy, facts, role.ctx), failed);
-    return unlessStopped(deps, pr, decision, record?.at ?? null);
+    return withListedDetail(await unlessStopped(deps, pr, decision, record?.at ?? null), commits);
   };
 }
 
@@ -201,7 +220,7 @@ async function readListedReviewer(
   const failed = !review.read.ok ? review : !commits.read.ok ? commits : (role.failure ?? {});
   const since = review.read.ok ? (review.read.value?.at ?? null) : null;
   const decision = evaluateConsent(policy, facts, role.ctx);
-  return after(await unlessStopped(deps, pr, decision, since), failed);
+  return withListedDetail(after(await unlessStopped(deps, pr, decision, since), failed), commits);
 }
 
 /** The decision, unless a stop by `off` stands against an opt-in given at `since`. Asked only when consent is granted. */
@@ -267,24 +286,149 @@ async function readReviewGrant(
   }
 }
 
-/** True when every commit is linked to the listed bot and to nobody else. A missing link is foreign. */
-async function readBotCommits(
+/**
+ * Why a listed bot's commits and branch history do or do not let the opt-in
+ * count. `read` is true when they do, false when they end it, and unreadable
+ * when they could not be judged.
+ */
+interface ListedRead {
+  readonly read: Readable<boolean>;
+  readonly retryAt?: Date;
+  readonly lasting?: true;
+  readonly passing?: true;
+  readonly detail?: string;
+}
+
+const NO_HOST = "the code host cannot list the changes of a branch";
+const HEAD_MOVED = "the head moved while the changes of the branch were read";
+const RECORD_UNREADABLE = "Hail's record of a push could not be read";
+
+/**
+ * The commits, then who changed the branch. The branch is not read when a
+ * commit already ends the opt-in, nor when the commits themselves could not
+ * be read. A record that cannot be read is unreadable consent, not a foreign
+ * commit. A list that does not yet reach the head, and a head that moved
+ * between the two reads, are unreadable for the moment.
+ */
+async function readBotCommits(deps: ConsentReaderDeps, pull: PullRequest): Promise<ListedRead> {
+  const listed = await readCommitList(deps, pull);
+  if (!listed.ok) return listed.failure;
+  const botId = identified(pull.author)?.id ?? "";
+  const threadKey = deps.threadKeyOf(pull.ref);
+  let vouched: Vouched | null = null;
+  const load = async (): Promise<ListedRead | null> => {
+    if (vouched !== null) return null;
+    if (deps.ownPushes === undefined) {
+      vouched = vouch([], threadKey);
+      return null;
+    }
+    let records: readonly PushRecord[];
+    try {
+      records = await deps.ownPushes(threadKey);
+    } catch (err) {
+      return { ...failureOf(err, "push record"), detail: RECORD_UNREADABLE };
+    }
+    vouched = vouch(records, threadKey);
+    if (!vouched.unreadable) return null;
+    return { read: unreadable("unreadable", RECORD_UNREADABLE), detail: RECORD_UNREADABLE };
+  };
+
+  const commits = judgeCommits(listed.commits, botId, null);
+  if (commits.kind === "need") {
+    const failed = await load();
+    if (failed !== null) return failed;
+    if (vouched === null) return unreadableRecord();
+    const again = judgeCommits(listed.commits, botId, vouched);
+    if (again.kind === "foreign") return { read: readable(false), detail: again.detail };
+    if (again.kind === "unreadable") return unreadableRecord(again.detail);
+    if (again.kind !== "ok") return unreadableRecord();
+  }
+
+  if (deps.branchChanges === undefined) {
+    return { read: unreadable("unreadable", NO_HOST), lasting: true, detail: NO_HOST };
+  }
+  let history: BranchHistory;
+  try {
+    history = await deps.branchChanges(pull);
+  } catch (err) {
+    return failureOf(err, "branch changes");
+  }
+  let fresh: PullRequest;
+  try {
+    fresh = await deps.getPr(pull.ref);
+  } catch (err) {
+    return failureOf(err, "pull request");
+  }
+  if (fresh.headSha !== pull.headSha) {
+    return { read: unreadable("unreadable", HEAD_MOVED), passing: true, detail: HEAD_MOVED };
+  }
+  let historyVerdict = judgeHistory(history, pull.headSha, botId, selfIds(deps), vouched);
+  if (historyVerdict.kind === "need") {
+    const failed = await load();
+    if (failed !== null) return failed;
+    if (vouched === null) return unreadableRecord();
+    historyVerdict = judgeHistory(history, pull.headSha, botId, selfIds(deps), vouched);
+  }
+  if (historyVerdict.kind === "late") {
+    return {
+      read: unreadable("unreadable", historyVerdict.detail),
+      passing: true,
+      detail: historyVerdict.detail,
+    };
+  }
+  if (historyVerdict.kind === "foreign") {
+    return { read: readable(false), detail: historyVerdict.detail };
+  }
+  if (historyVerdict.kind === "unreadable") return unreadableRecord(historyVerdict.detail);
+  if (historyVerdict.kind !== "ok") return unreadableRecord();
+  return { read: readable(true) };
+}
+
+function unreadableRecord(detail = RECORD_UNREADABLE): ListedRead {
+  return { read: unreadable("unreadable", detail), detail };
+}
+
+async function readCommitList(
   deps: ConsentReaderDeps,
   pull: PullRequest,
-): Promise<Omit<Failure, "read"> & { readonly read: Readable<boolean> }> {
+): Promise<
+  | { readonly ok: true; readonly commits: readonly PullCommit[] }
+  | { readonly ok: false; readonly failure: ListedRead }
+> {
   if (deps.commitsOf === undefined) {
-    return { read: unreadable("unreadable", "commits: the forge cannot list them") };
+    return {
+      ok: false,
+      failure: { read: unreadable("unreadable", "commits: the forge cannot list them") },
+    };
   }
   try {
-    const botId = identified(pull.author)?.id ?? "";
-    const commits = await deps.commitsOf(pull);
-    const onlyBot = commits.every(
-      (commit) => commit.accountIds.length > 0 && commit.accountIds.every((id) => id === botId),
-    );
-    return { read: readable(onlyBot) };
+    return { ok: true, commits: await deps.commitsOf(pull) };
   } catch (err) {
-    return failureOf(err, "commits");
+    return { ok: false, failure: failureOf(err, "commits") };
   }
+}
+
+/**
+ * Puts the listed-bot sentence on a decision evaluate already refused for
+ * that reason. A different reason (the granter, the label) keeps its own.
+ */
+function withListedDetail(
+  decision: ConsentDecision,
+  listed: ListedRead | undefined,
+): ConsentDecision {
+  const detail = listed?.detail;
+  if (detail === undefined || listed === undefined) return decision;
+  if (listed.read.ok && !listed.read.value && decision.reason === "foreign-commit") {
+    return { ...decision, detail };
+  }
+  if (
+    !listed.read.ok &&
+    (decision.reason === "unreadable" || decision.reason === "rate-limited") &&
+    decision.detail === "commits could not be read"
+  ) {
+    return { ...decision, detail };
+  }
+  return decision;
 }
 
 async function readCommandState(

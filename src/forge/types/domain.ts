@@ -228,6 +228,35 @@ export interface PullCommit {
   readonly emails: readonly string[];
 }
 
+/**
+ * How one change of a branch is recorded. `merge` is a merge the host itself
+ * recorded (`pr_merge`, a merge queue). `other` is a kind this code does not
+ * know. A created or deleted branch may use an all-zero commit id.
+ */
+export type BranchChangeKind =
+  "created" | "pushed" | "force-pushed" | "deleted" | "merge" | "other";
+
+/** One recorded change of a branch. `actorId` is absent when the host named nobody. */
+export interface BranchChange {
+  readonly kind: BranchChangeKind;
+  readonly actorId?: string;
+  /** The commit the branch pointed at before this change. */
+  readonly before: Sha;
+  /** The commit the branch pointed at after this change. */
+  readonly after: Sha;
+  readonly at: IsoTime;
+}
+
+/**
+ * The changes of one branch, newest first.
+ * `cutOff` means further changes existed and were not read. That is not an
+ * empty list and not a finished one.
+ */
+export interface BranchHistory {
+  readonly changes: readonly BranchChange[];
+  readonly cutOff: boolean;
+}
+
 /** One file changed by a pull request. */
 export interface ChangedFile {
   readonly path: string;
