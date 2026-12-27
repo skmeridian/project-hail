@@ -158,6 +158,7 @@ describe("decideVerdict: a pass must cover every changed file", () => {
     const decision = decide(clean, head, {
       changedFiles: null,
       suppliedInFull: ["src/widgets/a.ts"],
+      heldChange: true,
       filesRead: ["src/widgets/a.ts"],
     });
     assert.equal(decision.verdict, "unparseable");
@@ -185,7 +186,8 @@ describe("decideVerdict: a pass must cover every changed file", () => {
       "src/widgets/c.ts",
     ]);
     assert.equal(
-      coverageSummary({ changedFiles: null, suppliedInFull: [], filesRead: null }).truncated,
+      coverageSummary({ changedFiles: null, suppliedInFull: [], heldChange: true, filesRead: null })
+        .truncated,
       true,
     );
   });
