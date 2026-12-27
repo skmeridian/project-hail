@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { HandlerContext } from "../../../src/core/types.js";
 import {
   LAST_LOOK_MS,
   MERGE_EFFECT,
@@ -237,8 +238,36 @@ describe("a comment that waits for its turn", () => {
     assert.ok(settings);
     const known = { permissions: undefined, roles: new Map(), settings, epoch: s.h.epoch };
     const scope = { host: s.h.deps.forges.get(repo.forgeId), repo, pr: s.pr.ref, ...known };
+    const at = s.h.clock.now();
     const lease = { jobId: "1", workerId: "host-a:1:g1", attempt: 1 };
-    const result = await postOnce(s.h.deps, { lease }, scope, {
+    const ctx: HandlerContext = {
+      job: {
+        id: lease.jobId,
+        kind: "run.notice",
+        dedupeKey: `${s.key}:test`,
+        threadKey: s.key,
+        payload: {},
+        state: "claimed",
+        attempts: 1,
+        availableAt: at,
+        claimedBy: lease.workerId,
+        claimedAt: at,
+        heartbeatAt: at,
+        lastActivityAt: null,
+        finishedAt: null,
+        error: null,
+        outcome: null,
+        deliveryId: null,
+        createdAt: at,
+      },
+      lease,
+      heartbeat: () => Promise.resolve(),
+      activity: () => undefined,
+      log: s.h.log,
+      signal: new AbortController().signal,
+      clock: s.h.clock,
+    };
+    const result = await postOnce(s.h.deps, ctx, scope, {
       ...{ threadKey: s.key, effectKind: "test-post", effectKey: "one", body: "A notice" },
       isThisPost: ({ body }) => body === "A notice",
     });

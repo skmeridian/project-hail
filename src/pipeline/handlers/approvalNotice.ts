@@ -1,4 +1,5 @@
 /** The one message a pull request gets when nothing is missing but an approval that only Hail asks for. */
+import { RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import { quotedPath } from "../limits/conflictTries.js";
 import { buildNotice } from "../notices.js";
@@ -6,6 +7,7 @@ import type { ApprovalAsk, Blocker, Notice } from "../types.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
+import { OffFoundError } from "./post.js";
 import { postNotice } from "./postNotice.js";
 import { SCANS } from "./scan.js";
 import type { ScanFacts } from "./scan.js";
@@ -79,7 +81,7 @@ export function approvalNotice(
  */
 export async function askForApproval(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease" | "log">,
+  ctx: HandlerContext,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
   blockers: readonly Blocker[],
@@ -102,6 +104,8 @@ export async function askForApproval(
     if (result === "no-consent" || result === "not-owned") return;
     for (const id of ids) await markDone(deps, scope, fact(id));
   } catch (error) {
+    if (error instanceof OffFoundError || error instanceof RunnersPausedError) throw error;
+    if (isLeaseNotHeld(error)) throw error;
     ctx.log.event("notice.waiting-failed", {
       head,
       error: error instanceof Error ? error.name : "unknown",

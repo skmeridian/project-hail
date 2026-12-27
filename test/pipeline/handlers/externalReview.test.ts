@@ -19,7 +19,7 @@ import { createReviewerRegistry } from "../../../src/reviewers/registry.js";
 import { createStatusCheckReviewer } from "../../../src/reviewers/statusCheck.js";
 import type { ExternalReviewer, ReviewerPolicy } from "../../../src/reviewers/types.js";
 import { FakeAgentReviewLauncher } from "../../fakes/agentReviewLauncher.js";
-import { BOT } from "./harness.js";
+import { BOT, MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { storeState } from "./parity.js";
 import { createStageHarness } from "./stageHarness.js";
@@ -802,6 +802,22 @@ describe("run.external-review handler", () => {
     const { queued } = await s.run();
     assert.equal(queued.filter((q) => q.kind === "run.notice").length, 1);
     assert.equal(queued[0]?.payload["reason"], "external-pending-expired");
+  });
+
+  it("asks nobody when somebody says off while the request waits, and answers the off", async () => {
+    const s = scene();
+    // The opt-in is on record, as the router writes it.
+    await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
+    await s.h.store.supersedeQueued(s.key, "test");
+    s.h.host.whileWaiting("comments.post", () => {
+      s.h.clock.advance(1_000);
+      s.h.host.addComment(s.target, MONA, "bot:off");
+    });
+    const { job } = await s.run();
+    assert.equal(job.outcome?.reason, "no-consent");
+    assert.deepEqual(s.summons(), []);
+    const posted = s.h.host.peekComments(s.target).map(({ body }) => body);
+    assert.equal(posted.filter((body) => body.startsWith("Hail is off")).length, 1);
   });
 
   it("asks nobody and says nothing without consent", async () => {

@@ -21,7 +21,7 @@ import { logIgnoredSpec } from "./ignoredSpec.js";
 import { waitNotices } from "./pausedNotice.js";
 import { agentStepDeps } from "./ports.js";
 import type { AgentStepDeps, RoleSettings, StepHandler } from "./ports.js";
-import { readConsentOrRetry } from "./post.js";
+import { readConsentOrRetry, stopIfOff } from "./post.js";
 import { logRepoInstructions } from "./repoInstructions.js";
 import { renderResolvePrompt } from "./resolvePrompt.js";
 import { repairPrompt } from "./reviewPrompt.js";
@@ -176,6 +176,7 @@ export function createResolveConflictHandler(kit: HandlerDeps, ports: ResolvePor
       }
       const consent = await readConsentOrRetry(kit, pr);
       if (!consent.granted) return withoutConsent(consent);
+      await stopIfOff(kit, ctx, target, threadKey);
 
       const answer = await resolve(deps, ports, update, {
         ...{ checkout, conflict, baseSha, conflictTry, resolver: resolver.role },

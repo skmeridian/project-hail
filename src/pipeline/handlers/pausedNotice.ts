@@ -1,6 +1,6 @@
 /** The one message a pull request gets while its agent runs wait for something a person can help with. */
 import type { BreakerRecord, HandlerContext } from "../../core/types.js";
-import { CHECKOUTS_LEFT } from "../../core/types.js";
+import { CHECKOUTS_LEFT, RunnersPausedError, isLeaseNotHeld } from "../../core/types.js";
 import { scopeKey } from "../budget.js";
 import { buildNotice } from "../notices.js";
 import type { SignInHelp } from "../../runners/types.js";
@@ -9,6 +9,7 @@ import type { TurnInput } from "./agentTurn.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import type { PauseTally } from "./externalAgentWait.js";
+import { OffFoundError } from "./post.js";
 import { postNotice } from "./postNotice.js";
 
 /** Why an agent was paused, in words. The breaker's own reason is a code. */
@@ -131,7 +132,7 @@ export function longWaitNotice(
 /** What a turn calls before its job goes back to waiting: each posts its notice once per head. */
 export function waitNotices(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease" | "log">,
+  ctx: HandlerContext,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
 ): Required<Pick<TurnInput, "onHeld" | "onCheckoutsLeft">> & {
@@ -148,7 +149,7 @@ export function waitNotices(
 
 async function announcePause(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease" | "log">,
+  ctx: HandlerContext,
   scope: Scope,
   at: { readonly threadKey: string; readonly head: string },
   held: readonly BreakerRecord[],
@@ -177,7 +178,7 @@ async function announcePause(
  */
 async function announce(
   deps: HandlerDeps,
-  ctx: Pick<HandlerContext, "lease" | "log">,
+  ctx: HandlerContext,
   scope: Scope,
   notice: Notice,
 ): Promise<void> {
@@ -186,6 +187,10 @@ async function announce(
     const result = await postNotice(deps, ctx, scope, notice);
     ctx.log.event("notice.waiting", { notice: notice.kind, head, result });
   } catch (error) {
+    // A failed post is logged and the job still waits. An `off`, a role that
+    // cannot be read, or a lost lease is the step's, so it is not swallowed.
+    if (error instanceof OffFoundError || error instanceof RunnersPausedError) throw error;
+    if (isLeaseNotHeld(error)) throw error;
     ctx.log.event("notice.waiting-failed", {
       head,
       error: error instanceof Error ? error.name : "unknown",

@@ -22,7 +22,7 @@ import { baseChange, noteBase } from "./baseSeen.js";
 import { firstStage, stepJob } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { TERMINAL_NOTICE_EFFECT, consentBlockers, ignore, isOutcome, stopJob } from "./common.js";
-import { ConsentWithdrawnError } from "./post.js";
+import { ConsentWithdrawnError, OffFoundError } from "./post.js";
 import { isDone } from "./effect.js";
 import { PARK_LOOK_MS } from "./gate.js";
 import { consentStop, headSince, openStage } from "./stageKit.js";
@@ -271,7 +271,9 @@ export function externalReviewHandler(deps: StageDeps): Handler {
       try {
         reading = await readChain({ ...chain, ctx });
       } catch (error) {
-        if (!(error instanceof ConsentWithdrawnError)) throw error;
+        if (error instanceof OffFoundError || !(error instanceof ConsentWithdrawnError)) {
+          throw error;
+        }
         // Withdrawn while the request to the reviewer waited for its turn: it was not sent.
         return {
           ...ignore(ctx, EVENT, "no-consent", error.message),

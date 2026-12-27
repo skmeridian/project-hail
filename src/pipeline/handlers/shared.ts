@@ -22,7 +22,7 @@ import type { ConflictTry, LoopQuestion, RepeatedConflict } from "./deps.js";
 import { describeHolds, holdsInForce } from "./holds.js";
 import type { HoldDeps } from "./holds.js";
 import type { AgentStepDeps, AgentStepSettings, ReviewStagePolicy } from "./ports.js";
-import { readConsentOrRetry } from "./post.js";
+import { readConsentOrRetry, stopIfOff } from "./post.js";
 import { INTERNAL_SOURCE } from "./reviewAtHead.js";
 import { countsOnBase } from "./reviewedBase.js";
 import type { PresentBase } from "./reviewedBase.js";
@@ -198,7 +198,9 @@ export function stepSettingsOf(deps: AgentStepDeps, scope: Scope): AgentStepSett
  * Invariant: in this order, each before any model call. The repository is
  * owned and configured (`scopeOf`); consent is granted, read fresh; writes
  * are not off (a step nobody could see the result of is not worth a model
- * call); and the repository has agent settings.
+ * call); the repository has agent settings; and no unhandled `off` stands in
+ * the comments. An `off` ends the step the way a run ends. A read that fails
+ * sends the job back, and the model is not called.
  */
 export async function enterStep(
   deps: AgentStepDeps,
@@ -220,6 +222,7 @@ export async function enterStep(
   if (settings === null) {
     return ignored("repo-not-configured", "the repository has no agent settings");
   }
+  await stopIfOff(deps.kit, ctx, scope, ctx.job.threadKey);
   return { scope, threadKey: ctx.job.threadKey, settings, consent };
 }
 

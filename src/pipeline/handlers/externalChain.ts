@@ -15,7 +15,7 @@ import { answersSince } from "./baseSeen.js";
 import type { BaseChange } from "./baseSeen.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import { requireConsent } from "./post.js";
+import { requireConsent, stopIfOff } from "./post.js";
 import {
   describeEffect,
   effect,
@@ -262,7 +262,7 @@ export interface ChainRun {
   /**
    * The job that may summon. Absent: read only (the gate), and nobody is asked.
    */
-  readonly ctx?: Pick<HandlerContext, "lease">;
+  readonly ctx?: HandlerContext;
 }
 
 /** The chain's answer for the head, and what was done to get it. */
@@ -478,7 +478,7 @@ async function summon(
   reviewer: ExternalReviewer,
   attempt: number,
   prior: Unsettled | null,
-  ctx: Pick<HandlerContext, "lease">,
+  ctx: HandlerContext,
 ): Promise<SummonReceipt> {
   const { deps, target, threadKey, setup } = run;
   const { host, pr: ref, settings } = target;
@@ -557,7 +557,10 @@ async function summon(
 
   const named = { threadKey, kind: SUMMON_EFFECT, key, head };
   const ask = (): Promise<SummonReceipt> => reviewer.summon(context);
-  const wanted = (): Promise<void> => requireConsent(deps, ref);
+  const wanted = async (): Promise<void> => {
+    await stopIfOff(deps, ctx, target, threadKey);
+    await requireConsent(deps, ref);
+  };
   const result = await effect(deps, ctx, target, named, ask, probe, wanted);
   if (result.status === "not-owned") throw ownershipLost();
   // Answers that arrived after an earlier attempt count: the receipt keeps the earliest time.

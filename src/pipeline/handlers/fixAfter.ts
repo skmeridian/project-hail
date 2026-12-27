@@ -17,7 +17,13 @@ import { checkNotes } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
 import type { FixThread } from "./fixThreads.js";
 import type { AgentStepDeps, AgentStepSettings } from "./ports.js";
-import { ConsentWithdrawnError, postOnce, requireConsent } from "./post.js";
+import {
+  ConsentWithdrawnError,
+  OffFoundError,
+  postOnce,
+  requireConsent,
+  stopIfOff,
+} from "./post.js";
 import { requireAbsent } from "./postAbsent.js";
 import type { PostResult } from "./post.js";
 import { ownershipLost } from "./shared.js";
@@ -281,6 +287,7 @@ export async function answerThreads(...args: ThreadAnswers): Promise<number> {
   try {
     await answerEach(count, ...args);
   } catch (error) {
+    if (error instanceof OffFoundError) throw error;
     // Withdrawn while a reply waited for its turn: it was not sent, and nothing more is.
     if (!(error instanceof ConsentWithdrawnError)) throw error;
     args[1].ctx.log.event("fix.reply.dropped", { reason: "no-consent" });
@@ -307,7 +314,10 @@ async function answerEach(
   const { host, pr } = scope;
   const selfIds = deps.kit.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
   if (result.threadReplies.length === 0) return;
-  const wanted = (): Promise<void> => requireConsent(deps.kit, pr);
+  const wanted = async (): Promise<void> => {
+    await stopIfOff(deps.kit, ctx, scope, threadKey);
+    await requireConsent(deps.kit, pr);
+  };
   const open = new Map(
     (await host.threads.list(pr))
       .filter((thread) => !thread.resolved)
