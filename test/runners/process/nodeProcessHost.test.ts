@@ -346,6 +346,37 @@ describe("node process host", () => {
     assert.deepEqual(sweeping.activePids(), []);
   });
 
+  it("sweeps the job's own scratch folder as well, and no folder of another job", async () => {
+    const sweeping = createNodeProcessHost({
+      killer,
+      trackIntervalMs: 0,
+      sweepCwdUnder: [work.dir],
+    });
+    const [checkout, scratch, other] = ["job-3/repo", "job-3/scratch", "job-4/scratch"].map(
+      (name) => path.join(work.dir, ...name.split("/")),
+    );
+    assert.ok(checkout !== undefined && scratch !== undefined && other !== undefined);
+    for (const dir of [checkout, scratch, other]) mkdirSync(dir, { recursive: true });
+    for (const [works, removed] of [
+      [scratch, true],
+      [other, false],
+    ] as const) {
+      const child = sweeping.spawn(
+        childSpec("orphan", {
+          ...{ args: [CHILD_SCRIPT, "orphan", "detached", works], cwd: checkout },
+          ownDirs: [scratch],
+        }),
+      );
+      const root = note(child.pid);
+      const grandchild = note(Number((await watch(child).line(/^grandchild:(\d+)$/u))[1]));
+      await child.exited;
+      // Windows removes everything the job object holds, wherever it works.
+      if (removed || windows) await assertAllGone((pid) => host.isAlive(pid), [root, grandchild]);
+      else assert.equal(host.isAlive(grandchild), true);
+      if (host.isAlive(grandchild)) await host.killTree(grandchild);
+    }
+  });
+
   it("removes a leaf whose parent chain is already gone when the tree is killed", async () => {
     // Neither a process-group signal nor a walk of the tree can reach this leaf: its parent
     // exited and it detached. Windows: the job object. POSIX: the working-directory sweep.

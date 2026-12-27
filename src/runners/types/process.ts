@@ -29,6 +29,12 @@ export interface SpawnSpec {
   /** An argument array. The host never builds a shell command line from it. */
   readonly args: readonly string[];
   readonly cwd: string;
+  /**
+   * Further directories that belong to this job alone, such as its home and
+   * temporary folder. What still works in one of them when the child ended is
+   * a leftover of it, as in `cwd`.
+   */
+  readonly ownDirs?: readonly string[];
   /** The complete child environment. Nothing else is inherited. */
   readonly env: Readonly<Record<string, string>>;
   /** Written to stdin, which is then closed. Undefined closes stdin at once. */

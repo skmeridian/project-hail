@@ -301,6 +301,7 @@ async function runPrepared(
     command: plan.command,
     args: plan.args,
     cwd: request.cwd,
+    ownDirs: [request.scratchDir],
     env: childEnv.env,
     ...(plan.stdin === undefined ? {} : { stdin: plan.stdin }),
     limits: {
