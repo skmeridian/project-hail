@@ -920,6 +920,10 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
+  assert.match(
+    reply(untested.id),
+    /No test proves this fix.*trusted account.*replies here, and then/u,
+  );
   const verified = w.effects.all().filter(({ kind }) => kind === "fix-verified");
   assert.deepEqual(
     verified.map(({ key }) => key).sort(),
@@ -1055,6 +1059,7 @@ test("a reply names its head: in a hidden marker, and in a line where the forge 
   const reply = { threadId: "thread-1", body: "Renamed. bot:fix" };
   const body = renderThreadReply(reply, judged, "a".repeat(40), settings);
   assert.ok(body.startsWith("**Hail:** thread-1: claimed fixed, refuted (test-failed)."));
+  assert.doesNotMatch(body, /No test proves this fix/u);
   assert.ok(
     body.includes(formatMarker("hail", "fix-reply", { head: "a".repeat(40), thread: "thread-1" })),
   );

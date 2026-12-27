@@ -182,6 +182,13 @@ function checkedAt(newHead: string): string {
   return `Checked by Hail at \`${short(newHead)}\`.`;
 }
 
+/** A fix that no test speaks for or against: a comment, a text, a style, or a test that could not run. */
+const nothingProved = ({ claimed, judgement }: JudgedClaim): boolean =>
+  claimed === "fixed" && (judgement === "unproven" || judgement === "infra-error");
+
+const PERSON_DECIDES =
+  "No test proves this fix, so Hail leaves the thread open. If the change is right, a trusted account (by default one with write access) replies here, and then the thread is resolved. Resolving it without a reply is not enough.";
+
 /**
  * Renders a thread reply: a host-written first line, a line naming the head
  * the host checked, the fixer's text through the outbound guard, and (where
@@ -207,9 +214,11 @@ export function renderThreadReply(
         ? `**Hail:** ${statement(claim)}.`
         : guard(claim.answer, 500);
   const marker = replyMarker(reply.threadId, newHead, settings);
+  const open = claim !== null && nothingProved(claim) ? [PERSON_DECIDES, ""] : [];
   return [
     first,
     "",
+    ...open,
     checkedAt(newHead),
     "",
     guard(reply.body, MAX_REPLY_CHARS),
