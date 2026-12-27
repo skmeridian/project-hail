@@ -48,7 +48,7 @@ describe("a pull request without findings in shadow mode", () => {
     const open = stages[1]?.decisions[0];
     assert.deepEqual(
       open?.onlyIf.map(({ condition }) => condition),
-      ["secrets-clean", "vulns-within-policy"],
+      ["secrets-clean", "vulns-within-policy", "lost-base-changes"],
       why,
     );
     const [row, ...others] = stages.at(-1)?.decisions ?? [];

@@ -147,7 +147,8 @@ export interface ScanInput {
  * - `lost`: the change is plainly gone from the file, in that merge and in the
  *   head, and the base still has it. `found` and `distinctive` count its
  *   distinctive added lines. `missing` is those that were not found, at most
- *   ten lines of 200 characters.
+ *   ten lines of 200 characters. `compared` and `lines` are set only when the
+ *   lookup stopped at its limit: `compared` of the `lines` were compared.
  * - `unsure`: it was not found there, but it can have been moved, rewritten or
  *   settled by hand. It stops nothing. The same counts; the lines are not kept.
  * - `gone`: the branch had deleted the file, or moved and rewritten it, so
@@ -156,6 +157,10 @@ export interface ScanInput {
  *   same answer (`no-common-commit`, `too-many-merges`). A run that ran out of
  *   time is not this and is not stored: with nothing lost it is asked again,
  *   and with a lost change it blocks without being the answer for the head.
+ *   A plain loss is never this. `path-not-readable` and `too-many-files` are
+ *   an older stored form of {@link BaseChange} `unnamed`, and still block.
+ * - `unnamed`: plain losses of that merge that could not all be stored by
+ *   path. `left` is how many. Nothing accepts them.
  * - `more`: there is more than can be named.
  */
 export type BaseChange =
@@ -167,9 +172,14 @@ export type BaseChange =
       readonly distinctive: number;
       /** Untrusted text. At most ten lines, each at most 200 characters. */
       readonly missing: readonly string[];
+      /** Set only when the lookup stopped early: this many of `lines` were compared. */
+      readonly compared?: number;
+      /** How many distinctive added lines the change has before the lookup limit. */
+      readonly lines?: number;
     }
   | { readonly what: "gone"; readonly merge: string; readonly path: string }
   | { readonly what: "not-judged"; readonly merge: string; readonly because: string }
+  | { readonly what: "unnamed"; readonly merge: string; readonly left: number }
   | { readonly what: "more" };
 
 /** The budget module's decision for this thread. */
@@ -214,6 +224,26 @@ export interface GateInputs {
   readonly checks: ChecksInput;
   readonly secrets: ScanInput;
   readonly vulnerabilities: ScanInput;
+  /**
+   * The comparison of merges of the base branch, for this head. Absent when
+   * nobody asked: the condition passes and costs no checkout.
+   */
+  readonly baseChanges?: ScanInput;
+  /**
+   * Acceptances of a plain loss, or of a merge that could not be compared,
+   * while that merge is still in the pull request. Absent: none were read.
+   */
+  readonly acceptedBaseLoss?: readonly {
+    readonly merge: string;
+    readonly paths: readonly string[];
+    /** The bare word `all`. It clears a lasting failure to compare, not a file. */
+    readonly whole?: boolean;
+    /**
+     * A whole acceptance that also named files. Without it, paths `["all"]`
+     * are the word, not a file of that name.
+     */
+    readonly named?: boolean;
+  }[];
   readonly budget: BudgetInput;
   /** Whether Hail merges into the branch the pull request points at. */
   readonly base: Readable<BaseInput>;
@@ -337,6 +367,12 @@ export interface GateConfig {
   readonly sync: "merge-base" | "require-human" | "never";
   /** True: a red required check goes back to the fixer instead of stopping with a notice. */
   readonly fixOnRedChecks: boolean;
+  /**
+   * `block`: a plain loss, or a comparison that will not succeed later, refuses
+   * the merge. `report`: the same finding is said once and stops nothing.
+   * Absent is `block` when a comparison was asked for, and a pass when it was not.
+   */
+  readonly lostBaseChanges?: "block" | "report";
   /**
    * Predicates whose unreadable inputs are treated more strictly than their
    * default, by predicate id. A value looser than the default is ignored.

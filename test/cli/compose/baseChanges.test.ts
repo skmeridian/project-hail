@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 
 import {
@@ -110,12 +111,33 @@ describe("judgeBaseMerges", () => {
     assert.equal(judge([], [{ merge: sha(3), because: "too-many-merges" }]).remember, true);
   });
 
-  it("names the whole merge when a path cannot be stored exactly", () => {
-    for (const path of ["x".repeat(MAX_TEXT + 1), "bad\uFFFDname"]) {
-      assert.deepEqual(judge([inMerge(1, { lost: [file("a"), file(path)] })]).changes, [
-        { what: "not-judged", merge: sha(1), because: "path-not-readable" },
+  it("keeps a path it can name and counts one it cannot", () => {
+    for (const path of ["x".repeat(MAX_TEXT + 1), "bad\uFFFDname", "bad\uD800name"]) {
+      const judged = judge([inMerge(1, { lost: [file("a"), file(path)] })]);
+      assert.equal(judged.outcome, "blocked");
+      assert.equal(judged.remember, true);
+      assert.deepEqual(judged.changes, [
+        { what: "lost", merge: sha(1), ...evidence("a") },
+        { what: "unnamed", merge: sha(1), left: 1 },
       ]);
     }
+    const emoji = "src/\u{1F642}.ts";
+    assert.equal(judge([inMerge(1, { lost: [file(emoji)] })]).changes[0]?.what, "lost");
+    const only = judge([inMerge(1, { lost: [file("x".repeat(MAX_TEXT + 1))] })]);
+    assert.deepEqual(only, {
+      outcome: "blocked",
+      remember: true,
+      changes: [{ what: "unnamed", merge: sha(1), left: 1 }],
+    });
+    const both = judge(
+      [inMerge(1, { lost: [file("a"), file("bad\uFFFDname")] })],
+      [{ merge: sha(1), because: "no-common-commit" }],
+    );
+    assert.deepEqual(both.changes, [
+      { what: "lost", merge: sha(1), ...evidence("a") },
+      { what: "unnamed", merge: sha(1), left: 1 },
+      { what: "not-judged", merge: sha(1), because: "no-common-commit" },
+    ]);
   });
 
   it("never leaves out in silence what stops a merge", () => {
@@ -128,10 +150,18 @@ describe("judgeBaseMerges", () => {
       inMerge(1, { lost: names(MAX_FINDINGS).map((path) => file(path)) }),
       inMerge(2, { lost: [file("b")] }),
     ]);
-    assert.deepEqual(many.changes, [
-      { what: "not-judged", merge: sha(1), because: "too-many-files" },
-      { what: "lost", merge: sha(2), ...evidence("b") },
-    ]);
+    assert.equal(many.outcome, "blocked");
+    assert.equal(many.remember, true);
+    const kept = names(MAX_FINDINGS - 2);
+    assert.equal(many.changes.length, MAX_FINDINGS);
+    assert.deepEqual(
+      many.changes.slice(0, kept.length).map((change) => change.what === "lost" && change.path),
+      kept,
+    );
+    assert.deepEqual(many.changes.at(-2), { what: "unnamed", merge: sha(1), left: 2 });
+    assert.deepEqual(many.changes.at(-1), {
+      ...{ what: "lost", merge: sha(2), path: "b", found: 0, distinctive: 1, missing: [] },
+    });
     const merges = Array.from({ length: MAX_FINDINGS + 1 }, (_, n) => ({
       ...{ merge: sha(n), because: "too-many-merges" as const },
     }));
@@ -151,6 +181,28 @@ describe("baseChangesOf", () => {
     assert.deepEqual(baseChangesOf([lost]), [
       { what: "lost", merge: sha(1), path: "a", found: 0, distinctive: 1, missing: ["x"] },
     ]);
+  });
+
+  it("keeps how many lines were compared only when the lookup stopped early", () => {
+    const full = {
+      what: "lost",
+      merge: sha(1),
+      path: "a",
+      found: 0,
+      distinctive: 1,
+      missing: ["x"],
+      compared: 10,
+      lines: 20,
+    };
+    assert.deepEqual(baseChangesOf([full])[0], { ...full });
+    for (const extra of [
+      { compared: 20, lines: 20 },
+      { compared: 21, lines: 20 },
+      { compared: "10", lines: 20 },
+    ]) {
+      const read = baseChangesOf([{ ...lost, ...extra }])[0];
+      assert.equal(read !== undefined && "compared" in read, false);
+    }
   });
 
   it("takes a finding it does not know, or whose evidence does not fit, for more", () => {
@@ -190,6 +242,13 @@ describe("what is kept about each merge", () => {
 describe("baseChangesDigest", () => {
   it("is another one for other lockfiles", () => {
     assert.notEqual(baseChangesDigest(["a.lock"]), baseChangesDigest([]));
+  });
+
+  it("is not the version that hid a plain loss in one row", () => {
+    const versionOne = createHash("sha256")
+      .update(JSON.stringify([1, "base-changes", []]))
+      .digest("hex");
+    assert.notEqual(baseChangesDigest([]), versionOne);
   });
 });
 

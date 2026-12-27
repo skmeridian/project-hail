@@ -47,6 +47,11 @@ export const CONDITIONS: Readonly<Record<string, Condition>> = {
     holds: "whoever runs Hail allows merging",
     broken: "Whoever runs Hail has stopped all merging.",
   },
+  "lost-base-changes": {
+    holds: "no merge of the base left out a change of the base",
+    broken:
+      "A merge of the base branch left out a change of the base, or that merge could not be compared.",
+  },
   "merge-mode": {
     holds: "a person merges it, because Hail is set not to do that",
     broken: "Hail is set not to merge.",

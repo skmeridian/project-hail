@@ -172,7 +172,7 @@ describe("composeScans", () => {
       { ...repo, sync: { ...repo.sync, lockfiles: [lockfile] } },
     ]);
     const config = { ...parsed, repos: Object.fromEntries(withLockfile) as typeof parsed.repos };
-    const scans = await compose({}, { config, baseChanges: true });
+    const scans = await compose({}, { config });
     const pull = await pullWith({ "src/own.ts": "own\n" });
     await origin.commit("main", { "src/base.ts": "base\n", "deps.lock": "OLD-1\nOLD-2\n" }, "base");
     const at = { cwd: origin.url, identity: TEST_IDENTITY };
@@ -201,6 +201,40 @@ describe("composeScans", () => {
     });
     assert.deepEqual((await scans.scans(merged))["base-changes"], answer);
     await nothingLeft();
+  });
+
+  it("compares merges of the base in report mode, and not when Hail does not merge", async () => {
+    const parsed = configWith({ secret_scan: { scan_pull_requests: false } });
+    const changed = (patch: {
+      mode?: "off";
+      mergeMode?: "dry-run" | "manual";
+      lost?: "report";
+    }) => {
+      const repos = Object.fromEntries(
+        Object.entries(parsed.repos).map(([slug, repo]) => [
+          slug,
+          {
+            ...repo,
+            ...(patch.mode === undefined ? {} : { mode: patch.mode }),
+            merge: {
+              ...repo.merge,
+              ...(patch.mergeMode === undefined ? {} : { mode: patch.mergeMode }),
+              ...(patch.lost === undefined ? {} : { lost_base_changes: patch.lost }),
+            },
+          },
+        ]),
+      );
+      return { ...parsed, repos: repos as typeof parsed.repos };
+    };
+    const pull = await pullWith({ "src/own.ts": "own\n" });
+    const report = await compose({}, { config: changed({ lost: "report" }) });
+    assert.equal((await report.scans(pull))["base-changes"]?.outcome, "pending");
+    const dry = await compose({}, { config: changed({ mergeMode: "dry-run" }) });
+    assert.equal((await dry.scans(pull))["base-changes"], undefined);
+    const manual = await compose({}, { config: changed({ mergeMode: "manual" }) });
+    assert.equal((await manual.scans(pull))["base-changes"], undefined);
+    const off = await compose({}, { config: changed({ mode: "off" }) });
+    assert.equal((await off.scans(pull))["base-changes"], undefined);
   });
 
   /** A fix of shadow mode on top of `pull`: made in another checkout, kept as a bundle, pushed nowhere. */
@@ -347,7 +381,12 @@ describe("composeScans", () => {
     const hanging = await pullWith({ "deps.lock": "hang\n" });
     const slow = await compose(audited("3s"));
     assert.equal((await slow.runScans(hanging, job())).vulnerabilities.outcome, "unreadable");
-    assert.equal(store.rows.size, 2, "only the secret scans are remembered");
+    const remembered = [...store.rows.values()].map((row) => row.kind).sort();
+    assert.deepEqual(
+      remembered,
+      ["base-changes", "base-changes", "secrets", "secrets"],
+      "an unreadable vulnerability scan is not remembered",
+    );
     await nothingLeft();
   });
 

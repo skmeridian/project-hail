@@ -12,6 +12,20 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-26: A merge of the base that left a change out
+
+### Current state
+
+- The gate condition `lost-base-changes` refuses a merge, by default, when a merge of the base plainly left out a change of the base. `merge.lost_base_changes: report` says it once and stops nothing. A guess never blocks.
+- `bot:accept-base-loss` accepts named paths of one merge. The bare word `all` accepts a merge that lastingly cannot be compared. Write access counts as contributor only.
+- The comparison runs in the scan `base-changes`. It is tested over invented findings and local git, not on a pull request of a real code host.
+
+### Next steps
+
+- The bounds for a plain loss (three lines, half of them) are first guesses. Look at them again after some use.
+
+---
+
 ## 2026-12-26: Hail's commits on a listed bot's pull request
 
 ### Current state

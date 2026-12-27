@@ -259,6 +259,8 @@ describe("statusOf", () => {
     assert.match(command("limit-pr-max-files") ?? "", /bot:extend$/u);
     assert.match(command("no-result") ?? "", /bot:retry$/u);
     assert.match(command("kill-switch") ?? "", /hail kill-switch off$/u);
+    assert.match(command("base-changes-lost-0123456789ab") ?? "", /merge the base again/u);
+    assert.doesNotMatch(command("base-changes-uncompared") ?? "", /bot:retry/u);
     assert.equal(statusOf(facts({ job: job() }), NOW).command, null);
   });
 

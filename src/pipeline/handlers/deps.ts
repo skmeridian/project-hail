@@ -236,6 +236,8 @@ export interface CommandTagSet {
   readonly unhold: string;
   /** Clears one person's "Request changes" review: the tag, then the review id. */
   readonly clearReview: string;
+  /** Accepts named paths of one merge of the base, or that the merge could not be compared. */
+  readonly acceptBaseLoss: string;
   readonly on: string;
   readonly off: string;
   readonly approve: string;
@@ -250,6 +252,7 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
   hold: COMMENT_HOLD_WORD,
   unhold: "bot:unhold",
   clearReview: "bot:clear-review",
+  acceptBaseLoss: "bot:accept-base-loss",
   on: "bot:on",
   off: "bot:off",
   approve: "bot:approve",
@@ -279,6 +282,16 @@ export interface RepoSettings {
   readonly rateLimits: CommandRateLimits;
   readonly denialNotice: DenialNoticeMode;
   readonly tags: CommandTagSet;
+  /**
+   * `block`: a plain loss, or a comparison that will not succeed later, refuses
+   * the merge. `report`: the finding is said once and stops nothing.
+   */
+  readonly lostBaseChanges: "block" | "report";
+  /**
+   * When true, an acceptance counts only from somebody who is neither the
+   * author of the pull request nor an author or committer of the merge.
+   */
+  readonly lostBaseSecondPerson: boolean;
   /** The words that hold the merge, in the description and in comments: the configured one first. */
   readonly holdMarkers: readonly string[];
   /** False: nobody lifts a hold by editing the description (`trust.body_trust: none`). */

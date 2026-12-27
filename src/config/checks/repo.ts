@@ -240,6 +240,7 @@ export function checkRepo(
     ["commands.hold", commands.hold],
     ["commands.unhold", commands.unhold],
     ["commands.clear_review", commands.clear_review],
+    ["commands.accept_base_loss", commands.accept_base_loss],
     ["commands.waive", commands.waive],
     ["commands.require_evidence", commands.require_evidence],
   ];

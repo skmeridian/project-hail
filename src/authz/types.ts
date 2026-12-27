@@ -59,6 +59,7 @@ export type Action =
   | "retry"
   | "extend"
   | "approve-merge"
+  | "accept-base-loss"
   | "override-finding"
   | "waive"
   | "change-budget"
@@ -76,6 +77,7 @@ export const ACTIONS: readonly Action[] = [
   "retry",
   "extend",
   "approve-merge",
+  "accept-base-loss",
   "override-finding",
   "waive",
   "change-budget",

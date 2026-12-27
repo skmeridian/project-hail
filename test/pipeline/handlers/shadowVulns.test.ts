@@ -214,9 +214,9 @@ describe("the vulnerability check of a stored fix", () => {
     assert.equal((await s.gate()).reason, "scan-first");
   });
 
-  it("is what decides where the repository requires no checks and no external review", async () => {
+  it("refuses on its own result, and a clean one still waits for the comparison of the base", async () => {
     for (const [result, outcome] of [
-      ["clean", "would-merge"],
+      ["clean", "would-merge-if"],
       ["blocked", "would-not-merge"],
       ["gone", "would-merge-if"],
     ] as const) {
@@ -228,6 +228,17 @@ describe("the vulnerability check of a stored fix", () => {
       await s.gate();
       const row = await s.h.shadowDecisions.read(s.key, s.pr.headSha);
       assert.equal(row?.outcome, outcome);
+      const open = row?.onlyIf ?? [];
+      assert.ok(
+        open.some((one) => one.condition === "lost-base-changes" && one.reason === NOT_RUN),
+      );
+      if (result === "clean") {
+        assert.deepEqual(open, [{ condition: "lost-base-changes", reason: NOT_RUN }]);
+        assert.deepEqual(row?.because, []);
+      }
+      if (result === "blocked") {
+        assert.ok(row?.because.some((one) => one.condition === CONDITION));
+      }
       assert.deepEqual(s.h.host.writes(), []);
     }
   });

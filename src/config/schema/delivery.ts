@@ -204,6 +204,19 @@ export const merge = z
     freeze: z.array(freeze).default([]),
     /** Close issues the pull request says it resolves. */
     close_linked_issues: z.boolean().default(false),
+    /**
+     * `block`: a merge of the base that plainly left out a change of the base
+     * refuses the merge. `report`: the same finding is said once and stops
+     * nothing. A guess never blocks. Lockfiles are left out of the comparison.
+     */
+    lost_base_changes: z.enum(["block", "report"]).default("block"),
+    /**
+     * When true, accepting a lost change counts only from somebody who is
+     * neither the author of the pull request nor an author or committer of
+     * the merge commit. When one of those accounts cannot be read, it does
+     * not count.
+     */
+    lost_base_changes_second_person: z.boolean().default(false),
     /** Post one notice when the default branch goes red after a merge. Hail never reverts by itself. */
     notify_on_red_default_branch: z.boolean().default(false),
   })

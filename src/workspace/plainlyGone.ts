@@ -68,6 +68,10 @@ export interface PlainDecision {
   readonly found: number;
   readonly distinctive: number;
   readonly missing: readonly string[];
+  /** Set only when the lookup stopped early: this many of `lines` were compared. */
+  readonly compared?: number;
+  /** Distinctive added lines before {@link LOOKED_UP}. */
+  readonly lines?: number;
 }
 
 const boundMissing = (lines: readonly string[]): string[] =>
@@ -323,7 +327,8 @@ export async function readPlainlyGone(
   const { point, merged, remoteHead, newHead, merge } = where;
   const patch = (await git.run(["diff", "-U0", ...HOW, point, merged, "--", path], at)).stdout;
   const changed = changedLines(patch);
-  const added = spread(notable(changed.added), LOOKED_UP);
+  const notableAdded = notable(changed.added);
+  const added = spread(notableAdded, LOOKED_UP);
   const removed = spread(notable(changed.removed), LOOKED_UP);
   const lookedUp = [...added, ...removed].map((line) => line.trimmed);
   const standing = await countStanding(git, at, point, lookedUp);
@@ -350,5 +355,7 @@ export async function readPlainlyGone(
   const branch = await entryAt(git, at, remoteHead, path);
   const atPoint = await entryAt(git, at, point, path);
   const untouched = (now !== "" && now === branch) || (now === "" && atPoint === "");
-  return decidePlainly({ added: lines.added, foundLines, removedStands, untouched });
+  const decision = decidePlainly({ added: lines.added, foundLines, removedStands, untouched });
+  if (added.length >= notableAdded.length) return decision;
+  return { ...decision, compared: added.length, lines: notableAdded.length };
 }
