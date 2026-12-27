@@ -1187,7 +1187,9 @@ test("the fixer cannot answer for the review: a declined finding stays open and 
 
   assert.equal(outcome.reason, "findings-open");
   assert.deepEqual(followUpKinds(outcome), ["run.notice"], "no next stage and no merge");
-  assert.match(JSON.stringify(notices(outcome)[0]), /1 blocking finding\(s\) were declined/u);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /1 blocking finding\(s\) were declined/u);
+  assert.match(told, /`Spec:` line in the description and comment `bot:review`/u, "the way out");
   const rows = await w.verdicts.atHead(THREAD, head);
   assert.deepEqual(
     rows.map(({ source, verdict }) => [source, verdict]),

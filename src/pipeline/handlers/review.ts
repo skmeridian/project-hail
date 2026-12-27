@@ -49,6 +49,7 @@ import {
 } from "./shared.js";
 import { stepJob } from "./stages.js";
 import { reviewTurns, turnDetail } from "./turns.js";
+import { askedAgainBefore, askedAgainDetail, isAskedAgain } from "./reviewAgain.js";
 import { isAnswered } from "./stillNeeded.js";
 import {
   stillNeededDetail,
@@ -173,7 +174,9 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const newest = present === null ? undefined : internalAt(history, headSha, present).at(-1);
     // A person has said that the change is still needed: this commit is reviewed once more, without the question.
     const answered = await isAnswered(kit, scope, threadKey, newest);
-    const recorded = answered ? undefined : newest;
+    // Or that a review which asked for changes is to be made again.
+    const askedAgain = !unpushed && (await isAskedAgain(kit, scope, threadKey, newest));
+    const recorded = answered || askedAgain ? undefined : newest;
     const files = await subject.files();
     const changed = files.map((file) => file.path);
     const needed = shouldReview({
@@ -199,7 +202,8 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
           recorded.verdict,
           storedSummary(recorded),
           storedFindings(recorded),
-          supersededBefore(history, headSha, recorded),
+          supersededBefore(history, headSha, recorded) +
+            askedAgainBefore(history, headSha, { record: recorded }),
         );
       }
       const { reason } = needed;
@@ -380,6 +384,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     const rebased = unpushed ? retargeted : await baseLeft(scope, pull, fresh, base);
     // That the base does the work already is true of this branch only, whatever the diff is elsewhere.
     const madeOn = findings.some(isSuperseded) ? { ...base, branchOnly: true as const } : base;
+    const repeats = askedAgainBefore(history, headSha, { asked: askedAgain });
     const detail = {
       ...verdictDetail(summary, findings, advisory),
       ...turnDetail(ran.ticket),
@@ -387,6 +392,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       // Nor which base the answer about the need for the change is about: that is asked again.
       ...(rebased ? {} : stillNeededDetail(baseChanges, findings)),
       ...baseDetail(rebased ? { ...madeOn, branch: null } : madeOn),
+      ...askedAgainDetail(repeats),
       ...(unpushed ? { [SHADOW_FLAG]: true, builtOn: pull.headSha } : {}),
     };
     await deps.verdicts.record({
@@ -421,7 +427,7 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
       decision.verdict,
       summary,
       findings,
-      supersededBefore(history, headSha),
+      supersededBefore(history, headSha) + repeats,
     );
   };
   return async (ctx) => {

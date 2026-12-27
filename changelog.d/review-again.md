@@ -1,0 +1,1 @@
+Added: the command `bot:review` at a commit whose review asks for changes now leads to another review of that commit, whose verdict counts. Before, Hail only repeated the stored one. It is the way out when a finding contradicts something a maintainer has decided: write the decision as a `Spec:` line in the description, then ask. The limits on review rounds hold as before.
