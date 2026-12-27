@@ -1,0 +1,1 @@
+Changed: The documentation says what was tried on the real GitHub on 2026-12-27: a worker in live mode posted reviews, a notice and the answer to an `off` on one pull request in a private repository made for that. No worker has pushed a fix or merged there.
