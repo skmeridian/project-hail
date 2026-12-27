@@ -229,6 +229,41 @@ export class GitHubApi {
   }
 
   /**
+   * Reads at most `maxPages` pages. Unlike {@link paginate}, a list that
+   * continues past the cap is returned with `cutOff: true` instead of
+   * throwing, so the caller can tell "there is more" from "this is all".
+   * `done` stops after the page it accepts; that stop is not a cut-off.
+   * The next page is the `Link` header, followed only on this API origin.
+   */
+  async readCapped(
+    call: RestCall,
+    maxPages: number,
+    done?: (page: readonly unknown[]) => boolean,
+  ): Promise<{ readonly items: readonly unknown[]; readonly cutOff: boolean }> {
+    const items: unknown[] = [];
+    const origin = new URL(this.apiUrl).origin;
+    let url: string | undefined = this.url({
+      ...call,
+      query: { ...call.query, per_page: PAGE_SIZE },
+    });
+    for (let page = 0; url !== undefined; page += 1) {
+      if (page >= maxPages) return { items, cutOff: true };
+      const response = await this.send(call, url);
+      if (response.json === undefined) {
+        throw new HostError("transient", `GitHub answered ${call.path} without JSON`);
+      }
+      const batch = reqArray(response.json, "", call.path);
+      items.push(...batch);
+      if (done?.(batch) === true) return { items, cutOff: false };
+      url = nextLink(response.headers["link"]);
+      if (url !== undefined && new URL(url).origin !== origin) {
+        throw new HostError("validation", `${call.path}: pagination link leaves the API origin`);
+      }
+    }
+    return { items, cutOff: false };
+  }
+
+  /**
    * Runs one GraphQL operation and returns `data`.
    * Mutations and queries both go through here; the caller decides what is
    * safe to repeat.

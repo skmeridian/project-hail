@@ -134,7 +134,7 @@ describe("hail decisions", () => {
       /left: no-consent/u,
     );
     assert.match(show(foreign), /The pull request is by a listed bot/u);
-    assert.match(show(foreign), /Take that commit out, or go on without Hail/u);
+    assert.match(show(foreign), /Take that commit out, let the bot open a new pull request/u);
     assert.doesNotMatch(show(foreign), /opt-in label again/u);
     const absent = { kind: "ended" as const, reason: "no-consent" };
     assert.match(show(absent), /not opted in, so Hail left it alone/u);

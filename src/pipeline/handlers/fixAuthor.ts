@@ -7,7 +7,12 @@ import type { AgentStepDeps } from "./ports.js";
 import type { Scope } from "./common.js";
 import { markDone } from "./effect.js";
 
-/** The record of the agents behind a pushed head, keyed by that head: `{ runners: [id, ...], startHead }`. */
+/**
+ * The record of the agents behind a pushed head, keyed by that head:
+ * `{ runners: [id, ...], startHead, commits? }`. `commits`, when present, is
+ * every commit the push brings, from `startHead` exclusive to the head
+ * inclusive. An older row without it vouches for the head only.
+ */
 export const FIX_AUTHOR_EFFECT = "fix-author";
 
 /**
@@ -33,12 +38,15 @@ export const RESOLVE_PUSH_EFFECT = "resolve-push";
 
 /**
  * Records who wrote `head`, which must be a commit the host is about to push,
- * and the commit `startHead` that the fix began at.
+ * the commit `startHead` that the fix began at, and, when `commits` is given,
+ * every commit the push brings.
  *
  * Invariant: called before the push. The commit id is known then, so a crash
  * right after the push cannot leave Hail's own commit without an author. A
- * record for a commit that never arrives is harmless: no pull request has
- * that head.
+ * record for a commit that never arrives does no harm: the push was refused
+ * or never sent, so no pull request has that id, and nothing on one matches
+ * the row. The outcome of the push is not consulted. A row written in shadow
+ * mode is flagged and vouches for nothing, because that commit was never pushed.
  */
 export function recordAuthors(
   deps: AgentStepDeps,
@@ -47,9 +55,14 @@ export function recordAuthors(
   head: string,
   runners: readonly string[],
   startHead: string,
+  commits?: readonly string[],
 ): Promise<void> {
   const key = { threadKey, kind: FIX_AUTHOR_EFFECT, key: head, head };
-  return markDone(deps.kit, scope, key, { runners: [...new Set(runners)], startHead });
+  return markDone(deps.kit, scope, key, {
+    runners: [...new Set(runners)],
+    startHead,
+    ...(commits === undefined ? {} : { commits: [...commits] }),
+  });
 }
 
 /**

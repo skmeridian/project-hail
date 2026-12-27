@@ -5,8 +5,10 @@
   "date": "2026-12-26",
   "evidence": [
     "test/pipeline/consent/botAuthor.test.ts",
+    "test/forge/github/branchChanges.test.ts",
+    "test/pipeline/handlers/distinctReviewer.test.ts",
     "test/config/botAuthors.test.ts",
     "test/cli/compose/botAuthors.test.ts"
   ],
-  "limits": "Shadow mode only; a worker does not start with a listed bot in live mode. Tested with invented answers only. Who requested the review is read on GitHub alone."
+  "limits": "Shadow mode only; a worker does not start with a listed bot in live mode, and recognising Hail's commits and who pushed does not open it. Tested with invented answers only. Who pushed, and who requested the review, are read on GitHub alone. A code host that cannot list branch changes leaves the opt-in unreadable."
 }

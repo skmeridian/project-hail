@@ -60,6 +60,7 @@ export const FORGE_METHOD_ACCESS = {
     lastPusher: "read",
     unsignedCommits: "read",
     commits: "read",
+    branchChanges: "read",
     behindBase: "read",
     size: "read",
     files: "read",

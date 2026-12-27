@@ -412,6 +412,11 @@ export class FakeFixCheckouts {
   duringPush: () => void | Promise<void> = () => undefined;
   /** The commit each check and each push was asked for. */
   readonly commits: string[] = [];
+  /**
+   * Every commit a push brings, newest first. Null: the pushed head alone.
+   * Not noted in `calls`: tests assert that list exactly.
+   */
+  brought: readonly string[] | null = null;
   /** What the setup makes of each checkout, in order; `ready` when nothing is left here. */
   readonly setups: PreparedCheckout[] = [];
   /** Called while the setup runs. */
@@ -463,6 +468,7 @@ export class FakeFixCheckouts {
         const scripted = next?.kind === "pushed" ? next.head : "";
         return Promise.resolve(scripted === "" ? String(this.pushes + 1).repeat(40) : scripted);
       },
+      broughtCommits: (_start, head) => Promise.resolve(this.brought ?? [head]),
       push: async (mode, commit) => {
         this.commits.push(commit);
         // Inspect first, then the two asks a live push makes, and only then record that it left.
