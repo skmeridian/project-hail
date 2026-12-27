@@ -1,0 +1,1 @@
+Added: `checks.publish.clear` names a second check for a merger that is not Hail. It is a success only when the reviews passed at the commit and nobody holds the pull request, and a hold or an `off` takes it back.

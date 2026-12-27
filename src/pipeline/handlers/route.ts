@@ -30,7 +30,7 @@ import { requestsThatStart } from "./requestStart.js";
 import { isExecuteJob, lookForGate } from "./gate.js";
 import { publishes } from "./queueCheck.js";
 import { lookAtQueueNow, plannedLook, wakeLook } from "./queueHold.js";
-import { withdrawReviewCheck } from "./reviewCheck.js";
+import { lookAtClearNow, withdrawReviewCheck } from "./reviewCheck.js";
 import { lookAtReviewCheck, REVIEW_LOOK_MS } from "./reviewLook.js";
 import { firstStage, loopStepOf, skipMeasured, stepJob, updateFacts } from "./stages.js";
 import { voidStops } from "./startOver.js";
@@ -219,7 +219,11 @@ export async function routeOpen(
     return await routeConsented(deps, ctx, scope, pr, { threadKey, reopened }, allowed);
   } catch (error) {
     if (!(error instanceof ConsentWithdrawnError)) throw error;
-    const followUps = await standDown(deps, threadKey, "no-consent", pr.headSha);
+    const followUps = [
+      ...(await standDown(deps, threadKey, "no-consent", pr.headSha)),
+      // A hold written in the description counts without the opt-in too.
+      ...(ctx.job.kind === "pr.edited" ? lookAtClearNow(scope.settings, threadKey) : []),
+    ];
     // Taking the request away answers an `off`, so that asking again starts afresh. The code host
     // does not say when a review was requested, so it has to be seen gone. A foreign commit is not
     // that: the request is still there, and lifting the stop would forget an `off` that still stands.
@@ -237,13 +241,16 @@ export async function routeOpen(
   }
 }
 
-/** The look at Hail's own check that an event about reviews or checks causes: reviews at once, checks gathered. */
+/** The look at Hail's own check that an event about reviews or checks causes: reviews and an edited description at once, checks gathered. */
 function reviewLook(
   deps: HandlerDeps,
   ctx: HandlerContext,
   scope: Scope,
   threadKey: string,
 ): Promise<NewJob[]> {
+  if (ctx.job.kind === "pr.edited") {
+    return Promise.resolve(lookAtClearNow(scope.settings, threadKey));
+  }
   const triggers = TRIGGERS[ctx.job.kind] ?? [];
   if (triggers.includes("review")) return lookAtReviewCheck(deps, scope, threadKey);
   if (triggers.includes("checks")) {

@@ -2,7 +2,7 @@ import { currentChecks } from "../../forge/types.js";
 import type { CheckRun, OwnCheckState } from "../../forge/types.js";
 import { isHostError } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, NewJob } from "../../core/types.js";
 import { evaluateGate } from "../gate/evaluate.js";
 import { DEFAULT_GATE_CONFIG } from "../gate/inputs.js";
 import type { GateInputs } from "../gate/inputs.js";
@@ -10,14 +10,15 @@ import { conditionsAtQueue } from "../gate/predicates.js";
 import type { Blocker, PrSnapshot } from "../types.js";
 import { ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
-import type { HandlerDeps, StagePolicy } from "./deps.js";
+import type { HandlerDeps, RepoSettings, StagePolicy } from "./deps.js";
 import { effect, isDone } from "./effect.js";
 import type { GateFacts } from "./gateFacts.js";
 import { readConsentOrRetry } from "./post.js";
 
 /**
  * Effect kind of one published state, bound to the head that was reviewed. Key: `<commit>:<state>:<job>`,
- * and on the commit of a merge queue `<commit>:<state or reason>:<turn>` ({@link turnAtQueue}).
+ * and on the commit of a merge queue `<commit>:<state or reason>:<turn>` ({@link turnAtQueue}). The check that
+ * nothing holds the pull request back has `<commit>:clear:<reason>:<job>`.
  */
 export const REVIEW_CHECK_EFFECT = "review-check";
 
@@ -72,13 +73,16 @@ export function reviewCheckState(
   return reasons.some((reason) => UNREAD.has(reason)) ? null : "pending";
 }
 
+const ownRun = (runs: readonly CheckRun[], name: string, sourceId: string): CheckRun | undefined =>
+  runs.find((run) => run.name === name && run.sourceId === sourceId);
+
 /** The state of the check named `name` by producer `sourceId` among `runs`. Null: there is none. Pure. */
 export function standingState(
   runs: readonly CheckRun[],
   name: string,
   sourceId: string,
 ): OwnCheckState | null {
-  const own = runs.find((run) => run.name === name && run.sourceId === sourceId);
+  const own = ownRun(runs, name, sourceId);
   if (own === undefined) return null;
   if (own.status !== "completed") return "pending";
   return own.conclusion === "success" ? "success" : "failure";
@@ -111,6 +115,17 @@ export interface ReviewCheck {
   readonly still?: () => Promise<boolean>;
   /** The check results at the commit the check goes to, when the caller has just read them. */
   readonly runs?: readonly CheckRun[];
+  /**
+   * The other check of Hail at the head, that nothing holds the pull request
+   * back (`clearCheck.ts`). `takesBack`: a success goes back to pending also
+   * without consent.
+   */
+  readonly clear?: {
+    readonly name: string;
+    readonly reason: string;
+    readonly title: string;
+    readonly takesBack: boolean;
+  };
 }
 
 /**
@@ -154,6 +169,7 @@ async function turnAtQueue(
  *   One write needs no consent (ADR 0011): a success that stands on the
  *   commit of a merge queue goes back to pending when a hold, a request
  *   for changes, a review thread or the kill switch is in the way, because the queue would merge on it.
+ *   The same goes for the success of the check that nothing holds the pull request back (ADR 0017).
  * - A refusal for want of permission is an answer and not a failure: it is
  *   logged, and the gate does not go on as if the check stood.
  */
@@ -164,8 +180,8 @@ export async function publishReviewCheck(
   check: ReviewCheck,
 ): Promise<ReviewCheckResult> {
   const { host, repo, settings } = scope;
-  const { threadKey, head, state, runs, queueCommit, stopped, still } = check;
-  const name = settings.reviewCheck;
+  const { threadKey, head, state, runs, queueCommit, stopped, still, clear } = check;
+  const name = clear?.name ?? settings.reviewCheck;
   if (name === undefined || writeModeOf(host, repo) !== "live") return "off";
   const { checks } = host;
   const at = queueCommit ?? head;
@@ -180,17 +196,20 @@ export async function publishReviewCheck(
   const source = await checks.ownSource();
   // Before the check is read: a write that another job finishes in between is then found by one of the two.
   const key =
-    queueCommit === undefined
-      ? `${at}:${state}:${ctx.job.id}`
-      : await turnAtQueue(deps, scope, check, `${at}:${stopped?.reason ?? state}`);
+    queueCommit !== undefined
+      ? await turnAtQueue(deps, scope, check, `${at}:${stopped?.reason ?? state}`)
+      : `${at}:${clear === undefined ? state : `clear:${clear.reason}`}:${ctx.job.id}`;
   const read = async () => currentChecks(await checks.atCommit(repo, at), at);
-  const standing = standingState(runs ?? (await read()), name, source);
-  if (standing === state) return "stands";
+  /** Whether the check says this already: the state, and for the check with a reason its title too. */
+  const says = (found: readonly CheckRun[]): boolean =>
+    standingState(found, name, source) === state &&
+    (clear === undefined || ownRun(found, name, source)?.title === clear.title);
+  const found = runs ?? (await read());
+  if (says(found)) return "stands";
   const takesBack =
-    stopped !== undefined &&
-    queueCommit !== undefined &&
+    (clear?.takesBack === true || (stopped !== undefined && queueCommit !== undefined)) &&
     state === "pending" &&
-    standing === "success";
+    standingState(found, name, source) === "success";
   const due = async (): Promise<boolean> => {
     if (!takesBack && !(await readConsentOrRetry(deps, scope.pr)).granted) return false;
     return still === undefined || (await still());
@@ -205,7 +224,8 @@ export async function publishReviewCheck(
     if (!stillDue) throw new NotDueError("the check is not due any more");
   };
   const summary =
-    queueCommit === undefined ? SUMMARIES[state] : queueSummary(check, scope.pr.number);
+    clear?.title ??
+    (queueCommit === undefined ? SUMMARIES[state] : queueSummary(check, scope.pr.number));
   try {
     const result = await effect(
       deps,
@@ -213,7 +233,7 @@ export async function publishReviewCheck(
       scope,
       { threadKey, kind: REVIEW_CHECK_EFFECT, key, head },
       () => publish(repo, { name, sha: at, state, summary }),
-      async () => ({ happened: standingState(await read(), name, source) === state }),
+      async () => ({ happened: says(await read()) }),
       wanted,
     );
     if (result.status === "not-owned") throw ownershipLost();
@@ -224,7 +244,8 @@ export async function publishReviewCheck(
     throw error;
   }
   const where = queueCommit === undefined ? {} : { queueCommit };
-  ctx.log.event("checks.published", { repo: repo.slug, head, state, ...where });
+  const why = clear === undefined ? {} : { check: "clear", reason: clear.reason };
+  ctx.log.event("checks.published", { repo: repo.slug, head, state, ...where, ...why });
   return "stands";
 }
 
@@ -241,6 +262,21 @@ export function withdrawReviewCheck(
   head: string,
 ): Promise<ReviewCheckResult> {
   return publishReviewCheck(deps, ctx, scope, { threadKey, head, state: "pending" });
+}
+
+/**
+ * The look, now, at the check that nothing holds the pull request back. Empty
+ * where Hail publishes none. For the moment a hold or an `off` appears or a
+ * review asks for changes: somebody else may merge on the success at any time.
+ */
+export function lookAtClearNow(
+  { clearCheck }: Pick<RepoSettings, "clearCheck">,
+  threadKey: string,
+): NewJob[] {
+  if (clearCheck === undefined) return [];
+  const kind = "run.review-check";
+  // A key of its own: the look that gathers comments is planned for later.
+  return [{ kind, threadKey, dedupeKey: `${threadKey}:${kind}:now`, payload: {} }];
 }
 
 /** The stop for a commit whose passed reviews could not be shown on the code host. */

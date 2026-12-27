@@ -1,0 +1,12 @@
+{
+  "item": "Check for a merger that is not Hail (`checks.publish.clear`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-27",
+  "evidence": [
+    "docs/checks.md",
+    "test/pipeline/handlers/clearCheck.test.ts",
+    "test/cli/compose/ownCheck.test.ts"
+  ],
+  "limits": "GitHub with a GitHub App only, and off by default. Tested with in-memory fakes; the check was never published on GitHub, and no other merger was ever seen to read it. An operator's stop shows only at the next look at the pull request."
+}

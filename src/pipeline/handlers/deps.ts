@@ -304,6 +304,8 @@ export interface RepoSettings {
   readonly mentions: { readonly people: readonly string[]; readonly teams: readonly string[] };
   /** Name of the check Hail publishes for its reviews (`checks.publish`). Absent: it publishes none. */
   readonly reviewCheck?: string;
+  /** Name of the check that nothing holds the pull request back (`checks.publish.clear`). Absent: it publishes none. */
+  readonly clearCheck?: string;
   readonly reconcile: ReconcileSettings;
   /** The branches Hail never pushes to as the branch of a pull request, besides the default branch. */
   readonly namedBranches: NamedBranches;

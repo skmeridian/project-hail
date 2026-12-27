@@ -65,6 +65,7 @@ import { firstStage } from "./stages.js";
 import { voidStops } from "./startOver.js";
 import { takeReviewAgain } from "./reviewAgain.js";
 import { takeStillNeeded } from "./stillNeeded.js";
+import { lookAtClearNow } from "./reviewCheck.js";
 import { answerStops, stopToLift } from "./stops.js";
 import { lookAfterComment, startUncarried } from "./wake.js";
 
@@ -307,6 +308,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return [
         ...(await lookAtQueueNow(deps, threadKey, head)),
         ...(await leaveLine(deps, threadKey)),
+        ...lookAtClearNow(scope.settings, threadKey),
       ];
     case "unhold":
       return (await liftHolds(a)) ? tryAgain(a) : [];

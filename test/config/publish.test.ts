@@ -37,6 +37,15 @@ describe("checks.publish", () => {
     assert.match(at(check(advisory)).join(), /needs review\.internal: required/u);
   });
 
+  it("takes a second name for another merger, which needs the first check and differs from it", () => {
+    const problems = (publish: Raw) =>
+      check({ ...internal, checks: { publish } }).problems.map(({ message }) => message);
+    assert.deepEqual(problems({ enabled: true, clear: "hail/clear" }), []);
+    assert.match(problems({ clear: "hail/clear" }).join(), /needs checks\.publish\.enabled: true/u);
+    const same = problems({ enabled: true, clear: "hail/review" });
+    assert.match(same.join(), /must differ from checks\.publish\.review/u);
+  });
+
   it("no longer knows a check for the gate", () => {
     const checks = { publish: { enabled: true, gate: "hail/gate" } };
     assert.notDeepEqual(check({ ...internal, checks }).problems, []);

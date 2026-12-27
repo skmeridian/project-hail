@@ -148,13 +148,20 @@ function checkPublishing(
   forge: Root["forges"][string] | undefined,
   report: RepoIssueSink,
 ): void {
-  if (!settings.checks.publish.enabled || forge === undefined) return;
   const at = ["checks", "publish", "enabled"];
+  const { enabled, review, clear } = settings.checks.publish;
+  if (!enabled && clear !== undefined) {
+    report(["checks", "publish", "clear"], "needs checks.publish.enabled: true");
+  }
+  if (!enabled || forge === undefined) return;
   if (forge.kind !== "github" || forge.auth.type !== "app") {
     report(at, "needs a GitHub App (forges.<id>.auth.type: app); nobody else can publish a check");
   }
   if (reviewStagesOf(settings).internal !== "required") {
     report(at, "needs review.internal: required; the check says that this review passed");
+  }
+  if (clear === review) {
+    report(["checks", "publish", "clear"], "must differ from checks.publish.review");
   }
 }
 
