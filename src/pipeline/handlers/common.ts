@@ -168,6 +168,19 @@ export async function readPr(scope: Scope): Promise<PullRequest | null> {
   }
 }
 
+/**
+ * Whether the pull request is in the merge queue now; undefined when the code
+ * host has no queue. The answer about a pull request may leave it out, as
+ * GitHub's does, and then the queue is asked. A failed read throws.
+ */
+export async function queuedNow(
+  host: Pick<CodeHost, "mergeQueue">,
+  pull: { readonly ref: PrRef; readonly inMergeQueue?: boolean | undefined },
+): Promise<boolean | undefined> {
+  if (pull.inMergeQueue !== undefined || host.mergeQueue === undefined) return pull.inMergeQueue;
+  return (await host.mergeQueue.entry(pull.ref)) !== null;
+}
+
 /** What a notice job carries. Codes and host-written text only; never text from a pull request. */
 export interface NoticeRequest {
   readonly kind: NoticeKind;

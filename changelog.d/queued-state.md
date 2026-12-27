@@ -1,0 +1,1 @@
+Fixed: On GitHub, Hail's gate and its event routing did not notice that a pull request was already in the merge queue, because GitHub's answer about the pull request does not say it. They now ask for it.
