@@ -920,7 +920,7 @@ test("a fix of a nearby finding never resolves an unrelated thread", async () =>
   assert.match(reply(deferred.id), /^Deferred to #12\.\n/u);
   assert.match(reply(nearby.id), /^\*\*Hail:\*\* the fixer gave no disposition/u);
   assert.match(reply(untested.id), /^\*\*Hail:\*\* .*claimed fixed, unproven\./u);
-  assert.match(reply(untested.id), /No test proves this fix.*replies here and then resolves/u);
+  assert.match(reply(untested.id), /No test proves this fix.*trusted account.*replies here, and then/u);
   const verified = w.effects.all().filter(({ kind }) => kind === "fix-verified");
   assert.deepEqual(
     verified.map(({ key }) => key).sort(),
