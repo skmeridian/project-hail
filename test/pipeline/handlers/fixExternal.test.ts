@@ -191,6 +191,28 @@ test("both ask: one run is given both, and both need an answer", async () => {
   assert.notEqual(thread.id, "F1");
 });
 
+test("an advisory external finding has a round of its own after one at the same commit was answered", async () => {
+  const stages = { internal: "required", external: "advisory" } as const;
+  const w = world({ stages, advisoryFindings: "fix" });
+  listReviewer(w, READER.id);
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  await internal(w, [F1]);
+  w.agents.script(says([decline("F1")]));
+  await run(w);
+  // The review of the same commit passes after that, and the external reviewer comes late.
+  await internal(w, []);
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  assert.equal((await run(w)).reason, "nothing-to-fix", "an ordinary job is not given it");
+
+  w.agents.script(says([defer(thread.id)]));
+  const context = w.context("run.fixer", { source: "external" });
+  assert.equal((await createFixHandler(w.deps)(context)).reason, "fix-answered");
+  assert.equal(w.agents.calls.length, 2);
+  assert.ok(w.agents.calls[1]?.request.prompt.includes("Leaks a handle."));
+});
+
 test("a declined external finding ends the loop: the stage looks once more, then one notice", async () => {
   const { w, thread } = await asked([]);
   const head = w.head();

@@ -2,7 +2,7 @@
 
 How Hail shares a code host with another bot, how two Hail instances are kept off the same repository, and how to move a repository to Hail without a day on which two systems both act on it.
 
-**Status.** Hail is pre-alpha. A repository is in [shadow mode](#shadow-mode) unless it says `mode: live`. Live mode has run in tests alone, against an invented server, and never beside another bot. Nobody has run two instances against a real code host yet. In use today:
+**Status.** Hail is pre-alpha. A repository is in [shadow mode](#shadow-mode) unless it says `mode: live`. The whole loop has run live in tests alone, against an invented server. On 2026-12-27 a worker posted reviews on one pull request on GitHub; no worker has pushed a fix or merged there. Live mode never ran beside another bot. Nobody has run two instances against a real code host yet. In use today:
 
 - **Routing:** `repos`, `mode` and [`routing.owned_repos`](configuration.md#routing) decide what a worker takes.
 - **The ownership lease:** a worker takes it at its start (`ownership.claimed`), renews it, asks it again before each job and each write, and does nothing for a repository that another instance holds. It keeps two Hail instances apart only when they share a database. Another bot, or an instance with its own database, is kept apart by configuration.

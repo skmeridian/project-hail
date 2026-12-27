@@ -2,7 +2,7 @@
 
 Project Hail talks to GitHub through the adapter in `src/forge/github`, built with `createGitHubCodeHost`. The adapter sends every call through the shared `HttpTransport`; it never shells out to a command-line client for API calls. This page records each call Hail makes, where GitHub documents it, the permission it needs, and what was verified.
 
-> **Status.** Every endpoint, GraphQL field, header and webhook field below was checked against GitHub's published documentation on **2026-12-24**. The **read** paths were also run live, read-only, against a public repository on the same day (see [Verification](#verification)). The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host.
+> **Status.** Every endpoint, GraphQL field, header and webhook field below was checked against GitHub's published documentation on **2026-12-24**. The **read** paths were also run live, read-only, against a public repository on the same day (see [Verification](#verification)). The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host.
 
 ## Sources
 

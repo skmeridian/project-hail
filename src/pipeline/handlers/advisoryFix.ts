@@ -3,6 +3,8 @@ import type { CodeHost, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 
 import type { HandlerDeps } from "./deps.js";
+import { reviewAtHead } from "./reviewAtHead.js";
+import type { StageDeps, StageTarget } from "./stageKit.js";
 import { stepJob } from "./stages.js";
 
 /** Effect kind: an advisory answer sent the thread to the fixer. Key `<commit>:<mode>`, detail `{ job }`. */
@@ -39,36 +41,69 @@ export async function takeAdvisoryFix(
   return row?.detail?.["job"] === id;
 }
 
+/** Whether a fixer of this thread is queued or at work. */
+export async function fixerAtWork(
+  deps: Pick<HandlerDeps, "jobs">,
+  { job }: Pick<HandlerContext, "job">,
+): Promise<boolean> {
+  const states = ["queued", "claimed"] as const;
+  const { threadKey } = job;
+  return (await deps.jobs.list({ threadKey, states, kinds: ["run.fixer"] })).length > 0;
+}
+
+/** Whether the internal review of the head is over and asks the fixer for nothing itself. */
+export async function internalReviewDone(
+  deps: Pick<StageDeps, "stages" | "verdicts">,
+  target: Pick<StageTarget, "host" | "pr" | "pull" | "repo">,
+  threadKey: string,
+): Promise<boolean> {
+  const { internal } = deps.stages(target.repo);
+  if (internal === "off") return true;
+  const own = await reviewAtHead(deps.verdicts, target, target.pull, threadKey);
+  return own !== null && (internal === "advisory" || own.verdict === "pass");
+}
+
 /**
  * The look for the answer of an advisory reviewer that came after the wait for
  * it had ended. The gate has parked by then, and nothing else would take the
  * findings to the fixer.
  *
  * Invariants:
- * - Anybody may write comments and reviews, so at most one look is queued, and
- *   a queued one is never put off by a later event.
+ * - Anybody may write comments and reviews, so at most one look is queued, a
+ *   queued one is never put off by a later event, and one starts at most every
+ *   `gapMs`.
+ * - Empty while the thread still waits for the answer, or a review step is
+ *   queued: that step takes the answer, and two would start two rounds.
  * - Empty once the commit had its fix round, and where the repository has
  *   advisory findings only recorded.
  *
- * @param availableAt When it looks: events of the same kind are gathered first.
+ * @param at When it looks: events of the same kind are gathered first.
  */
 export async function lookForLateAnswer(
-  deps: Pick<HandlerDeps, "effects" | "forges" | "jobs" | "threads">,
+  deps: Pick<HandlerDeps, "effects" | "forges" | "jobs" | "stages" | "threads" | "waits">,
   scope: {
     readonly repo: RepoRef;
     readonly settings: Pick<ReturnType<HandlerDeps["settingsFor"]> & object, "fixesAdvisory">;
   },
   threadKey: string,
-  availableAt: Date,
+  at: number,
+  gapMs: number,
 ): Promise<NewJob[]> {
   if (scope.settings.fixesAdvisory !== true) return [];
+  if (deps.stages(scope.repo).external !== "advisory") return [];
   const head = (await deps.threads.get(threadKey))?.headSha ?? null;
   if (head === null) return [];
   const key = keyOf(deps.forges.get(scope.repo.forgeId), scope.repo, head);
   if ((await deps.effects.get(threadKey, ADVISORY_FIX_EFFECT, key)) !== null) return [];
+  const waits = await deps.waits.list(threadKey);
+  if (waits.some((wait) => wait.followUp?.kind === "run.external-review")) return [];
   const step = stepJob("run.external-review", threadKey, head);
   const dedupeKey = `${step.dedupeKey}:${LATE_LOOK}`;
-  const queued = await deps.jobs.list({ threadKey, states: ["queued"], kinds: [step.kind] });
-  if (queued.some((job) => job.dedupeKey === dedupeKey)) return [];
+  // The jobs last: a wait that ends in between has handed its step over by now.
+  const known = await deps.jobs.list({ threadKey, kinds: [step.kind], limit: 20 });
+  if (known.some(({ state }) => state === "queued")) return [];
+  const looks = known.filter((job) => job.dedupeKey === dedupeKey);
+  const last = Math.max(0, ...looks.map(({ finishedAt }) => finishedAt?.getTime() ?? 0));
+  const availableAt = new Date(Math.max(at, last + gapMs));
   return [{ ...step, dedupeKey, payload: { ...step.payload, [LATE_LOOK]: true }, availableAt }];
 }

@@ -8,14 +8,14 @@ import { fingerprintFinding } from "../protocol/findingIdentity.js";
 import type { Notice } from "../types.js";
 
 import { ROUND_STEPS, UNANSWERED_STEP } from "../limits/roundSteps.js";
-import { isLateLook, takeAdvisoryFix } from "./advisoryFix.js";
+import { fixerAtWork, internalReviewDone, isLateLook, takeAdvisoryFix } from "./advisoryFix.js";
 import { externalAgentJob } from "./externalAgentRecord.js";
 import { externalLimit } from "./externalLimit.js";
 import { readActivity, readChain, spendOnce } from "./externalChain.js";
 import type { ChainReading } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
 import { leaveLine } from "./mergeTurn.js";
-import { OWN_SOURCES, reviewAtHead } from "./reviewAtHead.js";
+import { OWN_SOURCES } from "./reviewAtHead.js";
 import { lookAtClearNow, publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
@@ -251,19 +251,38 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     const at = { deps, target, setup, threadKey };
     const chain = { ...at, activity, headSince: since, baseChange: change };
     let reading: ChainReading = await readChain(chain);
+    const record = (from: ChainReading): Promise<void> =>
+      recordVerdicts(deps, target, threadKey, head, from.members, ctx.log, activity.agentReviews);
+    const fixer = (count: number): StageOutcome => {
+      const fix = stepJob("run.fixer", threadKey, head);
+      return {
+        kind: "done",
+        reason: "external-changes",
+        summary: `${String(count)} external finding(s)`,
+        followUps: [
+          { ...fix, payload: { ...fix.payload, source: "external" } },
+          ...lookAtClearNow(settings, threadKey, head),
+        ],
+      };
+    };
     if (isLateLook(ctx.job)) {
-      const internal = deps.stages(ref.repo).internal;
-      const own =
-        internal === "off" ? null : await reviewAtHead(deps.verdicts, target, pr, threadKey);
-      const ready =
-        internal === "off" || own?.verdict === "pass" || (own !== null && internal === "advisory");
-      if (mode !== "advisory" || !ready || reading.verdict.kind !== "changes") {
-        return {
-          kind: "done",
-          reason: "external-no-late-findings",
-          summary: "no findings of an advisory reviewer wait for the fixer",
-        };
-      }
+      // It asks nobody and never goes to the gate: whatever carries the thread stays as it is.
+      const nothing: StageOutcome = {
+        kind: "done",
+        reason: "external-no-late-findings",
+        summary: "no findings of an advisory reviewer go to the fixer now",
+      };
+      const { verdict } = reading;
+      if (mode !== "advisory" || verdict.kind !== "changes") return nothing;
+      if (!(await internalReviewDone(deps, target, threadKey))) return nothing;
+      const withheld = await consentStop(deps, ctx, EVENT, ref);
+      if (withheld !== null) return withheld;
+      await record(reading);
+      const asked = { threadKey, headSha: head, step: "fix", planning: true } as const;
+      if ((await deps.loopGovernor(asked)).action !== "continue") return nothing;
+      if (!(await takeAdvisoryFix(deps, ctx, target, head))) return nothing;
+      await deps.waits.clear(threadKey);
+      return fixer(verdict.findings.length);
     }
     const asks = reading.due.length > 0;
     // Consent is the last read of the code host before the first write.
@@ -275,15 +294,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
     if (asks) {
       const limited = await govern("external");
       if (limited !== null) {
-        await recordVerdicts(
-          deps,
-          target,
-          threadKey,
-          head,
-          reading.members,
-          ctx.log,
-          activity.agentReviews,
-        );
+        await record(reading);
         return limited;
       }
       try {
@@ -299,15 +310,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         };
       }
     }
-    await recordVerdicts(
-      deps,
-      target,
-      threadKey,
-      head,
-      reading.members,
-      ctx.log,
-      activity.agentReviews,
-    );
+    await record(reading);
     const { verdict } = reading;
     // An answer ends the wait for one: left behind, it would only ask for this look again.
     if (verdict.kind !== "waiting") await deps.waits.clear(threadKey);
@@ -347,13 +350,11 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const limited = await govern("fix");
         if (limited !== null) return limited;
         if (mode === "advisory" && !(await takeAdvisoryFix(deps, ctx, target, head))) {
-          return recorded;
+          // The round is taken. While its fixer has not finished, the gate would stop at these very findings.
+          return (await fixerAtWork(deps, ctx)) ? { ...recorded, followUps: [] } : recorded;
         }
-        const fix = stepJob("run.fixer", threadKey, head);
-        return done(`${String(verdict.findings.length)} external finding(s)`, [
-          { ...fix, payload: { ...fix.payload, source: "external" } },
-          ...lookAtClearNow(settings, threadKey, head),
-        ]);
+        const { summary, ...sent } = fixer(verdict.findings.length);
+        return { ...sent, summary: `${summary}${origin}` };
       }
       case "stalled":
         if (mode === "advisory") return done("the chain stalled (advisory)", toGate);

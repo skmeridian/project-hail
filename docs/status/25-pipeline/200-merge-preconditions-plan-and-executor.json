@@ -9,5 +9,5 @@
     "test/pipeline/merge/result.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. No worker has written to a real code host."
+  "limits": "The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host."
 }

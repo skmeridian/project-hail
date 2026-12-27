@@ -6,7 +6,7 @@ Short answers about Project Hail. Where an answer describes behaviour, it descri
 
 ### Can I use it today?
 
-Best to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release. Live mode exists for GitHub and has run in tests alone; whoever tries it should [go in steps](deployment.md#going-live-in-steps). [status.md](status.md) says what has been tried.
+Best to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release. Live mode exists for GitHub. The whole loop has run live in tests alone, and on the real GitHub only the reviews, on one pull request; whoever tries it should [go in steps](deployment.md#going-live-in-steps). [status.md](status.md) says what has been tried.
 
 ### What is it, in one sentence?
 
