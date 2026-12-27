@@ -132,7 +132,7 @@ Before the first step:
 
 - Run the repository in [shadow mode](try-shadow-mode.md) until you agree with the decisions. `hail decisions show` prints them.
 - Protect the default branch at GitHub: required checks, and a pull request before merging. Hail's gate is not meant to be the only one. **Do not put Hail's App on the list of those who may bypass the rules.** Nothing at GitHub holds a merge back then.
-- Give the App only what the next step needs. Without write access to contents it can neither push nor merge, whatever the file says.
+- Give the App only what the next step needs. For step 1 that is `Contents: Read-only`, `Issues: Read and write` and `Pull requests: Read and write`: Hail can post then, but neither push nor merge, whatever the file says. GitHub has no smaller permission for comments on a pull request: this one would also allow approving, editing and closing it. Step 2 needs `Contents: Read and write`.
 - Use `merge.strategy: squash`, `merge` or `rebase`, and `merge.mode: manual`, `direct` or `queue`. The others are refused at the start.
 - Run the worker under an account of the operating system that nobody else uses and that holds no other sign-ins. A process that an agent leaves behind [can get away](cleanup.md#a-process-that-gets-away), and then it can read what that account can read.
 - Read what your agents can read [outside their checkout](runners.md#what-an-agent-can-read-outside-its-checkout). On a public repository Hail starts no such agent in live mode, and no setting changes that.

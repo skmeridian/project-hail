@@ -378,6 +378,7 @@ describe("GitHubAppTokens", () => {
       // `ci-rerun` and `checks` are asked for only where an operator turned the feature on.
       const only: Readonly<Record<string, readonly string[]>> = {
         ...{ "ci-rerun": ["actions"], checks: ["checks"], "git-push": ["contents"] },
+        post: ["issues", "pull_requests"],
       };
       if (use !== "write") assert.deepEqual(writes, only[use] ?? [], use);
       if (use !== "ci-rerun") assert.equal(writes.includes("actions"), false);

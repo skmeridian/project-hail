@@ -1,0 +1,1 @@
+Fixed: a GitHub App without the permission `Contents: Read and write` can post comments and labels. Hail asked for one token for all its writes, and GitHub refuses the whole request when the App lacks one of the permissions in it. Comments and labels now travel with a token that can neither push nor merge, and when the App may not post, the error names the permissions it needs.
