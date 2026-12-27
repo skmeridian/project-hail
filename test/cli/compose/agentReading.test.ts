@@ -46,7 +46,7 @@ function configOf(
       agents: { claude: cli("claude-code"), codex: cli("codex"), gemini: cli("gemini") },
       defaults: { trust: { maintainers: [{ id: "1001", login: "alice" }] }, roles },
       reviewers,
-      repos: { "octo-org/widgets": entry },
+      repos: { "octo-org/widgets": { mode: "live", ...entry } },
     }),
   );
 }

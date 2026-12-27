@@ -1,0 +1,1 @@
+Changed: **Behaviour change:** a repository without a `mode` is in shadow mode, no longer live. Hail writes to a code host only where the configuration says `mode: live`. Taking the `mode` out of a file that a live worker reads takes that repository to shadow mode.

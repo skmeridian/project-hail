@@ -38,7 +38,7 @@ describe("hail worker", () => {
   it("names everything in the configuration that keeps it from starting, at once", async () => {
     const bare = MINIMAL.replace(/^workspace:\r?\n(?: .*\r?\n)+/mu, "")
       .replace(/^routing:\r?\n(?: .*\r?\n)+/mu, "")
-      .replace("{ mode: shadow }", "{}");
+      .replace("{ mode: shadow }", "{ mode: live }");
     const result = await worker(["--mode", "once", "--capabilities", "agent"], bare);
     assert.equal(result.code, EXIT_FAILURE);
     assert.match(result.err, /^hail: worker cannot start: the configuration does not allow it\n/u);

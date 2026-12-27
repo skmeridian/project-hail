@@ -195,6 +195,13 @@ describe("a configuration file that changes while hail worker runs", () => {
     assert.equal(await decide(), "not-routed-here");
   });
 
+  it("a mode that is taken out of a valid file means shadow", async () => {
+    const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "live" } }));
+    assert.equal(await decide(), "live");
+    file.text = JSON.stringify(shadow({ "octo-org/widgets": {} }));
+    assert.equal(await decide(), "shadow");
+  });
+
   it("only ever stops: a new repository and a new mode wait for the next start", async () => {
     const { file, decide } = deciding(shadow({ "octo-org/widgets": { mode: "shadow" } }));
     file.text = JSON.stringify(shadow({ "octo-org/widgets": {}, "octo-org/gadgets": {} }));
@@ -361,13 +368,14 @@ describe("a configuration file that changes while hail worker runs", () => {
       assert.equal(await decide(), "live");
     });
 
-    it("stops nothing when it is no YAML, has no list, or names a mode nobody knows", async () => {
+    it("stops nothing when it is no YAML, has no list, or names no mode or one nobody knows", async () => {
       for (const text of [
         'repos:\n  octo-org/widgets: { mode: "off',
         "",
         "version: 1",
         "repos: [octo-org/gadgets]",
         broken({ "octo-org/widgets": { mode: "of" }, "octo-org/gadgets": 7 }),
+        broken({ "octo-org/widgets": {}, "octo-org/gadgets": {} }),
       ]) {
         const { file, warned, decide } = deciding(LIVE);
         file.text = text;

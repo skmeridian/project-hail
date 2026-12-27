@@ -77,7 +77,7 @@ describe("the metrics of hail serve", () => {
       // A delivery from a repository that was added to the file while the process runs.
       const added = JSON.stringify({
         ...raw,
-        repos: { "octo-org/widgets": {}, "octo-org/gears": {} },
+        repos: { "octo-org/widgets": {}, "octo-org/gears": { mode: "live" } },
       });
       text = added;
       const sent = JSON.stringify(
