@@ -30,13 +30,16 @@ describe("roleAtLeast", () => {
 
 describe("authorize with the default matrix", () => {
   const operatorOnly: readonly Action[] = ["change-budget", "resume-breaker"];
+  const contributorUp: readonly Action[] = ["accept-base-loss"];
 
   it("decides every action for every role", () => {
     for (const action of ACTIONS) {
       for (const role of ROLES) {
         const expected = operatorOnly.includes(action)
           ? role === "operator"
-          : role === "maintainer" || role === "operator";
+          : contributorUp.includes(action)
+            ? role !== "none"
+            : role === "maintainer" || role === "operator";
         const decision = authorize(action, role, DEFAULT_PERMISSION_MATRIX);
         assert.equal(decision.allowed, expected, `${role} ${action}`);
         if (!decision.allowed) assert.equal(decision.reason, "role-too-low");

@@ -4,9 +4,10 @@ import {
   decideDenialNotice,
   denialNoticeKey,
 } from "../../authz/denialNotice.js";
+import { authorize, higherRole } from "../../authz/matrix.js";
 import { checkCommandRate } from "../../authz/rateLimit.js";
 import { isBotIdentity } from "../../authz/roles.js";
-import type { Decision, DenyReason } from "../../authz/types.js";
+import type { Account, Decision, DenyReason } from "../../authz/types.js";
 import type { Readable } from "../../authz/types.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { DEFAULT_RETRY_POLICY } from "../../core/retry.js";
@@ -14,11 +15,14 @@ import { AUTHOR_UNIDENTIFIED_REASON, selfEventPreflight } from "../../core/selfE
 import { neverLeft, TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob, Outcome } from "../../core/types.js";
 import { COMMAND_EFFECT_KIND, commandEffectKey, threadKeyFor } from "../../forge/types.js";
+import type { RepoRef } from "../../forge/types.js";
+import { isListedBot } from "../../util/botAccounts.js";
 import { wordsAfterTag } from "../../util/tags.js";
 import { refreshCommandConsent } from "../consent/index.js";
 import { tagHint } from "../notices.js";
 
 import { ACCOUNT_PREFIX } from "../gate/changeRequests.js";
+import { acceptBaseLoss, repositoryWrite } from "./acceptBaseLoss.js";
 import { REVIEW_CLEARED_EFFECT, findChangeRequests } from "./changeRequests.js";
 import {
   accountOf,
@@ -66,6 +70,30 @@ export const APPROVAL_EFFECT = "approval";
 
 /** The effect kind of the one "this stage is off" answer per command and pull request. */
 export const STAGE_OFF_EFFECT = "command.stage-off";
+
+/**
+ * Write access never stands in for this account. Hail's own accounts, a bot
+ * the forge or `isBotIdentity` names, an account on the bot list or in
+ * `trust.bot_authors`, and an account the configuration distrusts keep the
+ * answer the other commands give. A blocked account is the same: the
+ * configuration already refused it a role.
+ */
+function keptFromWrite(
+  actor: Account,
+  settings: Scope["settings"],
+  deps: HandlerDeps,
+  repo: RepoRef,
+): boolean {
+  const { sources } = settings.authz;
+  const own =
+    actor.id !== "" &&
+    (deps.self(repo.forgeId).accountIds.includes(actor.id) ||
+      settings.consentContext.selfAccountIds.includes(actor.id));
+  if (own || isBotIdentity(actor, sources)) return true;
+  if (actor.id !== "" && sources.blocked.includes(actor.id)) return true;
+  if (actor.id !== "" && settings.consentContext.isListedBotAuthor?.(actor) === true) return true;
+  return isListedBot(actor, deps.mergeStep.facts.bots(repo));
+}
 
 const REFUSALS: Readonly<Partial<Record<DenyReason, string>>> = {
   "role-too-low": "the account does not hold the role this command needs",
@@ -277,6 +305,8 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return (await liftHolds(a)) ? tryAgain(a) : [];
     case "clearReview":
       return clearReviews(a);
+    case "acceptBaseLoss":
+      return acceptBaseLoss(a, tryAgain);
     case "approve": {
       if (!(await countsForHead(a, name))) return [];
       const key = `${head}:${actor.id}`;
@@ -521,6 +551,30 @@ async function runComment(
   for (const name of named) {
     const action = COMMAND_ACTIONS[name];
     let decision: Decision = judgeCommand(name, comment, facts, optIn, settings);
+    let denialWhy: string | undefined;
+    // Write access is read now, and only for this command, before the rate
+    // limit, so every command it lets through is counted. It stands for the
+    // role `contributor` and nothing more: the matrix decides after that. It
+    // never lifts a bot. A role that cannot be read is not asked.
+    if (name === "acceptBaseLoss" && !keptFromWrite(actor, settings, deps, scope.repo)) {
+      const low = !decision.allowed && decision.reason === "role-too-low";
+      if (decision.allowed || low) {
+        const write = await repositoryWrite(scope, actor);
+        if (write === "yes") {
+          decision = authorize(
+            action,
+            higherRole(decision.role, "contributor"),
+            settings.authz.matrix,
+          );
+        } else if (write === "no") {
+          decision = { allowed: false, action, role: decision.role, reason: "role-too-low" };
+          denialWhy = "the account does not have write access to the repository";
+        } else if (write === "unread") {
+          decision = { allowed: false, action, role: decision.role, reason: "role-too-low" };
+          denialWhy = "the account's permission on the repository could not be read";
+        }
+      }
+    }
     if (decision.allowed) {
       const subject = {
         forgeId: scope.repo.forgeId,
@@ -547,7 +601,10 @@ async function runComment(
         decision.reason === "rate-unreadable" ||
         // Without facts the forge does not say who edited: reading again would not help.
         (decision.reason === "editor-unreadable" && facts.editorFacts !== null);
-      if (unread) throw new TransientError(`the command cannot be judged (${decision.reason})`);
+      // This command answers at once: waiting would look like the loss still stood.
+      const answered = name === "acceptBaseLoss" && decision.reason === "role-unreadable";
+      if (unread && !answered)
+        throw new TransientError(`the command cannot be judged (${decision.reason})`);
     }
     // Audited before acting: a command that cannot be audited does not run.
     await recordDecision({ log: ctx.log, audit: deps.audit }, decision, {
@@ -570,15 +627,17 @@ async function runComment(
       } catch {
         alreadyNoticed = { ok: false, why: "unreadable" };
       }
+      const ownAccount =
+        actor.id !== "" && deps.self(scope.repo.forgeId).accountIds.includes(actor.id);
       const notice = decideDenialNotice({
         reason: decision.reason,
         mode: settings.denialNotice,
-        actorIsBot: isBotIdentity(actor, sources),
+        actorIsBot: isBotIdentity(actor, sources) || ownAccount,
         optedIn,
         alreadyNoticed,
       });
       if (notice.post && noticeKey !== null) {
-        const why = REFUSALS[decision.reason] ?? "it was not authorised";
+        const why = denialWhy ?? REFUSALS[decision.reason] ?? "it was not authorised";
         const sentence = `The command ${tagHint(settings.tags[name])} was not run: ${why}.`;
         await refuse(a, DENIAL_NOTICE_EFFECT, noticeKey, sentence);
       }

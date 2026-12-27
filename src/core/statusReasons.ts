@@ -216,6 +216,9 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "approvals-missing": "It needs an approval of this commit.",
   "attempts-exhausted": "A step failed too many times, and Hail gave up.",
   "author-untrusted": "The author is not on the list of people Hail works for.",
+  "base-changes-lost": "A merge of the base branch left out a change of the base.",
+  "base-changes-uncompared":
+    "A merge of the base branch could not be compared, and trying again would not change that.",
   "base-not-allowed": "Hail does not merge into the base branch of this pull request.",
   "base-stacked": "It builds on the branch of another pull request, which comes first.",
   "change-superseded":
@@ -345,6 +348,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "retries-exhausted": "A step failed after every retry.",
   "retry-brake": "A step failed too often at this commit, and Hail stopped trying.",
   "reviewer-flip-flop": "The reviews contradict each other from round to round.",
+  "role-too-low": "The account does not hold the role this command needs.",
   "risky-change-approver-unread":
     "Whether somebody who approved this risky change may approve it could not be read.",
   "risky-change-unapproved": "A risky change needs the approval of a person.",
@@ -470,7 +474,8 @@ export const CONDITIONS: readonly string[] = [
     "consent",
     "external-review",
   ],
-  ...["gate", "hold", "host-rules", "human-review", "kill-switch", "mergeable", "open"],
+  ...["gate", "hold", "host-rules", "human-review", "kill-switch", "lost-base-changes"],
+  ...["mergeable", "open"],
   ...["pending-instruction", "pull-request", "queue", "review-policy", "risky-change-approved"],
   ...["risky-changes-approved", "rule-branch-naming", "rule-changelog-fragment-required"],
   ...["rule-commit-signoff", "rule-conventional-title", "rule-dependency-added-needs-approval"],
@@ -532,6 +537,7 @@ const FAMILIES: readonly (readonly [RegExp, (inner: Explained) => Omit<Explained
     }),
   ],
   [/^no-progress-(.+)$/u, ({ sentence }) => ({ who: "maintainer", sentence })],
+  [/^(base-changes-lost|base-changes-uncompared)-[0-9a-f]{12}$/u, (inner) => inner],
 ];
 
 /** The code of a budget that the operator named. The name is theirs, so it is in no sentence. */

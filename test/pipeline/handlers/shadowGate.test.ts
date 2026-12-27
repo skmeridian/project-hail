@@ -107,6 +107,7 @@ function rules(
 const OPEN = [
   { condition: "external-review", reason: NOT_AVAILABLE, names: [] },
   { condition: "vulns-within-policy", reason: NOT_RUN },
+  { condition: "lost-base-changes", reason: NOT_RUN },
   { condition: "checks-green", reason: NOT_AVAILABLE },
 ];
 
@@ -398,6 +399,7 @@ describe("the gate at a commit that was not pushed", () => {
       "checks-green": () => scene(),
       "secrets-clean": () => scene((h) => (h.world.secrets = "blocked")),
       "vulns-within-policy": () => scene(),
+      "lost-base-changes": () => scene(),
       mergeable: async () => {
         const s = await scene();
         s.h.host.setMergeability(s.pr.ref, { conflicts: "conflicting" });

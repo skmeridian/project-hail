@@ -16,6 +16,10 @@ export interface MissingFile {
   readonly distinctive: number;
   /** Those that were not found, as they are in the base, bounded. */
   readonly missing: readonly string[];
+  /** Set only when the lookup stopped early: this many of `lines` were compared. */
+  readonly compared?: number;
+  /** Distinctive added lines before the lookup limit. */
+  readonly lines?: number;
 }
 
 /** Files with a missing change, each with the evidence of the search. */
@@ -107,11 +111,18 @@ export async function stillMissing(
   ): Promise<{ readonly file: MissingFile; readonly plainly: boolean }> => {
     adds ??= await linesThePullRequestAdds(git, at, baseTip, head);
     const decision = await readPlainlyGone(git, at, { ...sides, newHead: head, merge }, path, adds);
+    const looked =
+      decision.compared !== undefined &&
+      decision.lines !== undefined &&
+      decision.compared < decision.lines
+        ? { compared: decision.compared, lines: decision.lines }
+        : {};
     const file = {
       path,
       found: decision.found,
       distinctive: decision.distinctive,
       missing: decision.missing,
+      ...looked,
     };
     return { file, plainly: decision.plainly };
   };

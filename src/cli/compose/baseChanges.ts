@@ -40,11 +40,23 @@ const jsonbLine = (line: string): string =>
 const countsOf = (
   file: MissingFile,
   lines: boolean,
-): Pick<StoredFinding, "found" | "distinctive" | "missing"> => ({
-  found: file.found,
-  distinctive: file.distinctive,
-  missing: lines ? file.missing.slice(0, MISSING_SHOWN.lines).map(jsonbLine) : [],
-});
+): {
+  readonly found: number;
+  readonly distinctive: number;
+  readonly missing: readonly string[];
+  readonly compared?: number;
+  readonly lines?: number;
+} => {
+  const counted = {
+    found: file.found,
+    distinctive: file.distinctive,
+    missing: lines ? file.missing.slice(0, MISSING_SHOWN.lines).map(jsonbLine) : [],
+  };
+  if (file.compared !== undefined && file.lines !== undefined && file.compared < file.lines) {
+    return { ...counted, compared: file.compared, lines: file.lines };
+  }
+  return counted;
+};
 
 /** Only the first lost findings of the list that is stored keep their lines. */
 const limitLines = (findings: readonly StoredFinding[]): StoredFinding[] => {
@@ -181,7 +193,11 @@ export function baseChangesOf(findings: readonly StoredFinding[]): readonly Base
         const distinctive = count(finding["distinctive"]);
         const missing = linesOf(finding["missing"]);
         if (found === null || distinctive === null || missing === null) return { what: "more" };
-        return { merge, what, path, found, distinctive, missing };
+        const compared = count(finding["compared"]);
+        const total = count(finding["lines"]);
+        const looked =
+          compared !== null && total !== null && compared < total ? { compared, lines: total } : {};
+        return { merge, what, path, found, distinctive, missing, ...looked };
       }
       if (what === "gone" && typeof path === "string") return { merge, what, path };
       if (what === "not-judged" && typeof because === "string") return { merge, what, because };

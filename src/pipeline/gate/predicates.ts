@@ -7,6 +7,7 @@ import { describeChangeRequests } from "./changeRequests.js";
 import { hostRules, unreadRules } from "./hostRules.js";
 import type { ChecksInput, GateContext, ScanInput, UnboundCheck } from "./inputs.js";
 import { placesOf, plain } from "./places.js";
+import { judgeLostBase, LOST_BASE_CHANGES, LOST_MESSAGE, UNCOMPARED_MESSAGE } from "./lostBase.js";
 import { block, cleanName, inlineName, need, unread } from "./predicateKit.js";
 import type { Predicate } from "./predicateKit.js";
 import { blockingThreads } from "./threadAnswers.js";
@@ -572,7 +573,7 @@ const SCAN_UNREADABLE = "-unreadable";
 const SCAN_FAILED = "-failed";
 
 const scanReasons = (endings: readonly string[]): readonly string[] =>
-  [secretsClean.id, vulnsWithinPolicy.id, SCRIPTS].flatMap((id) =>
+  [secretsClean.id, vulnsWithinPolicy.id, LOST_BASE_CHANGES, SCRIPTS].flatMap((id) =>
     endings.map((end) => `${id}${end}`),
   );
 
@@ -656,6 +657,67 @@ export const vulnsWithinPolicy: Predicate = scanPredicate(
   "vulns-blocked",
   "The pull request introduces a vulnerability above the allowed severity.",
 );
+
+/**
+ * A merge of the base that is in the pull request did not plainly drop a
+ * change of the base, and no lasting failure to compare one is still open.
+ * A guess never blocks. Report mode passes, including while the scan is due.
+ * No comparison was asked for when the field is absent, and that passes.
+ */
+export const lostBaseChanges: Predicate = {
+  id: LOST_BASE_CHANGES,
+  inputs: ["pr"],
+  check: (snapshot, context) => {
+    const head = need(snapshot.pr).headSha;
+    const scan = context.inputs.baseChanges;
+    const mode = context.config.lostBaseChanges ?? "block";
+    const verdict = judgeLostBase(scan, head, mode, context.inputs.acceptedBaseLoss ?? []);
+    switch (verdict.kind) {
+      case "pass":
+        return "pass";
+      case "pending":
+        return block(
+          LOST_BASE_CHANGES,
+          "lost-base-changes-pending",
+          noResultYet("comparison of merges of the base", scan ?? {}),
+          "wait",
+        );
+      case "stale":
+        return block(
+          LOST_BASE_CHANGES,
+          "lost-base-changes-stale",
+          "The comparison of merges of the base is for another commit.",
+          "retry",
+        );
+      case "unreadable":
+        return block(
+          LOST_BASE_CHANGES,
+          "lost-base-changes-unreadable",
+          "The comparison of merges of the base did not complete.",
+          "wait",
+        );
+      case "failed":
+        return block(
+          LOST_BASE_CHANGES,
+          "lost-base-changes-failed",
+          "The comparison of merges of the base failed every time it was tried.",
+          "refuse",
+        );
+      case "lost":
+        return block(LOST_BASE_CHANGES, `base-changes-lost-${verdict.hash}`, LOST_MESSAGE, "refuse");
+      case "uncompared":
+        return block(
+          LOST_BASE_CHANGES,
+          `base-changes-uncompared-${verdict.hash}`,
+          UNCOMPARED_MESSAGE,
+          "refuse",
+        );
+    }
+  },
+  onUnreadable: "wait",
+  onFail: "refuse",
+  recheckAtMerge: true,
+};
 
 /**
  * The pull request merges cleanly. A conflict routes to the resolver; a
@@ -809,6 +871,7 @@ const UNIVERSAL: readonly (readonly [condition: Predicate, atQueue: QueueRole])[
   [threadsResolved, "takes-back"],
   [secretsClean, "not-asked"],
   [vulnsWithinPolicy, "not-asked"],
+  [lostBaseChanges, "not-asked"],
   [checksGreen, "not-asked"],
   // An entry that Hail made leaves the queue when its base changes (`queueHold.ts`).
   [baseBranch, "not-asked"],

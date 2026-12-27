@@ -209,6 +209,22 @@ describe("forgetting closed pull requests", () => {
     );
   });
 
+  it("keeps an acceptance of a lost base change while the pull request is open", async () => {
+    const key = await known(4, null);
+    await testDb.db.query(
+      `INSERT INTO effect (thread_key, kind, key, state, detail, created_at)
+       VALUES ($1, 'base-loss-accepted', 'c:m', 'confirmed',
+               '{"by":"u-alice","merge":"m","paths":["src/a.ts"]}', now() - interval '1 year')`,
+      [key],
+    );
+    assert.equal(await forget(), 0);
+    const { rows } = await testDb.db.query(
+      "SELECT kind FROM effect WHERE thread_key = $1 AND kind = 'base-loss-accepted'",
+      [key],
+    );
+    assert.deepEqual(rows, [{ kind: "base-loss-accepted" }]);
+  });
+
   it("forgets the commands of a pull request Hail never took up", async () => {
     const sql = ROWS["command_consent"] ?? "";
     for (const key of ["octo-org/widgets#8", "octo-org/widgets#9"])

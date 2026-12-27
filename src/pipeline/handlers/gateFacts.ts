@@ -9,9 +9,12 @@ import type {
   RepoRef,
   ReviewThread,
 } from "../../forge/types.js";
+import type { JsonValue } from "../../core/types/json.js";
 import { toReadableConsent } from "../consent/index.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { Gate } from "../gate/evaluate.js";
+import { BASE_LOSS_ACCEPTED_EFFECT } from "../gate/lostBase.js";
+import type { AcceptedLoss } from "../gate/lostBase.js";
 import { blockingThreads, namedFix } from "../gate/threadAnswers.js";
 import type { ChecksInput, GateInputs, ScanInput, VerifiedFixInput } from "../gate/inputs.js";
 import type { MergeCapabilities, MergeConfig } from "../merge/types.js";
@@ -38,6 +41,7 @@ import { describeHolds, holdsInForce } from "./holds.js";
 import { pendingOf, readNewComments } from "./newComments.js";
 import { activeStops } from "./stops.js";
 import type { NewComments } from "./newComments.js";
+import { isShadowRow } from "./effect.js";
 import { readScans } from "./scan.js";
 import type { ScanFacts, ScanReading } from "./scan.js";
 import type { UnpushedVulnSource } from "./shadowVulns.js";
@@ -326,6 +330,48 @@ export interface GateFacts {
   readonly off: boolean | null;
 }
 
+const stringsOf = (value: JsonValue | undefined): string[] | null =>
+  Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
+
+/**
+ * Acceptances that still stand for this pull request. A live row always
+ * counts. A shadow row counts only while nothing is sent. A list that cannot
+ * be read is a retry, never "nobody accepted".
+ */
+async function acceptedLosses(
+  deps: GateDeps,
+  scope: Scope,
+  threadKey: string,
+): Promise<AcceptedLoss[]> {
+  let rows;
+  try {
+    rows = await deps.effects.list(BASE_LOSS_ACCEPTED_EFFECT, { threadKey });
+  } catch (error) {
+    if (error instanceof RateLimited || isHostError(error, "rate_limited")) throw error;
+    throw new TransientError("acceptances of a lost base change could not be read", {
+      cause: error,
+    });
+  }
+  const live = writeModeOf(scope.host, scope.repo) === "live";
+  const byMerge = new Map<string, { paths: Set<string>; whole: boolean }>();
+  for (const row of rows) {
+    if (row.state !== "confirmed" || (isShadowRow(row) && live)) continue;
+    const merge = row.detail?.["merge"];
+    const paths = stringsOf(row.detail?.["paths"]);
+    if (typeof merge !== "string" || paths === null) continue;
+    const have = byMerge.get(merge) ?? { paths: new Set<string>(), whole: false };
+    // The bare word `all` is `whole`. It is not a file, even one named all.
+    if (row.detail?.["whole"] === true) have.whole = true;
+    else for (const path of paths) have.paths.add(path);
+    byMerge.set(merge, have);
+  }
+  return [...byMerge].map(([merge, have]) => ({
+    merge,
+    paths: [...have.paths],
+    ...(have.whole ? { whole: true } : {}),
+  }));
+}
+
 /**
  * Reads every fact of a gate decision fresh, from the code host and the
  * stores, immediately before the decision.
@@ -575,6 +621,9 @@ export async function readGateFacts(
     ...(verifiedFixes === undefined ? {} : { verifiedFixes }),
   };
   const passed = await readPassedThreads(deps, scope, threads, checksInput, by, reviewed);
+  const baseChanges = scans["base-changes"];
+  const acceptedBaseLoss =
+    baseChanges === undefined ? [] : await acceptedLosses(deps, scope, threadKey);
 
   return {
     snapshot: {
@@ -600,6 +649,7 @@ export async function readGateFacts(
       checks: checksInput,
       secrets: scans.secrets,
       vulnerabilities: scans.vulnerabilities,
+      ...(baseChanges === undefined ? {} : { baseChanges, acceptedBaseLoss }),
       budget: budgetInput,
       ...{ base, pendingInstruction },
       newComments: heard.ok ? readable(pendingOf(heard.value)) : heard,

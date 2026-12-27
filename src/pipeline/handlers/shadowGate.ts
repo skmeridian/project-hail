@@ -67,7 +67,8 @@ const UNIVERSAL: ReadonlySet<string> = new Set(UNIVERSAL_PREDICATES.map(({ id })
 export const DECIDED_CONDITIONS: ReadonlySet<string> = new Set([
   ...["trusted-author", "consent", "open", "hold", "human-review", "review-policy"],
   ...["approval-at-head", "external-review", "threads-resolved", "pending-instruction"],
-  ...["checks-green", "secrets-clean", "vulns-within-policy", "mergeable", "budget"],
+  ...["checks-green", "secrets-clean", "vulns-within-policy", "lost-base-changes"],
+  ...["mergeable", "budget"],
   ...["host-rules", "base-branch"],
 ]);
 /** Verdicts that rest on the configuration or on the rules of the base branch, and so hold for every commit. */
@@ -187,6 +188,8 @@ async function factsAt(
   const known = pushed === "blocked" || pushed === "not-scanned";
   const secrets = known ? pushed : await unpushedScan(deps, scope, threadKey, commit);
   if (secrets === null) missing.set("secrets-clean", NOT_RUN);
+  // The comparison is of the pushed pull request. This commit has not been compared.
+  missing.set("lost-base-changes", NOT_RUN);
 
   return {
     snapshot: {
@@ -223,6 +226,7 @@ async function factsAt(
       },
       secrets: { head: commit, outcome: secrets ?? "unreadable" },
       vulnerabilities: { head: commit, outcome: "unreadable" },
+      baseChanges: { head: commit, outcome: "pending" },
       headSince: null,
     },
     missing,

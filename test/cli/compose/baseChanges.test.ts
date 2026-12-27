@@ -153,6 +153,15 @@ describe("baseChangesOf", () => {
     ]);
   });
 
+  it("keeps how many lines were compared only when the lookup stopped early", () => {
+    const full = { what: "lost", merge: sha(1), path: "a", found: 0, distinctive: 1, missing: ["x"], compared: 10, lines: 20 };
+    assert.deepEqual(baseChangesOf([full])[0], { ...full });
+    for (const extra of [{ compared: 20, lines: 20 }, { compared: 21, lines: 20 }, { compared: "10", lines: 20 }]) {
+      const read = baseChangesOf([{ ...lost, ...extra }])[0];
+      assert.equal(read !== undefined && "compared" in read, false);
+    }
+  });
+
   it("takes a finding it does not know, or whose evidence does not fit, for more", () => {
     const strange = [
       { merge: sha(1), what: "new" },

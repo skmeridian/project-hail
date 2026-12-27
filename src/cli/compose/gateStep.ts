@@ -359,7 +359,14 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
           mergeQueue: capabilities.mergeQueue,
           headGuard: capabilities.mergeHeadGuard,
         },
-        gate: gateForMerge(merge, { ...base, fixOnRedChecks: repo.fix.enabled }, [
+        gate: gateForMerge(
+          merge,
+          {
+            ...base,
+            fixOnRedChecks: repo.fix.enabled,
+            lostBaseChanges: repo.merge.lost_base_changes,
+          },
+          [
           ...UNIVERSAL_PREDICATES,
           allConditionsComposed(uncomposedConditions(config, repo)),
           ...required,

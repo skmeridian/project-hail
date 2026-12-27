@@ -19,4 +19,13 @@ describe("the words for the base branch of a pull request", () => {
     assert.ok(line.endsWith("no branch of an open pull request) [base-branch: base-not-allowed]"));
     assert.ok(!line.includes("\u001b"), "nothing a terminal would act on");
   });
+
+  it("says when a merge of the base left out a change", () => {
+    const line = againstLine({
+      condition: "lost-base-changes",
+      reason: "base-changes-lost-0123456789ab",
+    });
+    assert.match(line, /left out a change of the base/u);
+    assert.match(line, /\[lost-base-changes: base-changes-lost-0123456789ab\]/u);
+  });
 });
