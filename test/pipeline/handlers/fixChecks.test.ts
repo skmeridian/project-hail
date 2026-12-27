@@ -570,7 +570,7 @@ test("asks again inside the push, after the commits are inspected", async (t) =>
     });
     assert.equal(late.outcome.kind, "superseded");
     assert.deepEqual(shape(late.outcome), shape(early.outcome));
-    assert.deepEqual(late.outcome.followUps ?? [], []);
+    assert.deepEqual(followUpKinds(late.outcome), []);
     assert.notEqual(late.w.head(), COMMIT);
   });
   await t.test("nothing withdrawn during the inspection", async () => {
