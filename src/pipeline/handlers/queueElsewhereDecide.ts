@@ -33,6 +33,8 @@ export interface FailureDetail {
   readonly tried: boolean;
   /** A person was told, so nothing is being fixed any more. */
   readonly told: boolean;
+  /** What the look told that person. Absent when the fixer's own notice did. */
+  readonly reason?: PersonReason;
   readonly checks: readonly StoredCheck[];
 }
 
@@ -100,7 +102,10 @@ export function failureDetail(detail: JsonObject | null | undefined): FailureDet
     });
   }
   const [tried, told] = [detail["tried"] === true, detail["told"] === true];
-  return { batchSha, removalAt, tried, told, checks: parsed };
+  const why = detail["reason"];
+  const reason: { reason?: PersonReason } =
+    why === UNCLEAR || why === UNFIXED ? { reason: why } : {};
+  return { batchSha, removalAt, tried, told, ...reason, checks: parsed };
 }
 
 /** The checks as JSON. Absent fields are left out, so the row stores no `undefined`. */
