@@ -5,6 +5,7 @@ import type { Job, JobKind } from "../../../src/core/types.js";
 import type { PullRequest } from "../../../src/forge/types.js";
 import { clearTitle } from "../../../src/pipeline/handlers/clearCheck.js";
 import type { ClearReason } from "../../../src/pipeline/handlers/clearCheck.js";
+import { settleQueueFailure } from "../../../src/pipeline/handlers/queueElsewhere.js";
 import { showPassNow } from "../../../src/pipeline/handlers/reviewCheck.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
 import type { RunReport } from "./harness.js";
@@ -379,11 +380,14 @@ describe("the check that nothing holds the pull request back", () => {
     assert.equal(s.published().at(-1), "pending fixing");
     await open(true);
     await republish();
-    assert.equal(s.published().at(-1), "success clear", "a person was told");
-    await open(false);
-    await s.h.effects.clearHead(s.key, "queue-failure-elsewhere", head);
+    assert.equal(s.published().at(-1), "pending merge-test", "a person was told");
+    await settleQueueFailure(s.h.deps, s.key, head);
     await republish();
-    assert.equal(s.published().at(-1), "success clear", "a trusted retry cleared the row");
+    assert.equal(s.published().at(-1), "success clear", "a trusted retry settled it");
+    await open(false);
+    await settleQueueFailure(s.h.deps, s.key, head);
+    await republish();
+    assert.equal(s.published().at(-1), "pending fixing", "the fixer still has it");
 
     await open(false);
     const before = s.h.host.callsTo("checks.publishOwn").length;

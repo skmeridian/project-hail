@@ -10,6 +10,9 @@
  * - Only a removal of an open pull request, still at this head, not in the
  *   queue, and later than Hail first saw this head, counts. Each removal is
  *   handled once (`queue-removal-handled`, key `<head>:<removal.at>`).
+ * - A failure row at this head keeps the clear check pending: while the fixer
+ *   works, and after a person was told, until a new commit or a trusted retry
+ *   (`settleQueueFailure`). A failure that is not this pull request's has none.
  * - The failure row is recorded before the fixer is queued. A retry after a
  *   crash queues the fixer again and does not count a second round.
  * - A conflict, a merge and a removal by hand are not handled here. A failure
@@ -27,13 +30,13 @@ import { isHostError } from "../../forge/types.js";
 import type { QueueRemoval, Sha } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { MergePlan } from "../merge/types.js";
-import { noticeKey } from "../notices.js";
+import { noticeKey, tagHint } from "../notices.js";
 import type { Notice } from "../types.js";
 
 import { NOTICE_EFFECT, ownership, ownershipLost } from "./common.js";
 import type { Scope } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, liveKeyOf, standingRow } from "./effect.js";
+import { isDone, liveKeyOf, rowInMode, standingRow } from "./effect.js";
 import type { FailingCheck } from "./fixPorts.js";
 import type { QueueCheckView } from "./gateFacts.js";
 import { holdsInForce } from "./holds.js";
@@ -73,10 +76,8 @@ const REPEATED_WHY =
   "The merge queue removed the pull request again because a check failed. The fixer tried twice at this commit and changed nothing.";
 const UNFIXED_WHY =
   "The merge queue removed the pull request because a check failed. The fixer's round ended without a change.";
-const UNCLEAR_ACTIONS = [
-  "Look at the merge queue on the code host. Then push a fix, or merge by hand.",
-];
-const REPEATED_ACTIONS = ["Look at the failure on the merge queue and fix it, or merge by hand."];
+const WHY = { [UNCLEAR]: UNCLEAR_WHY, [REPEATED]: REPEATED_WHY, [UNFIXED]: UNFIXED_WHY };
+const LOOK = "Look at the failure on the merge queue, and push a fix if this change caused it.";
 
 /** The fields of a merge run the row helpers use. A fix job has the same ones. */
 interface Bound {
@@ -159,19 +160,23 @@ async function withheld(run: MergeRun, base: string): Promise<StageOutcome | nul
   return null;
 }
 
-function words(reason: PersonReason): { why: string; actions: readonly string[] } {
-  if (reason === UNCLEAR) return { why: UNCLEAR_WHY, actions: UNCLEAR_ACTIONS };
-  return { why: reason === REPEATED ? REPEATED_WHY : UNFIXED_WHY, actions: REPEATED_ACTIONS };
+function words(run: MergeRun, reason: PersonReason): { why: string; actions: readonly string[] } {
+  const retry = tagHint(run.scope.settings.tags.retry);
+  const again = `If this commit is fine, comment ${retry}. Until then the check for the other merger stays pending.`;
+  return { why: WHY[reason], actions: [LOOK, again] };
 }
 
 function personNotice(run: MergeRun, reason: PersonReason): Notice {
-  const { why, actions } = words(reason);
+  const { why, actions } = words(run, reason);
   return noticeOf(run, stopNotice(run, reason, why, actions));
 }
 
 function tellPerson(run: MergeRun, reason: PersonReason): StageOutcome {
-  const { why, actions } = words(reason);
-  return ended(reason, "a person is told about the merge queue", [tell(run, reason, why, actions)]);
+  const { why, actions } = words(run, reason);
+  return ended(reason, "a person is told about the merge queue", [
+    tell(run, reason, why, actions),
+    ...lookAtClearNow(run.scope.settings, run.threadKey, reason),
+  ]);
 }
 
 async function noticeStanding(run: MergeRun, reason: PersonReason): Promise<boolean> {
@@ -308,8 +313,13 @@ async function carryOut(
     return null;
   }
   if (judgement.kind === "notice") {
+    const row = await failureRow(run);
+    await putRow(run, QUEUE_FAILURE_ELSEWHERE_EFFECT, head, {
+      ...{ batchSha: removal.batchSha ?? "", removalAt: removal.at, rounds: row?.rounds ?? 0 },
+      ...{ tried: true, told: true },
+      checks: checksDetail(judgement.reason === UNCLEAR ? [] : (row?.checks ?? [])),
+    });
     await markHandled(run, removal, "notice", judgement.reason);
-    if (judgement.reason !== UNCLEAR) await endQueueRound(run, "told");
     ctx.log.event("merge.queue-elsewhere", { head, decision: "notice", why: judgement.reason });
     return tellPerson(run, judgement.reason);
   }
@@ -342,9 +352,11 @@ export async function onQueueRemoval(run: MergeRun, plan: MergePlan): Promise<St
     head: run.head,
   });
   if (handled?.state === "confirmed") {
+    const row = await failureRow(run);
+    // Not this pull request's failure, or a person settled it with a retry.
+    if (row === null) return null;
     const decision = text(handled.detail?.["decision"]);
     const reason = text(handled.detail?.["reason"]);
-    if (decision === "skip") return null;
     if (
       decision === "notice" &&
       (reason === UNCLEAR || reason === REPEATED || reason === UNFIXED)
@@ -353,16 +365,14 @@ export async function onQueueRemoval(run: MergeRun, plan: MergePlan): Promise<St
       const stop = await withheld(run, plan.baseBranch);
       return stop ?? tellPerson(run, reason);
     }
-    if (decision === "fix") {
-      const row = await failureRow(run);
-      // A trusted retry clears the row with the head. Nothing is queued again.
-      if (row === null || row.told || (await fixerPending(run))) return null;
+    if (decision === "fix" && !row.told && !(await fixerPending(run))) {
       const stop = await withheld(run, plan.baseBranch);
       if (stop !== null) return stop;
       // Its round ended and changed nothing. Another one would end the same way.
       if (row.tried) return carryOut(run, removal, { kind: "notice", reason: UNFIXED });
       return fixerOutcome(run);
     }
+    return null;
   }
   const judgement = await judge(run, removal, plan.baseBranch);
   if (judgement.kind === "wait") return carryOut(run, removal, judgement);
@@ -378,18 +388,32 @@ export async function queueFailingChecks(bound: Bound): Promise<readonly Failing
   return row.checks.map((check) => ({ ...check, queueRemoval: row.removalAt }));
 }
 
-/**
- * Whether `hail/clear` must stay pending because a queue failure is being
- * fixed. False once a person was told, the row is gone, or the head moved.
- */
-export async function queueFailureOpen(bound: Bound): Promise<boolean> {
+/** Whether a queue failure at this head holds the clear check back: the fixer has it, or a person. */
+export async function queueFailureHeld(bound: Bound): Promise<"fixing" | "merge-test" | null> {
   const row = await failureRow(bound);
-  return row !== null && !row.told;
+  if (row === null) return null;
+  return row.told ? "merge-test" : "fixing";
+}
+
+/**
+ * A trusted retry settles the failure that a person was told about: the clear
+ * check may succeed again, and that removal is not judged a second time. One
+ * that the fixer still has stays.
+ */
+export async function settleQueueFailure(
+  deps: HandlerDeps,
+  threadKey: string,
+  head: string,
+): Promise<void> {
+  const kind = QUEUE_FAILURE_ELSEWHERE_EFFECT;
+  const row = await rowInMode(deps.effects, { threadKey, kind, key: head, head }, false);
+  if (failureDetail(row?.detail)?.told === true)
+    await deps.effects.clearHead(threadKey, kind, head);
 }
 
 /**
  * Records how the fixer's round for a queue failure ended at this head.
- * `told`: a person knows, and the clear check may succeed again. `tried`: it
+ * `told`: a person knows, and the clear check waits for that person. `tried`: it
  * changed nothing and told nobody, so the next look does. Decided from the row
  * and never from the job: another fixer job may have replaced the one queued here.
  */

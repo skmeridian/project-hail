@@ -8,13 +8,21 @@ import type { GateDeps, GateFacts } from "./gateFacts.js";
 import { readGateFacts } from "./gateFacts.js";
 import { hasUnheard, mayAct, queueBlocks } from "./queueBlock.js";
 import type { QueueBlock } from "./queueBlock.js";
-import { queueFailureOpen } from "./queueElsewhere.js";
+import { queueFailureHeld } from "./queueElsewhere.js";
 import { publishReviewCheck, reviewCheckState } from "./reviewCheck.js";
 import type { ReviewCheckResult } from "./reviewCheck.js";
 
 /** Why the check that nothing holds the pull request back says what it says. A fixed list: people and programs read it. */
 export type ClearReason =
-  "clear" | "off" | "hold" | "stopped" | "unreadable" | "not-reviewed" | "new-head" | "fixing";
+  | "clear"
+  | "off"
+  | "hold"
+  | "stopped"
+  | "unreadable"
+  | "not-reviewed"
+  | "new-head"
+  | "fixing"
+  | "merge-test";
 
 /** What the check says after its reason. Fixed words: nothing from the pull request or a model is published. */
 const WORDS: Readonly<Record<ClearReason, string>> = {
@@ -26,6 +34,7 @@ const WORDS: Readonly<Record<ClearReason, string>> = {
   "not-reviewed": "The reviews of this commit are not finished, or ask for changes.",
   "new-head": "This commit is new. Its reviews are not finished.",
   fixing: "A failed merge test is being fixed.",
+  "merge-test": "The merge queue removed this commit. A person decides.",
 };
 
 /** The blocks of a queued pull request that hold back this check too, strongest first. */
@@ -120,11 +129,11 @@ export async function showClear(
   const last = await deps.verdicts.latest(threadKey, "internal");
   const newHead = last !== null && last.headSha !== head;
   const clear = clearState(facts, await killSwitch(), stages, newHead);
-  // A queue failure being fixed takes a success back. Where Hail may say nothing, it stays silent.
-  const fixing = await queueFailureOpen({ deps, scope, threadKey, head });
+  // A failure in the merge queue takes a success back. Where Hail may say nothing, it stays silent.
+  const failed = await queueFailureHeld({ deps, scope, threadKey, head });
   const shown =
-    fixing && clear !== null && !clear.stops
-      ? { state: "pending" as const, reason: "fixing" as const, stops: true }
+    failed !== null && clear !== null && !clear.stops
+      ? { state: "pending" as const, reason: failed, stops: true }
       : clear;
   if (shown === null) return "off";
   const { state, reason, stops } = shown;
@@ -139,10 +148,10 @@ export async function showClear(
     }
     const { pr } = now.snapshot;
     if (pr.ok && pr.value.headSha !== head) return false;
-    const open = await queueFailureOpen({ deps, scope, threadKey, head });
-    if (reason === "fixing") return open;
-    // A success must not land while the fixer is still on this failure.
-    if (open && reason === "clear") return false;
+    const held = await queueFailureHeld({ deps, scope, threadKey, head });
+    if (reason === "fixing" || reason === "merge-test") return held === reason;
+    // A success must not land while that failure stands.
+    if (held !== null && reason === "clear") return false;
     const next = clearState(now, await killSwitch(), stages, newHead);
     return stops ? next?.reason !== "clear" : next?.reason === reason;
   };

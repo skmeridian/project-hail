@@ -13,6 +13,7 @@ import {
   QUEUE_FAILURE_ELSEWHERE_EFFECT,
   QUEUE_REMOVAL_HANDLED_EFFECT,
 } from "../../../src/pipeline/handlers/queueElsewhere.js";
+import { MONA } from "./harness.js";
 import type { RunReport } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
@@ -374,6 +375,23 @@ describe("a merge queue that is not Hail's", () => {
     assert.equal(job.outcome?.reason, "queue-failure-open");
     assert.deepEqual([notices(queued), fixers(queued)], [["queue-failure-open"], []]);
     assert.equal((await s.h.effects.get(s.key, kind, s.head()))?.detail?.["told"], true);
+  });
+
+  it("keeps the clear check pending after it told a person, until that person says retry", async () => {
+    const s = scene();
+    await s.h.run(s.h.jobFor("pr.labeled", s.pr.ref));
+    s.h.clock.advance(60_000);
+    arm(s, "missing");
+    const { queued } = await s.merge();
+    assert.deepEqual(notices(queued), ["queue-removal-unclear"]);
+    assert.ok(queued.some(({ kind }) => kind === "run.review-check"));
+    const row = () => s.h.effects.get(s.key, QUEUE_FAILURE_ELSEWHERE_EFFECT, s.head());
+    assert.equal((await row())?.detail?.["told"], true);
+    const { id } = s.h.host.addComment({ kind: "pr", ...s.pr.ref }, MONA, "bot:retry");
+    await s.h.run(s.h.jobFor("comment", s.pr.ref, { commentId: id }, id));
+    assert.equal(await row(), null);
+    const after = await s.merge();
+    assert.deepEqual([notices(after.queued), fixers(after.queued)], [[], []], "judged once");
   });
 
   it("leaves a repository alone where no other program waits for Hail's check", async () => {
