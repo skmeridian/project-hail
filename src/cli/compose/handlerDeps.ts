@@ -195,6 +195,7 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
     const authz = toAuthzOptions(config, settings);
     const trusted = trustedPeople(config, settings);
     const byRole = optInByRole(authz.command, host.permissionLookup);
+    const { publish } = settings.checks;
     return {
       consent: toConsentPolicy(settings, host.capabilities),
       consentContext: {
@@ -233,7 +234,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       requestsFrom: settings.approval.change_requests,
       markerNamespace: host.capabilities.hiddenMarkers ? settings.markers.prefix : null,
       mentions: settings.mentions,
-      ...(settings.checks.publish.enabled ? { reviewCheck: settings.checks.publish.review } : {}),
+      ...(publish.enabled ? { reviewCheck: publish.review } : {}),
+      ...(publish.enabled && publish.clear !== undefined ? { clearCheck: publish.clear } : {}),
       reconcile: {
         settleMs: parseDuration(config.reconcile.settle),
         lookbackMs: parseDuration(config.reconcile.lookback),

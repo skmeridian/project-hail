@@ -130,13 +130,13 @@ export function fakeChecks(world: World): Checks {
     },
     publishOwn: (repo, check) => {
       world.enter("checks.publishOwn", repo, check);
-      const { name, sha, state } = check;
+      const { name, sha, state, summary: title } = check;
       const at = world.repo(repo).checks;
       const others = (at.get(sha) ?? []).filter(
         (run) => run.name !== name || run.sourceId !== OWN_SOURCE,
       );
       const run: CheckRun = {
-        ...{ name, headSha: sha, sourceId: OWN_SOURCE },
+        ...{ name, title, headSha: sha, sourceId: OWN_SOURCE },
         ...(state === "pending"
           ? { status: "in_progress" }
           : { status: "completed", conclusion: state }),

@@ -15,7 +15,7 @@ import type { ChainReading } from "./externalChain.js";
 import { seated } from "./externalSeat.js";
 import { leaveLine } from "./mergeTurn.js";
 import { OWN_SOURCES } from "./reviewAtHead.js";
-import { publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
+import { lookAtClearNow, publishReviewCheck, withdrawReviewCheck } from "./reviewCheck.js";
 import { answerDetail, baseDetail, readReviewedBase } from "./reviewedBase.js";
 import type { ReviewedBase } from "./reviewedBase.js";
 import { baseChange, noteBase } from "./baseSeen.js";
@@ -327,6 +327,7 @@ export function externalReviewHandler(deps: StageDeps): Handler {
         const fix = stepJob("run.fixer", threadKey, head);
         return done(`${String(verdict.findings.length)} external finding(s)`, [
           { ...fix, payload: { ...fix.payload, source: "external" } },
+          ...lookAtClearNow(settings, threadKey, head),
         ]);
       }
       case "stalled":

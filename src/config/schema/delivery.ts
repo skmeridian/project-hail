@@ -21,6 +21,11 @@ const publish = z
   .strictObject({
     enabled: z.boolean().default(false),
     review: text.default("hail/review"),
+    /**
+     * The name of a second check: the reviews passed at this commit and nobody holds the pull
+     * request. For a merger that is not Hail. Omitted: not published.
+     */
+    clear: text.optional(),
   })
   .prefault({});
 

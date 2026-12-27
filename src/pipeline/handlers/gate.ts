@@ -21,8 +21,8 @@ import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
 import type { StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
-import { readGateFacts } from "./gateFacts.js";
 import type { GateAdvisory, GateDeps, GateFacts } from "./gateFacts.js";
+import { factsOrTakeBack, showClear } from "./clearCheck.js";
 import { showReviews, unpublishedBlocker } from "./reviewCheck.js";
 import { COMMENT_LOOK_MS, NEW_COMMENTS, ROLE_UNREAD, commentWaitKey } from "./newComments.js";
 import { recordFailedScan, SCANS } from "./scan.js";
@@ -271,7 +271,7 @@ async function evaluate(
 ): Promise<StageOutcome> {
   const { deps, ctx, threadKey } = at;
   await recordFailedScan(deps, target, threadKey, ctx.job.payload);
-  const facts = await readGateFacts(deps, ctx, target);
+  const facts = await factsOrTakeBack(deps, ctx, target, threadKey, target.pull.headSha);
   // Built for this decision from the facts just read: the optional rules judge this head.
   const setup = deps.gateFor(target.repo, facts.rules);
   const head = facts.snapshot.pr.ok ? facts.snapshot.pr.value.headSha : target.pull.headSha;
@@ -312,6 +312,8 @@ async function evaluate(
   if (decision.kind !== "skip") {
     const { reviewCheck } = target.settings;
     const shown = await showReviews(deps, ctx, target, facts);
+    // After the other check: whoever merges on this one reads that one first.
+    await showClear(deps, ctx, target, threadKey, head, facts);
     inQueue =
       shown !== "off" && facts.snapshot.pr.ok && facts.snapshot.pr.value.inMergeQueue === true;
     if (shown === "refused" && decision.kind === "merge" && reviewCheck !== undefined) {
