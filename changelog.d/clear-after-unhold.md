@@ -1,0 +1,1 @@
+Fixed: After a lifted hold, and after `bot:on` had answered a `bot:off`, the check for another merger (`checks.publish.clear`) became a success again only at Hail's next regular look. Hail now looks at once.
