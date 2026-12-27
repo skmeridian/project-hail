@@ -135,8 +135,10 @@ describe("a failure of the merge queue is worked on at the newest base", () => {
     assert.equal(w.fixCheckouts.released, 2);
   });
 
-  it("leaves a conflict with the newest base to the gate", async () => {
+  it("leaves a conflict with the newest base to the gate, however late the job runs", async () => {
     const w = await removed();
+    // The agent was paused, or no worker ran: the removal is long ago.
+    w.clock.advance(3 * 60 * 60_000);
     w.fixCheckouts.onBase = { kind: "conflict", baseSha: TIP };
     const outcome = await run(w);
     assert.equal(outcome.reason, "queue-base-conflict");

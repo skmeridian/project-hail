@@ -100,6 +100,7 @@ const GOES: readonly string[] = [
   "notice.mention",
   "notice.terminal",
   "post-absent",
+  "queue-conflict",
   "queue-failure-elsewhere",
   "queue-repair",
   "queue-removal-handled",

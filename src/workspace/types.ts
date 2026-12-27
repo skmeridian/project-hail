@@ -463,6 +463,8 @@ export interface HostGit {
    * still names the head it expects on the remote (`expectedRemoteHead`).
    */
   startingAt(workspace: Workspace, head: Sha): Workspace;
+  /** Whether two commits hold exactly the same files, whatever lies between them. */
+  sameFiles(workspace: Workspace, one: Sha, other: Sha, signal?: AbortSignal): Promise<boolean>;
   /**
    * Lays the conflicted merge of `theirs`, a commit `mergeBase` returned, out
    * in the working tree. The branch does not move and nothing is committed.

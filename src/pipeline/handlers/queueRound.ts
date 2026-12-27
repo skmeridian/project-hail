@@ -19,6 +19,12 @@ const BASE_CONFLICT = "queue-base-conflict";
 /** How long until the base is asked again: a pull request ahead in the queue lands within minutes, or never. */
 const AGAIN_MS = 2 * 60_000;
 
+/**
+ * Effect kind: the gate was first asked to settle a conflict with the newest
+ * base for a removal. Key: the commit and the time of the removal.
+ */
+export const QUEUE_CONFLICT_EFFECT = "queue-conflict";
+
 /** Effect kind: the fixer was sent to work on a failure of the merge queue at this commit. Key: the commit. */
 export const QUEUE_REPAIR_EFFECT = "queue-repair";
 
@@ -38,6 +44,19 @@ export async function countRepair({ deps, threadKey, head }: Bound): Promise<voi
   await deps.effects.record(threadKey, QUEUE_REPAIR_EFFECT, head);
 }
 
+/** When the gate was first asked to settle the conflict of this removal. */
+async function firstConflict(
+  { deps, threadKey, head }: Bound,
+  removalAt: string,
+  now: number,
+): Promise<number> {
+  const key = `${head}:${removalAt}`;
+  const first = await deps.effects.get(threadKey, QUEUE_CONFLICT_EFFECT, key);
+  if (first !== null) return first.updatedAt.getTime();
+  await deps.effects.record(threadKey, QUEUE_CONFLICT_EFFECT, key);
+  return now;
+}
+
 /** The checkout to work in, an answer that ends the job, or why no fixer can work on the failure. */
 export type QueueStart =
   | { readonly checkout: FixCheckout }
@@ -55,8 +74,10 @@ export type QueueStart =
  *   queue. Without it on the base branch the failing test can pass for that
  *   reason alone, so the round waits, for as long as a removal is judged.
  * - A conflict is not settled here. The gate brings the branch up to date, and
- *   the new head starts the loop again. Until then the job stays queued: a look
- *   that found no fixer would start another one at once, again and again.
+ *   the new head starts the loop again. It gets its try however late the job
+ *   runs: the time counts from that try, not from the removal. Until then the
+ *   job stays queued: a look that found no fixer would start another one at
+ *   once, again and again.
  */
 export async function checkoutOnNewestBase(
   bound: Bound,
@@ -82,8 +103,14 @@ export async function checkoutOnNewestBase(
   }
   await checkout.release();
   const now = ctx.clock.now().getTime();
-  const over = failure === null || now >= Date.parse(failure.removalAt) + DECIDE_MS;
   const conflict = missing === "conflict";
+  const since =
+    failure === null
+      ? null
+      : conflict
+        ? await firstConflict(bound, failure.removalAt, now)
+        : Date.parse(failure.removalAt);
+  const over = since === null || now >= since + DECIDE_MS;
   ctx.log.event("fix.queue-base", { head, outcome: missing, over });
   if (over) return { gone: missing };
   const job = stepJob("run.fixer", threadKey, head);

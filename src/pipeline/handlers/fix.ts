@@ -649,6 +649,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     const goesOn = end === "tried" && next.includes("run.fixer");
     if (queue.at !== undefined && next.length > 0 && !goesOn) {
       const { scope, threadKey, head } = queue.at;
+      // To count: `findings-open` on the `newest` base is a failure that did not show again.
+      const base = queue.base ?? null;
+      ctx.log.event("fix.queue-round", { head, base, reason: told.reason ?? null });
       await endQueueRound({ deps: kit, scope, threadKey, head }, end, queue.base);
     }
     return told;
