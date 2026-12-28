@@ -7,8 +7,26 @@ export interface PlanPart {
   readonly files: number;
 }
 
+/** Whether the plan's premise is still work, partly done, or already done. */
+export type Premise = "still-true" | "partly-done" | "already-done";
+
+/**
+ * Evidence for the premise. The host checks the quote at that file and line
+ * of the base commit the build will use.
+ */
+export interface PremiseEvidence {
+  readonly file: string;
+  readonly line: number;
+  readonly quote: string;
+  /** The host found that quote at that line. */
+  readonly holds: boolean;
+}
+
 /** What was known about a plan. Unknown and unreadable are both `ok: false`. */
 export interface PlanFacts {
+  /** The plan's premise, with evidence the host has checked. */
+  readonly premise: Read<Premise>;
+  readonly evidence: Read<PremiseEvidence>;
   /** The issue is unclear or contradicts itself. */
   readonly unclear: Read<boolean>;
   /** The issue needs money, art or another approval the repository's rules demand. */
@@ -52,11 +70,47 @@ export type PlanRuling =
   | { readonly outcome: "ask before the split"; readonly reason: string }
   | { readonly outcome: "propose only"; readonly reason: string }
   | { readonly outcome: "question"; readonly reason: string }
-  | { readonly outcome: "protected"; readonly reason: string };
+  | { readonly outcome: "protected"; readonly reason: string }
+  | { readonly outcome: "already done"; readonly reason: string };
 
 const SCAN = 1000;
 
 const question = (reason: string): PlanRuling => ({ outcome: "question", reason });
+
+/** The quote is one clean line the host could have checked. */
+function evidenceHolds(evidence: PremiseEvidence): boolean {
+  const { file, line, quote, holds } = evidence;
+  if (holds !== true) return false;
+  if (file === "" || file !== file.trim() || /[\r\n]/u.test(file)) return false;
+  if (file.startsWith("/") || /^[A-Za-z]:/u.test(file)) return false;
+  const parts = file.split(/[/\\]/u);
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (!Number.isSafeInteger(line) || line < 1) return false;
+  if (quote === "" || quote !== quote.trim() || /[\r\n]/u.test(quote) || quote.length > 400) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Already done, with evidence that holds, finishes in one comment. Evidence
+ * that does not hold is a question. A premise that is still true, or only
+ * partly done, is not decided here.
+ */
+function premiseRuling(facts: PlanFacts): PlanRuling | null {
+  if (!facts.premise.ok) return question("The premise could not be read.");
+  const premise = facts.premise.value;
+  if (!facts.evidence.ok) return question("The evidence could not be read.");
+  if (!evidenceHolds(facts.evidence.value)) return question("The evidence does not hold.");
+  if (premise === "already-done") {
+    return {
+      outcome: "already done",
+      reason:
+        "The work is already done and the evidence holds, so one comment says so and nothing is built. A person closes the issue.",
+    };
+  }
+  return null;
+}
 
 const whole = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 
@@ -158,12 +212,15 @@ function tooBig(facts: PlanFacts, rules: PlanRules): PlanRuling {
 }
 
 /**
- * What to do with one plan. A question comes before a protected path, and
- * both come before the size. Approval holds only a plan that fits. A part
- * that is itself too large is a question, never another split. Nothing calls
- * this yet.
+ * What to do with one plan. The premise comes first: already done, with
+ * evidence that holds, is one comment and no build. A question comes before
+ * a protected path, and both come before the size. Approval holds only a
+ * plan that fits. A part that is itself too large is a question, never
+ * another split. Nothing calls this yet.
  */
 export function judgePlan(facts: PlanFacts, rules: PlanRules): PlanRuling {
+  const premise = premiseRuling(facts);
+  if (premise !== null) return premise;
   if (!facts.unclear.ok) return question("Whether the issue is clear could not be read.");
   if (facts.unclear.value) return question("The issue is unclear or contradicts itself.");
   if (!facts.needsApproval.ok)

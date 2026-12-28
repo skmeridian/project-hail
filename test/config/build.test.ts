@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { checkConfig } from "../../src/config/check.js";
+import { DEFAULT_ASK_FIRST_PATHS } from "../../src/config/schema/build.js";
 import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
 
@@ -28,6 +29,9 @@ describe("build settings", () => {
     assert.equal(build.enabled, false);
     assert.equal(build.label, "bot:build");
     assert.deepEqual(build.plan_approval, { mode: "never", labels: [] });
+    assert.deepEqual(build.ask_first.labels, []);
+    assert.deepEqual(build.ask_first.words, []);
+    assert.deepEqual(build.ask_first.paths, [...DEFAULT_ASK_FIRST_PATHS]);
     assert.equal(build.oversized, "split");
     assert.equal(build.split_notice, "comment");
     assert.equal(build.max_open_prs, 3);
@@ -76,6 +80,17 @@ describe("build settings", () => {
       [{ oversized: "later" }, "defaults.build.oversized", /Invalid option/u],
       [{ split_notice: "email" }, "defaults.build.split_notice", /Invalid option/u],
       [{ extra: true }, "defaults.build.extra", /unknown key/u],
+      [
+        { ask_first: { paths: Array.from({ length: 65 }, () => "src/**") } },
+        "defaults.build.ask_first.paths",
+        /at most 64/u,
+      ],
+      [
+        { ask_first: { labels: Array.from({ length: 33 }, (_, index) => `L${String(index)}`) } },
+        "defaults.build.ask_first.labels",
+        /at most 32/u,
+      ],
+      [{ ask_first: { words: [""] } }, "defaults.build.ask_first.words[0]", /Too small/u],
       [
         { order: { priorities: Array.from({ length: 17 }, (_, index) => `P${String(index)}`) } },
         "defaults.build.order.priorities",

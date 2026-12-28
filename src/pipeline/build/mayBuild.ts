@@ -13,6 +13,10 @@ export interface BuildFacts {
   readonly appliedBy: Read<AccountRole>;
   /** When that label was set. */
   readonly optedInAt: Read<string>;
+  /** Digest of the title and the body now. */
+  readonly digest: Read<string>;
+  /** Digest of the title and the body when the label was set. The opt-in binds to it. */
+  readonly optedDigest: Read<string>;
   /**
    * The last edit of the title or the description, or null when there has
    * been none. `by` is who edited it.
@@ -33,7 +37,8 @@ const go = (reason: string): BuildRuling => ({ outcome: "go", reason });
 
 /**
  * Whether this issue may be built. Everything unknown or unreadable is no.
- * Only a maintainer's label counts. Text edited after that opt-in by anybody
+ * Only a maintainer's label counts. The opt-in binds to the digest of the
+ * title and the body at that time. Text edited after that opt-in by anybody
  * else needs a new opt-in. Nothing calls this yet.
  */
 export function mayBuild(facts: BuildFacts): BuildRuling {
@@ -49,6 +54,20 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
   if (!facts.optedInAt.ok) return notYet("When the build label was set could not be read.");
   const optedIn = atMillis(facts.optedInAt.value);
   if (optedIn === null) return notYet("When the build label was set could not be read.");
+  if (!facts.digest.ok || !facts.optedDigest.ok) return notYet("The issue text could not be read.");
+  const digest = facts.digest.value;
+  const optedDigest = facts.optedDigest.value;
+  if (
+    digest === "" ||
+    optedDigest === "" ||
+    digest !== digest.trim() ||
+    optedDigest !== optedDigest.trim()
+  ) {
+    return notYet("The issue text could not be read.");
+  }
+  if (digest !== optedDigest) {
+    return stopped("The issue text is not the text that was opted in, so a new opt-in is needed.");
+  }
   if (!facts.textEdit.ok) return notYet("The issue text could not be read.");
 
   const edit = facts.textEdit.value;

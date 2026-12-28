@@ -13,8 +13,15 @@ export interface AppliedLabel {
  */
 export interface WaitFor {
   readonly number: number;
-  /** Whether that issue is still open. */
+  /**
+   * Whether that issue is still open. Used only when `merged` was not read.
+   * A part waits for the merge, which the host passes from its own rows.
+   */
   readonly open: Read<boolean>;
+  /** Whether its pull request has merged, from our own rows. */
+  readonly merged?: Read<boolean>;
+  /** It failed, or it was closed without a merge. The rest then stops. */
+  readonly failed?: Read<boolean>;
 }
 
 /** A person's place for one issue. A later website writes it. It is not built. */
@@ -42,6 +49,11 @@ export interface RankItem {
   readonly labels: Read<readonly AppliedLabel[]>;
   readonly manual?: ManualOrder;
   readonly waitsFor?: WaitFor;
+  /**
+   * Why the issue is held or waiting, or null when it is not. A held issue
+   * is not startable and does not block the issues behind it.
+   */
+  readonly held?: Read<string | null>;
 }
 
 /** One issue in the order a person can read. */
@@ -50,6 +62,8 @@ export interface Ranked {
   /** 1 is first. Issues that cannot start still have a place, after the ones that can. */
   readonly place: number;
   readonly startable: boolean;
+  /** True when this issue stops the rest of a split. The host posts one notice. */
+  readonly stops: boolean;
   /** Plain words. No title and no label text that the configuration did not name. */
   readonly reason: string;
 }
@@ -71,6 +85,7 @@ interface Row {
   readonly item: RankItem;
   readonly index: number;
   readonly reason: string;
+  readonly stops: boolean;
   readonly key: RankKey | null;
 }
 
@@ -113,7 +128,7 @@ function cycleNumbers(items: readonly RankItem[]): ReadonlySet<number> {
     claimed.add(item.number);
     const wait = item.waitsFor;
     if (wait === undefined || !issueNumber(wait.number)) continue;
-    if (!wait.open.ok || !wait.open.value || !present.has(wait.number)) continue;
+    if (!present.has(wait.number) || !blocksCycle(wait)) continue;
     edge.set(item.number, wait.number);
   }
   const cycled = new Set<number>();
@@ -141,21 +156,71 @@ function cycleNumbers(items: readonly RankItem[]): ReadonlySet<number> {
   return cycled;
 }
 
-function waitReason(item: RankItem, cycled: ReadonlySet<number>): string | null {
+/** An edge in a wait circle. A failed part is a stop, not a wait. */
+function blocksCycle(wait: WaitFor): boolean {
+  const failed = wait.failed;
+  if (failed !== undefined && failed.ok && failed.value) return false;
+  const merged = wait.merged;
+  if (merged !== undefined) return merged.ok && !merged.value;
+  return wait.open.ok && wait.open.value;
+}
+
+function waitReason(
+  item: RankItem,
+  cycled: ReadonlySet<number>,
+): { readonly text: string; readonly stops: boolean } | null {
   const wait = item.waitsFor;
   if (wait === undefined) return null;
-  if (!issueNumber(wait.number)) return "What it waits for could not be read.";
+  if (!issueNumber(wait.number))
+    return { text: "What it waits for could not be read.", stops: false };
   const named = String(wait.number);
   if (issueNumber(item.number) && cycled.has(item.number)) {
-    return `It waits for issue ${named}, and that wait goes in a circle.`;
+    return { text: `It waits for issue ${named}, and that wait goes in a circle.`, stops: false };
   }
-  if (!wait.open.ok) return `It waits for issue ${named}, which could not be read.`;
-  if (wait.open.value) return `It waits for issue ${named}, which is still open.`;
+  if (wait.failed !== undefined) {
+    if (!wait.failed.ok) return { text: `Issue ${named} could not be read.`, stops: false };
+    if (wait.failed.value) {
+      return {
+        text: `Issue ${named} failed or was closed without a merge, so the rest stops.`,
+        stops: true,
+      };
+    }
+  }
+  if (wait.merged !== undefined) {
+    if (!wait.merged.ok) return { text: `Issue ${named} could not be read.`, stops: false };
+    if (!wait.merged.value) {
+      return {
+        text: `It waits for the pull request of issue ${named} to merge, and it does not block the issues behind it.`,
+        stops: false,
+      };
+    }
+    return null;
+  }
+  if (!wait.open.ok)
+    return { text: `It waits for issue ${named}, which could not be read.`, stops: false };
+  if (wait.open.value)
+    return { text: `It waits for issue ${named}, which is still open.`, stops: false };
   return null;
 }
 
-function blocksOf(item: RankItem, cycled: ReadonlySet<number>): string[] {
+/** A held issue carries its reason and is not startable. A bad reason is unreadable. */
+function heldBlock(held: Read<string | null> | undefined): string | null {
+  if (held === undefined) return null;
+  if (!held.ok) return "Whether it is held could not be read.";
+  if (held.value === null) return null;
+  const text = held.value;
+  if (text === "" || text !== text.trim() || text.length > 200 || /[\r\n]/u.test(text)) {
+    return "Whether it is held could not be read.";
+  }
+  return text.endsWith(".") ? text : `${text}.`;
+}
+
+function blocksOf(
+  item: RankItem,
+  cycled: ReadonlySet<number>,
+): { readonly blocks: string[]; readonly stops: boolean } {
   const blocks: string[] = [];
+  let stops = false;
   if (!issueNumber(item.number)) blocks.push("The issue number is not usable.");
   if (!item.optedInAt.ok || atMillis(item.optedInAt.value) === null) {
     blocks.push("When it was opted in could not be read.");
@@ -164,8 +229,13 @@ function blocksOf(item: RankItem, cycled: ReadonlySet<number>): string[] {
   if (manual === "unread") blocks.push("The manual order could not be read.");
   if (manual === "not now") blocks.push("A person marked it not now.");
   const wait = waitReason(item, cycled);
-  if (wait !== null) blocks.push(wait);
-  return blocks;
+  if (wait !== null) {
+    blocks.push(wait.text);
+    stops = wait.stops;
+  }
+  const held = heldBlock(item.held);
+  if (held !== null) blocks.push(held);
+  return { blocks, stops };
 }
 
 function joinClauses(bits: readonly string[]): string {
@@ -218,19 +288,22 @@ const before = (left: RankKey, right: RankKey): number => {
 /**
  * Orders every item. A person's mark comes first, then the top label, then
  * the priority labels, then a bug, then the longest wait, then the issue
- * number. An issue that waits for another open issue cannot start. Nothing
+ * number. An issue that waits for another open issue, or for a part to
+ * merge, cannot start. A held issue and a part that failed cannot start
+ * either, and neither blocks the issues behind it. Nothing
  * calls this yet.
  */
 export function rankBuilds(items: readonly RankItem[], order: BuildOrder): readonly Ranked[] {
   const cycled = cycleNumbers(items);
   const rows: Row[] = items.map((item, index) => {
-    const blocks = blocksOf(item, cycled);
-    if (blocks.length > 0) return { item, index, reason: blocks.join(" "), key: null };
+    const { blocks, stops } = blocksOf(item, cycled);
+    if (blocks.length > 0) return { item, index, reason: blocks.join(" "), stops, key: null };
     const waited = atMillis(item.optedInAt.ok ? item.optedInAt.value : "");
     return {
       item,
       index,
       reason: startReason(item, order, waited ?? 0),
+      stops: false,
       key: rankKey(item, index, order, waited ?? 0),
     };
   });
@@ -250,6 +323,7 @@ export function rankBuilds(items: readonly RankItem[], order: BuildOrder): reado
     number: row.item.number,
     place: index + 1,
     startable: row.key !== null,
+    stops: row.stops,
     reason: row.reason,
   }));
 }

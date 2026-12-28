@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import type { AccountRole, HeldRole, Read } from "../../../src/pipeline/build/facts.js";
 import { judgePlan } from "../../../src/pipeline/build/judgePlan.js";
-import type { PlanFacts, PlanRules } from "../../../src/pipeline/build/judgePlan.js";
+import type { PlanFacts, PlanRuling, PlanRules } from "../../../src/pipeline/build/judgePlan.js";
 import { mayBuild } from "../../../src/pipeline/build/mayBuild.js";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
 import { mayStartNext } from "../../../src/pipeline/build/mayStartNext.js";
@@ -31,6 +31,8 @@ function facts(over: Partial<BuildFacts> = {}): BuildFacts {
     labelOn: known(true),
     appliedBy: known(maintainer),
     optedInAt: known(WHEN),
+    digest: known("digest"),
+    optedDigest: known("digest"),
     textEdit: known(null),
     ...over,
   };
@@ -91,6 +93,14 @@ describe("mayBuild", () => {
       "The issue text was edited after the opt-in by somebody who is not a maintainer, so a new opt-in is needed.",
     ],
     [{ textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: known(operator) }) }, "go", edited],
+    [{ digest: unread() }, "not yet", "The issue text could not be read."],
+    [{ optedDigest: unread() }, "not yet", "The issue text could not be read."],
+    [{ digest: known(" other") }, "not yet", "The issue text could not be read."],
+    [
+      { digest: known("now"), optedDigest: known("then") },
+      "stopped",
+      "The issue text is not the text that was opted in, so a new opt-in is needed.",
+    ],
   ];
 
   it("goes, waits or stops from the facts, and never from an unreadable one", () => {
@@ -119,6 +129,7 @@ function item(
     readonly labels?: Read<readonly AppliedLabel[]>;
     readonly manual?: ManualOrder;
     readonly waitsFor?: WaitFor;
+    readonly held?: Read<string | null>;
   } = {},
 ): RankItem {
   const row: RankItem = {
@@ -126,9 +137,12 @@ function item(
     optedInAt: extras.optedInAt ?? known(extras.at ?? WHEN),
     labels: extras.labels ?? known([]),
   };
-  if (extras.manual !== undefined) return { ...row, manual: extras.manual };
-  if (extras.waitsFor !== undefined) return { ...row, waitsFor: extras.waitsFor };
-  return row;
+  return {
+    ...row,
+    ...(extras.manual !== undefined ? { manual: extras.manual } : {}),
+    ...(extras.waitsFor !== undefined ? { waitsFor: extras.waitsFor } : {}),
+    ...(extras.held !== undefined ? { held: extras.held } : {}),
+  };
 }
 
 function both(
@@ -265,6 +279,61 @@ describe("rankBuilds", () => {
     assert.equal(walked[0]?.startable, true);
     assert.match(walked.find((row) => row.number === 10)?.reason ?? "", /issue 11/);
   });
+
+  it("does not let a held, waiting or stopped part block the issues behind it", () => {
+    const cases: readonly [RankItem, boolean, boolean, RegExp][] = [
+      [
+        item(2, { waitsFor: { number: 9, open: known(true), merged: known(false) } }),
+        false,
+        false,
+        /to merge/u,
+      ],
+      [
+        item(3, { waitsFor: { number: 9, open: known(true), merged: known(true) } }),
+        true,
+        false,
+        /no manual place/u,
+      ],
+      [
+        item(4, { waitsFor: { number: 9, open: known(false), failed: known(true) } }),
+        false,
+        true,
+        /the rest stops/u,
+      ],
+      [
+        item(5, {
+          held: known("It is held, so it waits and does not block the issues behind it."),
+        }),
+        false,
+        false,
+        /does not block/u,
+      ],
+      [item(6, { held: known(null) }), true, false, /no manual place/u],
+      [item(7, { held: unread() }), false, false, /could not be read/u],
+    ];
+    const ranked = rankBuilds(
+      cases.map(([row]) => row),
+      plain,
+    );
+    const behind = rankBuilds(
+      [
+        item(8),
+        item(5, {
+          held: known("It is held, so it waits and does not block the issues behind it."),
+        }),
+      ],
+      plain,
+    );
+    assert.equal(behind[0]?.number, 8);
+    assert.equal(behind[0]?.startable, true);
+    assert.equal(behind[1]?.stops, false);
+    for (const [row, startable, stops, reason] of cases) {
+      const found = ranked.find((place) => place.number === row.number);
+      assert.equal(found?.startable, startable);
+      assert.equal(found?.stops, stops);
+      assert.match(found?.reason ?? "", reason);
+    }
+  });
 });
 
 describe("mayStartNext", () => {
@@ -309,6 +378,8 @@ function plan(over: Partial<PlanFacts> = {}): PlanFacts {
     files: known(1),
     parts: known([]),
     approvalLabels: known([]),
+    premise: known("still-true"),
+    evidence: known({ file: "src/a.ts", line: 4, quote: "return 1", holds: true }),
     ...over,
   };
 }
@@ -432,5 +503,35 @@ describe("judgePlan", () => {
       judgePlan(plan({ lines: known(400) }), { ...rules, maxParts: 1 }).outcome,
       "question",
     );
+  });
+
+  it("finishes an already-done premise when the evidence holds, and asks when it does not", () => {
+    const evidence = { file: "src/a.ts", line: 4, quote: "return 1", holds: true };
+    const cases: readonly [Partial<PlanFacts>, PlanRuling["outcome"], RegExp][] = [
+      [{}, "build", /fits/u],
+      [{ premise: known("partly-done") }, "build", /fits/u],
+      [{ premise: known("already-done") }, "already done", /nothing is built/u],
+      [
+        { premise: known("already-done"), protectedPath: known(true), lines: known(900) },
+        "already done",
+        /one comment/u,
+      ],
+      [{ premise: unread() }, "question", /premise could not be read/u],
+      [{ evidence: unread() }, "question", /evidence could not be read/u],
+      [{ evidence: known({ ...evidence, holds: false }) }, "question", /does not hold/u],
+      [
+        { premise: known("already-done"), evidence: known({ ...evidence, holds: false }) },
+        "question",
+        /does not hold/u,
+      ],
+      [{ evidence: known({ ...evidence, line: 0 }) }, "question", /does not hold/u],
+      [{ evidence: known({ ...evidence, file: "../a.ts" }) }, "question", /does not hold/u],
+      [{ evidence: known({ ...evidence, quote: "" }) }, "question", /does not hold/u],
+    ];
+    for (const [over, outcome, reason] of cases) {
+      const ruling = judgePlan(plan(over), rules);
+      assert.equal(ruling.outcome, outcome);
+      assert.match(ruling.reason, reason);
+    }
   });
 });

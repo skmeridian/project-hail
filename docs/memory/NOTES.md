@@ -12,6 +12,23 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issue to pull request, the checks before a push
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) now decides the premise, the check before a push, concerns, test proof, closing words, and what a failed part does. The pure rules are in `src/pipeline/build`. `build.ask_first` is accepted. Nothing calls any of it, and every `build` setting still has no effect.
+- A pull request is ready for review where a review is required, and a draft otherwise. A build must bring a failing test, except documentation, tests only, CI only, and a dependency update approved as exactly that patch. Which issue source comes second is still open.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
 ## 2026-12-28: Issue to pull request, rules only
 
 ### Current state

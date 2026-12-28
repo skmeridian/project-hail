@@ -1,8 +1,41 @@
 import { z } from "zod";
-import { text } from "./primitives.js";
+import { glob, text } from "./primitives.js";
 
 /** Priority labels, highest first, when a repository does not name its own. */
 export const DEFAULT_BUILD_PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
+
+/**
+ * Paths that ask for a person before a build, when a repository does not name
+ * its own: sign-in, secrets, payment and CI. A list of your own replaces it.
+ */
+export const DEFAULT_ASK_FIRST_PATHS = [
+  "**/auth/**",
+  "**/login/**",
+  "**/signin/**",
+  "**/sign-in/**",
+  "**/oauth/**",
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/secrets/**",
+  "**/credentials/**",
+  "**/billing/**",
+  "**/payment/**",
+  "**/payments/**",
+  "**/checkout/**",
+  "**/.github/workflows/**",
+  "**/.github/actions/**",
+  "**/.gitea/workflows/**",
+  "**/.forgejo/workflows/**",
+  "**/.gitlab-ci.yml",
+  "**/.gitlab/ci/**",
+  "**/azure-pipelines*.yml",
+  "**/.azure-pipelines/**",
+  "**/bitbucket-pipelines.yml",
+  "**/.circleci/**",
+  "**/Jenkinsfile",
+] as const;
 
 const between = (min: number, max: number): string => `must be from ${min} to ${max}`;
 
@@ -57,6 +90,27 @@ export const build = z
     label: text.default("bot:build"),
     /** Whether a person must approve the plan. Nothing calls it yet. */
     plan_approval: planApproval,
+    /**
+     * Labels, paths and words that ask for a person first. On a plan that is
+     * a question. After a build the pull request is created held. The agent
+     * may add a question and may not remove one. Nothing calls it yet.
+     */
+    ask_first: z
+      .strictObject({
+        /** Issue labels. At most 32. */
+        labels: z.array(text).max(32, "must name at most 32 labels").default([]),
+        /**
+         * Paths. At most 64. A list of your own replaces the default, which
+         * covers sign-in, secrets, payment and CI.
+         */
+        paths: z
+          .array(glob)
+          .max(64, "must name at most 64 paths")
+          .default([...DEFAULT_ASK_FIRST_PATHS]),
+        /** Words in the issue text. At most 32. */
+        words: z.array(text).max(32, "must name at most 32 words").default([]),
+      })
+      .prefault({}),
     /**
      * What to do when the plan is too big for one pull request: split it into
      * linked child issues, ask first, or only propose the parts. A part is

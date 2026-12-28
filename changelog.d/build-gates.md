@@ -1,0 +1,1 @@
+Added: `build.ask_first` and pure rules for a plan's premise, the check before a push, concerns, test proof, closing words and a failed part (`judgeBeforePush`, `concerns`, `judgeProof`, `mayClose`, `judgeAttempt`). Nothing calls them: the settings are accepted and have no effect.

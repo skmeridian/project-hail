@@ -1,5 +1,5 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
-import { DEFAULT_BUILD_PRIORITIES } from "../schema/build.js";
+import { DEFAULT_ASK_FIRST_PATHS, DEFAULT_BUILD_PRIORITIES } from "../schema/build.js";
 import type { HailConfig, RepoConfig } from "../types.js";
 import { hasForeignBots } from "./sharedWords.js";
 
@@ -69,6 +69,10 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.build.enabled", normal: false },
   { path: "repos.*.build.label", normal: "bot:build" },
   { path: "repos.*.build.plan_approval", normal: { mode: "never", labels: [] } },
+  {
+    path: "repos.*.build.ask_first",
+    normal: { labels: [], paths: [...DEFAULT_ASK_FIRST_PATHS], words: [] },
+  },
   { path: "repos.*.build.oversized", normal: "split" },
   { path: "repos.*.build.split_notice", normal: "comment" },
   { path: "repos.*.build.max_open_prs", normal: 3 },

@@ -1306,6 +1306,58 @@
           },
           "additionalProperties": false
         },
+        "ask_first": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "labels": {
+              "default": [],
+              "maxItems": 32,
+              "type": "array",
+              "items": { "$ref": "#/$defs/__schema2" }
+            },
+            "paths": {
+              "default": [
+                "**/auth/**",
+                "**/login/**",
+                "**/signin/**",
+                "**/sign-in/**",
+                "**/oauth/**",
+                "**/.env",
+                "**/.env.*",
+                "**/*.pem",
+                "**/*.key",
+                "**/secrets/**",
+                "**/credentials/**",
+                "**/billing/**",
+                "**/payment/**",
+                "**/payments/**",
+                "**/checkout/**",
+                "**/.github/workflows/**",
+                "**/.github/actions/**",
+                "**/.gitea/workflows/**",
+                "**/.forgejo/workflows/**",
+                "**/.gitlab-ci.yml",
+                "**/.gitlab/ci/**",
+                "**/azure-pipelines*.yml",
+                "**/.azure-pipelines/**",
+                "**/bitbucket-pipelines.yml",
+                "**/.circleci/**",
+                "**/Jenkinsfile"
+              ],
+              "maxItems": 64,
+              "type": "array",
+              "items": { "$ref": "#/$defs/__schema2" }
+            },
+            "words": {
+              "default": [],
+              "maxItems": 32,
+              "type": "array",
+              "items": { "$ref": "#/$defs/__schema2" }
+            }
+          },
+          "additionalProperties": false
+        },
         "oversized": { "default": "split", "type": "string", "enum": ["split", "ask", "propose"] },
         "split_notice": { "default": "comment", "type": "string", "enum": ["comment", "none"] },
         "max_open_prs": { "default": 3, "type": "integer", "minimum": 1, "maximum": 20 },

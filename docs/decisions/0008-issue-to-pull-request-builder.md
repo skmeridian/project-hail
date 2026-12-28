@@ -25,22 +25,27 @@ Repositories choose their own mix of stages. Some want the whole process, and so
 - Consent is read again before the agent starts, before the push and before the pull request is created. Removing the label stops the build at the next of these points.
 - The issue's author needs no role. The opt-in covers the text as it stood then. If the title or the description is edited afterwards by anyone who is not a maintainer, the build stops and asks for a new opt-in. An edit at the same time does not. If who made a later edit cannot be read, the build stops for a new opt-in too.
 - The maintainer's opt-in of a parent covers the child issues a split creates. The host records that maintainer as who opted each part in.
+- The label means the maintainer opts in to the build and to splitting it. A part inherits that opt-in. Each part is created with its own marker first, so a crash cannot create it twice. Hail opens no issue for work it left unfinished.
+- The opt-in binds to a digest of the title and the body at the time of the label. A later change of either stops the build until a maintainer opts in again.
 
 ### Issue text is data
 
 - The title, description and comments go into the prompt only inside quoted data blocks, with a length limit and a note of what was cut.
 - Instructions come from two places: the prompt template, and what maintainers wrote. A maintainer's text counts only when that maintainer was also its last editor.
+- A comment is an instruction only when a maintainer wrote it. Maintainer comments left out of the brief are named. Any other comment is data.
+- The host writes the pull request's title, body and closing words. Raw output is never published. A commit message is cleaned of closing words that name an issue, including a wording that refuses to close.
 - The builder has the write profile inside its own workspace, no code-host credentials and no ambient environment, like the fixer. It needs the strongest enforcement of all roles, because its input is the least trusted. A runner that can only be asked to behave (`prompt-only`) is refused.
 - Issue text never reaches a branch name, a commit message, a shell command or a path. The branch name is built from the issue number.
 
 ### Plan first, with a size limit
 
-The first model call is read-only and cheap. It returns a plan: what will change, which files, which test will prove it, an estimate of the changed lines, and any question that stops the work.
+The first model call is read-only and cheap. It returns a plan: what will change, which files, which test will prove it, an estimate of the changed lines, a premise, and any question that stops the work. The premise is `still-true`, `partly-done` or `already-done`. Its evidence is a file, a line and a quoted line. The host checks that quote at the base commit the build will use.
 
 The host then decides by rule. Those rules are pure, and nothing calls them yet.
 
 | The plan says                                                                                                                          | The host does                                                                                                                                                                                                  |
 | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The premise is already done, and the evidence holds                                                                                    | Posts one comment and does not build. A person closes the issue. Evidence that does not hold is a question.                                                                                                    |
 | It fits within a share of `limits.pr` (default half, taken to three decimal places)                                                    | Starts the build, unless a person must approve the plan. The rest of the limit is room for fixes.                                                                                                              |
 | It is larger                                                                                                                           | By default, splits it into linked child issues and builds them in order, each after the previous one is merged. A part is never split again. The repository can ask a person first, or only propose the parts. |
 | It is unclear or contradicts itself, it needs money, art or another approval the repository's rules demand, or the plan has a question | Posts a question and waits. This is always a question. It is not a setting.                                                                                                                                    |
@@ -48,7 +53,9 @@ The host then decides by rule. Those rules are pure, and nothing calls them yet.
 
 No approval of the plan by default. A repository can require it for every plan that fits, or only when the issue carries one of a list of labels. Approval does not replace a split: a plan that is too big is still split, asked about or only proposed.
 
-A split needs at least two parts and at most `build.max_parts` (default 5). Each part must fit in the same share. A part that is still too large is a question, never another split. The host keeps a part's issue open until its pull request has merged, and the next part waits while that issue is open. A split posts a comment unless `build.split_notice` is `none`. Asking a person always asks, whatever that notice is.
+`build.ask_first` names labels, paths and words. The default paths are sign-in, secrets, payment and CI. Those rules come first. The agent may add a question and may not remove one. The check runs on the plan, and again on the paths the build really changed. On the plan a concern is a question. After the build the pull request is created held.
+
+A split needs at least two parts and at most `build.max_parts` (default 5). Each part must fit in the same share. A part that is still too large is a question, never another split. The default stays: split, and build every part. A part waits for the merge of the earlier part's pull request, read from our own rows, and it does not block the issues behind it. Each part is planned again when the base moves. A part that fails, or is closed without a merge, stops the rest with one notice. The parent closes after the last part has merged. A split posts a comment unless `build.split_notice` is `none`. Asking a person always asks, whatever that notice is.
 
 An estimate can be wrong, so the host measures the real diff before the push. A build over the limit is not pushed. The work is preserved, and one notice says so.
 
@@ -56,11 +63,12 @@ An estimate can be wrong, so the host measures the real diff before the push. A 
 
 1. The agent commits in its workspace and hands back one result block. It never pushes.
 2. The host checks the diff: size, protected paths, deleted tests, the secret scan, and the repository's own check commands.
-3. The host proves the test. It must fail on the base commit and pass on the new one. A builder's word that a test exists is not evidence.
-4. The host pushes a new branch. It refuses to push to the default branch or to any protected branch, and refuses when it cannot read which branches are protected.
-5. The host creates the pull request, as a draft or ready for review. Which of the two is the open question on drafts below. The title and description come from a host template. The agent's summary is included as quoted text through the outbound guard.
-6. The host links the issue in the description only. Commit messages carry no closing keyword.
-7. The host records the pull request against the issue **before** it creates it, so a crash cannot create two.
+3. The host proves a named test. An assertion failed on the base and the test passes on the head. A load failure, a missing import, a timeout or zero tests is not proof, except when the missing module is one the build itself adds and the test passes on the head. What cannot run on the host is not proven here: it is left to CI and is not a pass. Documentation, tests only, CI only, and a dependency update that a person approved as exactly that patch, do not need this. The class comes only from the paths that changed. A builder's word that a test exists is not evidence.
+4. Directly before the push the host reads again: the label, the digest, any hold, the open pull request count (the code host's list plus our own rows), whether a pull request already exists for the issue, and whether the base moved. At the limit the stored result waits, up to the attempt limit, then one notice. It is never built again. A moved base is checked again, not built again. A build that changes nothing is a normal result, one notice, and it is not tried again.
+5. The host pushes a new branch. It refuses to push to the default branch or to any protected branch, and refuses when it cannot read which branches are protected.
+6. The host creates the pull request ready for review where a review is required, and as a draft otherwise. An unreadable answer stays a draft. The title and description are the host's. The agent's summary is included as quoted text through the outbound guard. Raw output is never published.
+7. Only an explicit `full` completion, with every part merged, lets the host write a closing line. A partial completion, or a result that is missing, timed out or crashed, refers to the issue and does not close it. Commit messages are cleaned of closing words that name an issue, including a wording that refuses to close.
+8. The host records the pull request against the issue **before** it creates it, so a crash cannot create two.
 
 The pull request then enters whichever process the repository uses, by the normal route. The builder gets no exception:
 
@@ -75,25 +83,26 @@ One result block, validated by a schema, as for every other role. It holds the o
 ### One at a time, and not too many
 
 - One builder per issue. The issue is a thread with its own key, and the queue already allows one job in flight per thread. The key must not collide with a pull request's: some code hosts number issues and pull requests separately.
-- One build at a time per repository, and a limit on open pull requests that Hail created (default `build.max_open_prs` of 3), counting builds in flight. At the limit, an opted-in issue waits. If the count cannot be read, nothing starts. One build runs at a time even when that limit would allow another.
+- One build at a time per repository, and a limit on open pull requests that Hail created (default `build.max_open_prs` of 3), counting builds in flight. At the limit, an opted-in issue waits. If the count cannot be read, nothing starts. One build runs at a time even when that limit would allow another. A held or waiting issue does not take that slot, and it says why it waits.
+- The same failure reason twice in a row stops the build and frees the slot. A cancel during a build does the same.
 - A second opt-in of an issue that already has an open pull request does nothing and says so.
 
 ### Which issue is next
 
-A person's manual order comes first. Each issue may be marked next, given a position, or marked not now. A later website writes that order. It is not built. Then the top label, then the priority labels in the configured order (default `P0`, `P1`, `P2`, `P3`), then the bug label, then the longest waiting, which is when the maintainer set the build label, then the issue number. A label counts only when a maintainer applied it. An issue that waits for another open issue is not startable, and the reason names that issue. A wait that goes in a circle is not startable and does not hang the ordering.
+A person's manual order comes first. Each issue may be marked next, given a position, or marked not now. A later website writes that order. It is not built. Then the top label, then the priority labels in the configured order (default `P0`, `P1`, `P2`, `P3`), then the bug label, then the longest waiting, which is when the maintainer set the build label, then the issue number. A label counts only when a maintainer applied it. An issue that waits for another open issue, or for a part's pull request to merge, is not startable, and the reason names that issue. A held issue is not startable either, and it does not block the ones behind it. A wait that goes in a circle is not startable and does not hang the ordering.
 
 ### Budgets and notices
 
 - A build has its own budget and its own time limit, reserved before the agent starts. Repository and installation budgets apply on top.
-- At most two attempts per opt-in. An attempt that ends without a result counts.
+- At most two attempts per opt-in. An attempt that ends without a result counts. Uncommitted work is saved and resumed at most that many times. The host's checks have their own time limit. A check that runs out is not a pass.
 - What the build spent is added to the pull request it created, so that the cost of a change is visible in one place.
 - Each stop posts one notice on the issue: what stopped, why, and what a person can do.
 
 ### What is coded and what needs a model
 
-| Coded                                                                                                                                          | A model                  |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| Consent, trust, quoting, the size decision, the branch, all checks, the test proof, the push, the pull request text, linking, notices, budgets | The plan, and the change |
+| Coded                                                                                                                                                                                                           | A model                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| Consent, trust, quoting, the premise, the size decision, concerns, the branch, all checks, the test proof, the check before the push, closing words, the push, the pull request text, linking, notices, budgets | The plan, and the change |
 
 The order of opted-in issues, and whether a plan is built, held for approval, split, asked about or only proposed, are coded too. Nothing calls these rules yet.
 
@@ -117,7 +126,7 @@ GitHub only, one repository, off until that repository switches it on:
 - plan, then build, for issues that fit; a larger one is split into linked child issues by default, and a part is never split again;
 - the order above, including a wait for the previous part;
 - one build at a time for each repository, and at most three open pull requests Hail created;
-- a pull request that carries the opt-in label and enters the repository's process, as a draft or not according to the open question on drafts;
+- a pull request that carries the opt-in label and enters the repository's process, ready for review where a review is required and a draft otherwise;
 - its own budget, two attempts, one notice for each stop.
 
 The rules for the opt-in, the order, the cap and the split are pure functions. Nothing calls them. Not in this version yet: creating the child issues, creating the pull request, choosing work across repositories, and any other code host.
@@ -131,11 +140,11 @@ One read-only status source for issues and pull requests. A website to look at t
 - The pull request loop needs no new stage. The builder ends where the loop begins, so every combination of stages works after it.
 - New parts are needed: an issue thread key, issue events, an issue source per code host, pull request creation in the code-host interface, a result schema, two prompts and a limit on open work. The bot's account needs permission to read and comment on issues.
 - The plan costs one extra model call for every issue. It is meant to save the much larger cost of building the wrong thing.
-- A repository that runs only a builder and a fixer has no independent check except its tests and the person who merges. The test proof is there for that case, and so is the draft state if the open question on drafts is answered as recommended.
+- A repository that runs only a builder and a fixer has no independent check except its tests and the person who merges. The test proof is there for that case. Where no review is required, the pull request stays a draft.
 - The settings under `build` are accepted and nothing acts on them. No command mentions a builder. The roles `plan` and `build` are not roles yet, and the website is not built.
 
-## Questions still open
+## Questions
 
-1. Should the pull request start as a draft that a person marks ready, or enter the process at once? Recommended: at once where a review is required, and wait as a draft where none is.
-2. Must every build bring a test that fails without it? Recommended: yes, with an exception for documentation.
-3. Which source of issues comes second, after GitHub?
+1. **Answered.** The pull request is ready for review where a review is required, and a draft otherwise. An unreadable answer stays a draft.
+2. **Answered.** Every build brings a named test that fails on the base and passes on the head, except the exempt classes: documentation, tests only, CI only, and a dependency update approved as exactly that patch.
+3. **Open.** Which source of issues comes second, after GitHub?
