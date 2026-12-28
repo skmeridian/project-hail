@@ -225,7 +225,105 @@ export interface ResolveResult {
   readonly reason?: string;
 }
 
-/** The role a result block belongs to. */
+/** A test a plan or a build names. `file` is inside the repository; `name` is what the runner prints. */
+export interface ProvingTest {
+  readonly file: string;
+  readonly name: string;
+}
+
+/**
+ * A proving test the builder names. `needsAddedModule` is true when the test
+ * needs a module this build adds, so it cannot load on the base commit.
+ */
+export interface BuiltTest extends ProvingTest {
+  readonly needsAddedModule: boolean;
+}
+
+/** How much of the issue the repository already does, as the planner claims it. */
+export type PlanPremise = "still-true" | "partly-done" | "already-done";
+
+/**
+ * One line the planner quotes so the host can compare it with the base commit.
+ * The parser checks the shape only.
+ */
+export interface PlanEvidence {
+  readonly file: string;
+  /** 1-based line number in `file`. */
+  readonly line: number;
+  /** Text the planner says is at that line. */
+  readonly quote: string;
+}
+
+/** A concern the planner may name. It can only add a question about one. */
+export type PlanConcern = "money" | "art" | "legal" | "security" | "approval";
+
+/** One smaller change, when a plan does not fit one pull request. */
+export interface PlanPart {
+  readonly change: string;
+  readonly files: readonly string[];
+  readonly test?: ProvingTest;
+  readonly estimatedLines: number;
+}
+
+/** A written rule an issue asks to break, quoted from a file in the repository. */
+export interface PlanRule {
+  readonly file: string;
+  readonly quote: string;
+}
+
+/**
+ * What the planner hands back for one issue. A claim: the host decides what
+ * to do with it. Nothing calls the planner yet.
+ */
+export interface PlanAnswer {
+  /** What will change, in plain words, or what could be established before a question. */
+  readonly change: string;
+  readonly files: readonly string[];
+  /** Absent when the change is documentation only, or when there is no test yet. */
+  readonly test?: ProvingTest;
+  /** Changed lines, added plus removed. */
+  readonly estimatedLines: number;
+  /** Empty when one pull request can hold the change. */
+  readonly parts: readonly PlanPart[];
+  /** The one thing a person must decide. Absent when nothing blocks on a person. */
+  readonly question?: string;
+  /** Set only together with `question`, when a written rule forbids the change. */
+  readonly rule?: PlanRule;
+  /**
+   * `still-true`: the issue still needs the work. `partly-done`: `change`
+   * covers only what is missing. `already-done`: there is no further work,
+   * and `evidence` shows that.
+   */
+  readonly premise: PlanPremise;
+  /** Empty unless a line is quoted. Non-empty when `premise` is `already-done`. */
+  readonly evidence: readonly PlanEvidence[];
+  /** Empty when the plan names no concern. */
+  readonly concerns: readonly PlanConcern[];
+}
+
+/** What the builder says became of the accepted plan. */
+export type BuildOutcome = "built" | "blocked" | "too-large" | "no-change";
+
+/** Whether the accepted plan is done. Required on every build result. */
+export type BuildCompletion = "full" | "partial";
+
+/**
+ * What the builder hands back. A claim: the host checks the workspace before
+ * it pushes. Nothing calls the builder yet.
+ */
+export interface BuildAnswer {
+  readonly outcome: BuildOutcome;
+  /** `full` when the plan is done, `partial` when work remains. */
+  readonly completion: BuildCompletion;
+  /** For `no-change`, the reason nothing was committed. */
+  readonly summary: string;
+  /** Empty when the change is documentation only, or when nothing was built. */
+  readonly tests: readonly BuiltTest[];
+  /** What was not done. Empty when nothing was left out. */
+  readonly leftOut: readonly string[];
+}
+
+/** The role a result block belongs to. The planner and the builder are parsed apart from these. */
 export type ResultRole = "review" | "fix" | "resolve";
 
 /**
