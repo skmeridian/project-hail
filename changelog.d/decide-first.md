@@ -1,0 +1,1 @@
+Added: `fix.decide_first` (off by default), `fix.decide_first_models` and `fix.decide_first_minutes`. A read-only step can say, before the fixer edits, whether a blocking finding belongs in this repository. Nothing calls it yet: the settings are accepted and have no effect.

@@ -240,3 +240,81 @@ export type ParsedResult<T> =
       readonly why: "missing" | "multiple" | "invalid";
       readonly detail: string;
     };
+
+/** One passage named as evidence for a ground. */
+export interface DecisionPassage {
+  /** A repository path, or empty when the passage names none. */
+  readonly source: string;
+  /** A passage copied from that file, or empty. */
+  readonly quote: string;
+}
+
+/**
+ * What a read-only decision says about one finding, before any edit.
+ * `wrong` is recorded and never withholds the finding.
+ */
+export interface DecisionAnswer {
+  readonly id: string;
+  /** The main remedy, one line. */
+  readonly remedy: string;
+  readonly elsewhere: boolean;
+  readonly person: boolean;
+  readonly rule: boolean;
+  readonly wrong: boolean;
+  /** Up to three passages. The parser drops a fourth and anything after it. */
+  readonly evidence: readonly DecisionPassage[];
+  /** Why, when a ground is claimed. May be empty. */
+  readonly reason: string;
+}
+
+/** Why one asked finding has no decision. */
+export type DecisionMiss = "unreadable" | "duplicate" | "absent";
+
+/** One finding's parsed decision, or the reason there is none. */
+export type FindingDecision =
+  | { readonly kind: "answer"; readonly answer: DecisionAnswer }
+  | { readonly kind: "none"; readonly why: DecisionMiss };
+
+/** Why a parsed answer does not withhold the finding. */
+export type DecisionWhy = "no-ground" | "source" | "quote" | "missing" | "unreadable" | "not-found";
+
+/** A no-change ground a proven decision can name. `not-a-problem` is never one: `wrong` does not withhold. */
+export type DecisionGround = Exclude<NoChangeGround, "not-a-problem">;
+
+/** A passage that stood for the chosen ground. */
+export interface StandingPassage extends DecisionPassage {
+  /** Whether this pull request changes that file. Reported, never a gate. */
+  readonly changedHere: boolean;
+}
+
+/**
+ * What the host makes of one parsed answer against the files it read.
+ * `elsewhere` is `not-ours`, `person` is `needs-person`, `rule` is `repo-rule`.
+ * `passages` lists only the passages that stood for `ground`.
+ */
+export type DecisionJudgement =
+  | {
+      readonly withheld: true;
+      readonly ground: DecisionGround;
+      /** Only the passages that stood for `ground`, in the order given. */
+      readonly passages: readonly StandingPassage[];
+      readonly reason: string;
+    }
+  | { readonly withheld: false; readonly why: DecisionWhy };
+
+/** One row per finding the host asked about, in that order. */
+export interface DecisionParse {
+  readonly findings: readonly { readonly id: string; readonly decision: FindingDecision }[];
+}
+
+/** One named file, as the host read it at the two commits. */
+export interface DecisionFile {
+  /** Repository path, as the passage named it. */
+  readonly path: string;
+  /** The file at the head commit. Null when it could not be read. */
+  readonly head: string | null;
+  /** The file at the base commit. Null when it could not be read. */
+  readonly base: string | null;
+  /** Whether this pull request changes the file. */
+  readonly changedHere: boolean;
+}

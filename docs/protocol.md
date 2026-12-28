@@ -138,6 +138,12 @@ Everything in a fix result is a claim. The fixer cannot post, resolve a thread, 
 | `choices`  | list of `{ path, choice }` | For a conflict without markers, such as a file only one side deleted: `keep` or `delete`. Each file at most once. |
 | `reason`   | text                       | Required when `resolved` is `false`.                                                                              |
 
+## Decision
+
+A read-only step, not wired yet, answers before the fixer edits. It is not a result role. `parseDecision` reads the same nonce-sealed block and returns one row per finding the host asked about. An unknown id is dropped. A duplicate id, or an item that does not fit, is no decision for that finding. A missing, repeated or unreadable block is no decision for every finding. A finding names its passages in `evidence`. The parser keeps the first three and ignores a fourth and anything after it. Lengths are capped the same way as the other schemas; a string over its cap is refused, not shortened.
+
+`judgeDecision` checks each kept passage on its own, for every ground the answer claimed, against the files the host read. For each named file it is given the text at the base commit, the text at the head commit, and whether this pull request changes that file. `rule` stands only when the same passage is found at the base and at the head: a rule the pull request adds does not count, and one it removes or rewrites no longer counts. A rule in a file the pull request changes elsewhere still counts, when that passage is in both texts. `elsewhere` and `person` stand when the passage is in the file at the head. One passage that stands is enough. The result lists only the passages that stood, each with its source, quote and whether the pull request changes that file, and one ground, in the order `rule`, `elsewhere`, `person`. `wrong` never withholds. Anything missing or not found does not withhold. The code is [`src/pipeline/protocol/decision.ts`](../src/pipeline/protocol/decision.ts). Nothing calls it yet.
+
 ## For runner authors
 
 - A runner needs no structured-output feature: the block works with any model that can write text. A runner that does have native structured output may hand the object to `validateResult(role, value)` directly; the same schemas apply.
