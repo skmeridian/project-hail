@@ -10,6 +10,7 @@
  */
 import type { CleanupLog } from "./resourceTracking.js";
 import type { Queryable } from "./resourcesPg.js";
+import { BUILD_ITEM_DELETABLE } from "./buildItems.js";
 import { SHADOW_COMMIT_NEEDED } from "./shadowCommits.js";
 
 /** How one table is pruned. Identifiers and `where` are code constants, never user input. */
@@ -76,6 +77,11 @@ export interface RetentionDays {
   readonly preservedWork: number | null;
   /** What Hail knows about a pull request, counted from its closing. */
   readonly closedPullRequest: number | null;
+  /**
+   * A finished issue Hail may build (`done` or `stopped`). Not configurable
+   * yet: there is no setting, and the default is kept. `opening` is never deleted.
+   */
+  readonly buildItem: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -93,6 +99,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   usage: 400,
   preservedWork: 30,
   closedPullRequest: 180,
+  buildItem: 180,
 };
 
 /** The `kind` of a row of `work_log` that stands for many. */
@@ -365,6 +372,12 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       timeColumn: "released_at",
       where: "state = 'released'",
       keepDays: days.resource,
+    },
+    {
+      table: "build_item",
+      timeColumn: "updated_at",
+      where: `state IN (${BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ")})`,
+      keepDays: days.buildItem,
     },
   ];
 }

@@ -1,0 +1,15 @@
+{
+  "item": "Build item: opt-in digest, parts, order and compare-and-set",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "migrations/250_build_item.sql",
+    "src/core/buildItems.ts",
+    "src/core/buildItemsPg.ts",
+    "test/core/buildItems.test.ts",
+    "test/core/buildItems.contract.ts"
+  ],
+  "limits": "The memory store and the pure rules are unit-tested. The Postgres contract was not run here. Nothing in the pipeline calls the store. A renamed repository does not move its rows. Compare-and-set matches state and revision. Migration 250 was edited before any release.",
+  "covers": []
+}

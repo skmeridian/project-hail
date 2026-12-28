@@ -337,6 +337,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "not-opted-in": "The pull request is not opted in.",
   "foreign-commit":
     "The pull request is by a listed bot, and a commit or a branch change is not one the opt-in allows.",
+  "foreign-pull": "A pull request for this issue lacks Hail's marker, so Hail stops.",
   "not-text": "A file in conflict is not text, so a person has to choose.",
   "only-minor-findings": "Only small findings are left, and Hail stopped.",
   "opted-out": "Hail was switched off for this pull request.",
@@ -345,6 +346,9 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "outside-conflict": "The AI agent changed files that were not in conflict.",
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
+  "pull-closed": "The pull request Hail opened for this issue is closed.",
+  "pull-number-differs":
+    "The pull request Hail finds and the one it recorded have different numbers.",
   "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",
   "push-refused": "The fix was not pushed, because it broke a rule for pushes.",
   "queue-check-pending": "Something stands in the way of the merge while it is in the merge queue.",
@@ -360,6 +364,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "The merge queue removed the pull request, and Hail could not tell whether this change failed the check.",
   "queue-stuck": "It has been in the merge queue for too long.",
   refused: "Hail did not repeat a fix that had failed.",
+  "recorded-pull-missing":
+    "The code host no longer shows the pull request Hail recorded for this issue.",
   "repeated-finding": "The same finding came back after it was fixed.",
   "requeue-limit": "A step was put off too many times, and Hail gave up.",
   "retries-exhausted": "A step failed after every retry.",
