@@ -31,8 +31,28 @@ export interface PushFacts {
   readonly maxWaits: number;
   /** A pull request already exists for this issue. */
   readonly pullRequest: Read<boolean>;
-  /** The base commit moved after the stored build was checked. */
-  readonly baseMoved: Read<boolean>;
+  /**
+   * A file this stored build changes has changed on the base. Any other
+   * move of the base does not, on its own, count.
+   */
+  readonly changedFileOnBase: Read<boolean>;
+  /**
+   * The check configuration has changed on the base. Together with
+   * `changedFileOnBase`, this is the only move that counts.
+   */
+  readonly checkConfigOnBase: Read<boolean>;
+  /** How often this stored build was checked again. */
+  readonly rechecked: number;
+  /**
+   * How many of those checks are allowed. The host passes the configured
+   * limit. At the limit a clean merge is published.
+   */
+  readonly maxRechecks: number;
+  /**
+   * The stored build still merges cleanly onto the base. Read only when
+   * `rechecked` has reached `maxRechecks`.
+   */
+  readonly mergesCleanly: Read<boolean>;
   /** The stored build changes a file. False is a normal empty result. */
   readonly changed: Read<boolean>;
 }
@@ -46,7 +66,12 @@ export type PushRuling =
       readonly blocks: false;
       readonly reason: string;
     }
-  | { readonly outcome: "stop"; readonly free: true; readonly reason: string }
+  | {
+      readonly outcome: "stop";
+      readonly free: true;
+      readonly notice: true;
+      readonly reason: string;
+    }
   | { readonly outcome: "check again"; readonly reason: string }
   | {
       readonly outcome: "no change";
@@ -61,7 +86,12 @@ export interface OpenState {
   readonly reason: string;
 }
 
-const stop = (reason: string): PushRuling => ({ outcome: "stop", free: true, reason });
+const stop = (reason: string): PushRuling => ({
+  outcome: "stop",
+  free: true,
+  notice: true,
+  reason,
+});
 
 const whole = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 
@@ -73,6 +103,12 @@ function digestOf(read: Read<string>): string | null {
   const value = read.value;
   if (value === "" || value !== value.trim()) return null;
   return value;
+}
+
+/** Yes only when a changed file, or the check configuration, changed on the base. */
+function baseCounts(facts: PushFacts): "yes" | "no" | "unread" {
+  if (!facts.changedFileOnBase.ok || !facts.checkConfigOnBase.ok) return "unread";
+  return facts.changedFileOnBase.value || facts.checkConfigOnBase.value ? "yes" : "no";
 }
 
 /**
@@ -94,9 +130,10 @@ export function pullRequestState(reviewRequired: Read<boolean>): OpenState {
 
 /**
  * What to do with a stored build, from facts read again immediately before
- * the push. At the open-pull-request limit the stored build waits, and the
- * one notice comes when the wait reaches its bound. A moved base is checked
- * again. A build that changed nothing is a normal result. A stored build is
+ * the push. The base counts as moved only when a file the build changed, or
+ * the check configuration, changed on it. That is checked again until
+ * `rechecked` reaches its limit, then published when it still merges
+ * cleanly, or stopped with one notice when it does not. A stored build is
  * never built again. Nothing calls this yet.
  */
 export function judgeBeforePush(facts: PushFacts): PushRuling {
@@ -119,12 +156,26 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
   if (!facts.stored.ok || !facts.stored.value) {
     return stop("There is no stored build to publish, and a build is not started from here.");
   }
-  if (!facts.baseMoved.ok) return stop("The base could not be read.");
-  if (facts.baseMoved.value) {
-    return {
-      outcome: "check again",
-      reason: "The base moved, so the stored build is checked again and is not built again.",
-    };
+  const moved = baseCounts(facts);
+  if (moved === "unread") return stop("The base could not be read.");
+  let atLimit = false;
+  if (moved === "yes") {
+    if (!usableCap(facts.maxRechecks) || !whole(facts.rechecked)) {
+      return stop("The recheck limit is not usable.");
+    }
+    if (facts.rechecked < facts.maxRechecks) {
+      return {
+        outcome: "check again",
+        reason: "The base moved, so the stored build is checked again and is not built again.",
+      };
+    }
+    if (!facts.mergesCleanly.ok || facts.mergesCleanly.value !== true) {
+      const reason = facts.mergesCleanly.ok
+        ? "The recheck limit is reached and the build does not merge cleanly, so this stops."
+        : "Whether the build merges cleanly could not be read, so this stops.";
+      return stop(reason);
+    }
+    atLimit = true;
   }
   if (!facts.changed.ok) return stop("The change could not be read.");
   if (!facts.changed.value) {
@@ -133,7 +184,7 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
       notice: true,
       free: true,
       reason:
-        "The build changed nothing. That is a normal result: one notice, and it is not tried again.",
+        "The build changed nothing. That is a normal result: one notice, and it is not published.",
     };
   }
   if (!usableCap(facts.maxOpenPrs)) return stop("The limit on open pull requests is not usable.");
@@ -147,6 +198,13 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
       ? "There is no room for another pull request. This is the one notice, and the stored build waits and is not built again."
       : "There is no room for another pull request, so the stored build waits and is not built again.";
     return { outcome: "wait for a place", notice, blocks: false, reason };
+  }
+  if (atLimit) {
+    return {
+      outcome: "publish",
+      reason:
+        "The recheck limit is reached and the build still merges cleanly, so it is published. CI and the review judge the rest.",
+    };
   }
   return { outcome: "publish", reason: "The stored build can be published." };
 }

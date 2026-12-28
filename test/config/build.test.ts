@@ -36,6 +36,7 @@ describe("build settings", () => {
     assert.equal(build.split_notice, "comment");
     assert.equal(build.max_open_prs, 3);
     assert.equal(build.attempts, 2);
+    assert.equal(build.max_rechecks, 2);
     assert.equal(build.max_share, 0.5);
     assert.equal(build.max_parts, 5);
     assert.deepEqual(build.order.priorities, ["P0", "P1", "P2", "P3"]);
@@ -48,6 +49,7 @@ describe("build settings", () => {
       withBuild("repo", {
         max_open_prs: 1,
         attempts: 10,
+        max_rechecks: 1,
         max_share: 1,
         max_parts: 20,
         plan_approval: { mode: "always", labels: [] },
@@ -56,6 +58,7 @@ describe("build settings", () => {
     );
     assert.equal(build.max_open_prs, 1);
     assert.equal(build.attempts, 10);
+    assert.equal(build.max_rechecks, 1);
     assert.equal(build.max_share, 1);
     assert.equal(build.max_parts, 20);
     assert.equal(build.plan_approval.mode, "always");
@@ -72,6 +75,8 @@ describe("build settings", () => {
       [{ max_open_prs: 21 }, "defaults.build.max_open_prs", /from 1 to 20/u],
       [{ attempts: 0 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ attempts: 11 }, "defaults.build.attempts", /from 1 to 10/u],
+      [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
+      [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ max_parts: 1 }, "defaults.build.max_parts", /from 2 to 20/u],
       [{ max_parts: 21 }, "defaults.build.max_parts", /from 2 to 20/u],
       [{ max_share: 0 }, "defaults.build.max_share", /greater than 0/u],

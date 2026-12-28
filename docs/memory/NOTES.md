@@ -12,6 +12,23 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issue to pull request, the publish bounds
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) now bounds a base that keeps moving (`build.max_rechecks`, default 2), closes only for `built` or `no-change` with nothing left out and completion `full`, and never publishes the commits of a run that did not end as `built`. Documentation is by file type. A maintainer's approval of a plan clears its concerns. Nothing calls the rules, and every `build` setting still has no effect.
+- Which issue source comes second is still open.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
 ## 2026-12-28: Issue to pull request, the checks before a push
 
 ### Current state

@@ -111,14 +111,14 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 A builder turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) is accepted. The pure rules are on `main` and nothing calls them. A website to look at issues and pull requests, to change checked settings and to change the order is planned, and so are the roles `plan` and `build`. None of that is built.
 
-| Item                                    | Status      | On `main`                                                                                                                                         |
-| --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Consent and trust rules for issues      | In progress | `mayBuild` in `src/pipeline/build`. Nothing calls it. Building is off until a repository switches it on.                                          |
-| Order, the cap and the split            | In progress | `rankBuilds`, `mayStartNext`, `judgePlan`, `judgeBeforePush`, `concerns`, `judgeProof`, `mayClose` and `judgeAttempt`. Nothing calls them.        |
-| Builder role and its result protocol    | Not started | The roles `plan` and `build`, each with its own agent, model and effort, are planned. They are not roles yet.                                     |
-| Pull request creation by the host       | Not started | Planned. The host does not create a pull request from an issue.                                                                                   |
-| Budgets and notices for builder threads | Not started | Planned. `build.attempts` and the split notice are settings nothing reads.                                                                        |
-| Read-only status and a website          | Not started | Planned. One read-only source for issues and pull requests, and a website to look, to change checked settings and to change the order. Not built. |
+| Item                                    | Status      | On `main`                                                                                                                                              |
+| --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Consent and trust rules for issues      | In progress | `mayBuild` in `src/pipeline/build`. Nothing calls it. Building is off until a repository switches it on.                                               |
+| Order, the cap and the split            | In progress | `rankBuilds`, `mayStartNext`, `judgePlan`, `judgeBeforePush`, `judgeRun`, `concerns`, `judgeProof`, `mayClose` and `judgeAttempt`. Nothing calls them. |
+| Builder role and its result protocol    | Not started | The roles `plan` and `build`, each with its own agent, model and effort, are planned. They are not roles yet.                                          |
+| Pull request creation by the host       | Not started | Planned. The host does not create a pull request from an issue.                                                                                        |
+| Budgets and notices for builder threads | Not started | Planned. `build.attempts` and the split notice are settings nothing reads.                                                                             |
+| Read-only status and a website          | Not started | Planned. One read-only source for issues and pull requests, and a website to look, to change checked settings and to change the order. Not built.      |
 
 ## v0.3: orchestrator
 

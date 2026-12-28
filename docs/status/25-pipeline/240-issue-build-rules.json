@@ -12,6 +12,7 @@
     "src/pipeline/build/concerns.ts",
     "src/pipeline/build/judgeProof.ts",
     "src/pipeline/build/judgeBeforePush.ts",
+    "src/pipeline/build/judgeRun.ts",
     "src/pipeline/build/mayClose.ts",
     "src/pipeline/build/judgeAttempt.ts",
     "test/pipeline/build/rules.test.ts",

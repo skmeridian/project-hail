@@ -5,7 +5,11 @@ import { DEFAULT_ASK_FIRST_PATHS } from "../../../src/config/schema/build.js";
 import { commentBrief } from "../../../src/pipeline/build/brief.js";
 import type { BriefComment } from "../../../src/pipeline/build/brief.js";
 import { concerns } from "../../../src/pipeline/build/concerns.js";
-import type { ConcernFacts, ConcernRules } from "../../../src/pipeline/build/concerns.js";
+import type {
+  ConcernFacts,
+  ConcernRules,
+  PlanApproval,
+} from "../../../src/pipeline/build/concerns.js";
 import type { AccountRole, Read } from "../../../src/pipeline/build/facts.js";
 import { judgeAttempt, judgeParts, mayResume } from "../../../src/pipeline/build/judgeAttempt.js";
 import type { AttemptFacts, PartLink } from "../../../src/pipeline/build/judgeAttempt.js";
@@ -13,7 +17,9 @@ import { judgeBeforePush, pullRequestState } from "../../../src/pipeline/build/j
 import type { PushFacts } from "../../../src/pipeline/build/judgeBeforePush.js";
 import { judgeProof } from "../../../src/pipeline/build/judgeProof.js";
 import type { ProofFacts, TestRun } from "../../../src/pipeline/build/judgeProof.js";
-import { mayClose, readCompletion, stripClosing } from "../../../src/pipeline/build/mayClose.js";
+import { judgeRun } from "../../../src/pipeline/build/judgeRun.js";
+import type { RunFacts, RunOutcome } from "../../../src/pipeline/build/judgeRun.js";
+import { mayClose, readCompletion } from "../../../src/pipeline/build/mayClose.js";
 import type { CloseFacts } from "../../../src/pipeline/build/mayClose.js";
 
 const known = <T>(value: T): Read<T> => ({ ok: true, value });
@@ -34,7 +40,11 @@ describe("judgeBeforePush", () => {
     waited: 0,
     maxWaits: 2,
     pullRequest: known(false),
-    baseMoved: known(false),
+    changedFileOnBase: known(false),
+    checkConfigOnBase: known(false),
+    rechecked: 0,
+    maxRechecks: 2,
+    mergesCleanly: known(true),
     changed: known(true),
   };
   const cases: readonly [Partial<PushFacts>, string, RegExp][] = [
@@ -49,9 +59,11 @@ describe("judgeBeforePush", () => {
     [{ pullRequest: known(true) }, "stop", /already has a pull request/u],
     [{ pullRequest: unread() }, "stop", /could not be read/u],
     [{ stored: known(false) }, "stop", /not started from here/u],
-    [{ baseMoved: known(true) }, "check again", /not built again/u],
-    [{ baseMoved: unread() }, "stop", /base could not be read/u],
-    [{ changed: known(false) }, "no change", /not tried again/u],
+    [{ changedFileOnBase: known(true) }, "check again", /not built again/u],
+    [{ checkConfigOnBase: known(true) }, "check again", /not built again/u],
+    [{ changedFileOnBase: unread() }, "stop", /base could not be read/u],
+    [{ checkConfigOnBase: unread() }, "stop", /base could not be read/u],
+    [{ changed: known(false) }, "no change", /not published/u],
     [{ openCount: known(3) }, "wait for a place", /stored build waits/u],
     [{ openCount: known(3), waited: 2 }, "wait for a place", /one notice/u],
     [{ openCount: known(3), waited: 3 }, "wait for a place", /stored build waits/u],
@@ -66,6 +78,7 @@ describe("judgeBeforePush", () => {
       assert.match(ruling.reason, reason);
       if (ruling.outcome === "stop" || ruling.outcome === "no change")
         assert.equal(ruling.free, true);
+      if (ruling.outcome === "stop") assert.equal(ruling.notice, true);
       if (ruling.outcome === "wait for a place") assert.equal(ruling.blocks, false);
     }
     const bounded = judgeBeforePush({ ...ready, openCount: known(3), waited: 2 });
@@ -75,6 +88,50 @@ describe("judgeBeforePush", () => {
     assert.equal(pullRequestState(known(true)).state, "ready");
     assert.equal(pullRequestState(known(false)).state, "draft");
     assert.equal(pullRequestState(unread()).state, "draft");
+  });
+
+  it("publishes at the recheck limit when the build still merges, and stops when it does not", () => {
+    const moved = { changedFileOnBase: known(true) };
+    assert.equal(judgeBeforePush({ ...ready, ...moved, rechecked: 1 }).outcome, "check again");
+    const published = judgeBeforePush({ ...ready, ...moved, rechecked: 2 });
+    assert.equal(published.outcome, "publish");
+    assert.match(published.reason, /merges cleanly/u);
+    const checks = judgeBeforePush({
+      ...ready,
+      checkConfigOnBase: known(true),
+      rechecked: 2,
+      mergesCleanly: known(true),
+    });
+    assert.equal(checks.outcome, "publish");
+    const dirty = judgeBeforePush({
+      ...ready,
+      ...moved,
+      rechecked: 2,
+      mergesCleanly: known(false),
+    });
+    assert.equal(dirty.outcome, "stop");
+    if (dirty.outcome === "stop") assert.equal(dirty.notice, true);
+    assert.match(dirty.reason, /does not merge cleanly/u);
+    const unreadMerge = judgeBeforePush({
+      ...ready,
+      ...moved,
+      rechecked: 2,
+      mergesCleanly: unread(),
+    });
+    assert.equal(unreadMerge.outcome, "stop");
+    const unrelated = judgeBeforePush({ ...ready, rechecked: 9 });
+    assert.equal(unrelated.outcome, "publish");
+    assert.match(unrelated.reason, /can be published/u);
+    const empty = judgeBeforePush({
+      ...ready,
+      ...moved,
+      rechecked: 2,
+      changed: known(false),
+    });
+    assert.equal(empty.outcome, "no change");
+    const waiting = judgeBeforePush({ ...ready, ...moved, rechecked: 2, openCount: known(3) });
+    assert.equal(waiting.outcome, "wait for a place");
+    assert.equal(judgeBeforePush({ ...ready, ...moved, maxRechecks: 0 }).outcome, "stop");
   });
 });
 
@@ -86,7 +143,11 @@ describe("concerns", () => {
     paths: known(["src/a.ts"]),
     text: known("A small change."),
     added: known([]),
+    planDigest: known("plan-1"),
+    approved: known(null),
   };
+  const approval = (concerns: readonly string[], digest = "plan-1"): Read<PlanApproval | null> =>
+    known({ digest, concerns });
 
   it("keeps every rule and any question the agent adds", () => {
     const cases: readonly [Partial<ConcernFacts>, ConcernRules, string, RegExp][] = [
@@ -146,6 +207,84 @@ describe("concerns", () => {
       assert.equal(ruling.outcome, "question", file);
     }
     assert.equal(concerns(rule, { ...clear, paths: known(["src/widget.ts"]) }).outcome, "clear");
+    for (const file of [
+      "src/auth.ts",
+      "src/tokenSecret.ts",
+      "db/migrations/001.sql",
+      "SRC/AUTH.ts",
+    ]) {
+      const ruling = concerns(rule, { ...clear, paths: known([file]) });
+      assert.equal(ruling.outcome, "question", file);
+    }
+  });
+
+  it("clears an approved plan, and after the build holds only a new concern", () => {
+    const path = "src/auth/session.ts";
+    const onPlan = concerns(rules, {
+      ...clear,
+      paths: known([path]),
+      approved: approval([path]),
+    });
+    assert.equal(onPlan.outcome, "clear");
+    assert.deepEqual(onPlan.concerns, []);
+    const unnamed = concerns(rules, {
+      ...clear,
+      paths: known([path]),
+      approved: approval([]),
+    });
+    assert.equal(unnamed.outcome, "question");
+    const otherDigest = concerns(rules, {
+      ...clear,
+      paths: known([path]),
+      approved: approval([path], "other"),
+    });
+    assert.equal(otherDigest.outcome, "question");
+    const unreadable = concerns(rules, {
+      ...clear,
+      paths: known([path]),
+      approved: unread(),
+    });
+    assert.equal(unreadable.outcome, "question");
+    const unreadQuestion = concerns(rules, {
+      ...clear,
+      paths: known([path]),
+      approved: approval([path]),
+      added: unread(),
+    });
+    assert.equal(unreadQuestion.outcome, "question");
+    const held = concerns(
+      { ...rules, paths: ["**/auth/**", "**/migrations/**"] },
+      {
+        ...clear,
+        when: "built",
+        paths: known([path, "db/migrations/001.sql"]),
+        approved: approval(["SRC/AUTH/Session.ts"]),
+      },
+    );
+    assert.equal(held.outcome, "held");
+    assert.deepEqual(
+      held.concerns.map((item) => item.about),
+      ["db/migrations/001.sql"],
+    );
+    const same = concerns(rules, {
+      ...clear,
+      when: "built",
+      paths: known(["SRC/AUTH/Session.ts"]),
+      approved: approval([path]),
+    });
+    assert.equal(same.outcome, "clear");
+    const fresh = concerns(rules, {
+      ...clear,
+      when: "built",
+      paths: known([path]),
+      approved: approval([]),
+    });
+    assert.equal(fresh.outcome, "held");
+    const cased = concerns(rules, {
+      ...clear,
+      paths: known(["SRC/AUTH/Session.ts"]),
+    });
+    assert.equal(cased.outcome, "question");
   });
 });
 
@@ -181,7 +320,24 @@ describe("judgeProof", () => {
       [{ changedPaths: known(["package.json"]), ...run("passed") }, "not proven"],
       [{ changedPaths: known(["README.md", "src/a.ts"]) }, "proven"],
       [run("cannot-run"), "not proven here"],
-      [{ head: known("cannot-run") }, "not proven here"],
+      [{ head: known("cannot-run") }, "not proven"],
+      [{ base: known("cannot-run"), head: known("assertion-failed") }, "not proven"],
+      [{ base: known("load-failed"), head: known("cannot-run") }, "not proven"],
+      [{ base: known("cannot-run"), head: known("cannot-run") }, "not proven here"],
+      [{ base: known("passed"), head: known("cannot-run") }, "not proven here"],
+      [{ changedPaths: known(["docs/app.ts"]) }, "proven"],
+      [{ changedPaths: known(["docs/guide.md", "docs/app.ts"]) }, "proven"],
+      [{ changedPaths: known(["docs/guide.md", "docs/pic.png"]) }, "exempt"],
+      [{ changedPaths: known(["src/notes.txt"]) }, "exempt"],
+      [{ changedPaths: known(["src/a.test.ts", "docs/guide.md"]) }, "exempt"],
+      [{ changedPaths: known([".github/workflows/ci.yml", "README.md"]) }, "exempt"],
+      [
+        {
+          changedPaths: known(["package.json", "docs/guide.md"]),
+          dependencyApproval: known(true),
+        },
+        "exempt",
+      ],
       [run("zero-tests"), "not proven"],
       [run("timed-out"), "not proven"],
       [run("load-failed"), "not proven"],
@@ -197,6 +353,7 @@ describe("judgeProof", () => {
       ],
       [{ changedPaths: known([]) }, "not proven"],
       [{ changedPaths: unread() }, "not proven"],
+      [{ changedPaths: known(["public/index.html"]), base: known("passed") }, "not proven"],
       [{ test: known("") }, "not proven"],
       [{ base: unread() }, "not proven"],
     ];
@@ -208,23 +365,61 @@ describe("judgeProof", () => {
     );
     assert.equal(approved.outcome, "exempt");
     if (approved.outcome === "exempt") assert.equal(approved.class, "dependency");
+    const tests = judgeProof(proof({ changedPaths: known(["src/a.test.ts", "docs/guide.md"]) }));
+    assert.equal(tests.outcome, "exempt");
+    if (tests.outcome === "exempt") assert.equal(tests.class, "tests");
+    const ci = judgeProof(
+      proof({ changedPaths: known([".github/workflows/ci.yml", "README.md"]) }),
+    );
+    assert.equal(ci.outcome, "exempt");
+    if (ci.outcome === "exempt") assert.equal(ci.class, "ci");
+    const withDocs = judgeProof(
+      proof({
+        changedPaths: known(["package.json", "docs/guide.md"]),
+        dependencyApproval: known(true),
+      }),
+    );
+    assert.equal(withDocs.outcome, "exempt");
+    if (withDocs.outcome === "exempt") assert.equal(withDocs.class, "dependency");
+    const picture = judgeProof(proof({ changedPaths: known(["docs/pic.PNG"]) }));
+    assert.equal(picture.outcome, "exempt");
+    if (picture.outcome === "exempt") assert.equal(picture.class, "documentation");
   });
 });
 
 describe("mayClose", () => {
   const close = (over: Partial<CloseFacts> = {}): CloseFacts => ({
     completion: known("full"),
-    partsMerged: known(true),
+    outcome: known("built"),
+    leftOut: known([]),
+    parts: known([]),
     ...over,
   });
 
-  it("closes only on an explicit full completion with every part merged", () => {
+  it("closes only for built or no-change, with nothing left out and every other part merged", () => {
+    const last = known([
+      { merged: known(true), carriesLine: false },
+      { merged: known(false), carriesLine: true },
+    ]);
+    const earlier = known([
+      { merged: known(false), carriesLine: false },
+      { merged: known(false), carriesLine: true },
+    ]);
     const cases: readonly [Partial<CloseFacts>, boolean, "closing" | "refers to"][] = [
       [{}, true, "closing"],
+      [{ outcome: known("no-change") }, true, "closing"],
       [{ completion: known("partial") }, false, "refers to"],
       [{ completion: unread() }, false, "refers to"],
-      [{ partsMerged: known(false) }, false, "refers to"],
-      [{ partsMerged: unread() }, false, "refers to"],
+      [{ outcome: known("blocked") }, false, "refers to"],
+      [{ outcome: known("too-large") }, false, "refers to"],
+      [{ outcome: unread() }, false, "refers to"],
+      [{ leftOut: known(["the migration"]) }, false, "refers to"],
+      [{ leftOut: unread() }, false, "refers to"],
+      [{ parts: last }, true, "closing"],
+      [{ parts: earlier }, false, "refers to"],
+      [{ parts: unread() }, false, "refers to"],
+      [{ parts: known([{ merged: unread(), carriesLine: true }]) }, true, "closing"],
+      [{ parts: known([{ merged: unread(), carriesLine: false }]) }, false, "refers to"],
     ];
     for (const [over, closing, words] of cases) {
       assert.deepEqual(
@@ -237,19 +432,40 @@ describe("mayClose", () => {
     for (const value of ["Full", "done", "", null, undefined])
       assert.equal(readCompletion(value).ok, false);
   });
+});
 
-  it("strips closing words, including a refusal", () => {
-    const cases: readonly [string, string][] = [
-      ["Fixes #12", ""],
-      ["See Fixes #12 for context", "See for context"],
-      ["This does not fix #4, see the tests.", "This, see the tests."],
-      ["doesn't close octo-org/widgets#9", ""],
-      ["Resolves https://github.com/octo-org/widgets/issues/3", ""],
-      ["Fixed GH-15 and moved on", "and moved on"],
-      ["The prefix stays", "The prefix stays"],
-      ["Please fix the bug", "Please fix the bug"],
+describe("judgeRun", () => {
+  const run = (over: Partial<RunFacts> = {}): RunFacts => ({
+    outcome: known("built"),
+    reasonGone: known(false),
+    continued: known(false),
+    ...over,
+  });
+
+  it("publishes only a built run, and continues other saved work once when the reason is gone", () => {
+    const cases: readonly [Partial<RunFacts>, string][] = [
+      [{}, "publish"],
+      [{ outcome: known("built"), reasonGone: known(false), continued: known(true) }, "publish"],
+      [{ outcome: known("blocked") }, "release"],
+      [{ outcome: known("too-large") }, "release"],
+      [{ outcome: known("no-change") }, "release"],
+      [{ outcome: known("blocked"), reasonGone: known(true) }, "continue"],
+      [{ outcome: known("too-large"), reasonGone: known(true) }, "continue"],
+      [{ outcome: known("no-change"), reasonGone: known(true) }, "continue"],
+      [{ outcome: known("blocked"), reasonGone: known(true), continued: known(true) }, "release"],
+      [{ outcome: known("blocked"), reasonGone: unread() }, "release"],
+      [{ outcome: known("no-change"), reasonGone: known(true), continued: unread() }, "release"],
+      [{ outcome: unread() }, "no result"],
     ];
-    for (const [message, cleaned] of cases) assert.equal(stripClosing(message), cleaned);
+    for (const [over, outcome] of cases) {
+      const ruling = judgeRun(run(over));
+      assert.equal(ruling.outcome, outcome);
+      if (over.outcome?.ok === true && over.outcome.value !== "built") {
+        assert.notEqual(ruling.outcome, "publish");
+      }
+    }
+    const blocked: RunOutcome = "blocked";
+    assert.equal(judgeRun(run({ outcome: known(blocked) })).outcome, "release");
   });
 });
 

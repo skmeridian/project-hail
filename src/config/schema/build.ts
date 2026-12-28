@@ -6,10 +6,12 @@ export const DEFAULT_BUILD_PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 
 /**
  * Paths that ask for a person before a build, when a repository does not name
- * its own: sign-in, secrets, payment and CI. A list of your own replaces it.
+ * its own: sign-in, an auth file, secrets, payment, database migrations and
+ * CI. A list of your own replaces it.
  */
 export const DEFAULT_ASK_FIRST_PATHS = [
   "**/auth/**",
+  "**/auth.*",
   "**/login/**",
   "**/signin/**",
   "**/sign-in/**",
@@ -19,11 +21,13 @@ export const DEFAULT_ASK_FIRST_PATHS = [
   "**/*.pem",
   "**/*.key",
   "**/secrets/**",
+  "**/*secret*",
   "**/credentials/**",
   "**/billing/**",
   "**/payment/**",
   "**/payments/**",
   "**/checkout/**",
+  "**/migrations/**",
   "**/.github/workflows/**",
   "**/.github/actions/**",
   "**/.gitea/workflows/**",
@@ -101,7 +105,8 @@ export const build = z
         labels: z.array(text).max(32, "must name at most 32 labels").default([]),
         /**
          * Paths. At most 64. A list of your own replaces the default, which
-         * covers sign-in, secrets, payment and CI.
+         * covers sign-in, an auth file, secrets, payment, database migrations
+         * and CI.
          */
         paths: z
           .array(glob)
@@ -129,6 +134,12 @@ export const build = z
     max_open_prs: countBetween(1, 20).default(3),
     /** Attempts per opt-in, from 1 to 10. Nothing calls it yet. */
     attempts: countBetween(1, 10).default(2),
+    /**
+     * How many times a stored build is checked again when a file it changes,
+     * or the check configuration, changes on the base. From 1 to 10. At the
+     * limit it is published when it still merges cleanly. Nothing calls it yet.
+     */
+    max_rechecks: countBetween(1, 10).default(2),
     /**
      * Share of `limits.pr` one plan may use, greater than 0 and at most 1.
      * Nothing calls it yet.

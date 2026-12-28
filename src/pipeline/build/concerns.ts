@@ -9,6 +9,15 @@ export interface ConcernRules {
   readonly words: readonly string[];
 }
 
+/**
+ * A maintainer approved exactly one plan. `concerns` are the `about` values
+ * that plan already had. A different digest is not this approval.
+ */
+export interface PlanApproval {
+  readonly digest: string;
+  readonly concerns: readonly string[];
+}
+
 /** Where the check runs, and what the host read there. */
 export interface ConcernFacts {
   /** `plan`: a concern is a question. `built`: the pull request is created held. */
@@ -19,6 +28,13 @@ export interface ConcernFacts {
   readonly text: Read<string>;
   /** Questions the agent added. They are kept. They remove nothing. */
   readonly added: Read<readonly string[]>;
+  /** Digest of the plan this check is about. */
+  readonly planDigest: Read<string>;
+  /**
+   * A maintainer approved exactly this plan. Unreadable is no approval, and
+   * so is an approval of any other digest.
+   */
+  readonly approved: Read<PlanApproval | null>;
 }
 
 /** One concern. A rule comes before an added question. */
@@ -46,6 +62,37 @@ const unread = (about: string, reason: string): FoundConcern => ({
   about,
   reason,
 });
+
+/** A path pattern, matched without regard to upper and lower case. */
+function matchesPath(pattern: string, file: string): boolean {
+  if (pattern === "" || file === "") return false;
+  return matchesGlob(pattern.toLowerCase(), file.toLowerCase());
+}
+
+function cleanDigest(value: string): boolean {
+  return value !== "" && value === value.trim() && value.length <= 200 && !/[\r\n]/u.test(value);
+}
+
+/**
+ * The concerns an approval of exactly this plan already named, or null when
+ * there is no such approval. Unreadable is null.
+ */
+function approvedConcerns(facts: ConcernFacts): readonly string[] | null {
+  if (!facts.approved.ok || facts.approved.value === null || !facts.planDigest.ok) return null;
+  const { digest, concerns } = facts.approved.value;
+  if (!cleanDigest(facts.planDigest.value) || !cleanDigest(digest)) return null;
+  if (facts.planDigest.value !== digest) return null;
+  const broken = concerns.some(
+    (about) => about !== about.trim() || about.length > 200 || /[\r\n]/u.test(about),
+  );
+  if (broken) return null;
+  return concerns;
+}
+
+function alreadyHad(concerns: readonly string[], about: string): boolean {
+  const key = about.toLowerCase();
+  return concerns.some((item) => item.toLowerCase() === key);
+}
 
 /** A word or phrase as itself, not as part of a longer word. */
 function mentions(body: string, word: string): boolean {
@@ -75,10 +122,13 @@ function scan<T>(items: readonly T[], take: (item: T) => void): boolean {
 
 /**
  * Concerns from the rules first, then any question the agent added. The agent
- * cannot remove a rule. On a plan the result is a question. After a build the
- * pull request is created held. Nothing calls this yet.
+ * cannot remove a rule. On a plan, concerns a maintainer approved with exactly
+ * this plan are clear. After a build, only a concern that approval did not
+ * already name holds the pull request. Unreadable approval is no approval.
+ * Paths are matched without regard to case. Nothing calls this yet.
  */
 export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRuling {
+  const approval = approvedConcerns(facts);
   const found: FoundConcern[] = [];
   const labels = facts.labels.ok ? facts.labels.value : null;
   const paths = facts.paths.ok ? facts.paths.value : null;
@@ -114,9 +164,10 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
   if (paths !== null) {
     const seen = new Set<string>();
     const cut = scan(paths, (file) => {
-      if (seen.has(file)) return;
-      if (!rules.paths.some((pattern) => pattern !== "" && matchesGlob(pattern, file))) return;
-      seen.add(file);
+      const key = file.toLowerCase();
+      if (seen.has(key)) return;
+      if (!rules.paths.some((pattern) => matchesPath(pattern, file))) return;
+      seen.add(key);
       keep(found, {
         source: "rule",
         kind: "path",
@@ -158,20 +209,29 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
     if (cut) keep(found, unread("added", "Not every added question could be checked."));
   }
 
-  if (found.length === 0) {
-    return { outcome: "clear", concerns: found, reason: "Nothing here needs a question first." };
+  const pending =
+    approval === null ? found : found.filter((item) => !alreadyHad(approval, item.about));
+  if (pending.length === 0) {
+    if (approval === null) {
+      return { outcome: "clear", concerns: [], reason: "Nothing here needs a question first." };
+    }
+    const reason =
+      facts.when === "plan"
+        ? "A maintainer approved this plan, so the concerns are clear."
+        : "The approved plan already had these concerns, so nothing new holds the pull request.";
+    return { outcome: "clear", concerns: [], reason };
   }
   if (facts.when === "built") {
-    return {
-      outcome: "held",
-      concerns: found,
-      reason: "A concern remains, so the pull request is created held.",
-    };
+    const reason =
+      approval === null
+        ? "A concern remains, so the pull request is created held."
+        : "A concern the approved plan did not already have remains, so the pull request is created held.";
+    return { outcome: "held", concerns: pending, reason };
   }
-  const missed = found.find((concern) => concern.kind === "unread");
+  const missed = pending.find((concern) => concern.kind === "unread");
   return {
     outcome: "question",
-    concerns: found,
+    concerns: pending,
     reason: missed?.reason ?? "A concern comes first, so this is a question.",
   };
 }

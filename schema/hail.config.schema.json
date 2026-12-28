@@ -1319,6 +1319,7 @@
             "paths": {
               "default": [
                 "**/auth/**",
+                "**/auth.*",
                 "**/login/**",
                 "**/signin/**",
                 "**/sign-in/**",
@@ -1328,11 +1329,13 @@
                 "**/*.pem",
                 "**/*.key",
                 "**/secrets/**",
+                "**/*secret*",
                 "**/credentials/**",
                 "**/billing/**",
                 "**/payment/**",
                 "**/payments/**",
                 "**/checkout/**",
+                "**/migrations/**",
                 "**/.github/workflows/**",
                 "**/.github/actions/**",
                 "**/.gitea/workflows/**",
@@ -1362,6 +1365,7 @@
         "split_notice": { "default": "comment", "type": "string", "enum": ["comment", "none"] },
         "max_open_prs": { "default": 3, "type": "integer", "minimum": 1, "maximum": 20 },
         "attempts": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_rechecks": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
         "max_share": { "default": 0.5, "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
         "max_parts": { "default": 5, "type": "integer", "minimum": 2, "maximum": 20 },
         "order": {

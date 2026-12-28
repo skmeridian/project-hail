@@ -51,21 +51,25 @@ const RUNS: readonly TestRun[] = [
 
 const SCAN = 1000;
 
-const DOC = [
-  "**/*.md",
-  "**/*.markdown",
-  "**/*.rst",
-  "**/*.adoc",
-  "**/*.asciidoc",
-  "**/docs/**",
-  "**/doc/**",
-  "**/changelog.d/**",
-  "**/CHANGELOG.md",
-  "**/LICENSE",
-  "**/LICENSE.md",
-  "**/COPYING",
-  "**/NOTICE",
-];
+/** Markup types. A program file is not one of these, wherever it sits. */
+const MARKUP = new Set(["md", "markdown", "mdown", "mkd", "rst", "adoc", "asciidoc"]);
+/** Plain text types, and the extensionless text files a repository commits. */
+const TEXT = new Set(["txt", "text"]);
+const PLAIN = new Set(["license", "copying", "notice"]);
+/** Image types. */
+const IMAGE = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "svg",
+  "webp",
+  "ico",
+  "bmp",
+  "avif",
+  "tif",
+  "tiff",
+]);
 
 const TESTS = [
   "**/test/**",
@@ -131,27 +135,58 @@ const notProven = (reason: string): ProofRuling => ({ outcome: "not proven", rea
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some((pattern) => matchesGlob(pattern, file));
 
-/** One class for one file. A dependency file stays a dependency. */
-function fileClass(file: string): ExemptClass | null {
-  if (matchesAny(DEPENDENCY, file)) return "dependency";
-  const hits: ExemptClass[] = [];
-  if (matchesAny(DOC, file)) hits.push("documentation");
-  if (matchesAny(TESTS, file)) hits.push("tests");
-  if (matchesAny(CI, file)) hits.push("ci");
-  return hits.length === 1 ? (hits[0] ?? null) : null;
+function baseName(file: string): string {
+  const slash = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
+  return file.slice(slash + 1);
 }
 
-/** The one class every changed path shares, or null. */
+/** Documentation is a text, markup or image type. A folder name does not make it so. */
+function isDocumentation(file: string): boolean {
+  const name = baseName(file).toLowerCase();
+  if (PLAIN.has(name)) return true;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const extension = name.slice(dot + 1);
+  return MARKUP.has(extension) || TEXT.has(extension) || IMAGE.has(extension);
+}
+
+/**
+ * The exempt class of one file, ignoring documentation. A dependency file
+ * stays a dependency. A file that is both tests and CI is mixed.
+ */
+function otherClass(file: string): ExemptClass | "mixed" | null {
+  if (matchesAny(DEPENDENCY, file)) return "dependency";
+  const tests = matchesAny(TESTS, file);
+  const ci = matchesAny(CI, file);
+  if (tests && ci) return "mixed";
+  if (tests) return "tests";
+  if (ci) return "ci";
+  return null;
+}
+
+/**
+ * The one class the change belongs to. Documentation is neutral beside
+ * another exempt class: tests and documentation are tests, CI and
+ * documentation are CI, and a dependency and documentation are a dependency.
+ * A program file belongs to none of them.
+ */
 function exemptClass(files: readonly string[]): ExemptClass | null {
   if (files.length === 0 || files.length > SCAN) return null;
   let shared: ExemptClass | null = null;
+  let sawDoc = false;
   for (const file of files) {
-    const found = fileClass(file);
-    if (found === null) return null;
-    if (shared === null) shared = found;
-    else if (shared !== found) return null;
+    const kind = otherClass(file);
+    if (kind === "mixed") return null;
+    const doc = isDocumentation(file);
+    if (kind === null && !doc) return null;
+    if (doc) sawDoc = true;
+    if (kind !== null) {
+      if (shared === null) shared = kind;
+      else if (shared !== kind) return null;
+    }
   }
-  return shared;
+  if (shared !== null) return shared;
+  return sawDoc ? "documentation" : null;
 }
 
 function isRun(value: string): value is TestRun {
@@ -194,10 +229,11 @@ function failure(base: TestRun, head: TestRun): string {
  * Proves a named test from what the host ran at the base and at the head.
  * An assertion that failed on the base and passes on the head is proof. A
  * load failure, a missing import, a timeout or zero tests is not, except a
- * missing module the build itself adds when the test then passes. What cannot
- * run here is left to CI and is not a pass. Documentation, tests only, CI
- * only, and a dependency update approved as exactly that patch are exempt,
- * and only from the paths that changed. Nothing calls this yet.
+ * missing module the build itself adds when the test then passes. `cannot-run`
+ * on one side does not hide a failed result on the other. What cannot run
+ * here, and did not fail, is left to CI and is not a pass. Documentation is
+ * by file type, and it is neutral beside tests, CI or an approved dependency.
+ * Nothing calls this yet.
  */
 export function judgeProof(facts: ProofFacts): ProofRuling {
   if (!facts.changedPaths.ok) return notProven("The changed paths could not be read.");
@@ -219,27 +255,32 @@ export function judgeProof(facts: ProofFacts): ProofRuling {
 
   const base = facts.base.ok && isRun(facts.base.value) ? facts.base.value : null;
   const head = facts.head.ok && isRun(facts.head.value) ? facts.head.value : null;
+  if (base === null || head === null) return notProven("The test result could not be read.");
+  const named =
+    facts.test.ok &&
+    facts.test.value !== "" &&
+    facts.test.value === facts.test.value.trim() &&
+    !/[\r\n]/u.test(facts.test.value) &&
+    facts.test.value.length <= 200;
+  const failed = (run: TestRun): boolean => run !== "passed" && run !== "cannot-run";
+  if (failed(base) || failed(head)) {
+    if (named && base === "missing-import" && head === "passed" && addedThatModule(facts)) {
+      return {
+        outcome: "proven",
+        reason: "The test needed a module this build adds, and it passes on the head.",
+      };
+    }
+    if (named && base === "assertion-failed" && head === "passed") {
+      return { outcome: "proven", reason: "The test failed on the base and passes on the head." };
+    }
+    return notProven(failure(base, head));
+  }
   if (base === "cannot-run" || head === "cannot-run") {
     return {
       outcome: "not proven here",
       reason: "The test cannot run here, so this is left to CI and is not a pass.",
     };
   }
-  if (base === null || head === null) return notProven("The test result could not be read.");
-  if (!facts.test.ok || facts.test.value === "" || facts.test.value !== facts.test.value.trim()) {
-    return notProven("The plan names no test.");
-  }
-  if (/[\r\n]/u.test(facts.test.value) || facts.test.value.length > 200) {
-    return notProven("The plan names no test.");
-  }
-  if (base === "missing-import" && head === "passed" && addedThatModule(facts)) {
-    return {
-      outcome: "proven",
-      reason: "The test needed a module this build adds, and it passes on the head.",
-    };
-  }
-  if (base === "assertion-failed" && head === "passed") {
-    return { outcome: "proven", reason: "The test failed on the base and passes on the head." };
-  }
+  if (!named) return notProven("The plan names no test.");
   return notProven(failure(base, head));
 }

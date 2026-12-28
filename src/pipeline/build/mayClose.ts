@@ -1,28 +1,47 @@
+import type { RunOutcome } from "./judgeRun.js";
 import type { Read } from "./facts.js";
 
 /** The only completion values that have a shape. Anything else was not said. */
 export type Completion = "full" | "partial";
 
+/** One part of a split, as our own rows know it. */
+export interface ClosePart {
+  /** Its pull request has merged. Ignored when this part carries the line. */
+  readonly merged: Read<boolean>;
+  /**
+   * This part's own pull request carries the closing line. It does not have
+   * to have merged already. Every other part does.
+   */
+  readonly carriesLine: boolean;
+}
+
 /** What the host knows when it asks whether it may close the issue. */
 export interface CloseFacts {
   /** Missing, timed out and crashed are `ok: false`. Only the two words count. */
   readonly completion: Read<Completion>;
+  /** Only `built` and `no-change` may close. The host does not infer this. */
+  readonly outcome: Read<RunOutcome>;
+  /** Work the build left out. An empty list is required. */
+  readonly leftOut: Read<readonly string[]>;
   /**
-   * Every part's pull request has merged. The host passes true when there are
-   * no parts. The parent closes only with the last part.
+   * The parts of a split, or an empty list when there is no split. For a
+   * parent, every part that does not carry the line has merged.
    */
-  readonly partsMerged: Read<boolean>;
+  readonly parts: Read<readonly ClosePart[]>;
 }
 
 /**
  * Whether the host may write a closing line. The words are the host's.
- * `refers to` does not close the issue.
+ * `refers to` does not close the issue. Agent text never holds that line.
  */
 export interface CloseRuling {
   readonly close: boolean;
   readonly words: "closing" | "refers to";
   readonly reason: string;
 }
+
+const SCAN = 100;
+const CLOSING: readonly RunOutcome[] = ["built", "no-change"];
 
 const refers = (reason: string): CloseRuling => ({ close: false, words: "refers to", reason });
 
@@ -36,9 +55,31 @@ export function readCompletion(value: unknown): Read<Completion> {
 }
 
 /**
- * The host writes a closing line only for an explicit `full` completion when
- * every part has merged. Anything else refers to the issue. Nothing calls
- * this yet.
+ * The other parts of a split have merged. The part whose pull request
+ * carries the line is not one of them. No parts is yes.
+ */
+function othersMerged(parts: readonly ClosePart[]): CloseRuling | null {
+  if (parts.length > SCAN) {
+    return refers(
+      "Whether every other part has merged could not be read, so the host refers to the issue.",
+    );
+  }
+  for (const part of parts) {
+    if (part.carriesLine === true) continue;
+    if (!part.merged.ok || part.merged.value !== true) {
+      return refers(
+        "Another part has not merged, so the host writes that this refers to the issue.",
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * The host writes a closing line only for `built` or `no-change`, with
+ * nothing left out and an explicit `full` completion. On a split, every
+ * other part has merged: the last part's pull request carries the line.
+ * Anything else refers to the issue. Nothing calls this yet.
  */
 export function mayClose(facts: CloseFacts): CloseRuling {
   if (!facts.completion.ok) {
@@ -47,38 +88,25 @@ export function mayClose(facts: CloseFacts): CloseRuling {
   if (facts.completion.value !== "full") {
     return refers("The completion is partial, so the host writes that this refers to the issue.");
   }
-  if (!facts.partsMerged.ok) {
+  if (!facts.outcome.ok || !CLOSING.includes(facts.outcome.value)) {
     return refers(
-      "Whether every part has merged could not be read, so the host writes that this refers to the issue.",
+      "The outcome is not built or no-change, so the host writes that this refers to the issue.",
     );
   }
-  if (!facts.partsMerged.value) {
-    return refers("A part has not merged, so the host writes that this refers to the issue.");
+  if (!facts.leftOut.ok || facts.leftOut.value.length !== 0) {
+    return refers("Work was left out, so the host writes that this refers to the issue.");
   }
+  if (!facts.parts.ok) {
+    return refers(
+      "Whether every other part has merged could not be read, so the host refers to the issue.",
+    );
+  }
+  const blocked = othersMerged(facts.parts.value);
+  if (blocked !== null) return blocked;
   return {
     close: true,
     words: "closing",
-    reason: "The completion is full and every part has merged, so the host writes a closing line.",
+    reason:
+      "The outcome may close, nothing was left out, the completion is full, and every other part has merged, so the host writes a closing line.",
   };
-}
-
-const NEGATION =
-  "(?:(?:do|does|did|will|would|could|should)\\s+not\\s+|cannot\\s+|(?:don|doesn|didn|won|can)['’]?t\\s+|never\\s+|not\\s+|no\\s+)";
-const KEYWORD = "(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)";
-const REFERENCE = "(?:(?:[\\w.-]+\\/)?[\\w.-]*#\\d+|gh-\\d+|https?:\\/\\/[^\\s)]+\\/issues\\/\\d+)";
-const CLOSING = new RegExp(`\\b${NEGATION}?${KEYWORD}\\b:?[ \\t]+${REFERENCE}`, "giu");
-
-/**
- * Removes closing words that name an issue, including a wording that refuses
- * to close. The rest of the message stays. The host writes any closing line
- * itself. Nothing calls this yet.
- */
-export function stripClosing(message: string): string {
-  return message
-    .replace(CLOSING, "")
-    .replace(/^[ \t\r]*,[ \t\r]*/gmu, "")
-    .replace(/[ \t\r]{2,}/gu, " ")
-    .replace(/[ \t\r]+([,.;:])/gu, "$1")
-    .replace(/^[ \t\r]+/gmu, "")
-    .replace(/[ \t\r]+$/gmu, "");
 }

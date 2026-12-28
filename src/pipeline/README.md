@@ -27,7 +27,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 | `concerns.ts`        | Rules first, then the agent's own questions. A concern on a plan asks; after a build the pull request is created held |
 | `judgeProof.ts`      | Whether a named test proves the change, is exempt, or is not proven here                                              |
 | `judgeBeforePush.ts` | Publish a stored build, wait for a place, stop, check again, or record no change                                      |
-| `mayClose.ts`        | When the host may write a closing line, and how closing words are stripped from a commit message                      |
+| `mayClose.ts`        | When the host may write a closing line                                                                                |
 | `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split                        |
 
 ## Handlers
