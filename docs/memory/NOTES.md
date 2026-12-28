@@ -12,49 +12,59 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
-## 2026-12-28: Every later edit, and no list written into a person's issue
+## 2026-12-28: Issues can be read and remembered, and nothing uses it yet
 
 ### Current state
 
-- An opt-in stands when the stored digest matches, or when every edit of the title and the body at or after the label was by a maintainer. An edit in the same second counts. One edit by anyone else needs a new label. The body history is one page of `userContentEdits`; a page that stops while its oldest edit is still at or after the label is unknown. Title renames count only when the timeline was read to the end, up to 10 pages. Nothing calls this yet.
-- Finding an issue Hail created lists that account's issues instead of search. A hit counts only when the author's account id is Hail's. Two of Hail's own issues yield the lowest number, and the result says so. A list that stops early is unknown. Linking a part does not edit the parent's text: a missing sub-issue route is not linked, and the caller names the parts in a comment. Closing reads the issue first, does nothing when it is already closed, and sends `state_reason: completed`. None of this was run on GitHub.
+- `issueSource` reads GitHub issues with who set each label, every edit and the comments. `issueParts` creates, finds, links and closes the issues of a split. The `build_item` table (migration 250) keeps one row per issue. The intake is off and nothing calls any of it. The routes come from GitHub's documentation and were not run on GitHub.
 
 ### Next steps
 
-- A handler for `run.build-look`, then turn intake on. The builder rules are a separate change.
+- A handler for `run.build-look`, then turn the intake on.
 
 ### Open questions
 
-- Whether a GitHub Enterprise Server answers 404 for sub-issues the way the public documentation describes was not checked. The body-edit page and the part writes were not run on GitHub.
+- Whether a GitHub Enterprise Server answers 404 for sub-issues as the public documentation describes.
 
 ---
 
-## 2026-12-28: Who last edited an issue, and the parts of a build
+## 2026-12-28: Plan and build results agree with the prompts
 
 ### Current state
 
-- GitHub issue reads now ask one GraphQL query for the body editor and, on the first comment page, the comment editor. An issue nobody edited is its author at creation. "Blocked by" is still unknown. `issueParts` can create an issue, find it by a marker, link it to a parent (sub-issues, or a list in the parent's text when that route answers not found) and close it. Nothing calls either path, and the part writes were not run on GitHub.
-- `build_item` (migration 250, edited before any release) also stores a part, what it waits for, a manual order, a hold, a failure streak, completion, the pull request's state, a saved result, and when a finished build started waiting for a free place. A change matches the state and a revision. The opt-in digest stands when the title and body are unchanged, or when a maintainer edited them after the label. A database that already applied the first draft of migration 250 has to be created again.
+- For `blocked`, `too-large` and `no-change` the builder makes no further commit and leaves earlier ones. The host decides by the outcome and does not publish those commits.
+- `defuseReferences` rewrites every issue, pull request, merge request and work item reference to plain words. A number is rewritten also inside a code span. Nothing calls it yet.
+- The accepted plan and saved work are JSON. A plan or saved work that would be cut is refused. `noTest` on Run is `documentation` or `unknown`.
+- `partly-done` needs evidence. A missing test needs `noTest`. `already-done` is exactly `nothing to change`, with empty files and parts, estimate 0, and no test. `parseBuild` refuses a completion that contradicts the outcome or `leftOut`. Nothing calls the planner or the builder yet.
 
 ### Next steps
 
-- A handler for `run.build-look`, then turn intake on. The builder rules are a separate change.
-
-### Open questions
-
-- Whether a GitHub Enterprise Server answers 404 for sub-issues the way the public documentation describes was not checked. Search results may omit issue bodies; a hit without a body is refused rather than fetched.
+- Call them only from the builder's own rules, which are not part of this change.
 
 ---
 
-## 2026-12-28: An issue can be remembered, and nothing reads it yet
+## 2026-12-28: A plan names a premise; a build names how far it got
 
 ### Current state
 
-- The owner accepted [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) with its recommended answers. The smallest version is GitHub only and off. A forge read (`issueSource`), the `build_item` table (migration 250), the opening decision, and issue intake exist. Intake is off, so no `run.build-look` job is enqueued, and the handler is still the placeholder. Nothing in the pipeline calls these parts. A second issue host (question 8 of that ADR) is undecided. On GitHub the body editor, the comment editor, and "blocked by" stay unknown: the four REST calls do not state them.
+- A plan's `premise` is `still-true`, `partly-done` or `already-done`. `already-done` needs evidence the host can compare with the base commit. `partly-done` plans only what is missing. Concerns are `money`, `art`, `legal`, `security` or `approval`; the planner can only add a question.
+- A build's `completion` is `full` or `partial`. `no-change` is a valid outcome. Each proving test says whether it needs a module the build adds. `cleanClosingWords` defuses closing keywords. A continue prompt lists saved work. Nothing calls any of this yet.
 
 ### Next steps
 
-- A handler for `run.build-look`, then turn intake on. The builder rules are a separate change.
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
+## 2026-12-28: Planner and builder prompts, not wired
+
+### Current state
+
+- The two model calls of a builder are pure and tested: a read-only plan of one issue (`prompts/planner.md`) and a build of the accepted plan (`prompts/builder.md`). The parsers are `parsePlan` and `parseBuild`. Nothing calls them.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
 
 ---
 
