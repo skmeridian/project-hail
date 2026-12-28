@@ -11,3 +11,5 @@ export * from "./coverage.js";
 export * from "./findingIdentity.js";
 export * from "./claims.js";
 export * from "./decision.js";
+export * from "./build.js";
+export * from "./defuseReferences.js";
