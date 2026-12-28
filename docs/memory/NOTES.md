@@ -16,7 +16,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- The read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) keeps at most three passages. A `rule` counts only when the same passage is at the base and at the head: one the pull request adds, removes or rewrites does not, and one in a file it changes elsewhere does. The prompt lists the files the pull request changes. Nothing calls the step.
+- The read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) keeps at most three passages. Each is given for one ground and counts only when it is at the base and at the head: text the pull request adds, removes or rewrites does not. In a new file it counts for `elsewhere` and `person`, not for `rule`. The prompt lists the files the pull request changes. Nothing calls the step.
 
 ### Next steps
 

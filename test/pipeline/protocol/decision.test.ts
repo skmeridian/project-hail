@@ -16,6 +16,7 @@ import type {
   DecisionFile,
   DecisionParse,
   DecisionPassage,
+  DecisionWhy,
 } from "../../../src/pipeline/types.js";
 
 const NONCE = "n1-0123456789abcdef";
@@ -23,8 +24,12 @@ const PASSAGE = "This file is generated from outside the repository.";
 const SOURCE = "docs/origin.md";
 const REASON = "The file is generated; the source outside has to change.";
 
-function passage(source: string = SOURCE, quote: string = PASSAGE): DecisionPassage {
-  return { source, quote };
+function passage(
+  ground: DecisionPassage["for"],
+  quote: string = PASSAGE,
+  source: string = SOURCE,
+): DecisionPassage {
+  return { for: ground, source, quote };
 }
 
 function answer(over: Partial<DecisionAnswer> = {}): DecisionAnswer {
@@ -35,14 +40,14 @@ function answer(over: Partial<DecisionAnswer> = {}): DecisionAnswer {
     person: false,
     rule: false,
     wrong: false,
-    evidence: [passage()],
+    evidence: [passage("rule"), passage("elsewhere"), passage("person")],
     reason: REASON,
     ...over,
   };
 }
 
 function file(over: Partial<DecisionFile> = {}): DecisionFile {
-  return { path: SOURCE, head: PASSAGE, base: PASSAGE, changedHere: true, ...over };
+  return { path: SOURCE, head: PASSAGE, base: PASSAGE, newHere: false, changedHere: true, ...over };
 }
 
 function item(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -111,6 +116,7 @@ describe("parseDecision", () => {
   it("keeps the first three passages and ignores a fourth", () => {
     const quote = (word: string): string => `${word} passage ${"a".repeat(20)}`;
     const evidence = ["one", "two", "three", "four"].map((word) => ({
+      for: "rule",
       source: word === "one" ? " docs/a.md " : `docs/${word}.md`,
       quote: `  ${quote(word)}  `,
       extra: true,
@@ -120,16 +126,18 @@ describe("parseDecision", () => {
     assert.equal(row.kind, "answer");
     if (row.kind === "answer") {
       assert.deepEqual(row.answer.evidence, [
-        { source: "docs/a.md", quote: quote("one") },
-        { source: "docs/two.md", quote: quote("two") },
-        { source: "docs/three.md", quote: quote("three") },
+        { for: "rule", source: "docs/a.md", quote: quote("one") },
+        { for: "rule", source: "docs/two.md", quote: quote("two") },
+        { for: "rule", source: "docs/three.md", quote: quote("three") },
       ]);
     }
   });
 
   it("refuses a passage that does not fit among those three", () => {
     for (const evidence of [
-      [{ source: "docs/a.md", quote: "a passage of twenty chars" }, "nope"],
+      [{ for: "rule", source: "docs/a.md", quote: "a passage of twenty chars" }, "nope"],
+      [{ source: "docs/a.md", quote: "a passage of twenty chars" }],
+      [{ for: "wrong", source: "docs/a.md", quote: "a passage of twenty chars" }],
       "nope",
       { source: SOURCE, quote: PASSAGE },
     ]) {
@@ -146,9 +154,9 @@ describe("parseDecision", () => {
         findings: [
           item("F1", { remedy: "" }),
           item("F2", { remedy: tooLong }),
-          item("F3", { evidence: [{ source: "docs/a.md", quote: `${text}a` }] }),
+          item("F3", { evidence: [{ for: "rule", source: "docs/a.md", quote: `${text}a` }] }),
           item("F4", { reason: `${text}a` }),
-          item("F5", { evidence: [{ source: tooLong, quote: "" }] }),
+          item("F5", { evidence: [{ for: "rule", source: tooLong, quote: "" }] }),
         ],
       },
       ["F1", "F2", "F3", "F4", "F5"],
@@ -157,7 +165,11 @@ describe("parseDecision", () => {
       assert.deepEqual(decisionOf(over, id), { kind: "none", why: "unreadable" }, id);
     }
     const kept = parsed(
-      { findings: [item("F1", { evidence: [{ source: "", quote: tooLong }], reason: text })] },
+      {
+        findings: [
+          item("F1", { evidence: [{ for: "rule", source: "", quote: tooLong }], reason: text }),
+        ],
+      },
       ["F1"],
     );
     const row = decisionOf(kept, "F1");
@@ -210,202 +222,123 @@ describe("parseDecision", () => {
 });
 
 describe("judgeDecision", () => {
+  const KEPT = "The repository maintains this file.";
+  const GROUND = { rule: "repo-rule", elsewhere: "not-ours", person: "needs-person" } as const;
+  const claims = ["rule", "elsewhere", "person"] as const;
+  const stands = (changedHere = true, quote = PASSAGE, source = SOURCE) => ({
+    ...{ source, quote, lines: quote, changedHere },
+  });
+  const refused = (why: DecisionWhy) => ({ withheld: false, why });
+
   it("withholds on one proven ground, in the order rule, elsewhere, person", () => {
-    const rule = judgeDecision(answer({ rule: true, elsewhere: true, person: true }), [
-      file({ changedHere: false }),
-    ]);
-    assert.deepEqual(rule, {
-      withheld: true,
-      ground: "repo-rule",
-      passages: [{ source: SOURCE, quote: PASSAGE, changedHere: false }],
-      reason: REASON,
-    });
-    const elsewhere = judgeDecision(answer({ elsewhere: true, person: true }), [
-      file({ base: "The repository maintains this file." }),
-    ]);
-    assert.deepEqual(elsewhere, {
-      withheld: true,
-      ground: "not-ours",
-      passages: [{ source: SOURCE, quote: PASSAGE, changedHere: true }],
-      reason: REASON,
-    });
-    const person = judgeDecision(answer({ person: true }), [
-      file({ head: PASSAGE, base: null, changedHere: false }),
-    ]);
-    assert.deepEqual(person, {
-      withheld: true,
-      ground: "needs-person",
-      passages: [{ source: SOURCE, quote: PASSAGE, changedHere: false }],
-      reason: REASON,
-    });
+    for (const [at, claim] of claims.entries()) {
+      const claimed = Object.fromEntries(claims.slice(at).map((item) => [item, true]));
+      assert.deepEqual(judgeDecision(answer(claimed), [file()]), {
+        ...{ withheld: true, ground: GROUND[claim], passages: [stands()], reason: REASON },
+      });
+    }
   });
 
-  it("does not count a rule the pull request added or removed", () => {
-    const kept = "The repository maintains this file.";
-    const added = judgeDecision(answer({ rule: true }), [file({ base: kept, head: PASSAGE })]);
-    assert.deepEqual(added, { withheld: false, why: "not-found" });
-    const removed = judgeDecision(answer({ rule: true }), [file({ base: PASSAGE, head: kept })]);
-    assert.deepEqual(removed, { withheld: false, why: "not-found" });
-    const other = judgeDecision(answer({ rule: true, elsewhere: true }), [
-      file({ base: kept, head: PASSAGE }),
-    ]);
-    assert.deepEqual(other, {
-      withheld: true,
-      ground: "not-ours",
-      passages: [{ source: SOURCE, quote: PASSAGE, changedHere: true }],
-      reason: REASON,
-    });
-    const gone = judgeDecision(answer({ rule: true, elsewhere: true, person: true }), [
-      file({ base: PASSAGE, head: kept }),
-    ]);
-    assert.deepEqual(gone, { withheld: false, why: "not-found" });
+  it("does not count text the pull request added to a file or removed, whatever ground it is given for", () => {
+    for (const claim of claims) {
+      const asked = answer({ [claim]: true });
+      const added = judgeDecision(asked, [file({ base: KEPT })]);
+      assert.deepEqual(added, refused("not-found"), claim);
+      const removed = judgeDecision(asked, [file({ head: KEPT })]);
+      assert.deepEqual(removed, refused("not-found"), claim);
+    }
   });
 
-  it("counts a rule in a file the pull request changes elsewhere", () => {
-    const rule = "A written rule forbids that change in this repository.";
-    const judged = judgeDecision(answer({ rule: true, evidence: [passage(SOURCE, rule)] }), [
-      file({ base: `${rule}\nOld note.`, head: `${rule}\nNew note.`, changedHere: true }),
+  it("counts a new file for elsewhere and person, and never for a rule", () => {
+    const added = file({ base: null, newHere: true });
+    assert.equal(judgeDecision(answer({ elsewhere: true }), [added]).withheld, true);
+    assert.equal(judgeDecision(answer({ person: true }), [added]).withheld, true);
+    assert.deepEqual(judgeDecision(answer({ rule: true }), [added]), refused("not-found"));
+  });
+
+  it("does not let a passage prove a ground it was not given for", () => {
+    const asked = answer({ rule: true, person: true, evidence: [passage("elsewhere")] });
+    assert.deepEqual(judgeDecision(asked, [file()]), refused("quote"));
+    const second = answer({ rule: true, person: true, evidence: [passage("person")] });
+    const judged = judgeDecision(second, [file()]);
+    assert.equal(judged.withheld && judged.ground, "needs-person");
+  });
+
+  it("counts a rule in a file the pull request changes elsewhere, and shows the whole lines", () => {
+    const quote = "edit the generated files in this folder";
+    const line = "Do not edit the generated files in this folder by hand.";
+    const judged = judgeDecision(answer({ rule: true, evidence: [passage("rule", quote)] }), [
+      file({ base: `${line}\nOld note.`, head: `New note.\n\n - ${line}\nMore.` }),
     ]);
     assert.deepEqual(judged, {
-      withheld: true,
-      ground: "repo-rule",
-      passages: [{ source: SOURCE, quote: rule, changedHere: true }],
-      reason: REASON,
+      ...{ withheld: true, ground: "repo-rule", reason: REASON },
+      passages: [{ source: SOURCE, quote, lines: `- ${line}`, changedHere: true }],
     });
   });
 
   it("lists one good passage and leaves out a bad one", () => {
     const missing = "This passage is not in either copy of the file.";
-    const judged = judgeDecision(
-      answer({
-        elsewhere: true,
-        evidence: [passage(SOURCE, missing), passage("docs/kept.md", PASSAGE)],
-      }),
-      [
-        file({ head: PASSAGE, base: null, changedHere: true }),
-        file({ path: "docs/kept.md", head: PASSAGE, base: null, changedHere: false }),
-      ],
-    );
+    const evidence = [passage("elsewhere", missing), passage("elsewhere", PASSAGE, "docs/kept.md")];
+    const judged = judgeDecision(answer({ elsewhere: true, evidence }), [
+      file(),
+      file({ path: "docs/kept.md", changedHere: false }),
+    ]);
     assert.deepEqual(judged, {
-      withheld: true,
-      ground: "not-ours",
-      passages: [{ source: "docs/kept.md", quote: PASSAGE, changedHere: false }],
-      reason: REASON,
+      ...{ withheld: true, ground: "not-ours", reason: REASON },
+      passages: [stands(false, PASSAGE, "docs/kept.md")],
     });
   });
 
   it("never withholds on wrong, or when no ground was claimed", () => {
-    assert.deepEqual(judgeDecision(answer({ wrong: true }), [file({ head: null, base: null })]), {
-      withheld: false,
-      why: "no-ground",
-    });
+    assert.deepEqual(judgeDecision(answer({ wrong: true }), [file()]), refused("no-ground"));
     const kept = judgeDecision(answer({ rule: true, wrong: true }), [file()]);
     assert.equal(kept.withheld && kept.ground, "repo-rule");
   });
 
-  it("matches case, white space, CRLF and comment or list leaders", () => {
-    const quote = "this file is generated from outside the repository.";
-    const messy = `//  THIS   FILE IS GENERATED\r\nFROM OUTSIDE THE REPOSITORY.\r\n`;
-    const found = judgeDecision(answer({ elsewhere: true, evidence: [passage(SOURCE, quote)] }), [
-      file({ head: messy, base: null }),
-    ]);
-    assert.equal(found.withheld, true);
-    if (found.withheld) assert.equal(found.passages[0]?.quote, quote);
+  it("matches case, white space, CRLF, invisible characters and comment or list leaders", () => {
+    const same = (text: string): boolean =>
+      judgeDecision(answer({ rule: true }), [file({ head: text })]).withheld;
+    assert.ok(same("//  THIS   FILE IS GENERATED\r\n// FROM OUTSIDE THE REPOSITORY.\r\n"));
+    assert.ok(same("This file is gener\u200bated from outside the repository."));
+    assert.ok(same(` * - <!-- // # ${PASSAGE}`));
     for (const leader of ["//", "#", "*", "/*", "<!--", ">", "-"]) {
-      const led = judgeDecision(answer({ person: true }), [
-        file({ head: `${leader} ${PASSAGE}\r\n`, base: null, changedHere: true }),
-      ]);
-      assert.equal(led.withheld, true, leader);
+      assert.ok(same(`${leader} ${PASSAGE}\r\n`), leader);
     }
-    const stacked = judgeDecision(answer({ elsewhere: true }), [
-      file({ head: ` * - <!-- // # ${PASSAGE}`, base: null, changedHere: false }),
-    ]);
-    assert.equal(stacked.withheld, true);
-    if (stacked.withheld) assert.equal(stacked.passages[0]?.changedHere, false);
-    const ruled = judgeDecision(answer({ rule: true }), [
-      file({ base: `// ${PASSAGE}`, head: `# ${PASSAGE}\r\n`, changedHere: false }),
-    ]);
-    assert.equal(ruled.withheld && ruled.ground, "repo-rule");
   });
 
-  it("refuses a quote outside 20 to 300 characters after normalising", () => {
-    const exact = "a".repeat(20);
-    const held = judgeDecision(answer({ elsewhere: true, evidence: [passage(SOURCE, exact)] }), [
-      file({ head: exact, base: null }),
-    ]);
-    assert.equal(held.withheld, true);
-    const full = "b".repeat(300);
-    const heldFull = judgeDecision(answer({ rule: true, evidence: [passage(SOURCE, full)] }), [
-      file({ base: full, head: full }),
-    ]);
-    assert.equal(heldFull.withheld, true);
-    const edges = ["too short to count.", "a".repeat(301), `// ${"short"}`, ""];
-    for (const quote of edges) {
-      const refused = judgeDecision(
-        answer({ elsewhere: true, evidence: [passage(SOURCE, quote)] }),
-        [file({ head: quote, base: null })],
-      );
-      assert.deepEqual(refused, { withheld: false, why: "quote" }, JSON.stringify(quote));
+  it("refuses a quote that is too short, too long or has no words", () => {
+    const judged = (quote: string) =>
+      judgeDecision(answer({ rule: true, evidence: [passage("rule", quote)] }), [
+        file({ base: quote, head: quote }),
+      ]);
+    assert.equal(judged("one two three four 5").withheld, true);
+    assert.equal(judged(`one two ${"b".repeat(292)}`).withheld, true);
+    for (const quote of [
+      ...["one two three four.", `one two ${"b".repeat(293)}`, "// short", ""],
+      ...["=".repeat(20), "\u200b".repeat(20), "a".repeat(40), "= = = = = = = = = = = ="],
+      ...["12 34 56 78 90 12 34 56", "two words 1234567890 1234567890"],
+    ]) {
+      assert.deepEqual(judged(quote), refused("quote"), JSON.stringify(quote));
     }
   });
 
   it("refuses a source that is not one repository file", () => {
-    for (const source of [
-      "",
-      "/docs/a.md",
-      "../a.md",
-      "a/../../x.md",
-      "C:/rules.md",
-      "C:rules.md",
-      "docs\\a.md",
-      "a/./b.md",
-    ]) {
-      const refused = judgeDecision(answer({ rule: true, evidence: [passage(source)] }), [file()]);
-      assert.deepEqual(refused, { withheld: false, why: "source" }, source);
+    const bad = ["", "/docs/a.md", "../a.md", "a/../../x.md", "C:/rules.md", "C:rules.md"];
+    for (const source of [...bad, "docs\\a.md", "a/./b.md"]) {
+      const evidence = [passage("rule", PASSAGE, source)];
+      const judged = judgeDecision(answer({ rule: true, evidence }), [file({ path: source })]);
+      assert.deepEqual(judged, refused("source"), source);
     }
-    const trimmed = judgeDecision(
-      answer({ elsewhere: true, evidence: [passage(`  ${SOURCE}  `)] }),
-      [file({ base: null })],
-    );
-    assert.equal(trimmed.withheld && trimmed.passages[0]?.source, SOURCE);
   });
 
-  it("does not withhold when the reason, the file or the passage is missing", () => {
-    assert.deepEqual(judgeDecision(answer({ elsewhere: true, reason: "  " }), [file()]), {
-      withheld: false,
-      why: "missing",
-    });
-    assert.deepEqual(
-      judgeDecision(answer({ elsewhere: true }), [file({ head: null, base: PASSAGE })]),
-      { withheld: false, why: "unreadable" },
-    );
-    assert.deepEqual(judgeDecision(answer({ rule: true }), [file({ head: PASSAGE, base: null })]), {
-      withheld: false,
-      why: "unreadable",
-    });
-    assert.deepEqual(judgeDecision(answer({ rule: true }), [file({ head: null, base: PASSAGE })]), {
-      withheld: false,
-      why: "unreadable",
-    });
-    assert.deepEqual(
-      judgeDecision(answer({ elsewhere: true }), [
-        file({ head: "unrelated text in this file", base: null }),
-      ]),
-      { withheld: false, why: "not-found" },
-    );
-    assert.deepEqual(
-      judgeDecision(answer({ rule: true, elsewhere: true }), [
-        file({ head: "unrelated text", base: null }),
-      ]),
-      { withheld: false, why: "not-found" },
-    );
-    assert.deepEqual(judgeDecision(answer({ person: true }), [file({ head: "", base: PASSAGE })]), {
-      withheld: false,
-      why: "not-found",
-    });
-    assert.deepEqual(judgeDecision(answer({ elsewhere: true, evidence: [] }), [file()]), {
-      withheld: false,
-      why: "quote",
-    });
+  it("does not withhold when the reason, a file or the passage is missing", () => {
+    const all = answer({ rule: true, elsewhere: true, person: true });
+    assert.deepEqual(judgeDecision({ ...all, reason: "  " }, [file()]), refused("missing"));
+    assert.deepEqual(judgeDecision({ ...all, evidence: [] }, [file()]), refused("quote"));
+    assert.deepEqual(judgeDecision(all, []), refused("unreadable"));
+    assert.deepEqual(judgeDecision(all, [file({ head: null })]), refused("unreadable"));
+    // Not known to be new: the base could not be read.
+    assert.deepEqual(judgeDecision(all, [file({ base: null })]), refused("unreadable"));
+    assert.deepEqual(judgeDecision(all, [file({ head: "" })]), refused("not-found"));
   });
 });

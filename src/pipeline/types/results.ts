@@ -241,8 +241,13 @@ export type ParsedResult<T> =
       readonly detail: string;
     };
 
-/** One passage named as evidence for a ground. */
+/** What a decision can say yes to and prove. */
+export type DecisionClaim = "elsewhere" | "person" | "rule";
+
+/** One passage named as evidence, for one ground. */
 export interface DecisionPassage {
+  /** The ground it is given for. It proves no other. */
+  readonly for: DecisionClaim;
   /** A repository path, or empty when the passage names none. */
   readonly source: string;
   /** A passage copied from that file, or empty. */
@@ -282,7 +287,11 @@ export type DecisionWhy = "no-ground" | "source" | "quote" | "missing" | "unread
 export type DecisionGround = Exclude<NoChangeGround, "not-a-problem">;
 
 /** A passage that stood for the chosen ground. */
-export interface StandingPassage extends DecisionPassage {
+export interface StandingPassage {
+  readonly source: string;
+  readonly quote: string;
+  /** The whole lines of the file, at the head, that the quote stands in: a quote can leave out a "not". */
+  readonly lines: string;
   /** Whether this pull request changes that file. Reported, never a gate. */
   readonly changedHere: boolean;
 }
@@ -313,8 +322,10 @@ export interface DecisionFile {
   readonly path: string;
   /** The file at the head commit. Null when it could not be read. */
   readonly head: string | null;
-  /** The file at the base commit. Null when it could not be read. */
+  /** The file at the base commit. Null when it could not be read, or did not exist (`newHere`). */
   readonly base: string | null;
+  /** True only when the host knows that the file did not exist at the base commit. */
+  readonly newHere: boolean;
   /** Whether this pull request changes the file. */
   readonly changedHere: boolean;
 }

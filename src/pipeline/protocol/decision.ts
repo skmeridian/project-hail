@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isRepoFilePath } from "../../util/repoFilePath.js";
 import type {
   DecisionAnswer,
+  DecisionClaim,
   DecisionFile,
   DecisionJudgement,
   DecisionMiss,
@@ -29,7 +30,14 @@ const MAX_PASSAGES = 3;
 /** Comment and list leaders stripped from the start of a line, longest first. */
 const LEADERS = ["<!--", "//", "/*", "#", "*", ">", "-"] as const;
 
+/** Words with a letter a passage must have: a row of signs or one long word proves nothing. */
+const MIN_QUOTE_WORDS = 3;
+
+/** The most characters of the file shown around a passage. */
+const MAX_SHOWN_CHARS = 600;
+
 const passage = z.object({
+  for: z.enum(["elsewhere", "person", "rule"]),
   source: z.string().trim().max(MAX_LINE_CHARS),
   quote: z.string().trim().max(MAX_TEXT_CHARS),
 });
@@ -142,16 +150,40 @@ function stripLeaders(line: string): string {
   return rest;
 }
 
-/** Comparison form: case, runs of white space, CRLF and line-start leaders do not count. */
-function normalisePassage(text: string): string {
-  return text
-    .replace(/\r\n?/gu, "\n")
-    .split("\n")
-    .map(stripLeaders)
-    .join("\n")
+function linesOf(text: string): string[] {
+  return text.replace(/\r\n?/gu, "\n").split("\n");
+}
+
+/** One line in comparison form: case, runs of white space, leaders and invisible characters do not count. */
+function normaliseLine(line: string): string {
+  return stripLeaders(line.replace(/\p{Cf}/gu, ""))
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+function normalisePassage(text: string): string {
+  return linesOf(text)
+    .map(normaliseLine)
+    .filter((line) => line !== "")
+    .join(" ");
+}
+
+/** The whole lines of `text` that hold the passage, or null when it is not there. */
+function linesHolding(text: string, passage: string): string | null {
+  const at = normalisePassage(text).indexOf(passage);
+  if (at < 0) return null;
+  const held: string[] = [];
+  let start = 0;
+  for (const line of linesOf(text)) {
+    const normalised = normaliseLine(line);
+    if (normalised === "") continue;
+    const end = start + normalised.length;
+    if (end > at && start < at + passage.length) held.push(line.trim());
+    start = end + 1;
+  }
+  const shown = held.join("\n");
+  return shown.length > MAX_SHOWN_CHARS ? `${shown.slice(0, MAX_SHOWN_CHARS)}…` : shown;
 }
 
 function acceptableSource(source: string): boolean {
@@ -159,11 +191,11 @@ function acceptableSource(source: string): boolean {
   return isRepoFilePath(source) && !/^[A-Za-z]:/u.test(source);
 }
 
-/** Grounds in the order a yes is taken. `where` is which text must hold the passage. */
+/** Grounds in the order a yes is taken. Only `rule` never counts in a file the pull request adds. */
 const GROUNDS = [
-  { key: "rule", ground: "repo-rule", where: "both" },
-  { key: "elsewhere", ground: "not-ours", where: "head" },
-  { key: "person", ground: "needs-person", where: "head" },
+  { key: "rule", ground: "repo-rule" },
+  { key: "elsewhere", ground: "not-ours" },
+  { key: "person", ground: "needs-person" },
 ] as const;
 
 /** How far a passage got. A later one is what is reported when none stand. */
@@ -177,6 +209,7 @@ const FAIL_RANK: Readonly<Record<PassageFail, number>> = {
 };
 
 interface ReadyPassage {
+  readonly for: DecisionClaim;
   readonly source: string;
   readonly quote: string;
   readonly passage: string;
@@ -186,37 +219,45 @@ interface ReadyPassage {
 function prepare(raw: DecisionPassage): ReadyPassage {
   const source = raw.source.trim();
   const quote = raw.quote.trim();
-  if (!acceptableSource(source)) return { source, quote, passage: "", fail: "source" };
+  const ready = { for: raw.for, source, quote };
+  if (!acceptableSource(source)) return { ...ready, passage: "", fail: "source" };
   const normalised = normalisePassage(quote);
-  if (normalised.length < MIN_QUOTE_CHARS || normalised.length > MAX_QUOTE_CHARS) {
-    return { source, quote, passage: normalised, fail: "quote" };
-  }
-  return { source, quote, passage: normalised, fail: null };
+  const words = normalised.split(" ").filter((word) => /\p{L}/u.test(word)).length;
+  const fits =
+    normalised.length >= MIN_QUOTE_CHARS &&
+    normalised.length <= MAX_QUOTE_CHARS &&
+    words >= MIN_QUOTE_WORDS;
+  return { ...ready, passage: normalised, fail: fits ? null : "quote" };
 }
 
-/** The file when the passage stands in the texts this ground reads, or why it does not. */
+/** The passage as it stands in the file, or why it does not stand for its ground. */
 function prove(
   file: DecisionFile | undefined,
-  passage: string,
-  where: "both" | "head",
-): DecisionFile | PassageFail {
-  if (file === undefined) return "unreadable";
-  const texts = where === "head" ? [file.head] : [file.base, file.head];
-  if (texts.some((text) => text === null)) return "unreadable";
-  const found = texts.every((text) => text !== null && normalisePassage(text).includes(passage));
-  return found ? file : "not-found";
+  { for: claim, source, quote, passage }: ReadyPassage,
+): StandingPassage | PassageFail {
+  if (file === undefined || file.head === null) return "unreadable";
+  const lines = linesHolding(file.head, passage);
+  if (lines === null) return "not-found";
+  if (file.newHere) {
+    if (claim === "rule") return "not-found";
+  } else {
+    if (file.base === null) return "unreadable";
+    if (!normalisePassage(file.base).includes(passage)) return "not-found";
+  }
+  return { source, quote, lines, changedHere: file.changedHere };
 }
 
 /**
  * Judges one parsed answer.
  *
- * Each passage is checked on its own for every claimed ground. `rule` stands
- * only when the same passage is in the file at the base and at the head: one
- * the pull request adds does not count, and one it removes or rewrites no
- * longer counts. `elsewhere` and `person` stand when it is in the file at the
- * head. One standing passage is enough, in that order. The result lists only
- * the passages that stood. `wrong` never withholds. Anything missing,
- * unreadable or not found does not.
+ * Each passage is checked on its own, for the ground it was given for and no
+ * other. It must be in the file at the head and at the base: text the pull
+ * request adds to a file does not count, whatever it is called, and text it
+ * removes or rewrites no longer counts. In a file that did not exist at the
+ * base, `elsewhere` and `person` stand (a copy that was just added), a `rule`
+ * does not. One standing passage is enough, in the order rule, elsewhere,
+ * person. `wrong` never withholds. Anything missing, unreadable or not found
+ * does not.
  */
 export function judgeDecision(
   answer: DecisionAnswer,
@@ -235,21 +276,16 @@ export function judgeDecision(
 
   for (const item of claimed) {
     const stood: StandingPassage[] = [];
-    for (const passage of prepared) {
-      if (passage.fail !== null) {
-        note(passage.fail);
-        continue;
-      }
-      const found = prove(
-        files.find((file) => file.path === passage.source),
-        passage.passage,
-        item.where,
-      );
-      if (typeof found === "string") {
-        note(found);
-        continue;
-      }
-      stood.push({ source: passage.source, quote: passage.quote, changedHere: found.changedHere });
+    for (const ready of prepared) {
+      if (ready.for !== item.key) continue;
+      const found =
+        ready.fail ??
+        prove(
+          files.find((file) => file.path === ready.source),
+          ready,
+        );
+      if (typeof found === "string") note(found);
+      else stood.push(found);
     }
     if (stood.length > 0) return { withheld: true, ground: item.ground, passages: stood, reason };
   }

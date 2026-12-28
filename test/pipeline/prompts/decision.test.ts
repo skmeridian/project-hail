@@ -12,7 +12,7 @@ const promptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..
 const template = readFileSync(join(promptsDir, PROMPT_FILES.decider), "utf8");
 const NONCE = "n1-0123456789abcdef";
 const JSON_LINE =
-  '{"findings":[{"id":"F1","remedy":"<main remedy, one line>","elsewhere":false,"person":false,"rule":false,"wrong":false,"evidence":[{"source":"<file>","quote":"<the passage, word for word>"}],"reason":"<for a yes: what has to change, where and by whom, or what shows it; at most two sentences>"}]}';
+  '{"findings":[{"id":"F1","remedy":"<main remedy, one line>","elsewhere":false,"person":false,"rule":false,"wrong":false,"evidence":[{"for":"elsewhere","source":"<file>","quote":"<the passage, word for word>"}],"reason":"<for a yes: what has to change, where and by whom, or what shows it; at most two sentences>"}]}';
 
 const QUESTIONS = [
   "1. `elsewhere`: Is the behaviour that has to change defined in a copy of something kept outside this repository, or in a file generated from outside? Yes also when a wrapper or check around that copy here would be possible. No when the repository says that it maintains or patches the file itself, or when the source it is generated from is here.",
@@ -39,7 +39,7 @@ describe("the decider template", () => {
   it("is static, small, and keeps the measured rules and result object", () => {
     assert.equal(PROMPT_FILES.decider, "decider.md");
     assert.ok(!/\{\{|\}\}/u.test(template));
-    assert.ok(template.length < 3000, String(template.length));
+    assert.ok(template.length < 3300, String(template.length));
     assert.match(template, /^# Role: decider$/mu);
     assert.doesNotMatch(template, /gatekeeper/u);
     assert.match(

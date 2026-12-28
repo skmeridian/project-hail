@@ -13,9 +13,9 @@ A separate read-only step answers first, for each blocking finding. It does not 
 
 Only a ground the host can prove counts. The step names one to three passages; the host looks for each and ignores a yes it cannot find. A fourth passage does not count. The prompt lists the files the pull request changes.
 
-- `rule` counts only when the same passage is in the file at the base commit and at the head. A rule the pull request adds does not count, and one it removes or rewrites no longer counts. A rule in a file the pull request changes elsewhere still counts.
-- `elsewhere` and `person` count when the passage is in the file at the head. The host records whether this pull request changes that file.
-- Every passage is checked on its own. One proven passage is enough. The result lists only the passages that stood. When several grounds stand, the order is `rule`, then `elsewhere`, then `person`.
+- A passage counts only when it is in the file at the base commit and at the head. Text the pull request adds does not count, and text it removes or rewrites no longer counts. This holds for every ground: a demand for a sign-off is a rule in all but name. A passage in a file the pull request changes elsewhere still counts.
+- In a file that did not exist at the base, `elsewhere` and `person` count, because a copy that was just added says there where it comes from. `rule` does not.
+- Every passage is given for one ground, proves no other, and is checked on its own. The host shows the whole lines it stands in, because a quote can leave out the word that turns it around. One proven passage is enough. The result lists only the passages that stood. When several grounds stand, the order is `rule`, then `elsewhere`, then `person`.
 - `wrong` is written down and never withholds the finding.
 
 The step is off by default (`fix.decide_first`). Turning it on requires a non-empty list of model names (`fix.decide_first_models`), so the call is bound to models the operator named. It has its own time limit (`fix.decide_first_minutes`).
