@@ -30,11 +30,15 @@ const MARKER =
   /\/(?:_workitems\/edit|work_items|work-items|_workitems|merge_requests|merge-requests|pull-requests|pull-request|pullrequest|pulls|pull|issues|issue)\/(\d{1,10})(?!\d)/iu;
 const TRACKER_PATH =
   /(^|[^A-Za-z0-9/])\/(_workitems\/edit|work_items|work-items|_workitems|merge_requests|merge-requests|pull-requests|pull-request|pullrequest|pulls|pull|issues|issue)\/(\d{1,10})(?![A-Za-z0-9])/giu;
-const PROJECT = "[A-Za-z0-9][A-Za-z0-9._-]{0,254}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,254}){0,20}";
+/** Every part may start with a dot (`owner/.github`). `..` is no part: no letter or digit follows it. */
+const PROJECT =
+  "\\.?[A-Za-z0-9][A-Za-z0-9._-]{0,254}(?:/[._]?[A-Za-z0-9][A-Za-z0-9._-]{0,254}){0,20}";
 const PROJECT_REF = new RegExp(
-  `(^|[^A-Za-z0-9./-])(/?)(${PROJECT})([#!])(\\d{1,10})(?![A-Za-z0-9])`,
+  `(^|[^A-Za-z0-9./-])((?:\\.{1,2}/){1,5}|/?)(${PROJECT})([#!])(\\d{1,10})(?![A-Za-z0-9])`,
   "gu",
 );
+/** `#1#2`: two references without a space between them. */
+const CHAIN = /([#!]\d{1,10})(?=[#!]\d)/gu;
 const BRACKET_REF = new RegExp(
   `\\[(work_item|issue|merge_request)\\s*:\\s*(?:(${PROJECT})/)?(\\d{1,10})\\]`,
   "giu",
@@ -136,7 +140,7 @@ function defuseBangs(text: string): string {
  * `\r\n` and `\r`) are not changed.
  */
 export function defuseReferences(text: string): string {
-  const plain = defuseBrackets(defuseTrackerPaths(defuseUrls(text)));
+  const plain = defuseBrackets(defuseTrackerPaths(defuseUrls(text))).replace(CHAIN, "$1 ");
   // AB#12 and GH-12 come first: `AB` would otherwise be read as a project.
   return defuseBangs(defuseHashes(defuseProjectRefs(defuseGh(defuseAzure(plain)))));
 }

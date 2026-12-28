@@ -103,11 +103,43 @@ describe("defuseReferences", () => {
       ["closes github.com/octo-org/widgets/issues/12", "closes issue 12"],
       ["git.example.com:8443/a/b/c/-/merge_requests/9", "merge request 9"],
       ["AB#11", "work item 11"],
+      ["Closes octo-org/.github#3", "Closes issue 3 in octo-org/.github"],
+      ["Closes .github#3", "Closes issue 3 in .github"],
+      ["Closes ../widgets#12", "Closes issue 12 in ../widgets"],
+      ["a.b/c#1#2", "issue 1 in a.b/c issue 2"],
+      ["fixes #1#2!3", "fixes issue 1 issue 2 merge request 3"],
     ];
     for (const [text, plain] of cases) assert.equal(once(text), plain);
     for (const text of ["https://example.com/page#12", "example.com/docs/page", "src/app.ts/12"]) {
       assert.equal(defuseReferences(text), text);
     }
+  });
+
+  it("changes nothing the second time, whatever stands together", () => {
+    const parts = [
+      "#1",
+      "!2",
+      "GH-3",
+      "AB#4",
+      "a",
+      "/",
+      ".",
+      "_",
+      "-",
+      " ",
+      "o/r",
+      "issue ",
+      "[issue:5]",
+    ];
+    for (const one of parts)
+      for (const two of parts)
+        for (const three of parts) {
+          for (const four of parts) {
+            const text = `${one}${two}${three}${four}`;
+            const cleaned = defuseReferences(text);
+            assert.equal(defuseReferences(cleaned), cleaned, text);
+          }
+        }
   });
 
   it("stays fast on a long text made to slow it down", () => {
