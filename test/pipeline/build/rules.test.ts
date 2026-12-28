@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { AccountRole, HeldRole, Read } from "../../../src/pipeline/build/facts.js";
-import { judgePlan } from "../../../src/pipeline/build/judgePlan.js";
+import { isDigest } from "../../../src/pipeline/build/facts.js";
+import { judgePlan, judgePlanOnBaseMove } from "../../../src/pipeline/build/judgePlan.js";
 import type { PlanFacts, PlanRuling, PlanRules } from "../../../src/pipeline/build/judgePlan.js";
 import { mayBuild } from "../../../src/pipeline/build/mayBuild.js";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
@@ -32,6 +33,9 @@ function facts(over: Partial<BuildFacts> = {}): BuildFacts {
     appliedBy: known(maintainer),
     digest: known(digest),
     optInHistory: known({ state: "stands", digest: "digest" }),
+    plannedDigest: known(null),
+    parentConsent: known(null),
+    openPullRequest: known(false),
     ...over,
   };
 }
@@ -54,7 +58,7 @@ describe("mayBuild", () => {
   ];
 
   it("goes, waits or stops from the facts, and never from an unreadable one", () => {
-    for (const [over, outcome, reason] of cases) {
+    for (const [over, outcome] of cases) {
       assert.equal(mayBuild(facts(over)).outcome, outcome);
     }
   });
@@ -100,6 +104,16 @@ describe("mayBuild", () => {
       mayBuild(facts({ parentConsent: known({ labelOn: true, maintainer: contributor }) })).outcome,
       "not yet",
     );
+  });
+
+  it("requires all build facts and usable digests", () => {
+    assert.equal(mayBuild(facts({ plannedDigest: unread() })).outcome, "not yet");
+    assert.equal(mayBuild(facts({ parentConsent: unread() })).outcome, "not yet");
+    assert.equal(mayBuild(facts({ openPullRequest: unread() })).outcome, "not yet");
+    assert.equal(mayBuild(facts({ digest: known("") })).outcome, "stopped");
+    assert.equal(isDigest(" plan"), false);
+    assert.equal(isDigest(""), false);
+    assert.equal(isDigest("plan"), true);
   });
 });
 
@@ -523,6 +537,34 @@ describe("judgePlan", () => {
     );
     assert.equal(judgePlan({ ...approved, question: known(true) }, rules).outcome, "question");
     assert.equal(judgePlan({ ...approved, digest: known("moved") }, rules).outcome, "question");
+    assert.equal(
+      judgePlan({ ...approved, approval: known({ digest: "" }), digest: known("") }, rules).outcome,
+      "question",
+    );
+  });
+
+  it("re-plans moved bases when approval evidence or named files changed", () => {
+    const unchanged = {
+      moved: known(true),
+      neededApproval: known(true),
+      evidenceUnchanged: known(true),
+      changedNamedFiles: known([]),
+    };
+    assert.equal(judgePlanOnBaseMove(unchanged).outcome, "keep");
+    const evidence = judgePlanOnBaseMove({ ...unchanged, evidenceUnchanged: known(false) });
+    assert.equal(evidence.outcome, "plan again");
+    assert.match(evidence.reason, /evidence changed/u);
+    const file = judgePlanOnBaseMove({ ...unchanged, changedNamedFiles: known(["src/a.ts"]) });
+    assert.equal(file.outcome, "plan again");
+    assert.match(file.reason, /src\/a.ts/u);
+    assert.equal(
+      judgePlanOnBaseMove({ ...unchanged, evidenceUnchanged: unread() }).outcome,
+      "plan again",
+    );
+    assert.equal(
+      judgePlanOnBaseMove({ ...unchanged, neededApproval: known(false) }).outcome,
+      "plan again",
+    );
   });
 
   it("finishes an already-done premise when the evidence holds, and asks when it does not", () => {

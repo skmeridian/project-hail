@@ -30,7 +30,7 @@ export interface ProofFacts {
    * approval, including an approval of a different patch, is false.
    */
   readonly dependencyApproval: Read<boolean>;
-  /** Repository globs that are documentation regardless of extension. */
+  /** Repository globs that are never documentation, regardless of file type. */
   readonly neverDocumentation: Read<readonly string[]>;
   /** Host checked whether a test was deleted, skipped or removed. */
   readonly testTampered: Read<boolean>;
@@ -137,26 +137,30 @@ const DEPENDENCY = [
 const notProven = (reason: string): ProofRuling => ({ outcome: "not proven", reason });
 
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
-  patterns.some((pattern) => matchesGlob(pattern, file));
+  patterns.some(
+    (pattern) =>
+      matchesGlob(pattern, file) ||
+      (pattern.startsWith("**/") && matchesGlob(pattern.slice(3), file)),
+  );
 
 function baseName(file: string): string {
   const slash = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
   return file.slice(slash + 1);
 }
 
-/** Documentation is a text, markup or image type. A folder name does not make it so. */
+/** Documentation is a text, markup or image type, subject to never-documentation paths. */
 function isDocumentation(file: string, extra: readonly string[]): boolean {
+  if (matchesAny(extra, file)) return false;
   const name = baseName(file).toLowerCase();
   if (/^(?:cmakelists|requirements.*|constraints|robots)\.txt$/u.test(name)) return false;
-  if (matchesAny(extra, file)) return true;
-  if (/(^|\/)docs(\/|$)/iu.test(file.replaceAll("\\", "/"))) return true;
+  const inDocs = /(^|\/)docs(\/|$)/iu.test(file.replaceAll("\\", "/"));
   if (PLAIN.has(name)) return true;
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return false;
   const extension = name.slice(dot + 1);
   if (MARKUP.has(extension) || IMAGE.has(extension)) return true;
   if (TEXT.has(extension))
-    return /^(?:readme|changelog|license|notice|authors)(?:[._-].*)?\.txt$/iu.test(name);
+    return inDocs || /^(?:readme|changelog|license|notice|authors)(?:[._-].*)?\.txt$/iu.test(name);
   return false;
 }
 

@@ -150,7 +150,7 @@ export const build = z
     max_rechecks: countBetween(1, 10).default(2),
     /** Time a stored build waits for a place before one notice. */
     place_notice_after: placeNoticeAfter.default("2h"),
-    /** Paths that are documentation for proof classification. */
+    /** Paths that are never documentation for proof classification, whatever their file type. */
     never_documentation: globs.max(64, "must name at most 64 paths").default(["**/prompts/**"]),
     /**
      * Share of `limits.pr` one plan may use, greater than 0 and at most 1.

@@ -38,6 +38,7 @@ describe("judgeBeforePush", () => {
     appliedBy: known(maintainer),
     digest: known("abc"),
     optInHistory: known({ state: "stands", digest: "abc" }),
+    plannedDigest: known("abc"),
     held: known(false),
     openCount: known(1),
     maxOpenPrs: 3,
@@ -59,6 +60,9 @@ describe("judgeBeforePush", () => {
     [{ labelOn: unread() }, "stop", /could not be read/u],
     [{ appliedBy: known(contributor) }, "stop", /not set by a maintainer/u],
     [{ digest: known("now") }, "stop", /set the label again/u],
+    [{ plannedDigest: unread() }, "stop", /plan of this build/u],
+    [{ plannedDigest: known(null) }, "stop", /plan of this build/u],
+    [{ plannedDigest: known("") }, "stop", /planning/u],
     [{ digest: unread() }, "stop", /could not be read/u],
     [{ held: known(true) }, "wait", /waits/u],
     [{ held: unread() }, "stop", /held could not be read/u],
@@ -373,8 +377,8 @@ describe("judgeProof", () => {
       [{ base: known("load-failed"), head: known("cannot-run") }, "not proven"],
       [{ base: known("cannot-run"), head: known("cannot-run") }, "not proven here"],
       [{ base: known("passed"), head: known("cannot-run") }, "not proven here"],
-      [{ changedPaths: known(["docs/app.ts"]) }, "exempt"],
-      [{ changedPaths: known(["docs/guide.md", "docs/app.ts"]) }, "exempt"],
+      [{ changedPaths: known(["docs/app.ts"]) }, "proven"],
+      [{ changedPaths: known(["docs/guide.md", "docs/app.ts"]) }, "proven"],
       [{ changedPaths: known(["docs/guide.md", "docs/pic.png"]) }, "exempt"],
       [{ changedPaths: known(["src/notes.txt"]) }, "proven"],
       [{ changedPaths: known(["src/a.test.ts", "docs/guide.md"]) }, "exempt"],
@@ -405,7 +409,8 @@ describe("judgeProof", () => {
       [{ test: known("") }, "not proven"],
       [{ base: unread() }, "not proven"],
     ];
-    for (const [over, outcome] of cases) assert.equal(judgeProof(proof(over)).outcome, outcome);
+    for (const [over, outcome] of cases)
+      assert.equal(judgeProof(proof(over)).outcome, outcome, JSON.stringify(over.changedPaths));
     const dependency = judgeProof(proof({ changedPaths: known(["docs/package.json"]) }));
     assert.equal(dependency.outcome, "proven");
     const approved = judgeProof(
@@ -439,7 +444,7 @@ describe("judgeProof", () => {
       "NOTICE.txt",
       "AUTHORS.txt",
       "docs/run.txt",
-      "src/prompts/plan.md",
+      "docs/notes.txt",
     ]) {
       const result = judgeProof(proof({ changedPaths: known([file]) }));
       assert.equal(result.outcome, "exempt", file);
@@ -449,6 +454,8 @@ describe("judgeProof", () => {
       "requirements-dev.txt",
       "constraints.txt",
       "robots.txt",
+      "docs/build.js",
+      "prompts/plan.md",
     ]) {
       const result = judgeProof(proof({ changedPaths: known([file]) }));
       assert.equal(result.outcome, "proven", file);
@@ -472,22 +479,45 @@ describe("mayClose", () => {
     outcome: known("built"),
     leftOut: known([]),
     parts: known([]),
-    partResults: known([]),
     ...over,
   });
 
   it("closes only for built, with nothing left out and every part full and done", () => {
     const last = known([
-      { merged: known(true), carriesLine: false },
-      { merged: known(false), carriesLine: true },
-    ]);
-    const results = known([
-      { completion: known<"full" | "partial">("full"), leftOut: known([]) },
-      { completion: known<"full" | "partial">("full"), leftOut: known([]) },
+      {
+        number: 11,
+        merged: known(true),
+        carriesLine: false,
+        completion: known<"full" | "partial">("full"),
+        leftOut: known([]),
+        nothingLeft: known(false),
+      },
+      {
+        number: 12,
+        merged: known(false),
+        carriesLine: true,
+        completion: known<"full" | "partial">("full"),
+        leftOut: known([]),
+        nothingLeft: known(false),
+      },
     ]);
     const earlier = known([
-      { merged: known(false), carriesLine: false },
-      { merged: known(false), carriesLine: true },
+      {
+        number: 11,
+        merged: known(false),
+        carriesLine: false,
+        completion: known<"full" | "partial">("full"),
+        leftOut: known([]),
+        nothingLeft: known(false),
+      },
+      {
+        number: 12,
+        merged: known(false),
+        carriesLine: true,
+        completion: known<"full" | "partial">("full"),
+        leftOut: known([]),
+        nothingLeft: known(false),
+      },
     ]);
     const cases: readonly [Partial<CloseFacts>, boolean, "closing" | "refers to"][] = [
       [{}, true, "closing"],
@@ -499,14 +529,20 @@ describe("mayClose", () => {
       [{ outcome: unread() }, false, "refers to"],
       [{ leftOut: known(["the migration"]) }, false, "refers to"],
       [{ leftOut: unread() }, false, "refers to"],
-      [{ parts: last, partResults: results }, true, "closing"],
-      [{ parts: earlier, partResults: results }, false, "refers to"],
+      [{ parts: last }, true, "closing"],
+      [{ parts: earlier }, false, "refers to"],
       [{ parts: unread() }, false, "refers to"],
       [
         {
-          parts: known([{ merged: unread(), carriesLine: true }]),
-          partResults: known([
-            { completion: known<"full" | "partial">("full"), leftOut: known([]) },
+          parts: known([
+            {
+              number: 12,
+              merged: unread(),
+              carriesLine: true,
+              completion: known<"full" | "partial">("full"),
+              leftOut: known([]),
+              nothingLeft: known(false),
+            },
           ]),
         },
         true,
@@ -514,9 +550,15 @@ describe("mayClose", () => {
       ],
       [
         {
-          parts: known([{ merged: unread(), carriesLine: false }]),
-          partResults: known([
-            { completion: known<"full" | "partial">("full"), leftOut: known([]) },
+          parts: known([
+            {
+              number: 12,
+              merged: unread(),
+              carriesLine: false,
+              completion: known<"full" | "partial">("full"),
+              leftOut: known([]),
+              nothingLeft: known(false),
+            },
           ]),
         },
         false,
@@ -529,6 +571,29 @@ describe("mayClose", () => {
         { close: closing, words },
       );
     }
+    const noPullRequest = mayClose(
+      close({
+        parts: known([
+          {
+            number: 13,
+            merged: known(false),
+            carriesLine: false,
+            completion: known("full"),
+            leftOut: known([]),
+            nothingLeft: known(true),
+          },
+          {
+            number: 14,
+            merged: known(false),
+            carriesLine: true,
+            completion: known("full"),
+            leftOut: known([]),
+            nothingLeft: known(false),
+          },
+        ]),
+      }),
+    );
+    assert.equal(noPullRequest.close, true);
     assert.deepEqual(readCompletion("full"), known("full"));
     assert.deepEqual(readCompletion("partial"), known("partial"));
     for (const value of ["Full", "done", "", null, undefined])

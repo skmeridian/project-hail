@@ -6,6 +6,8 @@ export type Completion = "full" | "partial";
 
 /** One part of a split, as our own rows know it. */
 export interface ClosePart {
+  /** The issue number keeps each part's completion facts attached to it. */
+  readonly number: number;
   /** Its pull request has merged. Ignored when this part carries the line. */
   readonly merged: Read<boolean>;
   /**
@@ -13,12 +15,11 @@ export interface ClosePart {
    * to have merged already. Every other part does.
    */
   readonly carriesLine: boolean;
-}
-
-/** Completion and omitted work stored for each split part. */
-export interface PartCompletion {
+  /** This part's own completion and omitted work. */
   readonly completion: Read<Completion>;
   readonly leftOut: Read<readonly string[]>;
+  /** This part ended with no work to do and has no pull request to merge. */
+  readonly nothingLeft: Read<boolean>;
 }
 
 /** What the host knows when it asks whether it may close the issue. */
@@ -34,8 +35,6 @@ export interface CloseFacts {
    * parent, every part that does not carry the line has merged.
    */
   readonly parts: Read<readonly ClosePart[]>;
-  /** Per-part completion facts in the same order as `parts`. */
-  readonly partResults: Read<readonly PartCompletion[]>;
 }
 
 /**
@@ -66,32 +65,26 @@ export function readCompletion(value: unknown): Read<Completion> {
  * The other parts of a split have merged. The part whose pull request
  * carries the line is not one of them. No parts is yes.
  */
-function othersMerged(
-  parts: readonly ClosePart[],
-  results: readonly PartCompletion[],
-): CloseRuling | null {
+function otherPartsDone(parts: readonly ClosePart[]): CloseRuling | null {
   if (parts.length > SCAN) {
     return refers(
       "Whether every other part has merged could not be read, so the host refers to the issue.",
     );
   }
-  if (results.length !== parts.length)
-    return refers("Part completion could not be read, so the host refers to the issue.");
-  for (const [index, part] of parts.entries()) {
-    const result = results[index];
+  for (const part of parts) {
     if (
-      result === undefined ||
-      !result.completion.ok ||
-      result.completion.value !== "full" ||
-      !result.leftOut.ok ||
-      result.leftOut.value.length !== 0
+      !part.completion.ok ||
+      part.completion.value !== "full" ||
+      !part.leftOut.ok ||
+      part.leftOut.value.length !== 0 ||
+      !part.nothingLeft.ok
     ) {
       return refers(
         "Every part must be full with nothing left out, so the host refers to the issue.",
       );
     }
     if (part.carriesLine === true) continue;
-    if (!part.merged.ok || part.merged.value !== true) {
+    if (part.nothingLeft.value !== true && (!part.merged.ok || part.merged.value !== true)) {
       return refers(
         "Another part has not merged, so the host writes that this refers to the issue.",
       );
@@ -126,9 +119,7 @@ export function mayClose(facts: CloseFacts): CloseRuling {
       "Whether every other part has merged could not be read, so the host refers to the issue.",
     );
   }
-  if (!facts.partResults.ok)
-    return refers("Part completion could not be read, so the host refers to the issue.");
-  const blocked = othersMerged(facts.parts.value, facts.partResults.value);
+  const blocked = otherPartsDone(facts.parts.value);
   if (blocked !== null) return blocked;
   return {
     close: true,

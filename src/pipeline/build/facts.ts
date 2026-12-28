@@ -1,6 +1,11 @@
 /** A fact the host read, or did not. Unknown and unreadable are both `ok: false`. */
 export type Read<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
 
+/** A usable digest is non-empty and has no surrounding whitespace. */
+export function isDigest(value: string): boolean {
+  return value !== "" && value === value.trim();
+}
+
 /** A role an account can hold. A higher role includes a lower one. */
 export type HeldRole = "operator" | "maintainer" | "contributor" | "none";
 

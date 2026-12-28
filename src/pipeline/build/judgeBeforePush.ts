@@ -1,4 +1,4 @@
-import { maintains } from "./facts.js";
+import { isDigest, maintains } from "./facts.js";
 import type { AccountRole, Read } from "./facts.js";
 
 /**
@@ -19,8 +19,8 @@ export interface PushFacts {
   readonly optInHistory: Read<
     { readonly state: "stands"; readonly digest: string } | { readonly state: "needs-label" }
   >;
-  /** Digest the stored plan and build were based on. */
-  readonly plannedDigest?: Read<string>;
+  /** Digest of the text the stored build was planned from. Null when no plan is stored, which stops. */
+  readonly plannedDigest: Read<string | null>;
   readonly held: Read<boolean>;
   /**
    * Deduplicated by pull request number and excludes this stored build.
@@ -108,7 +108,7 @@ const usableCap = (value: number): boolean => Number.isSafeInteger(value) && val
 function digestOf(read: Read<string>): string | null {
   if (!read.ok) return null;
   const value = read.value;
-  if (value === "" || value !== value.trim()) return null;
+  if (!isDigest(value)) return null;
   return value;
 }
 
@@ -160,14 +160,12 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
   if (facts.optInHistory.value.state === "needs-label")
     return stop("The issue text changed after opt-in, so set the label again.");
   if (digest === null) return stop("The issue text could not be read.");
-  if (digest !== facts.optInHistory.value.digest)
+  if (!isDigest(facts.optInHistory.value.digest) || digest !== facts.optInHistory.value.digest)
     return stop("The opt-in does not stand for the current issue text, so set the label again.");
-  if (
-    facts.plannedDigest !== undefined &&
-    (!facts.plannedDigest.ok || facts.plannedDigest.value !== digest)
-  )
+  if (!facts.plannedDigest.ok || facts.plannedDigest.value === null)
+    return stop("The plan of this build could not be read.");
+  if (!isDigest(facts.plannedDigest.value) || facts.plannedDigest.value !== digest)
     return stop("The issue text changed after planning, so set the label again.");
-  if (digest === null) return stop("The issue text could not be read.");
   if (!facts.held.ok) return stop("Whether the issue is held could not be read.");
   if (!facts.pullRequest.ok)
     return stop("Whether this issue has a pull request could not be read.");
@@ -175,7 +173,6 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
   if (!facts.stored.ok || !facts.stored.value) {
     return stop("There is no stored build to publish, and a build is not started from here.");
   }
-  if (!facts.held.ok) return stop("Whether the issue is held could not be read.");
   if (facts.held.value)
     return {
       outcome: "wait",

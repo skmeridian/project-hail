@@ -1,4 +1,4 @@
-import { sameLabel } from "./facts.js";
+import { isDigest, sameLabel } from "./facts.js";
 import type { Read } from "./facts.js";
 
 /** One proposed part of a plan that is too big for one pull request. */
@@ -66,6 +66,70 @@ export interface PlanRules {
   };
 }
 
+/** What changed on the base since an approved plan was made. */
+export interface PlanBaseFacts {
+  readonly moved: Read<boolean>;
+  /** Whether this plan required a person's approval under repository rules. */
+  readonly neededApproval: Read<boolean>;
+  /** Whether the evidence quoted by the plan is unchanged on the new base. */
+  readonly evidenceUnchanged: Read<boolean>;
+  /** Named plan files that changed on the new base. */
+  readonly changedNamedFiles: Read<readonly string[]>;
+}
+
+/** Whether the stored plan may be kept after the base moves. */
+export type PlanBaseRuling =
+  | { readonly outcome: "keep"; readonly reason: string }
+  | { readonly outcome: "plan again"; readonly reason: string };
+
+/** Re-plan when a moved base makes approval evidence or named files stale. */
+export function judgePlanOnBaseMove(facts: PlanBaseFacts): PlanBaseRuling {
+  if (!facts.moved.ok)
+    return {
+      outcome: "plan again",
+      reason: "Whether the base moved could not be read, so the plan is made again.",
+    };
+  if (!facts.moved.value)
+    return { outcome: "keep", reason: "The base did not move, so the plan is kept." };
+  if (!facts.neededApproval.ok || !facts.neededApproval.value) {
+    return {
+      outcome: "plan again",
+      reason: facts.neededApproval.ok
+        ? "The base moved and this plan did not need approval, so the plan is made again."
+        : "The base moved and whether the plan needed approval could not be read, so the plan is made again.",
+    };
+  }
+  if (!facts.evidenceUnchanged.ok)
+    return {
+      outcome: "plan again",
+      reason:
+        "The base moved and the plan evidence could not be checked, so the plan is made again and needs fresh approval.",
+    };
+  if (!facts.evidenceUnchanged.value)
+    return {
+      outcome: "plan again",
+      reason:
+        "The base moved and the plan evidence changed, so the plan is made again and needs fresh approval.",
+    };
+  if (!facts.changedNamedFiles.ok)
+    return {
+      outcome: "plan again",
+      reason:
+        "The base moved and the plan's named files could not be checked, so the plan is made again and needs fresh approval.",
+    };
+  if (facts.changedNamedFiles.value.length > 0) {
+    return {
+      outcome: "plan again",
+      reason: `The base moved and a named plan file changed (${facts.changedNamedFiles.value.join(", ")}), so the plan is made again and needs fresh approval.`,
+    };
+  }
+  return {
+    outcome: "keep",
+    reason:
+      "The base moved, but the plan evidence and every named file are unchanged, so the approved plan is kept.",
+  };
+}
+
 /** What the host does with the plan. A part that is too big is a question, never another split. */
 export type PlanRuling =
   | { readonly outcome: "build"; readonly reason: string }
@@ -105,10 +169,6 @@ function premiseRuling(facts: PlanFacts): PlanRuling | null {
   if (!facts.premise.ok) return question("The premise could not be read.");
   const premise = facts.premise.value;
   if (premise === "still-true") return null;
-  if (premise === "partly-done" && !facts.evidence.ok)
-    return question("The evidence could not be read.");
-  if (premise === "partly-done" && facts.evidence.ok && !evidenceHolds(facts.evidence.value))
-    return question("The evidence does not hold.");
   if (!facts.evidence.ok) return question("The evidence could not be read.");
   if (!evidenceHolds(facts.evidence.value)) return question("The evidence does not hold.");
   if (premise === "already-done") {
@@ -192,6 +252,8 @@ function approvedPlan(facts: PlanFacts): boolean {
     facts.approval.ok &&
     facts.approval.value !== null &&
     facts.digest.ok &&
+    isDigest(facts.approval.value.digest) &&
+    isDigest(facts.digest.value) &&
     facts.approval.value.digest === facts.digest.value
   );
 }

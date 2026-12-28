@@ -1,5 +1,5 @@
 import { matchesGlob } from "../aiSkip.js";
-import { sameLabel } from "./facts.js";
+import { isDigest, sameLabel } from "./facts.js";
 import type { Read } from "./facts.js";
 
 /** Labels, paths and words the repository asks about before a build. */
@@ -70,7 +70,7 @@ function matchesPath(pattern: string, file: string): boolean {
 }
 
 function cleanDigest(value: string): boolean {
-  return value !== "" && value === value.trim() && value.length <= 200 && !/[\r\n]/u.test(value);
+  return isDigest(value) && value.length <= 200 && !/[\r\n]/u.test(value);
 }
 
 /**
