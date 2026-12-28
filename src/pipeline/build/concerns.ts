@@ -56,7 +56,7 @@ export interface ConcernRuling {
 const SCAN = 1000;
 const CAP = 32;
 
-const unread = (about: string, reason: string): FoundConcern => ({
+const unreadConcern = (about: string, reason: string): FoundConcern => ({
   source: "rule",
   kind: "unread",
   about,
@@ -135,13 +135,13 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
   const text = facts.text.ok ? facts.text.value : null;
 
   if (rules.labels.length > 0 && labels === null) {
-    keep(found, unread("labels", "The labels could not be read."));
+    keep(found, unreadConcern("labels", "The labels could not be read."));
   }
   if (rules.paths.length > 0 && paths === null) {
-    keep(found, unread("paths", "The paths could not be read."));
+    keep(found, unreadConcern("paths", "The paths could not be read."));
   }
   if (rules.words.length > 0 && text === null) {
-    keep(found, unread("words", "The text could not be read."));
+    keep(found, unreadConcern("words", "The text could not be read."));
   }
 
   if (labels !== null) {
@@ -158,7 +158,7 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
         reason: "The issue has a label the repository asks about first.",
       });
     });
-    if (cut) keep(found, unread("labels", "Not every label could be checked."));
+    if (cut) keep(found, unreadConcern("labels", "Not every label could be checked."));
   }
 
   if (paths !== null) {
@@ -175,7 +175,7 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
         reason: "It touches a path the repository asks about first.",
       });
     });
-    if (cut) keep(found, unread("paths", "Not every path could be checked."));
+    if (cut) keep(found, unreadConcern("paths", "Not every path could be checked."));
   }
 
   if (text !== null) {
@@ -191,12 +191,12 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
   }
 
   if (!facts.added.ok) {
-    keep(found, unread("added", "The agent's own questions could not be read."));
+    keep(found, unreadConcern("added", "The agent's own questions could not be read."));
   } else {
     const cut = scan(facts.added.value, (question) => {
       const about = question.trim();
       if (about === "" || about.length > 200 || /[\r\n]/u.test(question)) {
-        keep(found, unread("added", "An added question could not be read."));
+        keep(found, unreadConcern("added", "An added question could not be read."));
         return;
       }
       keep(found, {
@@ -206,7 +206,7 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
         reason: "The agent added a question.",
       });
     });
-    if (cut) keep(found, unread("added", "Not every added question could be checked."));
+    if (cut) keep(found, unreadConcern("added", "Not every added question could be checked."));
   }
 
   const pendingAll =
@@ -215,7 +215,7 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
     pendingAll.length > CAP
       ? [
           ...pendingAll.slice(0, CAP - 1),
-          unread("more", "More concerns match than this list holds."),
+          unreadConcern("more", "More concerns match than this list holds."),
         ]
       : pendingAll;
   if (pending.length === 0) {
