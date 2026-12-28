@@ -121,9 +121,18 @@ function go(findings: readonly StoredFinding[], withheld: readonly NoChangeFact[
   };
 }
 
-/** Facts from this head's row that a read-only decision withheld. */
-function withheldHere(stored: StoredLeftOpen | null): NoChangeFact[] {
-  return (stored?.noChange ?? []).filter((fact) => fact.byDecision === true);
+/**
+ * Facts from this head's row that a read-only decision withheld, for these
+ * findings only. By the ledger key: a later review may give the same id to
+ * another finding, and that one was never asked about.
+ */
+function withheldHere(
+  stored: StoredLeftOpen | null,
+  headSha: string,
+  findings: readonly StoredFinding[],
+): NoChangeFact[] {
+  const keys = new Set(findings.map((finding) => leftOpenKey(headSha, finding)));
+  return (stored?.noChange ?? []).filter((fact) => fact.byDecision === true && keys.has(fact.key));
 }
 
 /** `fresh` replaces an older fact for the same finding. */
@@ -596,7 +605,7 @@ export async function decideFirst(
 
   const spec = diffHash(request.specLines.join("\n"));
   const stored = await load(deps, request.threadKey, headSha);
-  const remembered = withheldHere(stored.here);
+  const remembered = withheldHere(stored.here, headSha, blocking);
   const answered = answeredKeys(stored.here);
   const pending = blocking.filter((finding) => !answered.has(leftOpenKey(headSha, finding)));
   if (pending.length === 0) {

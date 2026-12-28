@@ -528,6 +528,19 @@ test("a new open finding is told even when the other one was told before", async
   assert.equal(w.agents.calls.length, 3, "the retry asks nobody");
 });
 
+test("another finding that a later review gives the same id reaches the fixer", async () => {
+  const w = await ready();
+  enable(w);
+  plantPair(w, w.head());
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  assert.equal((await run(w)).reason, "fixer-no-change");
+
+  await recordVerdict(w, [{ ...F1, title: "Leaks a handle", body: "Never closed." }]);
+  w.agents.script(decision([wrongOnly("F1")]), fixedF1);
+  assert.equal((await run(w)).reason, "fix-pushed");
+  assert.match(w.agents.calls[2]?.request.prompt ?? "", /Leaks a handle/u);
+});
+
 test("a carried finding is named in the summary of the finding that is still fixed", async () => {
   const w = await ready();
   const head = w.head();
