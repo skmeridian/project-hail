@@ -10,7 +10,8 @@ import {
   RunnersPausedError,
   TransientError,
 } from "../../core/types.js";
-import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
+import { assignmentLogEvent } from "../../runners/assignment.js";
+import { chooseFromStore, wantedLabels } from "../../runners/choice.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
@@ -138,6 +139,7 @@ type TurnDeps = Pick<
   | "onExhaustion"
   | "hostName"
   | "transcriptFor"
+  | "trustedLabels"
 >;
 
 /**
@@ -199,6 +201,9 @@ export async function openTicket(
       input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
       return { kind: "reads-outside", refusal };
     }
+    // `agent_run` stores the runner and the model. It has no effort column, so
+    // the effort of this run is not stored on the row. The run log header
+    // (`headerOf` in src/runners/process/runLog.ts) still records it.
     const model = decision.model ?? runner.defaults.model;
     const transcriptPath = deps.transcriptFor({ threadKey, role });
     const run: NewAgentRun = {
@@ -256,18 +261,30 @@ async function decide(
   busy: readonly string[],
 ): Promise<Exclude<AssignmentDecision, { kind: "paused" }>> {
   const { role, threadKey, repo } = input;
-  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
-    assignment: input.settings.assignment,
-    turns: input.turns,
-    bars: input.bars,
-    enforcement: enforcementTable(deps.runners, input.profile),
-    requiresTrustedRepoConfig: trustedRepoConfigTable(
-      deps.runners,
-      (id) => deps.runnerAuth(id).mode,
-    ),
-    repoConfigTrusted: input.repoConfigTrusted,
-    busy,
-  });
+  const wanted = wantedLabels(input.settings.assignment);
+  let labels: readonly string[] | null = null;
+  if (wanted.length > 0) {
+    try {
+      labels = (await deps.trustedLabels?.(input.threadKey, input.role, wanted)) ?? null;
+    } catch {
+      labels = null;
+    }
+  }
+  const decision = (
+    await chooseFromStore(deps.breakers, { threadKey, repo }, input.now, {
+      assignment: input.settings.assignment,
+      turns: input.turns,
+      bars: input.bars,
+      enforcement: enforcementTable(deps.runners, input.profile),
+      requiresTrustedRepoConfig: trustedRepoConfigTable(
+        deps.runners,
+        (id) => deps.runnerAuth(id).mode,
+      ),
+      repoConfigTrusted: input.repoConfigTrusted,
+      busy,
+      labels,
+    })
+  ).decision;
   // The place of a busy agent becomes free by itself, so an agent that is kept away does not stand in for it.
   if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
   if (decision.kind === "run" && decision.waived !== undefined) {

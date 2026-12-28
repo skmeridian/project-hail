@@ -1,0 +1,170 @@
+/**
+ * Which agent, model and effort a job uses. One pure function of the role,
+ * the trusted labels, the earlier turns and the open pauses. It calls
+ * `assign`, so rotation and independence stay as they are, then applies a
+ * failover object's model and effort. A plain failover id still drops the
+ * role's model and keeps its effort.
+ */
+import type { BreakerStore } from "../core/types.js";
+import { assign } from "./assignment.js";
+import { pauseFor, readBreakers } from "./breakers.js";
+import type { ThreadSubject } from "./breakers.js";
+import type {
+  AssignmentDecision,
+  AssignmentInput,
+  Breaker,
+  LabelRule,
+  RoleAssignment,
+} from "./types.js";
+
+/** Labels that may choose a rule, or null when they could not be read. */
+export interface ChoiceInput extends AssignmentInput {
+  readonly labels: readonly string[] | null;
+}
+
+/** The agent, model and effort for one run, and why, in plain words. */
+export interface RoleChoice {
+  readonly agent?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly reason: string;
+  readonly decision: AssignmentDecision;
+}
+
+const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** Labels named by the role's rules. Empty when no rule can change the choice. */
+export function wantedLabels(assignment: RoleAssignment): readonly string[] {
+  return [...new Set((assignment.when ?? []).flatMap((rule) => [...rule.labels]))];
+}
+
+function matchingRule(
+  rules: readonly LabelRule[] | undefined,
+  labels: readonly string[] | null,
+): LabelRule | undefined {
+  if (labels === null || rules === undefined) return undefined;
+  return rules.find((rule) =>
+    rule.labels.some((want) => labels.some((have) => sameLabel(want, have))),
+  );
+}
+
+/** The assignment `assign` sees after one rule. A pin stays: a rule cannot set it. */
+export function assignmentFor(base: RoleAssignment, rule?: LabelRule): RoleAssignment {
+  if (rule === undefined) return base;
+  return {
+    ...base,
+    ...(rule.agents === undefined ? {} : { runners: [...rule.agents] }),
+    ...(rule.model === undefined ? {} : { model: rule.model }),
+    ...(rule.effort === undefined ? {} : { effort: rule.effort }),
+    ...(rule.failover === undefined
+      ? {}
+      : { failover: [...rule.failover], failoverSpecs: rule.failoverSpecs ?? {} }),
+  };
+}
+
+function withStandIn(assignment: RoleAssignment, decision: AssignmentDecision): AssignmentDecision {
+  if (decision.kind !== "run" || decision.failoverFrom === undefined) return decision;
+  const spec = assignment.failoverSpecs?.[decision.runnerId];
+  if (spec === undefined) return decision;
+  return {
+    ...decision,
+    ...(spec.model === undefined ? {} : { model: spec.model }),
+    ...(spec.effort === undefined ? {} : { effort: spec.effort }),
+  };
+}
+
+function stoodInBecause(from: string, input: ChoiceInput): string {
+  if (pauseFor(input.breakers, from) !== undefined) return `${from} is paused`;
+  if ((input.busy ?? []).includes(from)) return `the sign-in of ${from} is in use`;
+  return `${from} could not take this round`;
+}
+
+function hitLabel(rule: LabelRule, labels: readonly string[]): string {
+  return (
+    rule.labels.find((want) => labels.some((have) => sameLabel(want, have))) ?? rule.labels[0] ?? ""
+  );
+}
+
+function why(
+  assignment: RoleAssignment,
+  rule: LabelRule | undefined,
+  labelsUnknown: boolean,
+  decision: Extract<AssignmentDecision, { kind: "run" }>,
+  input: ChoiceInput,
+): string {
+  const stood =
+    decision.failoverFrom === undefined ? undefined : stoodInBecause(decision.failoverFrom, input);
+  if (labelsUnknown) {
+    const base = "because who set the labels could not be read, so the role's own list is used";
+    return stood === undefined ? base : `${base}, and ${stood}`;
+  }
+  if (assignment.pinned !== undefined && stood === undefined) {
+    return "because the role is pinned to that agent";
+  }
+  if (rule !== undefined && input.labels !== null) {
+    const base = `because the pull request has the label ${hitLabel(rule, input.labels)}`;
+    return stood === undefined ? base : `${base} and ${stood}`;
+  }
+  if (stood !== undefined) return `because ${stood}`;
+  if (assignment.pinned !== undefined) return "because the role is pinned to that agent";
+  if ((assignment.rotateEveryRounds ?? 0) > 0) return "because it is that agent's turn";
+  return "because that agent is first";
+}
+
+function explain(
+  assignment: RoleAssignment,
+  rule: LabelRule | undefined,
+  labelsUnknown: boolean,
+  decision: Extract<AssignmentDecision, { kind: "run" }>,
+  input: ChoiceInput,
+): string {
+  const model = decision.model === undefined ? "its own model" : `model ${decision.model}`;
+  const effort = decision.effort === undefined ? "" : ` and effort ${decision.effort}`;
+  return `${decision.runnerId} takes ${assignment.role} with ${model}${effort}, ${why(
+    assignment,
+    rule,
+    labelsUnknown,
+    decision,
+    input,
+  )}`;
+}
+
+/** Role, labels, rotation and pauses to one agent, model, effort and reason. */
+export function chooseRole(input: ChoiceInput): RoleChoice {
+  const rules = input.assignment.when;
+  const labelsUnknown = input.labels === null && (rules?.length ?? 0) > 0;
+  const rule = matchingRule(rules, input.labels);
+  const effective = assignmentFor(input.assignment, rule);
+  const decision = withStandIn(effective, assign({ ...input, assignment: effective }));
+  if (decision.kind !== "run") return { reason: decision.reason, decision };
+  return {
+    agent: decision.runnerId,
+    ...(decision.model === undefined ? {} : { model: decision.model }),
+    ...(decision.effort === undefined ? {} : { effort: decision.effort }),
+    reason: explain(effective, rule, labelsUnknown, decision, input),
+    decision,
+  };
+}
+
+/**
+ * Reads the breakers fresh and chooses. Fails closed the same way as
+ * `assignFromStore`: when the breakers cannot be read the answer is `paused`.
+ */
+export async function chooseFromStore(
+  store: BreakerStore,
+  subject: ThreadSubject,
+  now: Date,
+  input: Omit<ChoiceInput, "breakers">,
+): Promise<RoleChoice> {
+  let breakers: Breaker[];
+  try {
+    breakers = await readBreakers(store, subject, now);
+  } catch {
+    const decision: AssignmentDecision = {
+      kind: "paused",
+      reason: "The breaker state could not be read, so agent work is treated as paused.",
+    };
+    return { reason: decision.reason, decision };
+  }
+  return chooseRole({ ...input, breakers });
+}

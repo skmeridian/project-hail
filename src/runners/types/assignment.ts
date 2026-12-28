@@ -19,6 +19,30 @@ export interface RoleAssignment {
   /** Per-role overrides of the runner's defaults. */
   readonly model?: string;
   readonly effort?: string;
+  /**
+   * Model and effort for a failover object, keyed by agent id. The first object
+   * that sets either one wins. A plain id has no entry: the role's model is
+   * dropped and its effort is kept.
+   */
+  readonly failoverSpecs?: Readonly<Record<string, FailoverOverlay>>;
+  /** First matching label wins. A field the rule leaves out stays on the role. */
+  readonly when?: readonly LabelRule[];
+}
+
+/** Model and effort written on one `{ agent, model, effort }` failover entry. */
+export interface FailoverOverlay {
+  readonly model?: string;
+  readonly effort?: string;
+}
+
+/** One `when` rule, already limited to agents, models and efforts from the operator's file. */
+export interface LabelRule {
+  readonly labels: readonly string[];
+  readonly agents?: readonly string[];
+  readonly model?: string;
+  readonly effort?: string;
+  readonly failover?: readonly string[];
+  readonly failoverSpecs?: Readonly<Record<string, FailoverOverlay>>;
 }
 
 /** A breaker as assignment sees it: an open pause on a runner or a wider scope. */

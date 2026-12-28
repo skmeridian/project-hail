@@ -1,14 +1,17 @@
 import { reviewStagesOf } from "../reviewStages.js";
 import { formatPath, type ConfigIssue } from "../errors.js";
+import { failoverIds } from "../seats.js";
+import type { FailoverEntry } from "../schema/agents.js";
 import type { HailConfig } from "../types.js";
 
 /** The agents that may end up in a seat: its own, or only the pinned one, and its failover. */
 export function able(seat: {
   readonly agents: readonly string[];
-  readonly failover: readonly string[];
+  readonly failover: readonly FailoverEntry[];
   readonly pinned?: string | undefined;
 }): string[] {
-  return [...(seat.pinned === undefined ? seat.agents : [seat.pinned]), ...seat.failover];
+  const first = seat.pinned === undefined ? seat.agents : [seat.pinned];
+  return [...first, ...failoverIds(seat.failover)];
 }
 
 const sameFamily = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();

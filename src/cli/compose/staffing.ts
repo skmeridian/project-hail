@@ -5,7 +5,14 @@ import { agentReviewersOf, externalFixerRule, reviewStagesOf } from "../../confi
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { assign, preferenceOrder } from "../../runners/assignment.js";
 import { barsFor } from "../../runners/independence.js";
-import type { Bar, RoleAssignment } from "../../runners/types.js";
+import type {
+  Bar,
+  CapabilityProfile,
+  FailoverOverlay,
+  LabelRule,
+  RoleAssignment,
+} from "../../runners/types.js";
+import { agentFitWarnings } from "./agentFit.js";
 import { conflictRole } from "./conflictRole.js";
 import { toRoleAssignment } from "./agentSettings.js";
 import { EXTERNAL_AGENT_ROLE } from "./externalAgents.js";
@@ -61,6 +68,38 @@ function play(
   return seats;
 }
 
+function failoverBits(
+  ids: readonly string[],
+  specs?: Readonly<Record<string, FailoverOverlay>>,
+): string {
+  return ids
+    .map((id) => {
+      const spec = specs?.[id];
+      const parts = [
+        ...(spec?.model === undefined ? [] : [`model ${spec.model}`]),
+        ...(spec?.effort === undefined ? [] : [`effort ${spec.effort}`]),
+      ];
+      return parts.length === 0 ? id : `${id} (${parts.join(", ")})`;
+    })
+    .join(", ");
+}
+
+function whenText(rules: readonly LabelRule[]): string {
+  const bits = rules.map((rule) => {
+    const parts = [
+      ...(rule.agents === undefined ? [] : [rule.agents.join(", ")]),
+      ...(rule.model === undefined ? [] : [`model ${rule.model}`]),
+      ...(rule.effort === undefined ? [] : [`effort ${rule.effort}`]),
+      ...(rule.failover === undefined || rule.failover.length === 0
+        ? []
+        : [`failover ${failoverBits(rule.failover, rule.failoverSpecs)}`]),
+    ];
+    const detail = parts.length === 0 ? "" : `: ${parts.join(", ")}`;
+    return `${rule.labels.join(", ")}${detail}`;
+  });
+  return `; when ${bits.join("; ")}`;
+}
+
 /** One line: who takes the role, in which order, and what keeps them apart. */
 function describeRole(
   role: RoleAssignment,
@@ -75,8 +114,37 @@ function describeRole(
       : rotates(role)
         ? `${role.runners.join(", ")} (rotates every ${every === 1 ? "round" : `${String(every)} rounds`})`
         : `${role.runners.join(", ")}${role.runners.length > 1 ? " (in order of preference, no rotation)" : ""}`;
-  const failover = role.failover.length === 0 ? "" : `; failover ${role.failover.join(", ")}`;
-  return `${role.role}${name}: ${how}${failover}${rule === undefined ? "" : `; ${rule}`}`;
+  const tuned = [
+    ...(role.model === undefined ? [] : [`model ${role.model}`]),
+    ...(role.effort === undefined ? [] : [`effort ${role.effort}`]),
+  ];
+  const choice = tuned.length === 0 ? "" : `; ${tuned.join("; ")}`;
+  const failover =
+    role.failover.length === 0
+      ? ""
+      : `; failover ${failoverBits(role.failover, role.failoverSpecs)}`;
+  const when = role.when === undefined || role.when.length === 0 ? "" : whenText(role.when);
+  return `${role.role}${name}: ${how}${choice}${failover}${when}${rule === undefined ? "" : `; ${rule}`}`;
+}
+
+/**
+ * `plan` and `build` are printed and not run. Omitted, each repeats the role
+ * it borrows. A role that is set uses its own assignment.
+ */
+function quietRole(
+  name: "plan" | "build",
+  from: "review" | "fix",
+  profile: CapabilityProfile,
+  own: RoleConfig | undefined,
+  source: RoleConfig | undefined,
+): string | undefined {
+  if (own !== undefined) {
+    const line = describeRole(toRoleAssignment(name, profile, own), own);
+    return `${line}; nothing runs this role yet`;
+  }
+  if (source === undefined) return undefined;
+  const line = describeRole(toRoleAssignment(name, profile, source), source);
+  return `${line}; the agents of ${from}; nothing runs this role yet`;
 }
 
 /**
@@ -131,6 +199,10 @@ export function staffingOf(config: HailConfig): AgentStaffing {
         `not the agent that did the internal review: ${reviewer.distinct_from_reviewer}`;
       lines.push(describeRole(seat, reviewer, rule, ` (${id})`));
     }
+    const plan = quietRole("plan", "review", "read-only", roles.plan, roles.review);
+    const build = quietRole("build", "fix", "workspace-write", roles.build, roles.fix);
+    if (plan !== undefined) lines.push(plan);
+    if (build !== undefined) lines.push(build);
     agents[repo.slug] = lines;
     if (!apart || review === undefined || fix === undefined) continue;
 
@@ -198,5 +270,6 @@ export function staffingOf(config: HailConfig): AgentStaffing {
       });
     }
   }
+  warnings.push(...agentFitWarnings(config));
   return { agents, warnings, notes };
 }

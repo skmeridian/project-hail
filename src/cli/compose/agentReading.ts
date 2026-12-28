@@ -8,7 +8,8 @@ import type { ConfigIssue } from "../../config/errors.js";
 import { configFor, routeRepo } from "../../config/resolve.js";
 import type { AGENT_ROLES } from "../../config/schema/agents.js";
 import { agentReviewersOf } from "../../config/reviewStages.js";
-import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import { seatAgentIds } from "../../config/seats.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { isHostError } from "../../forge/types.js";
 import type { CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -40,12 +41,10 @@ export function agentSeats(
   const seat = (
     role: AgentSeat["role"],
     profile: CapabilityProfile,
-    from: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
+    from: Parameters<typeof seatAgentIds>[0] | undefined,
   ): AgentSeat[] => {
     if (from === undefined) return [];
-    const pinned = from.pinned === undefined ? [] : [from.pinned];
-    const agents = [...new Set([...from.agents, ...pinned, ...from.failover])];
-    return [{ role, profile, agents }];
+    return [{ role, profile, agents: seatAgentIds(from) }];
   };
   return [
     ...seat("review", "read-only", roles.review),

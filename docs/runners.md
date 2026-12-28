@@ -439,7 +439,9 @@ Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription
 6. **Busy sign-ins.** An agent whose sign-in has no free place does not run (see [Runs that share a sign-in](#runs-that-share-a-sign-in)). By default the job waits; with `when_busy: failover` the failover list is tried. An agent that wrote the change never reviews it for this reason.
 7. **Outcome.** `run` with a runner; `paused` when every candidate is paused, with the earliest time one may resume, so the job is re-queued without spending an attempt; or `halt` when no configured runner can ever serve the role, which stops with one notice.
 
-When another runner stands in, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
+When another runner stands in for a plain failover id, the role's model override is dropped, since a model id belongs to one runner, and the effort tier is kept. A failover written as `{ agent, model, effort }` uses the model and effort on that entry; a model left out is still dropped, and an effort left out keeps the role's effort. A `downgrade` chosen by the exhaustion policy is applied on top with `applyDowngrade`: same runner, cheaper settings.
+
+The live choice for review, fix and resolve is `chooseRole` in `src/runners/choice.ts`. It applies the first matching `when` rule, then `assign`, then a failover object's model and effort. `plan` and `build` are not run.
 
 Breakers are read fresh from the store before every decision (`assignFromStore`). If they cannot be read, the answer is `paused`: running on a runner that may be exhausted is worse than waiting. A local runner never produces a usage breaker, and `capacity` failures never pause a runner; they are retried.
 

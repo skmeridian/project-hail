@@ -20,7 +20,10 @@ function seatedIn(config: HailConfig, seat: Seat): Seated[] {
     if (agent === undefined) return [];
     const tool =
       agent.type === "cli" ? ["cli", agent.adapter] : ["direct", agent.api, agent.base_url ?? ""];
-    const model = index < own.length ? (seat.model ?? agent.model) : agent.model;
+    const standIn = index < own.length ? undefined : seat.failover[index - own.length];
+    const overlay =
+      index < own.length ? seat.model : typeof standIn === "object" ? standIn.model : undefined;
+    const model = overlay ?? agent.model;
     return [{ id, tool: tool.join(" "), model }];
   });
   return seats.flat();

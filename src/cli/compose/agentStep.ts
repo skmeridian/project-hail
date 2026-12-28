@@ -54,6 +54,7 @@ import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
 import { externalAgentsOf } from "./externalAgents.js";
+import { createTrustedLabels } from "./trustedLabels.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
@@ -190,9 +191,15 @@ export function instructionsOf(
 }
 
 /** Every agent an assignment may use, in the order they are tried. */
-const runnersOf = ({ runners, failover }: RoleAssignment): readonly string[] => [
-  ...runners,
-  ...failover,
+const runnersOf = (assignment: RoleAssignment): readonly string[] => [
+  ...new Set([
+    ...assignment.runners,
+    ...assignment.failover,
+    ...(assignment.when ?? []).flatMap((rule) => [
+      ...(rule.agents ?? []),
+      ...(rule.failover ?? []),
+    ]),
+  ]),
 ];
 
 /** The budget ledger. A reservation asks the ownership fence in its own transaction. */
@@ -418,6 +425,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
+    trustedLabels: createTrustedLabels(config, forges),
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };

@@ -224,8 +224,13 @@ describe("checkConfig", () => {
       "review: a",
       NOBODY,
       "external (second): b, c (rotates every round); not the agent that wrote the change: require; not the agent that did the internal review: prefer",
+      "plan: a; the agents of review; nothing runs this role yet",
     ]);
-    assert.deepEqual(lines({ external: "off" }), ["review: a", NOBODY]);
+    assert.deepEqual(lines({ external: "off" }), [
+      "review: a",
+      NOBODY,
+      "plan: a; the agents of review; nothing runs this role yet",
+    ]);
   });
 
   it("lists who takes each role, and says when independence or rotation cannot be had", () => {
@@ -260,6 +265,8 @@ describe("checkConfig", () => {
       "review: a, b, c (rotates every round); not the agent that wrote the change: require",
       "fix: b, a, c (rotates every round); failover c; not the agent that raised the findings: prefer",
       "resolve: b, a, c (in order of preference, no rotation); failover c; the agents of fix",
+      "plan: a, b, c (rotates every round); the agents of review; nothing runs this role yet",
+      "build: b, a, c (rotates every round); failover c; the agents of fix; nothing runs this role yet",
     ]);
     assert.deepEqual([three.warnings, three.notes], [[], []]);
     assert.match(
