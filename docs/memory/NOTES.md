@@ -12,12 +12,11 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
-## 2026-12-28: Issue builder rules revised
+## 2026-12-28: The rules for building from an issue
 
 ### Current state
 
-- ADR 0008 and the pure build rules now cover approval-bound plans, split completion, push-time safety facts and waits, test proof classification, and total failed-attempt limits. `build.place_notice_after` defaults to `2h`; `build.never_documentation` defaults to `**/prompts/**`. The rules remain uncalled.
-- Verification is in progress; the requested focused suites and static checks still need final results.
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted, and its pure rules are in `src/pipeline/build`: who may start, the order, the plan and its approval, a split and its parts, the checks before a push, the proof, and closing. Nothing calls them, and every `build` setting still has no effect.
 
 ### Next steps
 
@@ -29,54 +28,43 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
-## 2026-12-28: Issue to pull request, the publish bounds
+## 2026-12-28: Plan and build results agree with the prompts
 
 ### Current state
 
-- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) now bounds a base that keeps moving (`build.max_rechecks`, default 2), closes only for `built` or `no-change` with nothing left out and completion `full`, and never publishes the commits of a run that did not end as `built`. Documentation is by file type. A maintainer's approval of a plan clears its concerns. Nothing calls the rules, and every `build` setting still has no effect.
-- Which issue source comes second is still open.
+- For `blocked`, `too-large` and `no-change` the builder makes no further commit and leaves earlier ones. The host decides by the outcome and does not publish those commits.
+- `defuseReferences` rewrites every issue, pull request, merge request and work item reference to plain words. A number is rewritten also inside a code span. Nothing calls it yet.
+- The accepted plan and saved work are JSON. A plan or saved work that would be cut is refused. `noTest` on Run is `documentation` or `unknown`.
+- `partly-done` needs evidence. A missing test needs `noTest`. `already-done` is exactly `nothing to change`, with empty files and parts, estimate 0, and no test. `parseBuild` refuses a completion that contradicts the outcome or `leftOut`. Nothing calls the planner or the builder yet.
 
 ### Next steps
 
-- Wire the rules once an issue source and pull request creation exist.
-
-### Open questions
-
-- Which source of issues comes second, after GitHub. See ADR 0008.
+- Call them only from the builder's own rules, which are not part of this change.
 
 ---
 
-## 2026-12-28: Issue to pull request, the checks before a push
+## 2026-12-28: A plan names a premise; a build names how far it got
 
 ### Current state
 
-- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) now decides the premise, the check before a push, concerns, test proof, closing words, and what a failed part does. The pure rules are in `src/pipeline/build`. `build.ask_first` is accepted. Nothing calls any of it, and every `build` setting still has no effect.
-- A pull request is ready for review where a review is required, and a draft otherwise. A build must bring a failing test, except documentation, tests only, CI only, and a dependency update approved as exactly that patch. Which issue source comes second is still open.
+- A plan's `premise` is `still-true`, `partly-done` or `already-done`. `already-done` needs evidence the host can compare with the base commit. `partly-done` plans only what is missing. Concerns are `money`, `art`, `legal`, `security` or `approval`; the planner can only add a question.
+- A build's `completion` is `full` or `partial`. `no-change` is a valid outcome. Each proving test says whether it needs a module the build adds. `cleanClosingWords` defuses closing keywords. A continue prompt lists saved work. Nothing calls any of this yet.
 
 ### Next steps
 
-- Wire the rules once an issue source and pull request creation exist.
-
-### Open questions
-
-- Which source of issues comes second, after GitHub. See ADR 0008.
+- Call them only from the builder's own rules, which are not part of this change.
 
 ---
 
-## 2026-12-28: Issue to pull request, rules only
+## 2026-12-28: Planner and builder prompts, not wired
 
 ### Current state
 
-- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted. The pure rules are in `src/pipeline/build` (`mayBuild`, `rankBuilds`, `mayStartNext`, `judgePlan`). The `build` settings are accepted and nothing acts on them. Nothing calls the rules.
-- The roles `plan` and `build`, and a website to look at issues and pull requests, to change checked settings and to change the order, are planned. They are not built.
+- The two model calls of a builder are pure and tested: a read-only plan of one issue (`prompts/planner.md`) and a build of the accepted plan (`prompts/builder.md`). The parsers are `parsePlan` and `parseBuild`. Nothing calls them.
 
 ### Next steps
 
-- Wire the rules once an issue source and pull request creation exist.
-
-### Open questions
-
-- Whether a build's pull request starts as a draft, whether every build must bring a failing test, and which issue source comes second. See ADR 0008.
+- Call them only from the builder's own rules, which are not part of this change.
 
 ---
 

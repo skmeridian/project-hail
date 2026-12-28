@@ -1,1 +1,1 @@
-Added: repository settings `build` and the pure rules that turn an opted-in issue into a plan for a pull request (`mayBuild`, `rankBuilds`, `mayStartNext`, `judgePlan`). Nothing calls them: the settings are accepted and have no effect. ADR 0008 is accepted.
+Added: the repository settings `build` and the pure rules for building from an issue: who may start it, the order, the plan and its approval, a split into parts, the checks before a push, the proof, and when an issue may be closed. ADR 0008 is accepted. Nothing calls the rules yet, and the settings have no effect.
