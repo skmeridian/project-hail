@@ -57,6 +57,13 @@ const keptAnswer = z.object({
       z.object({ kind: z.literal("fixed"), finding: text, sha: text }),
       z.object({ kind: z.literal("declined"), finding: text, reason: text, specRef: text }),
       z.object({ kind: z.literal("deferred"), finding: text, note: text, tracking: text }),
+      z.object({
+        kind: z.literal("no-change"),
+        finding: text,
+        ground: z.enum(["not-ours", "needs-person", "repo-rule", "not-a-problem"]),
+        reason: text,
+        source: text,
+      }),
     ]),
   ),
   internalIds: z.array(text),
@@ -109,6 +116,14 @@ export function keepAnswer(
           return { kind: item.kind, finding, reason: item.reason, specRef: item.specRef };
         case "deferred":
           return { kind: item.kind, finding, note: item.note, tracking: item.tracking };
+        case "no-change":
+          return {
+            kind: item.kind,
+            finding,
+            ground: item.ground,
+            reason: item.reason,
+            source: item.source,
+          };
       }
     }),
     internalIds: [...kept.internalIds],
@@ -269,6 +284,8 @@ async function recover(deps: AgentStepDeps, at: LostRound): Promise<void> {
   const unmeasured = {
     observeClaim: () =>
       Promise.resolve({ shaOnBranch: null, testExists: null, run: { kind: "not-run" as const } }),
+    // The checkout is gone, so the source file cannot be looked up: an `infra-error`, not a refusal.
+    sourceFile: () => Promise.reject(new Error("the checkout is gone")),
   };
   const judged = await judgeClaims(unmeasured, { dispositions }, await at.specLines(), fix);
   const threads = await readableThreads(

@@ -77,9 +77,10 @@ export interface FixAnswers {
 }
 
 /**
- * How each judgement of the host counts. A deferral, a refused claim and a
- * finding left without an answer are attempts: a fixer that defers everything
- * goes round in the same circle as one whose fixes do not hold.
+ * How each judgement of the host counts. A deferral, a no-change left open,
+ * a refused claim and a finding left without an answer are attempts: a fixer
+ * that leaves a finding unedited, or defers everything, goes round in the
+ * same circle as one whose fixes do not hold.
  *
  * Invariant: the type is exhaustive, so a new judgement cannot be added
  * without deciding here whether it bounds the loop.
@@ -90,6 +91,7 @@ const COUNTS_AS: Readonly<Record<ClaimJudgement, "attempted" | "unproven" | "unt
   refuted: "attempted",
   rejected: "attempted",
   deferred: "attempted",
+  "left-open": "attempted",
   unanswered: "attempted",
   unproven: "unproven",
   "infra-error": "untested",

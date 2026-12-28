@@ -271,6 +271,13 @@ export interface FixCheckout extends Checkout {
     readonly test?: string;
     readonly testName?: string;
   }): Promise<FixClaimObservation>;
+  /**
+   * The git mode of `path` at the commit this round is judged against: the
+   * head that was pushed, or the unchanged checkout when nothing was. Null
+   * when the path is unsafe or is not in that commit. A symlink is reported
+   * as `120000` and is not followed.
+   */
+  sourceFile(path: string): Promise<string | null>;
 }
 
 /** The only way the fix handler gets a checkout. */

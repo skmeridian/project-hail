@@ -15,7 +15,13 @@ import { advisoryRoundOpen, endAdvisoryRound } from "./advisoryFix.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
-import { answerThreads, postFixSummary, renderFixSummary } from "./fixAfter.js";
+import {
+  acceptedNoChange,
+  answerThreads,
+  noChangeSentence,
+  postFixSummary,
+  renderFixSummary,
+} from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { isDone, markDone } from "./effect.js";
@@ -573,24 +579,28 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fix,
       readable,
     );
-    const leftQueue = await leftQueueSentence(left, pushed);
-    const summary = renderFixSummary(
-      newHead,
-      result.summary,
-      judged,
-      unanswered,
-      settings,
-      pushed,
-      checks,
-    );
-    const posted = await postFixSummary(
-      deps,
-      audience,
-      leftQueue === null ? summary : `${summary}\n\n${leftQueue}`,
-      pushed,
-    );
-    if (leftQueue !== null && (posted === "posted" || posted === "already")) {
-      await toldLeftQueue(left);
+    // A round that only leaves findings unchanged posts one stop, not the "nothing to push" summary.
+    const leavesUnchanged = mode === "answered" && judged.some(acceptedNoChange);
+    if (!leavesUnchanged) {
+      const leftQueue = await leftQueueSentence(left, pushed);
+      const summary = renderFixSummary(
+        newHead,
+        result.summary,
+        judged,
+        unanswered,
+        settings,
+        pushed,
+        checks,
+      );
+      const posted = await postFixSummary(
+        deps,
+        audience,
+        leftQueue === null ? summary : `${summary}\n\n${leftQueue}`,
+        pushed,
+      );
+      if (leftQueue !== null && (posted === "posted" || posted === "already")) {
+        await toldLeftQueue(left);
+      }
     }
     const tally = `${String(resolvedThreads)} thread(s) resolved`;
     if (mode === "shadow") {
@@ -612,6 +622,29 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         })
         .map(({ finding }) => finding);
       for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
+      if (leavesUnchanged) {
+        for (const finding of work.findings) {
+          if (!handedBack.includes(finding.id)) await markDone(kit, scope, leftOpenRow(finding));
+        }
+        const why = judged
+          .filter(acceptedNoChange)
+          .map((claim) => noChangeSentence(claim, settings.commandTags))
+          .join(" ");
+        const notice = stopNotice(
+          "gate-blocked",
+          at,
+          {
+            reason: "fixer-no-change",
+            what: "The fixer left a finding unchanged, and the finding stays open.",
+            why,
+          },
+          [
+            "Make the change where it belongs.",
+            `To give a maintainer instruction, write a \`Spec:\` line in the description and comment ${tagHint(scope.settings.tags.retry)}.`,
+          ],
+        );
+        return stopWith(notice, `the fixer left a finding unchanged; ${tally}`);
+      }
       const open =
         work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
       if (open > 0) {

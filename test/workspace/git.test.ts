@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import type { Exec, ExecResult, ExecSpec } from "../../src/workspace/exec.js";
 import { buildGitEnv, GitError, GitRunner, splitOutput } from "../../src/workspace/git.js";
+import { listedFileMode } from "../../src/workspace/hostGit.js";
 
 // Invented values. Deliberately not shaped like any real credential format.
 const PASSWORD = "invented-pass-phrase";
@@ -231,5 +232,21 @@ describe("splitOutput", () => {
   it("accepts LF and CRLF line endings", () => {
     assert.deepEqual(splitOutput("a\r\nb\nc\r\n", "line"), ["a", "b", "c"]);
     assert.deepEqual(splitOutput("a b\0c\0", "nul"), ["a b", "c"]);
+  });
+});
+
+describe("listedFileMode", () => {
+  const listed =
+    [
+      "100644 blob aaa\tvendor/header.js",
+      "120000 blob bbb\tvendor/link.js",
+      "040000 tree ccc\tvendor",
+    ].join("\0") + "\0";
+
+  it("reads the entry's own mode and does not follow a symlink", () => {
+    assert.equal(listedFileMode(listed, "vendor/header.js"), "100644");
+    assert.equal(listedFileMode(listed, "vendor/link.js"), "120000");
+    assert.equal(listedFileMode(listed, "vendor"), "040000");
+    assert.equal(listedFileMode(listed, "vendor/missing.js"), null);
   });
 });

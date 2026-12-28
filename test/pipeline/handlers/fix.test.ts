@@ -1246,6 +1246,93 @@ test("findings a round left open are worked on again when a person asks, and new
   assert.equal(other.agents.calls.length, 2, "the same id, another finding");
 });
 
+const unchanged = (finding: string, ground = "not-ours"): unknown => ({
+  finding,
+  kind: "no-change",
+  ground,
+  reason: "The upstream copy has to change.",
+  source: "vendor/header.js",
+});
+
+test("a round that only leaves findings unchanged posts one notice and no summary", async () => {
+  const w = await ready();
+  const head = w.head();
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(
+    fixed({
+      dispositions: [unchanged("F1"), unchanged(thread.id, "repo-rule")],
+      threadReplies: [{ threadId: thread.id, body: "Leaving it.", resolves: true }],
+    }),
+  );
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fixer-no-change");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.deepEqual(w.posted(), [], "no nothing-to-push summary");
+  assert.equal(notices(outcome).length, 1);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /fixer-no-change/u);
+  assert.match(told, /left unchanged/u);
+  assert.match(told, /copy taken from elsewhere or generated/u);
+  assert.match(told, /vendor\/header\.js/u);
+  assert.match(told, /The upstream copy has to change/u);
+  assert.match(told, /repository's written rules forbid/u);
+  assert.match(told, /Make the change where it belongs/u);
+  assert.match(told, /`Spec:` line in the description and comment `bot:retry`/u);
+  assert.doesNotMatch(told, /nothing to push/u);
+  const [after] = w.host.peekThreads(w.pr);
+  assert.equal(after?.resolved, false);
+  assert.match(after?.replies[0]?.body ?? "", /left unchanged/u);
+  assert.doesNotMatch(after?.replies[0]?.body ?? "", /^(?:Fixed in|Declined\.|Deferred to)/u);
+  assert.equal(
+    await w.effects.has(THREAD, "thread-settled", `${thread.id}:${after?.replies[0]?.id ?? ""}`),
+    false,
+  );
+  const rows = await w.verdicts.atHead(THREAD, head);
+  assert.deepEqual(
+    rows.map(({ source, verdict }) => [source, verdict]),
+    [["internal", "changes"]],
+  );
+
+  const again = await run(w);
+  assert.equal(again.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 1, "no model is asked the same again");
+  assert.deepEqual(followUpKinds(again), ["run.notice"]);
+});
+
+test("a pushed round names an accepted no-change on the finding's line", async () => {
+  const f2: Finding = { ...F1, id: "F2", title: "Copied header", file: "vendor/header.js" };
+  const w = await ready({ findings: [F1, f2] });
+  w.agents.script(
+    fixed({
+      dispositions: [
+        {
+          finding: "F1",
+          kind: "fixed",
+          sha: COMMIT,
+          test: "test/widget.test.ts",
+          testName: "counts",
+        },
+        unchanged("F2", "needs-person"),
+      ],
+    }),
+  );
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
+  assert.ok(w.fixCheckouts.calls.includes("sourceFile"));
+  const [summary] = w.posted();
+  assert.match(summary ?? "", /What the host found:/u);
+  assert.match(summary ?? "", /F1: claimed fixed, verified/u);
+  assert.match(
+    summary ?? "",
+    /F2 was left unchanged \(it needs something only a person can supply or approve\)\. Source: vendor\/header\.js\. The upstream copy has to change\./u,
+  );
+});
+
 test("a rejected decline is not an answer: one notice, no pass", async () => {
   const w = await answering(decline("S-00000000"));
   const outcome = await run(w);

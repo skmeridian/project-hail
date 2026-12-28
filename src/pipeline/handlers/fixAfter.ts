@@ -8,9 +8,14 @@ import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
 import { guardOutbound } from "../outboundGuard.js";
-import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
+import {
+  decideThreadResolution,
+  judgeDecline,
+  judgeFixClaim,
+  judgeNoChange,
+} from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ClaimJudgement, FixClaimCheck } from "../types.js";
+import type { ClaimJudgement, FixClaimCheck, NoChangeGround } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { checkNotes } from "./fixCheckStop.js";
@@ -40,10 +45,11 @@ export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
-  readonly claimed: "fixed" | "declined" | "deferred";
+  readonly claimed: "fixed" | "declined" | "deferred" | "no-change";
   /**
    * `verified` and `accepted` (a decline that cites a trusted instruction
-   * line) close the finding; everything else leaves it open.
+   * line) are claims that stood. `left-open` is an accepted `no-change`.
+   * None of them is a pass: a decline and a no-change leave the finding open.
    */
   readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
@@ -51,6 +57,11 @@ export interface JudgedClaim {
   /** The claimed commit and the test that proved it, on a verified claim only. */
   readonly sha?: string;
   readonly test?: string;
+  /** On a `no-change`: why the fixer would not edit, and the file it pointed at. */
+  readonly ground?: NoChangeGround;
+  readonly source?: string;
+  /** The fixer's reason, only when the no-change was accepted. Untrusted text. */
+  readonly because?: string;
   /**
    * The canonical answer, one line, present only where the claim stands and
    * has everything the form names: `Fixed in <sha>. Test: <test>`,
@@ -67,17 +78,32 @@ const flat = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0
  *
  * Invariant: a claim is verified by what the host measured on the pushed
  * branch, never by its wording; a decline counts only against a trusted
- * instruction line; a deferral closes nothing. A measurement that could not
- * be made is an `infra-error`, never verified and never refuted.
+ * instruction line; a deferral and a no-change close nothing. A no-change
+ * whose source is not a regular file of the judged commit is rejected. A
+ * measurement that could not be made is an `infra-error`, never verified
+ * and never refuted.
  */
 export async function judgeClaims(
-  checkout: Pick<FixCheckout, "observeClaim">,
+  checkout: Pick<FixCheckout, "observeClaim" | "sourceFile">,
   result: Pick<CheckedFixResult, "dispositions">,
   specLines: readonly string[],
-  settings: FixSettings,
+  settings: Pick<FixSettings, "claimPolicy">,
 ): Promise<JudgedClaim[]> {
   const judged: JudgedClaim[] = [];
   for (const claim of result.dispositions) {
+    if (claim.kind === "no-change") {
+      const decision = await judgeNoChange(claim.source, (path) => checkout.sourceFile(path));
+      judged.push({
+        finding: claim.finding,
+        claimed: "no-change",
+        judgement: decision.kind,
+        ground: claim.ground,
+        source: claim.source,
+        ...(decision.kind === "rejected" ? { reason: decision.reason } : {}),
+        ...(decision.kind === "left-open" ? { because: claim.reason } : {}),
+      });
+      continue;
+    }
     if (claim.kind === "deferred") {
       const issue = /^#\d+$/u.test(claim.tracking.trim()) ? claim.tracking.trim() : null;
       judged.push({
@@ -145,10 +171,16 @@ export function claimOfThread(
   return judged.find((claim) => claim.finding === threadId) ?? null;
 }
 
-/** A judged claim as `decideThreadResolution` takes it. A decline or a deferral, like silence, closes nothing. */
+/** A judged claim as `decideThreadResolution` takes it. A decline, a deferral or a no-change, like silence, closes nothing. */
 function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | null {
-  if (claim === null || claim.judgement === "deferred" || claim.judgement === "accepted")
+  if (
+    claim === null ||
+    claim.judgement === "deferred" ||
+    claim.judgement === "accepted" ||
+    claim.judgement === "left-open"
+  ) {
     return null;
+  }
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
@@ -168,8 +200,61 @@ const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0
 
 const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
 
+/** How long of the fixer's own reason is quoted. The notice field is capped again around it. */
+const REASON_CAP = 500;
+
+const GROUND_WORDS: Readonly<Record<NoChangeGround, string>> = {
+  "not-ours": "a copy taken from elsewhere or generated, so its source has to change",
+  "needs-person": "it needs something only a person can supply or approve",
+  "repo-rule": "the repository's written rules forbid the change",
+  "not-a-problem": "the finding is wrong",
+};
+
+/** An accepted no-change: the host found the source file and left the finding open. */
+export function acceptedNoChange(claim: JudgedClaim): claim is JudgedClaim & {
+  readonly ground: NoChangeGround;
+  readonly source: string;
+  readonly because: string;
+} {
+  return (
+    claim.claimed === "no-change" &&
+    claim.judgement === "left-open" &&
+    claim.ground !== undefined &&
+    claim.source !== undefined &&
+    claim.because !== undefined
+  );
+}
+
+/**
+ * One sentence for an accepted no-change: the finding, the ground in plain
+ * words, the source file, and the fixer's reason. The reason is untrusted
+ * and is capped. The sentence is also what a notice quotes.
+ */
+export function noChangeSentence(
+  claim: {
+    readonly finding: string;
+    readonly ground: NoChangeGround;
+    readonly source: string;
+    readonly because: string;
+  },
+  commandTags: readonly string[],
+): string {
+  const because = guardOutbound(claim.because.replace(/\s+/gu, " ").trim(), {
+    origin: "untrusted",
+    maxChars: REASON_CAP,
+    commandTags,
+  }).text;
+  const source = claim.source.replace(/\s+/gu, " ").trim();
+  const tail = because === "" ? "" : ` ${because}`;
+  const line =
+    `${cleanId(claim.finding)} was left unchanged (${GROUND_WORDS[claim.ground]}). ` +
+    `Source: ${source}.${tail}`;
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
 /** One host-written statement per finding: what was claimed and what the host found. */
-function statement(claim: JudgedClaim): string {
+function statement(claim: JudgedClaim, commandTags: readonly string[]): string {
+  if (acceptedNoChange(claim)) return noChangeSentence(claim, commandTags);
   const why = claim.reason === undefined ? "" : ` (${cleanId(claim.reason)})`;
   return `${cleanId(claim.finding)}: claimed ${claim.claimed}, ${claim.judgement}${why}`;
 }
@@ -207,11 +292,12 @@ export function renderThreadReply(
 ): string {
   const guard = (text: string, maxChars: number): string =>
     guardOutbound(text, { origin: "untrusted", maxChars, commandTags: settings.commandTags }).text;
+  const said = claim === null ? "" : statement(claim, settings.commandTags);
   const first =
     claim === null
       ? "**Hail:** the fixer gave no disposition for this thread; the reply below is its own and the thread stays open."
       : claim.answer === undefined
-        ? `**Hail:** ${statement(claim)}.`
+        ? `**Hail:** ${said.endsWith(".") ? said : `${said}.`}`
         : guard(claim.answer, 500);
   const marker = replyMarker(reply.threadId, newHead, settings);
   const open = claim !== null && nothingProved(claim) ? [PERSON_DECIDES, ""] : [];
@@ -486,7 +572,7 @@ export function renderFixSummary(
     }).text,
   ];
   if (judged.length > 0) lines.push("", "What the host found:");
-  for (const claim of judged) lines.push(`- ${statement(claim)}`);
+  for (const claim of judged) lines.push(`- ${statement(claim, settings.commandTags)}`);
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }

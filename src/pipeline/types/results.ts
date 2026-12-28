@@ -92,7 +92,12 @@ export interface ReviewResult {
  *   force; otherwise the finding stays open. A model cannot decline on its own word.
  * - `deferred`: left for later, with a note and a `tracking` reference (an
  *   issue the host can read). The host rejects a deferral without one.
+ * - `no-change`: the fixer would not edit this repository. `ground` says why.
+ *   `source` is a file here that shows it. The host checks that file and
+ *   leaves the finding open. A decline still needs a maintainer instruction.
  */
+export type NoChangeGround = "not-ours" | "needs-person" | "repo-rule" | "not-a-problem";
+
 export type Disposition =
   | {
       readonly finding: string;
@@ -115,6 +120,15 @@ export type Disposition =
       readonly note: string;
       /** Where the deferred work is tracked. Optional in the type for contract v1 results; required by the host. */
       readonly tracking?: string;
+    }
+  | {
+      readonly finding: string;
+      readonly kind: "no-change";
+      readonly ground: NoChangeGround;
+      /** Why, and who or what has to act. The fixer's own words. */
+      readonly reason: string;
+      /** A file in this repository that shows why the change does not belong here. */
+      readonly source: string;
     };
 
 /**
@@ -149,13 +163,14 @@ export type FixClaimCheck =
 
 /**
  * What the host made of one finding after a fix round: the check of a claimed
- * fix, the answer to a decline (`accepted`, `rejected`), a deferral, or no
- * answer at all. Stored as `judged` in the `fix-claims` record, so the names
- * are a stable contract. A new one must say in the no-progress detector
- * (`COUNTS_AS`) how it counts; the type check fails until it does.
+ * fix, the answer to a decline (`accepted`, `rejected`), a deferral, a
+ * no-change the host left open (`left-open`), or no answer at all. Stored as
+ * `judged` in the `fix-claims` record, so the names are a stable contract. A
+ * new one must say in the no-progress detector (`COUNTS_AS`) how it counts;
+ * the type check fails until it does.
  */
 export type ClaimJudgement =
-  FixClaimCheck["kind"] | "accepted" | "rejected" | "deferred" | "unanswered";
+  FixClaimCheck["kind"] | "accepted" | "rejected" | "deferred" | "left-open" | "unanswered";
 
 /** A reply the fixer wants posted in a review thread. The host posts it; the agent cannot. */
 export interface ThreadReplyRequest {

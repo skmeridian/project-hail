@@ -6,6 +6,7 @@ import {
   identifySpecLines,
   judgeDecline,
   judgeFixClaim,
+  judgeNoChange,
   specLineId,
 } from "../../../src/pipeline/protocol/index.js";
 import type {
@@ -49,6 +50,54 @@ function checkOf(
 ): FixClaimCheck {
   return judgeFixClaim(claim, { ...good, ...observed }, policy);
 }
+
+describe("judgeNoChange", () => {
+  const look = (
+    mode: string | null,
+  ): { readonly seen: string[]; ask: (source: string) => Promise<string | null> } => {
+    const seen: string[] = [];
+    return {
+      seen,
+      ask: (source) => {
+        seen.push(source);
+        return Promise.resolve(mode);
+      },
+    };
+  };
+  const rejected = { kind: "rejected" as const, reason: "source-not-file" as const };
+
+  it("accepts a regular file of the checkout", async () => {
+    const file = look("100644");
+    assert.deepEqual(await judgeNoChange("vendor/header.js", file.ask), { kind: "left-open" });
+    assert.deepEqual(file.seen, ["vendor/header.js"]);
+    assert.deepEqual(await judgeNoChange("src/a.ts", look("100755").ask), { kind: "left-open" });
+  });
+
+  it("rejects a missing file", async () => {
+    const file = look(null);
+    assert.deepEqual(await judgeNoChange("vendor/header.js", file.ask), rejected);
+    assert.deepEqual(file.seen, ["vendor/header.js"]);
+  });
+
+  it("rejects a path that leaves the repository without looking it up", async () => {
+    for (const source of ["../outside", "a/../../b", "/etc/passwd", "C:/windows", "a\\b", ""]) {
+      const file = look("100644");
+      assert.deepEqual(await judgeNoChange(source, file.ask), rejected, source);
+      assert.deepEqual(file.seen, [], source);
+    }
+  });
+
+  it("rejects a symlink and any other mode", async () => {
+    for (const mode of ["120000", "040000", "160000", "100664"]) {
+      assert.deepEqual(await judgeNoChange("vendor/link.js", look(mode).ask), rejected, mode);
+    }
+  });
+
+  it("measures nothing when the lookup fails", async () => {
+    const ask = (): Promise<string | null> => Promise.reject(new Error("git failed"));
+    assert.deepEqual(await judgeNoChange("vendor/header.js", ask), { kind: "infra-error" });
+  });
+});
 
 describe("judgeFixClaim", () => {
   it("verifies a claim only when everything was observed to hold", () => {

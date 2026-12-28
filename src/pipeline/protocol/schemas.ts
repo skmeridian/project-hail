@@ -120,6 +120,14 @@ const disposition = z.discriminatedUnion("kind", [
   }),
   z.object({ finding: answeredId, kind: z.literal("declined"), reason: text, specRef: line }),
   z.object({ finding: answeredId, kind: z.literal("deferred"), note: text, tracking: line }),
+  // `source` is judged against the checkout later. A path that leaves the tree is a rejected answer, not an invalid result.
+  z.object({
+    finding: answeredId,
+    kind: z.literal("no-change"),
+    ground: z.enum(["not-ours", "needs-person", "repo-rule", "not-a-problem"]),
+    reason: text,
+    source: line,
+  }),
 ]);
 
 /**

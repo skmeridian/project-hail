@@ -273,6 +273,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "findings-not-decreasing": "The number of findings does not go down from round to round.",
   "fix-answer-not-posted": "The answers of the fixer could not be posted.",
   "fix-too-large": "The fix is larger than a size limit leaves room for, so it was not pushed.",
+  "fixer-no-change":
+    "The fixer left a finding unchanged, and a person has to change it where it belongs or give an instruction.",
   "forge-not-found": "The code host did not find what was to be merged.",
   "forge-not-mergeable": "The code host says that it cannot be merged.",
   "forge-protection-refused": "The branch rules of the code host refused the merge.",

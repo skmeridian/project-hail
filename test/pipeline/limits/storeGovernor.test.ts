@@ -351,6 +351,7 @@ describe("storeGovernor", () => {
     ["refuted", "fixed"],
     ["rejected", "declined"],
     ["deferred", "deferred"],
+    ["left-open", "no-change"],
     ["unanswered", null],
     ["unproven", "fixed"],
   ] as const) {

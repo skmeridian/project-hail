@@ -48,7 +48,7 @@ export function warningText(findings: readonly SizeFinding[]): string | undefine
 const NOT_CONVERGING: Readonly<Record<string, string>> = {
   oscillation: "a fix brought back something an earlier fix had removed",
   "repeated-finding":
-    "the same finding came back after every fix round, whether the fixer fixed, declined, deferred or skipped it",
+    "the same finding came back after every fix round, whether the fixer fixed, declined, deferred, left it unchanged or skipped it",
   "reviewer-flip-flop": "the reviewer keeps raising a different finding on the same lines",
   "only-minor-findings":
     "the reviewer keeps asking for changes without a finding severe enough to block",

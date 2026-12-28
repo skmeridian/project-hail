@@ -260,7 +260,7 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   exercised as held-back effects too.
  * - A round that starts from a commit of shadow mode never sends, whatever the
  *   mode is by then.
- * - A run with a rejected decline is never "answered".
+ * - A run with a rejected decline, or a no-change whose source is not a file, is never "answered".
  * - Before a push is sent, the agents that worked in the checkout are
  *   recorded as the authors of the commit it sends, and the round's answer is
  *   kept, so a crash after the push loses neither.
@@ -527,7 +527,7 @@ export async function finishInCheckout(
       const judged = answered ? await judge() : [];
       const rejected = judged.filter((claim) => claim.judgement === "rejected").length;
       if (answered && rejected === 0) {
-        // Every finding was declined on good ground or deferred: a finished round, not a failure.
+        // Every finding was declined on good ground, deferred, or left unchanged: a finished round.
         return { newHead: headSha, result, judged, mode: "answered" };
       }
       if (rejected > 0) {
