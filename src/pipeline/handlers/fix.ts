@@ -15,12 +15,15 @@ import { advisoryRoundOpen, endAdvisoryRound } from "./advisoryFix.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
+import { decideFirst } from "./decideFirst.js";
 import {
   acceptedNoChangeFacts,
   answerThreads,
   blocksAsNoChange,
   leftOpenDetail,
+  leftOpenKey,
   noChangeNoticeWhy,
+  noChangeWhat,
   openAnswerFacts,
   postFixSummary,
   renderFixSummary,
@@ -64,7 +67,7 @@ import {
   requestsThatStart,
   stillRequested,
 } from "./requestStart.js";
-import { diffHash, presentBase } from "./reviewedBase.js";
+import { presentBase } from "./reviewedBase.js";
 import type { Scene } from "./reviewPost.js";
 import { unpushedCommitOf } from "./reviewSubject.js";
 import {
@@ -150,6 +153,10 @@ interface QueueWork {
  *   facts of the notice, so a later job posts that same notice once. Only a
  *   blocking no-change stops the pull request, and the notice also names the
  *   other blocking findings left open.
+ * - When `fix.decide_first` is on, one read-only call on the fixer's agent
+ *   can withhold a blocking finding before the queue is left. It is not a
+ *   fix round and not a fixer retry. A person's request skips it, and
+ *   nothing stored withholds.
  * - A declined external finding is recorded as declined, not as that
  *   reviewer's approval. The external stage looks once more; when the
  *   reviewer still asks for changes the loop ends in one notice.
@@ -245,9 +252,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       key: `${headSha}:${id}`,
     });
     // By its text too: another review at this head may give the same id to another finding.
-    const leftOpenRow = ({ id, fingerprint }: StoredFinding) => ({
+    const leftOpenRow = (finding: StoredFinding) => ({
       ...{ threadKey, kind: LEFT_OPEN_EFFECT, head: headSha },
-      key: `${headSha}:${id}:${diffHash(JSON.stringify([fingerprint.path, fingerprint.line, fingerprint.titleHash]))}`,
+      key: leftOpenKey(headSha, finding),
     });
     // One row for the head. Its key is the head, so it is not a per-finding row.
     const roundRow = { threadKey, kind: LEFT_OPEN_EFFECT, head: headSha, key: headSha };
@@ -322,7 +329,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         at,
         {
           reason: "fixer-no-change",
-          what: "The fixer left a finding unchanged, and the finding stays open.",
+          what: noChangeWhat(facts),
           why: noChangeNoticeWhy(facts, answers, settings.commandTags),
         },
         ["Make the change where it belongs.", reviewAgain],
@@ -386,7 +393,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       look.length > 0
         ? { kind: "done", reason: "findings-open", summary, followUps: look }
         : stopWith(openNotice(count), summary);
-    const findings = fresh.length === 0 ? all : fresh;
+    let findings: readonly StoredFinding[] = fresh.length === 0 ? all : fresh;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
       const unreadable = work.unreadable > 0;
       const reason = unreadable ? "external-unreadable" : "external-declined";
@@ -555,6 +562,25 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       signal: ctx.signal,
       maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
     });
+    // Once more, directly before the run: what follows is paid for.
+    if (startedBy.length > 0 && !(await wanted())) {
+      skipped("request-gone");
+      return requestGone;
+    }
+    const looked = await decideFirst(deps, {
+      ...{ ctx, scope, threadKey, pull, headSha, fix, findings, files, asksAgain, at },
+      blockingIds: work.blockingIds,
+      specLines: instructions.specLines,
+      commandTags: settings.commandTags,
+      actions: ["Make the change where it belongs.", reviewAgain],
+      fixRuns,
+      authorTrusted: repoContentTrusted(consent, pull.headIsFork),
+      raisedBy: () => reviewersAt(history, headSha),
+    });
+    if (looked.kind === "stop") return looked.outcome;
+    findings = looked.findings;
+    const withheldFacts = looked.withheld;
+    const carriedFacts = looked.carried;
     const promptInput: FixPromptInput = {
       checkOutput,
       pull,
@@ -568,11 +594,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       nonce,
       lineAllowance: governed.lineAllowance,
     };
-    // Once more, directly before the run: what follows is paid for.
-    if (startedBy.length > 0 && !(await wanted())) {
-      skipped("request-gone");
-      return requestGone;
-    }
     // A queued pull request could merge with the findings still open, and its branch takes no push.
     // Before the ticket: when this fails, no run and no budget has to be given back.
     if (writeModeOf(host, pr.repo) === "live") {
@@ -677,11 +698,16 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
             })
             .map(({ finding }) => finding)
         : [];
-    const open = work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
-    // Only a blocking finding left unchanged stops the pull request. An advisory one is named in the summary and the round goes on.
+    const carriedIds = new Set(carriedFacts.map((fact) => fact.finding));
+    const open =
+      work.blockingIds.filter((id) => !handedBack.includes(id) && !carriedIds.has(id)).length +
+      work.unreadable;
+    // Only a blocking finding left unchanged stops the pull request. An advisory one is named
+    // in the summary and the round goes on. A finding the decision withheld counts the same.
     const stopForNoChange =
       mode === "answered" &&
-      judged.some((claim) => blocksAsNoChange(claim, work.blockingIds, handedBack));
+      (withheldFacts.some((fact) => work.blockingIds.includes(fact.finding)) ||
+        judged.some((claim) => blocksAsNoChange(claim, work.blockingIds, handedBack)));
     // The summary goes out before any declined or left-open row. A failed post then retries the
     // round; rows written first would make the retry stop as external-declined and skip the summary.
     if (!stopForNoChange) {
@@ -694,6 +720,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         settings,
         pushed,
         checks,
+        [...withheldFacts, ...carriedFacts],
       );
       const posted = await postFixSummary(
         deps,
@@ -716,27 +743,29 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (mode === "answered") {
       if (forExternal) await endAdvisoryRound(kit, scope, threadKey, headSha);
       for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
-      const facts = acceptedNoChangeFacts(judged);
+      const facts = [...withheldFacts, ...acceptedNoChangeFacts(judged)];
       const answers = openAnswerFacts(judged, work.blockingIds, handedBack);
       const judgedKeys = judged.flatMap((claim) => {
         const finding = work.findings.find((item) => item.id === claim.finding);
         return finding === undefined ? [] : [leftOpenRow(finding).key];
       });
-      // One row first, naming every finding left open. A crash after it posts this notice
-      // and does not ask a model about those findings.
-      if (stopForNoChange || open > 0) {
-        await rememberLeftOpen(
-          stopForNoChange ? facts : [],
-          stopForNoChange ? answers : [],
-          handedBack,
-          judgedKeys,
-        );
-      }
+      // Every answered round stores its facts. A later job reads only what is still open.
+      // A carried finding is not stamped onto this head: that would tell the person again.
+      await rememberLeftOpen(facts, answers, [...handedBack, ...carriedIds], judgedKeys);
       if (stopForNoChange) {
         return stopWith(
           unchangedNotice(facts, answers),
           `the fixer left a finding unchanged; ${tally}`,
         );
+      }
+      if (open === 0 && carriedFacts.length > 0) {
+        await markDone(kit, scope, terminal);
+        return {
+          kind: "done",
+          reason: "fixer-no-change",
+          summary: "stopped: fixer-no-change, already told",
+          followUps: [],
+        };
       }
       if (open > 0) {
         return leftOpen(`the round is finished and findings stay open; ${tally}`, open);

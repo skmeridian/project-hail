@@ -20,7 +20,7 @@ Only a ground the host can prove counts. The step names one to three passages; t
 
 The step is off by default (`fix.decide_first`). Turning it on requires a non-empty list of model names (`fix.decide_first_models`), so the call is bound to models the operator named. It has its own time limit (`fix.decide_first_minutes`).
 
-Nothing calls the step yet. The prompt, the parser and the judge are in the tree; a later change wires them into the fix handler. A proven ground maps onto the fixer's no-change grounds: `elsewhere` to `not-ours`, `person` to `needs-person`, `rule` to `repo-rule`.
+The fix handler calls the step when `fix.decide_first` is on, before it leaves the merge queue and before the fixer's ticket. The prompt, the parser and the judge are what it uses. A proven ground maps onto the fixer's no-change grounds: `elsewhere` to `not-ours`, `person` to `needs-person`, `rule` to `repo-rule`.
 
 ## Consequences
 

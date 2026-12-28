@@ -43,6 +43,7 @@ import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import { changeAgainst, placeCommit } from "../../workspace/unpushedCheckout.js";
 import { HeadMovedError, PushOutcomeUnknownError } from "../../workspace/types.js";
+import { isCommitId } from "../../util/commitId.js";
 import type {
   CachePolicy,
   CommitIdentity,
@@ -240,6 +241,22 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       options
         .hostGitFor(request.pull.ref.repo)
         .contains(workspace, workspace.headSha, sha, request.signal),
+    // The host's git directory, never the directory an agent is given.
+    textAt: (commit, path) =>
+      options.hostGitFor(request.pull.ref.repo).fileText(workspace, commit, path, request.signal),
+    blobAt: (commit, path) =>
+      options.hostGitFor(request.pull.ref.repo).blobOf(workspace, commit, path, request.signal),
+    mergeBase: async () => {
+      const tip = await baseTipOf(request, workspace);
+      const read = await git.run(["merge-base", tip, workspace.headSha], {
+        cwd: workspace.hostDir,
+        gitDir: workspace.gitDir,
+        signal: request.signal,
+        okExitCodes: [0, 1],
+      });
+      const sha = read.stdout.trim();
+      return read.exitCode === 0 && isCommitId(sha) ? sha : "unknown";
+    },
     workspaceId: lease.workspace.resourceId,
     release: (options?: ReleaseOptions) => lease.release(options),
   });

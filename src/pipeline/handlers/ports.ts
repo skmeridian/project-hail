@@ -192,6 +192,25 @@ export interface Checkout {
   baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | "unknown" | null>;
   /** The new files of this change whose name or number the base, read from the remote now, has given away. */
   takenNames(): Promise<readonly TakenName[]>;
+  /**
+   * The text of `path` at `commit`, read in the host's git directory, never
+   * from the agent's working tree. Null when the path is unsafe, absent, not
+   * a regular file, larger than 1 MiB, or the commit is not there. A symlink
+   * is not followed. A failure of git itself throws.
+   */
+  textAt(commit: string, path: string): Promise<string | null>;
+  /**
+   * The blob id of a regular file at `commit`, read the same way as
+   * {@link textAt}. Null when there is no regular file there or the commit
+   * is not there. A symlink is not followed. A failure of git itself throws.
+   */
+  blobAt(commit: string, path: string): Promise<string | null>;
+  /**
+   * The merge base of the pull request's head and the base branch's tip, the
+   * same base a diff is taken from. `"unknown"` when the two have no commit
+   * in common. Read from the host's git.
+   */
+  mergeBase(): Promise<string>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**

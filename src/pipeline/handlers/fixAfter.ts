@@ -16,8 +16,14 @@ import {
   judgeNoChange,
 } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ClaimJudgement, FixClaimCheck, NoChangeGround } from "../types.js";
+import type {
+  ClaimJudgement,
+  FindingFingerprint,
+  FixClaimCheck,
+  NoChangeGround,
+} from "../types.js";
 import type { Scope } from "./common.js";
+import { diffHash } from "./reviewedBase.js";
 import { effect, markDone } from "./effect.js";
 import { checkNotes } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
@@ -243,6 +249,22 @@ export interface NoChangeFact {
   readonly ground: NoChangeGround;
   readonly source: string;
   readonly reason: string;
+  /** The passage that stood, when a read-only decision withheld the finding. */
+  readonly quote?: string;
+  /** Whether this pull request changes the file that passage is in. */
+  readonly changedHere?: boolean;
+  /** Set when the read-only decision gave this fact. Absent: the fixer did. */
+  readonly byDecision?: true;
+  /** The head the decision was given at. A later head compares file bytes with it. */
+  readonly at?: string;
+  /** Every file a standing passage named. */
+  readonly quoted?: readonly string[];
+  /** Hash of the `Spec:` lines in force when the decision was given. */
+  readonly spec?: string;
+  /** The finding's fingerprint, so a later head can recognise it. */
+  readonly print?: FindingFingerprint;
+  /** The decision also said the finding was wrong. Stored, and never a withhold on its own. */
+  readonly wrong?: true;
 }
 
 /**
@@ -273,6 +295,40 @@ function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[]
  * that way (never released) is unreadable: there is no path that reads it by
  * finding id.
  */
+/** A present string, absent, or malformed. */
+function optionalText(value: JsonValue | undefined): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") return null;
+  return value;
+}
+
+/** A fingerprint stored on a decision fact, or null when the field is malformed. */
+function storedPrint(value: JsonValue | undefined): FindingFingerprint | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isJsonRecord(value)) return null;
+  const source = value["source"];
+  const path = value["path"];
+  const line = value["line"];
+  const titleHash = value["titleHash"];
+  if (source !== "internal" && source !== "external") return null;
+  if (path !== null && typeof path !== "string") return null;
+  if (line !== null && typeof line !== "number") return null;
+  if (typeof titleHash !== "string" || titleHash === "") return null;
+  return { source, path, line, titleHash };
+}
+
+/** Paths a decision named, or null when the field is malformed. */
+function storedPaths(value: JsonValue | undefined): readonly string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isJsonArray(value)) return null;
+  const paths: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item === "") return null;
+    paths.push(item);
+  }
+  return paths;
+}
+
 function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
   const raw = detail?.["noChange"];
   if (!isJsonList(raw)) return null;
@@ -289,9 +345,58 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
       return null;
     }
     if (typeof ground !== "string" || !isGround(ground)) return null;
-    facts.push({ key, finding, ground, source, reason });
+    const quote = optionalText(item["quote"]);
+    const at = optionalText(item["at"]);
+    const spec = optionalText(item["spec"]);
+    const quoted = storedPaths(item["quoted"]);
+    const print = storedPrint(item["print"]);
+    const changedHere = item["changedHere"];
+    const byDecision = item["byDecision"];
+    const wrong = item["wrong"];
+    if (quote === null || at === null || spec === null || quoted === null || print === null) {
+      return null;
+    }
+    if (changedHere !== undefined && typeof changedHere !== "boolean") return null;
+    if (byDecision !== undefined && byDecision !== true) return null;
+    if (wrong !== undefined && wrong !== true) return null;
+    facts.push({
+      ...{ key, finding, ground, source, reason },
+      ...(quote === undefined ? {} : { quote }),
+      ...(changedHere === undefined ? {} : { changedHere }),
+      ...(byDecision === true ? { byDecision: true } : {}),
+      ...(at === undefined ? {} : { at }),
+      ...(quoted === undefined ? {} : { quoted }),
+      ...(spec === undefined ? {} : { spec }),
+      ...(print === undefined ? {} : { print }),
+      ...(wrong === true ? { wrong: true } : {}),
+    });
   }
   return facts;
+}
+
+/** One stored fact, with the decision's fields only when it has them. */
+function noChangeRecord(fact: StoredNoChange): JsonObject {
+  return {
+    ...{ key: fact.key, finding: fact.finding, ground: fact.ground },
+    ...{ source: fact.source, reason: fact.reason },
+    ...(fact.quote === undefined ? {} : { quote: fact.quote }),
+    ...(fact.changedHere === undefined ? {} : { changedHere: fact.changedHere }),
+    ...(fact.byDecision === true ? { byDecision: true } : {}),
+    ...(fact.at === undefined ? {} : { at: fact.at }),
+    ...(fact.quoted === undefined ? {} : { quoted: [...fact.quoted] }),
+    ...(fact.spec === undefined ? {} : { spec: fact.spec }),
+    ...(fact.print === undefined
+      ? {}
+      : {
+          print: {
+            source: fact.print.source,
+            path: fact.print.path,
+            line: fact.print.line,
+            titleHash: fact.print.titleHash,
+          },
+        }),
+    ...(fact.wrong === true ? { wrong: true } : {}),
+  };
 }
 
 /** An accepted no-change: the host found the source file and left the finding open. */
@@ -383,6 +488,14 @@ export function openAnswerFacts(
   return answers;
 }
 
+/** A finding the decision answered and did not withhold. It is not left open. */
+export interface StoredDecided {
+  readonly key: string;
+  readonly finding: string;
+  /** The decision said the finding was wrong. */
+  readonly wrong?: true;
+}
+
 /** What one row for a head stores: the findings left open, and the notice's facts. */
 export interface StoredLeftOpen {
   /** Ledger keys of the findings, each id with its fingerprint, not the bare id. */
@@ -390,6 +503,11 @@ export interface StoredLeftOpen {
   /** Accepted no-change answers, or null when this round's notice is `findings-open`. */
   readonly noChange: readonly StoredNoChange[] | null;
   readonly answered: readonly StoredAnswer[];
+  /**
+   * Decision answers that did not withhold. Absent on a row written before
+   * that step. These keys are not in `keys`: the fixer is still asked.
+   */
+  readonly decided?: readonly StoredDecided[];
 }
 
 function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | null {
@@ -419,20 +537,43 @@ function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | nu
   return answers;
 }
 
+function storedDecided(raw: JsonValue | undefined): readonly StoredDecided[] | null {
+  if (raw === undefined) return [];
+  if (!isJsonArray(raw)) return null;
+  const decided: StoredDecided[] = [];
+  for (const item of raw) {
+    if (!isJsonRecord(item)) return null;
+    const key = item["key"];
+    const finding = item["finding"];
+    const wrong = item["wrong"];
+    if (typeof key !== "string" || key === "") return null;
+    if (typeof finding !== "string" || finding === "") return null;
+    if (wrong !== undefined && wrong !== true) return null;
+    decided.push({ key, finding, ...(wrong === true ? { wrong: true } : {}) });
+  }
+  return decided;
+}
+
 /**
  * The round row for one head. Null when it is missing, empty, or not whole,
  * including a fact or answer written without its finding key: the fixer is
- * asked again rather than skipping findings the row cannot name.
+ * asked again rather than skipping findings the row cannot name. A row that
+ * only records decision answers (nothing withheld) is readable.
  */
 export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null {
   if (detail === null) return null;
+  const decided = storedDecided(detail["decided"]);
+  if (decided === null) return null;
   const raw = detail["findings"];
-  if (!isJsonList(raw)) return null;
   const keys: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string" || item === "") return null;
-    keys.push(item);
+  if (raw !== undefined) {
+    if (!isJsonArray(raw)) return null;
+    for (const item of raw) {
+      if (typeof item !== "string" || item === "") return null;
+      keys.push(item);
+    }
   }
+  if (keys.length === 0 && decided.length === 0) return null;
   let noChange: readonly StoredNoChange[] | null = null;
   if (detail["noChange"] !== undefined) {
     noChange = storedNoChange(detail);
@@ -440,7 +581,7 @@ export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null
   }
   const answered = storedAnswers(detail["answered"]);
   if (answered === null) return null;
-  return { keys, noChange, answered };
+  return { keys, noChange, answered, ...(decided.length === 0 ? {} : { decided }) };
 }
 
 /**
@@ -481,6 +622,7 @@ export function leftOpenDetail(
   judgedKeys: readonly string[],
   facts: readonly StoredNoChange[],
   answers: readonly StoredAnswer[],
+  decided?: readonly StoredDecided[],
 ): JsonObject {
   const seen = new Set(previous?.keys ?? []);
   const findings = [...(previous?.keys ?? [])];
@@ -496,19 +638,14 @@ export function leftOpenDetail(
   ]);
   const noChange = replaceByKey(previous?.noChange ?? [], drop, facts);
   const answered = replaceByKey(previous?.answered ?? [], drop, answers);
+  // Omitted: the fixer did not answer the decision again, so the earlier answers stay.
+  const decidedNext =
+    decided === undefined
+      ? (previous?.decided ?? []).filter((item) => !drop.has(item.key))
+      : replaceByKey(previous?.decided ?? [], drop, decided);
   return {
     findings,
-    ...(noChange.length === 0
-      ? {}
-      : {
-          noChange: noChange.map((fact): JsonObject => ({
-            key: fact.key,
-            finding: fact.finding,
-            ground: fact.ground,
-            source: fact.source,
-            reason: fact.reason,
-          })),
-        }),
+    ...(noChange.length === 0 ? {} : { noChange: noChange.map(noChangeRecord) }),
     ...(answered.length === 0
       ? {}
       : {
@@ -520,7 +657,34 @@ export function leftOpenDetail(
             ...(item.reviewer === true ? { reviewer: true } : {}),
           })),
         }),
+    ...(decidedNext.length === 0
+      ? {}
+      : {
+          decided: decidedNext.map((item): JsonObject => ({
+            key: item.key,
+            finding: item.finding,
+            ...(item.wrong === true ? { wrong: true } : {}),
+          })),
+        }),
   };
+}
+
+/** The ledger key of one finding at one head. The same recipe as the fix handler's row. */
+export function leftOpenKey(
+  headSha: string,
+  finding: { readonly id: string; readonly fingerprint: FindingFingerprint },
+): string {
+  const { path, line, titleHash } = finding.fingerprint;
+  return `${headSha}:${finding.id}:${diffHash(JSON.stringify([path, line, titleHash]))}`;
+}
+
+const FIXER_LEFT = "The fixer left a finding unchanged, and the finding stays open.";
+const DECISION_LEFT = "A read-only look left a finding unchanged, and the finding stays open.";
+
+/** The notice's `what`. A decision-only stop does not say the fixer left the finding. */
+export function noChangeWhat(facts: readonly NoChangeFact[]): string {
+  if (facts.length > 0 && facts.every((fact) => fact.byDecision === true)) return DECISION_LEFT;
+  return FIXER_LEFT;
 }
 
 function plainSource(source: string): string {
@@ -562,11 +726,31 @@ function oneSentence(id: string, ground: string, sourceCode: string, reason: str
   return /[.!?]$/u.test(line) ? line : `${line}.`;
 }
 
+function changedHereSentence(changedHere: boolean): string {
+  return changedHere
+    ? "This pull request changes that file."
+    : "This pull request does not change that file.";
+}
+
+/** The decision's sentence. The changed-here clause stays outside the clipped passage. */
+function passageSentence(
+  id: string,
+  ground: string,
+  sourceCode: string,
+  quote: string,
+  changedHere: boolean,
+): string {
+  const when = changedHereSentence(changedHere);
+  const line = `${id} was left unchanged (${ground}). The passage in ${sourceCode} stood: ${quote} ${when}`;
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
 /**
  * One sentence for an accepted no-change: the finding, the ground in plain
- * words, the source file as inline code, and the fixer's reason. Both the
- * reason and the source are untrusted. The sentence is what a summary and a
- * thread reply quote.
+ * words, the source file as inline code, and the fixer's reason. A decision
+ * quotes the passage that stood and whether this pull request changes that
+ * file. Both the reason and the source are untrusted. The sentence is what a
+ * summary and a thread reply quote.
  */
 export function noChangeSentence(
   claim: {
@@ -574,12 +758,21 @@ export function noChangeSentence(
     readonly ground: NoChangeGround;
     readonly source: string;
     readonly because: string;
+    readonly quote?: string;
+    readonly changedHere?: boolean;
+    readonly byDecision?: true;
   },
   commandTags: readonly string[],
 ): string {
-  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
   const source = asCode(plainSource(claim.source), commandTags, SOURCE_CAP);
-  return oneSentence(cleanId(claim.finding), GROUND_WORDS[claim.ground], source, because);
+  const id = cleanId(claim.finding);
+  const ground = GROUND_WORDS[claim.ground];
+  if (claim.byDecision === true && claim.quote !== undefined) {
+    const quote = fitGuarded(claim.quote.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+    return passageSentence(id, ground, source, quote, claim.changedHere === true);
+  }
+  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+  return oneSentence(id, ground, source, because);
 }
 
 /** `body`, then `and N more` when some answers were left out of the field. */
@@ -601,19 +794,29 @@ export function noChangeWhy(
   commandTags: readonly string[],
   maxChars = MAX_NOTICE_FIELD_CHARS,
 ): string {
-  const pieces = facts.map((fact) => ({
-    id: cleanId(fact.finding),
-    ground: GROUND_WORDS[fact.ground],
-    source: plainSource(fact.source),
-    reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
-  }));
-  const sentence = (piece: (typeof pieces)[number], reasonCap: number, sourceCap: number): string =>
-    oneSentence(
-      piece.id,
-      piece.ground,
-      asCode(piece.source, commandTags, sourceCap),
-      fitGuarded(piece.reason, commandTags, reasonCap),
-    );
+  const pieces = facts.map((fact) => {
+    const decision = fact.byDecision === true && fact.quote !== undefined;
+    const shown = decision ? (fact.quote ?? "") : fact.reason;
+    return {
+      id: cleanId(fact.finding),
+      ground: GROUND_WORDS[fact.ground],
+      source: plainSource(fact.source),
+      reason: fitGuarded(shown.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+      decision,
+      changedHere: fact.changedHere === true,
+    };
+  });
+  const sentence = (
+    piece: (typeof pieces)[number],
+    reasonCap: number,
+    sourceCap: number,
+  ): string => {
+    const source = asCode(piece.source, commandTags, sourceCap);
+    const clipped = fitGuarded(piece.reason, commandTags, reasonCap);
+    return piece.decision
+      ? passageSentence(piece.id, piece.ground, source, clipped, piece.changedHere)
+      : oneSentence(piece.id, piece.ground, source, clipped);
+  };
   const fits = (text: string): boolean => {
     if (text.length > maxChars) return false;
     const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
@@ -992,6 +1195,7 @@ export function renderFixSummary(
   settings: AgentStepSettings,
   pushed = true,
   checks: CheckNotes = {},
+  leftOpen: readonly NoChangeFact[] = [],
 ): string {
   const id = cleanId;
   const lines = [
@@ -1003,8 +1207,11 @@ export function renderFixSummary(
       commandTags: settings.commandTags,
     }).text,
   ];
-  if (judged.length > 0) lines.push("", "What the host found:");
+  if (judged.length > 0 || leftOpen.length > 0) lines.push("", "What the host found:");
   for (const claim of judged) lines.push(`- ${statement(claim, settings.commandTags)}`);
+  for (const fact of leftOpen) {
+    lines.push(`- ${noChangeSentence({ ...fact, because: fact.reason }, settings.commandTags)}`);
+  }
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }

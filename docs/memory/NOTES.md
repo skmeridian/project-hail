@@ -12,6 +12,19 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: The read-only decision runs before a fix
+
+### Current state
+
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on, after the reasons not to run and before it leaves the merge queue. A withhold is a no-change on the left-open row and is not given to the fixer. The call is not a fix round and not a fixer retry. `bot:fix` and `bot:retry` skip it, and nothing stored withholds. Off by default.
+- `prompts/README.md` still says nothing calls the decider. That file was left unchanged on purpose.
+
+### Next steps
+
+- None for this step.
+
+---
+
 ## 2026-12-28: A decision names up to three passages
 
 ### Current state

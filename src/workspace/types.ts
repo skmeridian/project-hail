@@ -542,6 +542,30 @@ export interface HostGit {
     signal?: AbortSignal,
   ): Promise<string | null>;
   /**
+   * The text of a regular file in commit `sha`, read in the host's git
+   * directory. Null when the path is unsafe, the file is absent, it is not a
+   * regular file (a symlink is not followed), or it is larger than 1 MiB.
+   * A commit that cannot be read throws, so a missing file is never reported
+   * for an unreadable commit.
+   */
+  fileText(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null>;
+  /**
+   * The blob id of a regular file in commit `sha`, or null when the path is
+   * unsafe, the file is absent, or it is not a regular file. A symlink is not
+   * followed. A commit that cannot be read throws.
+   */
+  blobOf(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null>;
+  /**
    * Everything `push` checks before it contacts the remote, and nothing
    * else: `shadowed` when the push would be sent. It never sends, whatever
    * the write mode is or becomes.

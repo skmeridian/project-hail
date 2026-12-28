@@ -101,7 +101,7 @@ describe("fix.decide_first", () => {
     );
   });
 
-  it("warns that a changed value has no effect yet, and is quiet about the defaults", () => {
+  it("is quiet about decide_first, on or off", () => {
     const quiet = checkConfig(minimal()).warnings.map(({ message }) => message);
     assert.deepEqual(
       quiet.filter((message) => /decide_first/u.test(message)),
@@ -114,14 +114,9 @@ describe("fix.decide_first", () => {
         decide_first_minutes: 11,
       }),
     ).warnings.map(({ path, message }) => `${path} ${message}`);
-    assert.ok(
-      warnings.some((line) => /fix\.decide_first is set and has no effect yet/u.test(line)),
-    );
-    assert.ok(
-      warnings.some((line) => /decide_first_models is set and has no effect yet/u.test(line)),
-    );
-    assert.ok(
-      warnings.some((line) => /decide_first_minutes is set and has no effect yet/u.test(line)),
+    assert.deepEqual(
+      warnings.filter((line) => /decide_first/u.test(line)),
+      [],
     );
   });
 });
