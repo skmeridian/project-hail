@@ -266,7 +266,8 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - A run with a rejected decline, or a no-change whose source is not a file, is never "answered".
  *   The source case has its own notice, which still quotes the no-change answers that were accepted.
  * - A commit, including leftovers the host committed, is not pushed when there are answers and none claims `fixed`.
- *   The work is kept and the round is judged as nothing pushed. Checks and claim tests do not run.
+ *   The work is kept and the round is judged as nothing pushed. When those answers do not cover every
+ *   finding, the notice says the commit was kept and not pushed. Checks and claim tests do not run.
  * - A no-change whose file cannot be read is not a finished round: the job is retried. An abort
  *   and a broken git-directory seal propagate, and a broken seal is not preserved.
  * - Before a push is sent, the agents that worked in the checkout are
@@ -424,10 +425,14 @@ export async function finishInCheckout(
       });
       return stopWith(notice, "a decline was rejected; nothing was changed");
     }
+    // A commit the host made and kept is not "nothing changed". The same reason covers both.
+    const kept = commit !== checkout.start;
     const notice = stopNotice("fix-failed", at, {
       reason: "no-change",
-      what: "The fixer changed nothing.",
-      why: "The fixer's run ended without a commit and without answering every finding, so the findings of this commit are still open.",
+      what: kept ? "The fixer made a commit and it was not pushed." : "The fixer changed nothing.",
+      why: kept
+        ? "The commit was kept and not pushed, because the fixer did not answer every finding. The findings of this commit stay open."
+        : "The fixer's run ended without a commit and without answering every finding, so the findings of this commit are still open.",
     });
     return stopWith(notice, "the fixer made no change");
   };

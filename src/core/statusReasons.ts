@@ -94,7 +94,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "merge-waited-often": "The merge had to wait too long behind other requests each time.",
   merged: "It was merged.",
   "new-comments": "New comments came, and Hail reads them before it goes on.",
-  "no-change": "The fixer changed nothing.",
+  "no-change": "The fixer pushed nothing, and findings of this commit stay open.",
   "no-check": "Hail published no check at this commit.",
   "no-checks-allowed": "No checks are required, and the settings allow that.",
   "no-comment": "There was no comment to read.",

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import type { JsonObject, VerdictRecord } from "../../../src/core/types.js";
 import type { Actor, ReviewThread } from "../../../src/forge/types.js";
+import { isHostError } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId, externalRefsAt } from "../../../src/pipeline/handlers/fixWork.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
@@ -235,6 +236,54 @@ test("a finding that an earlier round left open is not asked again beside a new 
   assert.equal((await run(w)).reason, "findings-open", "it still waits for a person");
   const prompt = w.agents.calls[1]?.request.prompt ?? "";
   assert.ok(prompt.includes("Leaks a handle.") && !prompt.includes(F1.body));
+});
+
+test("an advisory no-change does not hide an open blocking finding", async () => {
+  const stages = { internal: "required", external: "advisory" } as const;
+  const w = world({ stages, advisoryFindings: "fix" });
+  listReviewer(w, READER.id);
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  await internal(w, [F1]);
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  await external(w, [refOf(thread)]);
+  w.agents.script(
+    says([
+      decline("F1"),
+      {
+        finding: thread.id,
+        kind: "no-change",
+        ground: "not-ours",
+        reason: "The upstream copy has to change.",
+        source: "vendor/header.js",
+      },
+    ]),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "findings-open");
+  assert.match(w.posted()[0] ?? "", /left unchanged/u);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /findings-open/u);
+  assert.doesNotMatch(told, /fixer-no-change/u);
+});
+
+test("a summary that fails once is posted on the retry, and the decline goes on to external review", async () => {
+  const { w, thread } = await asked([]);
+  answersOnly(w);
+  const answer = says([decline(thread.id)]);
+  // The post may have left, so the retry reads it back twice, a gap apart, and runs again.
+  w.agents.script(answer, answer, answer);
+  w.host.fail("comments.post", "transient", { times: 1 });
+  await assert.rejects(run(w), (error: unknown) => isHostError(error, "transient"));
+  await assert.rejects(
+    run(w),
+    (error: unknown) => error instanceof Error && error.name === "PostUnsettledError",
+  );
+  w.clock.advance(30_000);
+  const posted = await run(w);
+  assert.equal(posted.reason, "fix-answered");
+  assert.deepEqual(followUpKinds(posted), ["run.external-review"]);
+  assert.match(w.posted()[0] ?? "", /claimed declined|nothing to push/u);
 });
 
 test("a declined external finding ends the loop: the stage looks once more, then one notice", async () => {
