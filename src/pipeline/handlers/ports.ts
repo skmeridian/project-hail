@@ -316,6 +316,8 @@ export interface AgentStepPorts {
       readonly role: string;
       /** The runner that ran out, or was about to run. */
       readonly runner: string;
+      /** Label-resolved role assignment from the turn that exhausted. */
+      readonly assignment?: RoleAssignment;
     },
   ): Promise<boolean>;
   readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;

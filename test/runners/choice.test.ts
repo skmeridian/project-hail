@@ -4,7 +4,13 @@ import { describe, it } from "node:test";
 import type { BreakerStore } from "../../src/core/types.js";
 import { assign } from "../../src/runners/assignment.js";
 import { barsFor } from "../../src/runners/independence.js";
-import { chooseFromStore, chooseRole, loggedChoice } from "../../src/runners/choice.js";
+import { decideExhaustion } from "../../src/pipeline/exhaustion.js";
+import {
+  assignmentForLabels,
+  chooseFromStore,
+  chooseRole,
+  loggedChoice,
+} from "../../src/runners/choice.js";
 import type {
   AssignmentInput,
   Breaker,
@@ -120,6 +126,62 @@ describe("chooseRole", () => {
     assert.equal(choice.effort, "low");
   });
 
+  it("uses the assignment's own list unless a trusted label selects its rule", () => {
+    const assignment = role({
+      runners: ["alpha"],
+      when: [{ labels: ["special"], agents: ["beta"] }],
+    });
+    assert.deepEqual(assignmentForLabels(assignment, []).runners, ["alpha"]);
+    assert.deepEqual(assignmentForLabels(assignment, ["special"]).runners, ["beta"]);
+    const state = (roleFailover: readonly string[]) => ({
+      now: new Date("2026-01-01T00:00:00Z"),
+      threadKey: "octo-org/widgets#7",
+      runner: "alpha",
+      roleFailover,
+      runners: [
+        {
+          id: "alpha",
+          paused: true,
+          meetsMinEnforcement: true,
+          hasBudget: false,
+          meetsModelFloor: true,
+        },
+        {
+          id: "beta",
+          paused: false,
+          meetsMinEnforcement: true,
+          hasBudget: true,
+          meetsModelFloor: true,
+        },
+      ],
+      downgraded: false,
+      downgradeAllowed: false,
+      interrupted: true,
+      resultValid: false,
+      probeAttempts: 0,
+    });
+    const policy = {
+      policies: {
+        "provider.usage-exhausted": [{ do: "failover" as const }, { do: "stop" as const }],
+      },
+    };
+    const event = {
+      kind: "provider" as const,
+      runner: "alpha",
+      reason: "usage-exhausted" as const,
+    };
+    assert.equal(
+      decideExhaustion(event, state(assignmentForLabels(assignment, []).runners), policy).action
+        .kind,
+      "stop",
+    );
+    assert.equal(
+      decideExhaustion(event, state(assignmentForLabels(assignment, ["special"]).runners), policy)
+        .action.kind,
+      "failover",
+    );
+  });
+
   it("keeps the role failover when a rule names agents and no failover", () => {
     const choice = chooseRole(
       input(
@@ -165,6 +227,7 @@ describe("chooseRole", () => {
     const choice = chooseRole(
       input(
         role({
+          runners: ["alpha", "beta"],
           failover: ["beta"],
           failoverSpecs: { beta: { model: "example-small", effort: "low" } },
           model: "example-large",
@@ -177,6 +240,132 @@ describe("chooseRole", () => {
     assert.equal(choice.model, "example-small");
     assert.equal(choice.effort, "low");
     assert.match(choice.reason, /model example-small and effort low, because alpha is paused/u);
+  });
+
+  it("keeps role settings when a rotation member replaces a barred first choice", () => {
+    const choice = chooseRole(
+      input(
+        role({
+          runners: ["alpha", "beta"],
+          rotateEveryRounds: 1,
+          model: "opus",
+          effort: "high",
+          failover: ["beta"],
+          failoverSpecs: { beta: { model: "haiku", effort: "low" } },
+        }),
+        {
+          turns: [],
+          bars: [
+            { setting: "require", strength: "require", did: "changed the code", agents: ["alpha"] },
+          ],
+        },
+      ),
+    );
+    assert.equal(choice.agent, "beta");
+    assert.equal(choice.model, "opus");
+    assert.equal(choice.effort, "high");
+  });
+
+  it("sets aside a self-reviewing label rule for review, plan and build when an own agent is free", () => {
+    for (const roleName of ["review", "plan", "build"]) {
+      const assignment = role({
+        role: roleName,
+        runners: ["alpha"],
+        failover: ["beta"],
+        failoverSpecs: { beta: { model: "haiku", effort: "low" } },
+        model: "opus",
+        effort: "high",
+        when: [{ labels: ["special"], agents: ["alpha"] }],
+      });
+      const bars = [
+        {
+          setting: `${roleName}.distinct_from_fixer`,
+          strength: "prefer" as const,
+          did: "wrote the change under review",
+          agents: ["alpha"],
+        },
+      ];
+      const choice = chooseRole(input(assignment, { labels: ["special"], bars }));
+      assert.equal(choice.agent, "beta", roleName);
+      assert.equal(choice.model, "haiku", roleName);
+      assert.equal(choice.effort, "low", roleName);
+      assert.deepEqual(choice.assignment.failover, ["beta"], roleName);
+      assert.match(choice.reason, /label rule was set aside because its agents wrote the change/u);
+    }
+  });
+
+  it("gives a backup its own settings, and an own agent the role's, when a label rule is set aside", () => {
+    const bars = [
+      {
+        setting: "review.distinct_from_fixer",
+        strength: "prefer" as const,
+        did: "wrote the change under review",
+        agents: ["alpha"],
+      },
+    ];
+    const rule = { labels: ["special"], agents: ["alpha"] };
+    const plain = chooseRole(
+      input(role({ runners: ["alpha"], failover: ["beta"], model: "opus", when: [rule] }), {
+        labels: ["special"],
+        bars,
+      }),
+    );
+    assert.deepEqual([plain.agent, plain.model], ["beta", undefined]);
+    const own = chooseRole(
+      input(role({ runners: ["beta"], model: "opus", effort: "high", when: [rule] }), {
+        labels: ["special"],
+        bars,
+      }),
+    );
+    assert.deepEqual([own.agent, own.model, own.effort], ["beta", "opus", "high"]);
+  });
+
+  it("keeps the rule when it names a backup that did not write the change", () => {
+    const choice = chooseRole(
+      input(
+        role({
+          runners: ["gamma"],
+          when: [
+            {
+              labels: ["special"],
+              agents: ["alpha"],
+              failover: ["beta"],
+              failoverSpecs: { beta: { model: "haiku" } },
+            },
+          ],
+        }),
+        {
+          labels: ["special"],
+          bars: [
+            {
+              setting: "review.distinct_from_fixer",
+              strength: "prefer",
+              did: "wrote the change under review",
+              agents: ["alpha"],
+            },
+          ],
+        },
+      ),
+    );
+    assert.deepEqual([choice.agent, choice.model], ["beta", "haiku"]);
+  });
+
+  it("keeps require strict when a self-reviewing label rule has no other agent", () => {
+    const assignment = role({
+      runners: ["alpha"],
+      when: [{ labels: ["special"], agents: ["alpha"] }],
+    });
+    const bars = [
+      {
+        setting: "review.distinct_from_fixer",
+        strength: "require" as const,
+        did: "wrote the change under review",
+        agents: ["alpha"],
+      },
+    ];
+    const choice = chooseRole(input(assignment, { labels: ["special"], bars }));
+    assert.equal(choice.decision.kind, "halt");
+    assert.equal(choice.agent, undefined);
   });
 
   it("does not keep a role's failover object when a rule sets its own list", () => {

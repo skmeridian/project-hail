@@ -50,7 +50,7 @@ export function trustedLabelNames(
   const granted: string[] = [];
   for (const label of pullLabels) {
     if (!wantedFold.includes(label.toLowerCase())) continue;
-    const fact = facts.find((one) => one.label.toLowerCase() === label.toLowerCase());
+    const fact = facts.find((one) => one.label === label);
     if (fact === undefined || fact.granted === null) return null;
     if (fact.granted) granted.push(label);
   }
@@ -99,41 +99,51 @@ export function createTrustedLabels(
 ) => Promise<readonly string[] | null> {
   return async (threadKey, role, wanted) => {
     if (wanted.length === 0) return [];
-    const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
-    if (pr === null) return null;
-    let host: CodeHost;
-    try {
-      host = forges.get(pr.repo.forgeId);
-    } catch {
-      return null;
-    }
-    const appliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
-    if (appliedBy === undefined) return null;
-    let pull: PullRequest;
-    try {
-      pull = await host.prs.get(pr);
-    } catch {
-      return null;
-    }
-    const wantedFold = wanted.map((label) => label.toLowerCase());
-    const facts: LabelFact[] = [];
-    for (const label of pull.labels) {
-      if (!wantedFold.includes(label.toLowerCase())) continue;
-      let grant: ConsentGrant | null;
-      try {
-        grant = await appliedBy({ kind: "pr", ...pr }, label);
-      } catch {
-        return null;
-      }
-      if (grant === null) return null;
-      let granted: boolean | null;
-      try {
-        granted = await judgeGrant(host, pull, grant, config, role);
-      } catch {
-        return null;
-      }
-      facts.push({ label, granted });
-    }
-    return trustedLabelNames(pull.labels, wanted, facts);
+    return readTrustedLabels(config, forges, threadKey, role, wanted);
   };
+}
+
+async function readTrustedLabels(
+  config: HailConfig,
+  forges: ForgeRegistry,
+  threadKey: string,
+  role: string,
+  wanted: readonly string[],
+): Promise<readonly string[] | null> {
+  const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
+  if (pr === null) return null;
+  let host: CodeHost;
+  try {
+    host = forges.get(pr.repo.forgeId);
+  } catch {
+    return null;
+  }
+  const appliedBy = host.editHistory?.labelAppliedBy?.bind(host.editHistory);
+  if (appliedBy === undefined) return null;
+  let pull: PullRequest;
+  try {
+    pull = await host.prs.get(pr);
+  } catch {
+    return null;
+  }
+  const wantedFold = wanted.map((label) => label.toLowerCase());
+  const facts: LabelFact[] = [];
+  for (const label of pull.labels) {
+    if (!wantedFold.includes(label.toLowerCase())) continue;
+    let grant: ConsentGrant | null;
+    try {
+      grant = await appliedBy({ kind: "pr", ...pr }, label);
+    } catch {
+      return null;
+    }
+    if (grant === null) return null;
+    let granted: boolean | null;
+    try {
+      granted = await judgeGrant(host, pull, grant, config, role);
+    } catch {
+      return null;
+    }
+    facts.push({ label, granted });
+  }
+  return trustedLabelNames(pull.labels, wanted, facts);
 }

@@ -247,7 +247,9 @@ export function staffingOf(config: HailConfig): AgentStaffing {
       } else {
         notes.push({
           path,
-          message: `is prefer, and there is no other agent: ${who} reviews what it fixed itself`,
+          message:
+            `is prefer, and ${who} may review what it fixed when no other agent can run. ` +
+            "For a label rule that names only the author, Hail first tries the role's own agents and failover.",
         });
       }
     }

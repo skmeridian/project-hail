@@ -113,6 +113,8 @@ export type AssignmentDecision =
   | {
       readonly kind: "run";
       readonly runnerId: string;
+      /** Present only when the runner came from the failover list; absence means `agents`. */
+      readonly source?: "failover";
       readonly model?: string;
       readonly effort?: string;
       readonly failoverFrom?: string;

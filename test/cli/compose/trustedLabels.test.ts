@@ -13,6 +13,7 @@ import type {
   ForgeRegistry,
   PullRequest,
 } from "../../../src/forge/types.js";
+import { chooseRole } from "../../../src/runners/choice.js";
 import { minimal } from "../../config/fixtures.js";
 import type { Raw } from "../../config/fixtures.js";
 
@@ -80,6 +81,42 @@ describe("trustedLabelNames", () => {
 
   it("returns an empty list when no wanted label is present", () => {
     assert.deepEqual(trustedLabelNames(["other"], ["bug"], []), []);
+  });
+
+  it("judges case variants by their exact spelling and retains any granted spelling", () => {
+    const facts = [
+      { label: "Bug", granted: false },
+      { label: "bug", granted: true },
+      { label: "fast", granted: true },
+    ] as const;
+    assert.deepEqual(trustedLabelNames(["Bug", "bug", "fast"], ["bug", "fast"], facts), [
+      "bug",
+      "fast",
+    ]);
+    assert.deepEqual(trustedLabelNames(["bug", "Bug", "fast"], ["bug", "fast"], facts), [
+      "bug",
+      "fast",
+    ]);
+    const labels = trustedLabelNames(["Bug", "bug", "fast"], ["bug", "fast"], facts);
+    assert.equal(
+      chooseRole({
+        assignment: {
+          role: "review",
+          profile: "read-only",
+          runners: ["alpha"],
+          failover: [],
+          when: [
+            { labels: ["bug"], agents: ["beta"] },
+            { labels: ["fast"], agents: ["gamma"] },
+          ],
+        },
+        turns: [],
+        breakers: [],
+        enforcement: { alpha: "sandboxed", beta: "sandboxed", gamma: "sandboxed" },
+        labels,
+      }).agent,
+      "beta",
+    );
   });
 });
 

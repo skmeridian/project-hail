@@ -34,6 +34,7 @@ import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js"
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
+import { assignmentForLabels, wantedLabels } from "../../runners/choice.js";
 import { satisfiesEnforcement } from "../../runners/types.js";
 import type { RoleAssignment } from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
@@ -190,8 +191,8 @@ export function instructionsOf(
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
-/** Every agent an assignment may use, in the order they are tried. */
-const runnersOf = (assignment: RoleAssignment): readonly string[] => [
+/** Every agent any label rule could select; used only to find role assignments. */
+const allRunnersOf = (assignment: RoleAssignment): readonly string[] => [
   ...new Set([
     ...assignment.runners,
     ...assignment.failover,
@@ -200,6 +201,11 @@ const runnersOf = (assignment: RoleAssignment): readonly string[] => [
       ...(rule.failover ?? []),
     ]),
   ]),
+];
+
+/** Agents the already-selected assignment may actually use. */
+const runnersOf = (assignment: RoleAssignment): readonly string[] => [
+  ...new Set([...assignment.runners, ...assignment.failover]),
 ];
 
 /** The budget ledger. A reservation asks the ownership fence in its own transaction. */
@@ -287,6 +293,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = configFor(config, repo.slug);
     return found?.forge === repo.forgeId ? found : null;
   };
+  const trustedLabels = createTrustedLabels(config, forges);
+  const trustedLabelsForCandidates = async (
+    threadKey: string,
+    role: string,
+    assignment: RoleAssignment,
+  ): Promise<readonly string[] | null> => {
+    const wanted = wantedLabels(assignment);
+    return wanted.length === 0 ? [] : trustedLabels(threadKey, role, wanted);
+  };
   const settingsFor: AgentStepPorts["settingsFor"] = (repo) => {
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
@@ -332,28 +347,47 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       ...externalAgentsOf(config, found, reviewer),
     ]
       .flatMap((settings) => settings?.assignment ?? [])
-      .filter((one) => one.role === role && runnersOf(one).includes(runner));
+      .filter((one) => one.role === role && allRunnersOf(one).includes(runner));
   };
 
   const candidates = async (subject: {
     readonly threadKey: string;
     readonly role: string;
     readonly runner: string;
+    readonly assignment?: RoleAssignment;
   }): Promise<readonly RunnerAvailability[]> => {
     const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    const assignments = pr === null ? [] : assignmentsOf(pr.repo, subject.role, subject.runner);
-    if (pr === null || assignments.length === 0) return [];
+    const configured =
+      subject.assignment === undefined
+        ? pr === null
+          ? []
+          : assignmentsOf(pr.repo, subject.role, subject.runner)
+        : [subject.assignment];
+    if (pr === null || configured.length === 0) return [];
+    const assignments: readonly RoleAssignment[] =
+      subject.assignment === undefined
+        ? await Promise.all(
+            configured.map(async (one) =>
+              assignmentForLabels(
+                one,
+                await trustedLabelsForCandidates(subject.threadKey, subject.role, one),
+              ),
+            ),
+          )
+        : configured;
+    const active = assignments;
+    if (active.length === 0) return [];
     const { threadKey } = subject;
     const repo = pr.repo.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
     return Promise.all(
-      [...new Set(assignments.flatMap(runnersOf))].map(async (id) => {
+      [...new Set(active.flatMap(runnersOf))].map(async (id) => {
         const profiles = runners.registry.get(id)?.profiles;
         const lines = await budget.status({ threadKey, repo, runner: id });
         return {
           id,
           paused: pauseFor(open, id) !== undefined,
-          meetsMinEnforcement: assignments.some((one) => {
+          meetsMinEnforcement: active.some((one) => {
             const offered = profiles?.[one.profile];
             return (
               runnersOf(one).includes(id) &&
@@ -425,7 +459,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   return {
     settingsFor,
     fixSettingsFor,
-    trustedLabels: createTrustedLabels(config, forges),
+    trustedLabels,
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };

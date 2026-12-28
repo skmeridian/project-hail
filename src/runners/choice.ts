@@ -24,6 +24,8 @@ export interface ChoiceInput extends AssignmentInput {
 
 /** The agent, model and effort for one run, and why, in plain words. */
 export interface RoleChoice {
+  /** The assignment used for this choice, after labels and independence. */
+  readonly assignment: RoleAssignment;
   readonly agent?: string;
   readonly model?: string;
   readonly effort?: string;
@@ -46,6 +48,14 @@ function matchingRule(
   return rules.find((rule) =>
     rule.labels.some((want) => labels.some((have) => sameLabel(want, have))),
   );
+}
+
+/** Assignment selected by one already-resolved set of trusted labels. */
+export function assignmentForLabels(
+  base: RoleAssignment,
+  labels: readonly string[] | null,
+): RoleAssignment {
+  return assignmentFor(base, matchingRule(base.when, labels));
 }
 
 /**
@@ -77,7 +87,7 @@ export function assignmentFor(base: RoleAssignment, rule?: LabelRule): RoleAssig
 }
 
 function withStandIn(assignment: RoleAssignment, decision: AssignmentDecision): AssignmentDecision {
-  if (decision.kind !== "run" || decision.failoverFrom === undefined) return decision;
+  if (decision.kind !== "run" || decision.source !== "failover") return decision;
   const spec = assignment.failoverSpecs?.[decision.runnerId];
   if (spec === undefined) return decision;
   return {
@@ -151,10 +161,52 @@ export function chooseRole(input: ChoiceInput): RoleChoice {
   const labelsUnknown = input.labels === null && (rules?.length ?? 0) > 0;
   const rule = matchingRule(rules, input.labels);
   const effective = assignmentFor(input.assignment, rule);
-  const decision = withStandIn(effective, assign({ ...input, assignment: effective }));
-  if (decision.kind !== "run") return { reason: decision.reason, decision };
+  let decision = withStandIn(effective, assign({ ...input, assignment: effective }));
+  let setAsideRule = false;
+  const preferredBars = (input.bars ?? []).filter(
+    (bar) =>
+      bar.strength === "prefer" &&
+      bar.did === "wrote the change under review" &&
+      rule?.agents !== undefined &&
+      rule.agents.length > 0 &&
+      rule.agents.every((agent) => bar.agents.includes(agent)),
+  );
+  const wrote = (runner: string): boolean =>
+    preferredBars.some((bar) => bar.agents.includes(runner));
+  // A backup that the rule itself names, and that did not write the change, is what the rule asks for.
+  const ruleHasOther =
+    rule?.failover !== undefined && decision.kind === "run" && !wrote(decision.runnerId);
+  if (preferredBars.length > 0 && !ruleHasOther) {
+    const ownDecision = withStandIn(
+      input.assignment,
+      assign({
+        ...input,
+        bars: (input.bars ?? []).map((bar) =>
+          preferredBars.includes(bar) ? { ...bar, strength: "require" as const } : bar,
+        ),
+      }),
+    );
+    if (ownDecision.kind === "run" && !wrote(ownDecision.runnerId)) {
+      decision = ownDecision;
+      setAsideRule = true;
+    }
+  }
+  if (decision.kind !== "run") return { assignment: effective, reason: decision.reason, decision };
+  if (setAsideRule) {
+    const model = decision.model === undefined ? "its own model" : `model ${decision.model}`;
+    const effort = decision.effort === undefined ? "" : ` and effort ${decision.effort}`;
+    return {
+      agent: decision.runnerId,
+      assignment: input.assignment,
+      ...(decision.model === undefined ? {} : { model: decision.model }),
+      ...(decision.effort === undefined ? {} : { effort: decision.effort }),
+      reason: `${decision.runnerId} takes ${input.assignment.role} with ${model}${effort}, because the label rule was set aside because its agents wrote the change`,
+      decision,
+    };
+  }
   return {
     agent: decision.runnerId,
+    assignment: effective,
     ...(decision.model === undefined ? {} : { model: decision.model }),
     ...(decision.effort === undefined ? {} : { effort: decision.effort }),
     reason: explain(effective, rule, labelsUnknown, decision, input),
@@ -180,7 +232,7 @@ export async function chooseFromStore(
       kind: "paused",
       reason: "The breaker state could not be read, so agent work is treated as paused.",
     };
-    return { reason: decision.reason, decision };
+    return { assignment: input.assignment, reason: decision.reason, decision };
   }
   return chooseRole({ ...input, breakers });
 }
