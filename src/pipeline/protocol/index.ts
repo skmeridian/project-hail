@@ -12,4 +12,4 @@ export * from "./findingIdentity.js";
 export * from "./claims.js";
 export * from "./decision.js";
 export * from "./build.js";
-export * from "./closingWords.js";
+export * from "./defuseReferences.js";

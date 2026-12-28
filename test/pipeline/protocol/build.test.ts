@@ -90,7 +90,15 @@ describe("parsePlan and parseBuild", () => {
           test: null,
           question: " Which colour? ",
           rule: { file: " docs\\rules.md ", quote: "  Do not add a paid asset.  " },
-          parts: [{ change: "Add the page.", files: ["docs/page.md"], estimatedLines: 4 }],
+          noTest: "unknown",
+          parts: [
+            {
+              change: "Add the page.",
+              files: ["docs/page.md"],
+              noTest: "documentation",
+              estimatedLines: 4,
+            },
+          ],
         }),
       ),
       { nonce: NONCE },
@@ -103,13 +111,21 @@ describe("parsePlan and parseBuild", () => {
       quote: "Do not add a paid asset.",
     });
     assert.equal(parsed.value.test, undefined);
+    assert.equal(parsed.value.noTest, "unknown");
     assert.deepEqual(parsed.value.parts, [
-      { change: "Add the page.", files: ["docs/page.md"], estimatedLines: 4 },
+      {
+        change: "Add the page.",
+        files: ["docs/page.md"],
+        noTest: "documentation",
+        estimatedLines: 4,
+      },
     ]);
     const rule = { file: "docs/rules.md", quote: "Do not add a paid asset." };
     assert.match(detail(plan({ rule })), /question/u);
     assert.match(detail(plan({ rule, question: "  " })), /question/u);
-    const none = parsePlan(block(plan({ question: "  ", test: null })), { nonce: NONCE });
+    const none = parsePlan(block(plan({ question: "  ", test: null, noTest: "documentation" })), {
+      nonce: NONCE,
+    });
     assert.equal(none.ok && "question" in none.value, false);
   });
 
@@ -118,7 +134,10 @@ describe("parsePlan and parseBuild", () => {
       block(
         plan({
           premise: "Already-Done",
-          change: " Nothing to change. ",
+          change: " nothing to change ",
+          files: [],
+          test: null,
+          estimatedLines: 0,
           evidence: [
             { file: " src\\widgets.ts ", line: 4, quote: "  export function helper() {}  " },
           ],
@@ -131,7 +150,12 @@ describe("parsePlan and parseBuild", () => {
     assert.equal(done.ok, true);
     if (!done.ok) return;
     assert.equal(done.value.premise, "already-done");
-    assert.equal(done.value.change, "Nothing to change.");
+    assert.equal(done.value.change, "nothing to change");
+    assert.deepEqual(done.value.files, []);
+    assert.deepEqual(done.value.parts, []);
+    assert.equal(done.value.estimatedLines, 0);
+    assert.equal(done.value.test, undefined);
+    assert.equal("noTest" in done.value, false);
     assert.deepEqual(done.value.evidence, [
       { file: "src/widgets.ts", line: 4, quote: "export function helper() {}" },
     ]);
@@ -141,13 +165,14 @@ describe("parsePlan and parseBuild", () => {
         plan({
           premise: "partly-done",
           change: "Rename the remaining helper.",
-          evidence: [],
+          evidence: [{ file: "src/widgets.ts", line: 2, quote: "export function old() {}" }],
         }),
       ),
       { nonce: NONCE },
     );
     assert.equal(partial.ok && partial.value.premise, "partly-done");
-    assert.equal(partial.ok && partial.value.evidence.length, 0);
+    assert.equal(partial.ok && partial.value.evidence.length, 1);
+    assert.match(detail(plan({ premise: "partly-done", evidence: [] })), /evidence/u);
     assert.match(detail(plan({ premise: "already-done" })), /evidence/u);
     assert.match(detail(plan({ premise: "already-done", evidence: [] })), /evidence/u);
     assert.match(detail(plan({ premise: "done" })), /premise/u);
@@ -317,5 +342,110 @@ describe("parsePlan and parseBuild", () => {
     const notObject = parsePlan(block([plan()]), { nonce: NONCE });
     assert.equal(notObject.ok, false);
     if (!notObject.ok) assert.equal(notObject.why, "invalid");
+  });
+
+  it("requires noTest when test is omitted, and a question when the reason is unknown", () => {
+    const documented = parsePlan(block(plan({ test: null, noTest: " Documentation " })), {
+      nonce: NONCE,
+    });
+    assert.equal(documented.ok && documented.value.noTest, "documentation");
+    assert.equal(documented.ok && documented.value.test, undefined);
+    const asked = parsePlan(
+      block(
+        plan({
+          test: null,
+          noTest: "unknown",
+          question: " Which name? ",
+          parts: [{ change: "Wait.", files: [], noTest: "unknown", estimatedLines: 0 }],
+        }),
+      ),
+      { nonce: NONCE },
+    );
+    assert.equal(asked.ok && asked.value.question, "Which name?");
+    assert.equal(asked.ok && asked.value.parts[0]?.noTest, "unknown");
+    assert.match(detail(plan({ test: null })), /noTest/u);
+    assert.match(detail(plan({ test: null, noTest: "unknown" })), /question/u);
+    assert.match(detail(plan({ noTest: "documentation" })), /noTest/u);
+    assert.match(
+      detail(
+        plan({
+          parts: [{ change: "Add a page.", files: ["docs/page.md"], estimatedLines: 1 }],
+        }),
+      ),
+      /noTest/u,
+    );
+    assert.match(
+      detail(
+        plan({
+          parts: [{ change: "Wait.", files: [], noTest: "unknown", estimatedLines: 0 }],
+        }),
+      ),
+      /question/u,
+    );
+  });
+
+  it("refuses an already-done plan that still names work, a part or a test", () => {
+    const base = {
+      premise: "already-done",
+      change: "nothing to change",
+      files: [] as string[],
+      test: null,
+      estimatedLines: 0,
+      evidence: [{ file: "src/widgets.ts", line: 1, quote: "export const ready = true" }],
+    };
+    assert.equal(parsePlan(block(plan(base)), { nonce: NONCE }).ok, true);
+    assert.match(detail(plan({ ...base, change: "Nothing to change." })), /change/u);
+    assert.match(detail(plan({ ...base, files: ["src/widgets.ts"] })), /files/u);
+    assert.match(detail(plan({ ...base, estimatedLines: 1 })), /estimatedLines/u);
+    assert.match(
+      detail(plan({ ...base, parts: [{ change: "More.", files: [], estimatedLines: 0 }] })),
+      /parts/u,
+    );
+    assert.match(
+      detail(plan({ ...base, test: { file: "test/widgets.test.ts", name: "ready" } })),
+      /test/u,
+    );
+    assert.match(detail(plan({ ...base, noTest: "documentation" })), /noTest/u);
+  });
+
+  it("refuses a build whose completion contradicts its outcome or leftOut", () => {
+    const row = (
+      outcome: BuildOutcome,
+      completion: "full" | "partial",
+      leftOut: readonly string[] | undefined,
+    ) =>
+      parseBuild(
+        block({
+          outcome,
+          completion,
+          summary: "Renamed it.",
+          ...(leftOut === undefined ? {} : { leftOut }),
+        }),
+        { nonce: NONCE },
+      );
+    const nothing = row("no-change", "full", undefined);
+    assert.equal(nothing.ok && nothing.value.completion, "full");
+    assert.deepEqual(nothing.ok && nothing.value.leftOut, []);
+    const remains = row("no-change", "partial", ["the page"]);
+    assert.equal(remains.ok && remains.value.completion, "partial");
+    assert.deepEqual(remains.ok && remains.value.leftOut, ["the page"]);
+    assert.equal(row("blocked", "partial", undefined).ok, true);
+    assert.equal(row("too-large", "partial", undefined).ok, true);
+    assert.equal(row("built", "partial", ["the page"]).ok, true);
+    for (const outcome of ["built", "blocked", "too-large", "no-change"] as const) {
+      const full = row(outcome, "full", ["the page"]);
+      assert.equal(full.ok, false, outcome);
+      if (!full.ok) assert.match(full.detail, /leftOut/u);
+    }
+    for (const outcome of ["blocked", "too-large"] as const) {
+      const full = row(outcome, "full", undefined);
+      assert.equal(full.ok, false, outcome);
+      if (!full.ok) assert.match(full.detail, /completion/u);
+    }
+    for (const outcome of ["built", "no-change"] as const) {
+      const partial = row(outcome, "partial", undefined);
+      assert.equal(partial.ok, false, outcome);
+      if (!partial.ok) assert.match(partial.detail, /leftOut/u);
+    }
   });
 });

@@ -71,10 +71,17 @@ const provingTest = z.object({ file: repoPath, name: line });
 
 const builtTest = provingTest.extend({ needsAddedModule: z.boolean() });
 
+const noTestReason = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.enum(["documentation", "unknown"]));
+
 const planPart = z.object({
   change: text,
   files: z.array(repoPath).max(MAX_ITEMS).default([]),
   test: provingTest.nullish(),
+  noTest: noTestReason.nullish(),
   estimatedLines: estimate,
 });
 
@@ -94,12 +101,50 @@ const premise = z
   .toLowerCase()
   .pipe(z.enum(["still-true", "partly-done", "already-done"]));
 
-/** The planner's result object. `rule` needs `question`. `already-done` needs evidence. Lists may be omitted. */
+type PlanPair = {
+  readonly test?: { readonly file: string; readonly name: string } | null | undefined;
+  readonly noTest?: "documentation" | "unknown" | null | undefined;
+};
+
+function problem(ctx: z.RefinementCtx, path: readonly (string | number)[], message: string): void {
+  ctx.addIssue({ code: "custom", path: [...path], message });
+}
+
+/**
+ * A plan or a part has a test, or a reason it has none, not both and not
+ * neither. `unknown` needs the plan's question. `already-done` is not checked
+ * here: it has neither.
+ */
+function refinePair(
+  value: PlanPair,
+  ctx: z.RefinementCtx,
+  path: readonly (string | number)[],
+  question: string | undefined,
+): void {
+  const present = value.test !== null && value.test !== undefined;
+  const reason = value.noTest === null || value.noTest === undefined ? undefined : value.noTest;
+  if (present && reason !== undefined) {
+    problem(ctx, [...path, "noTest"], "not allowed when test is set");
+  } else if (!present && reason === undefined) {
+    problem(ctx, [...path, "noTest"], "required when test is omitted");
+  }
+  if (reason === "unknown" && (question === undefined || question === "")) {
+    problem(ctx, ["question"], "required when noTest is unknown");
+  }
+}
+
+/**
+ * The planner's result object. `rule` needs `question`. `partly-done` and
+ * `already-done` need evidence. A missing test needs `noTest`, except
+ * `already-done`, which is exactly `nothing to change` with no files, parts
+ * or test. Lists may be omitted.
+ */
 export const planSchema = z
   .object({
     change: text,
     files: z.array(repoPath).max(MAX_ITEMS).default([]),
     test: provingTest.nullish(),
+    noTest: noTestReason.nullish(),
     estimatedLines: estimate,
     parts: z.array(planPart).max(MAX_ITEMS).default([]),
     question: z.string().trim().max(MAX_TEXT_CHARS).optional(),
@@ -114,19 +159,38 @@ export const planSchema = z
       value.rule !== undefined &&
       (value.question === undefined || value.question === "")
     ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["question"],
-        message: "required when rule is set",
-      });
+      problem(ctx, ["question"], "required when rule is set");
     }
-    if (value.premise === "already-done" && value.evidence.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["evidence"],
-        message: "required when premise is already-done",
-      });
+    if (
+      (value.premise === "partly-done" || value.premise === "already-done") &&
+      value.evidence.length === 0
+    ) {
+      problem(ctx, ["evidence"], "required when premise is partly-done or already-done");
     }
+    if (value.premise === "already-done") {
+      if (value.change !== "nothing to change") {
+        problem(ctx, ["change"], 'must be "nothing to change" when premise is already-done');
+      }
+      if (value.files.length > 0) {
+        problem(ctx, ["files"], "must be empty when premise is already-done");
+      }
+      if (value.parts.length > 0)
+        problem(ctx, ["parts"], "must be empty when premise is already-done");
+      if (value.estimatedLines !== 0) {
+        problem(ctx, ["estimatedLines"], "must be 0 when premise is already-done");
+      }
+      if (value.test !== null && value.test !== undefined) {
+        problem(ctx, ["test"], "not allowed when premise is already-done");
+      }
+      if (value.noTest !== null && value.noTest !== undefined) {
+        problem(ctx, ["noTest"], "not allowed when premise is already-done");
+      }
+      return;
+    }
+    refinePair(value, ctx, [], value.question);
+    value.parts.forEach((part, index) => {
+      refinePair(part, ctx, ["parts", index], value.question);
+    });
   });
 
 const completion = z
@@ -138,19 +202,41 @@ const completion = z
 /**
  * The builder's result object. `outcome` and `completion` are case-folded.
  * A missing or other `completion` is invalid, and so is a test that does not
- * say `needsAddedModule`. Lists may be omitted.
+ * say `needsAddedModule`. `full` cannot carry `leftOut`, and cannot be
+ * `blocked` or `too-large`. `built` or `no-change` with `partial` needs
+ * `leftOut`: for `no-change`, `full` means nothing needed doing and `partial`
+ * means work remains. Lists may be omitted.
  */
-export const buildSchema = z.object({
-  outcome: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .pipe(z.enum(["built", "blocked", "too-large", "no-change"])),
-  completion,
-  summary: text,
-  tests: z.array(builtTest).max(MAX_ITEMS).default([]),
-  leftOut: z.array(line).max(MAX_ITEMS).default([]),
-});
+export const buildSchema = z
+  .object({
+    outcome: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .pipe(z.enum(["built", "blocked", "too-large", "no-change"])),
+    completion,
+    summary: text,
+    tests: z.array(builtTest).max(MAX_ITEMS).default([]),
+    leftOut: z.array(line).max(MAX_ITEMS).default([]),
+  })
+  .superRefine((value, ctx) => {
+    if (value.completion === "full" && value.leftOut.length > 0) {
+      problem(ctx, ["leftOut"], "must be empty when completion is full");
+    }
+    if (
+      value.completion === "full" &&
+      (value.outcome === "blocked" || value.outcome === "too-large")
+    ) {
+      problem(ctx, ["completion"], "cannot be full when outcome is blocked or too-large");
+    }
+    if (
+      (value.outcome === "built" || value.outcome === "no-change") &&
+      value.completion === "partial" &&
+      value.leftOut.length === 0
+    ) {
+      problem(ctx, ["leftOut"], "required when completion is partial");
+    }
+  });
 
 const MAX_ISSUES = 5;
 
@@ -185,10 +271,12 @@ function toTest(
 
 function toPart(value: z.infer<typeof planPart>): PlanPart {
   const test = toTest(value.test);
+  const noTest = value.noTest === null || value.noTest === undefined ? undefined : value.noTest;
   return {
     change: value.change,
     files: value.files.map(requireRepoPath),
     ...(test === undefined ? {} : { test }),
+    ...(noTest === undefined ? {} : { noTest }),
     estimatedLines: value.estimatedLines,
   };
 }
@@ -199,6 +287,7 @@ function toEvidence(value: z.infer<typeof planEvidence>): PlanEvidence {
 
 function toPlan(value: z.infer<typeof planSchema>): PlanAnswer {
   const test = toTest(value.test);
+  const noTest = value.noTest === null || value.noTest === undefined ? undefined : value.noTest;
   const question =
     value.question === undefined || value.question === "" ? undefined : value.question;
   const rule = value.rule === null || value.rule === undefined ? undefined : value.rule;
@@ -206,6 +295,7 @@ function toPlan(value: z.infer<typeof planSchema>): PlanAnswer {
     change: value.change,
     files: value.files.map(requireRepoPath),
     ...(test === undefined ? {} : { test }),
+    ...(noTest === undefined ? {} : { noTest }),
     estimatedLines: value.estimatedLines,
     parts: value.parts.map(toPart),
     ...(question === undefined ? {} : { question }),

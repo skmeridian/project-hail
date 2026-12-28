@@ -6,6 +6,8 @@
 import { isAccountId } from "../../reviewers/shared.js";
 import { fitDataText, renderPrompt } from "../prompts.js";
 import type { DataBlock, DataKind, RenderedPrompt } from "../prompts.js";
+import { MAX_ESTIMATED_LINES } from "../protocol/build.js";
+import { MAX_ITEMS, MAX_LINE_CHARS, MAX_TEXT_CHARS } from "../protocol/schemas.js";
 import type { ParsedResult, PlanAnswer } from "../types.js";
 import type { TrustedInstructions } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
@@ -17,9 +19,7 @@ export const ISSUE_TITLE_CAP = 300;
 export const ISSUE_BODY_CAP = 16_000;
 /** Cap on one comment, in characters. */
 export const ISSUE_COMMENT_CAP = 2_000;
-/** Cap on the accepted plan as rendered, in characters. */
-export const ACCEPTED_PLAN_CAP = 8_000;
-/** Cap on the saved-work block, in characters. */
+/** Cap on the saved-work block, in characters. Over this, the prompt is refused. */
 export const SAVED_WORK_CAP = 8_000;
 /** How many comments are shown. The rest are counted in `omittedComments`. */
 export const MAX_ISSUE_COMMENTS = 30;
@@ -61,8 +61,26 @@ export interface OmittedMaintainerComment {
   readonly at: string;
 }
 
-/** The plan the host accepted. Its words are model output and stay in a data block. */
-export type AcceptedPlan = Pick<PlanAnswer, "change" | "files" | "test" | "estimatedLines">;
+/**
+ * The plan the host accepted. Its words are model output and stay in a data
+ * block. A plan the builder is asked to do has a test, or a `noTest` reason.
+ * `already-done` has neither and is not rendered.
+ */
+export type AcceptedPlan = Pick<
+  PlanAnswer,
+  "change" | "files" | "test" | "noTest" | "estimatedLines"
+>;
+
+/** Why a build prompt was not rendered. The plan and saved work are never cut. */
+export type BuildPromptRefusal = "accepted-plan" | "saved-work";
+
+/**
+ * A build prompt, or a refusal when the accepted plan or the saved work would
+ * have been cut. There is no prompt in the refusal: nothing partial is shown.
+ */
+export type BuildPromptResult =
+  | { readonly ok: true; readonly prompt: IssuePrompt }
+  | { readonly ok: false; readonly why: BuildPromptRefusal };
 
 /** What an earlier build left in the workspace. Commit text stays untrusted. */
 export interface SavedWork {
@@ -174,21 +192,54 @@ function linesRun(maxChangedLines: number | undefined): Readonly<Record<string, 
   return { maxChangedLines: String(maxChangedLines) };
 }
 
-function planText(plan: AcceptedPlan): string {
-  const files = plan.files.length === 0 ? "(none)" : plan.files.join("\n");
-  const test = plan.test === undefined ? "none" : `${plan.test.file}\n${plan.test.name}`;
-  return [
-    "Change:",
-    plan.change,
-    "",
-    "Files:",
-    files,
-    "",
-    "Test:",
-    test,
-    "",
-    `Estimated lines: ${String(plan.estimatedLines)}`,
-  ].join("\n");
+/**
+ * The accepted plan as one JSON object. `change` cannot invent a sibling
+ * field. `noTest` is not here: the host writes it on Run.
+ */
+function acceptedPlanJson(plan: AcceptedPlan): string {
+  return JSON.stringify({
+    change: plan.change,
+    files: [...plan.files],
+    ...(plan.test === undefined ? {} : { test: { file: plan.test.file, name: plan.test.name } }),
+    estimatedLines: plan.estimatedLines,
+  });
+}
+
+/**
+ * Cap on the accepted plan as JSON, in characters.
+ *
+ * It is the JSON of a plan at every schema maximum the builder is shown
+ * (`change`, `files`, `test`, `estimatedLines`), each character escaped the
+ * way `JSON.stringify` escapes the worst one (`\u0000` in text, `"` in a
+ * path). Every plan `parsePlan` accepts fits, so a build prompt never cuts
+ * one. A larger value is refused before rendering.
+ */
+export const ACCEPTED_PLAN_CAP = acceptedPlanJson({
+  change: "\u0000".repeat(MAX_TEXT_CHARS),
+  files: Array.from({ length: MAX_ITEMS }, () => '"'.repeat(MAX_LINE_CHARS)),
+  test: { file: '"'.repeat(MAX_LINE_CHARS), name: "\u0000".repeat(MAX_LINE_CHARS) },
+  estimatedLines: MAX_ESTIMATED_LINES,
+}).length;
+
+/** The host's fact that the plan has no test, or nothing when it names one. */
+function planRun(plan: AcceptedPlan): Readonly<Record<string, string>> {
+  if (plan.noTest === undefined) return {};
+  return { noTest: plan.noTest };
+}
+
+function requireBudget(maxDataChars: number): number {
+  if (!Number.isSafeInteger(maxDataChars) || maxDataChars < 0) {
+    throw new TypeError("maxDataChars must be a non-negative integer");
+  }
+  return maxDataChars;
+}
+
+function requirePlan(plan: AcceptedPlan): string {
+  const hasTest = plan.test !== undefined;
+  if (hasTest === (plan.noTest !== undefined)) {
+    throw new TypeError("an accepted plan has a test or a noTest reason, not both and not neither");
+  }
+  return acceptedPlanJson(plan);
 }
 
 function listed(values: readonly string[], label: string): string[] {
@@ -202,19 +253,13 @@ function listed(values: readonly string[], label: string): string[] {
   return lines;
 }
 
-function savedText(saved: SavedWork): string {
+function savedJson(saved: SavedWork): string {
   const files = listed(saved.files, "saved files");
   const commits = listed(saved.commits, "saved commits");
   if (files.length === 0 && commits.length === 0) {
     throw new TypeError("saved work must list a file or a commit");
   }
-  return [
-    "Files:",
-    files.length === 0 ? "(none)" : files.join("\n"),
-    "",
-    "Commits:",
-    commits.length === 0 ? "(none)" : commits.join("\n"),
-  ].join("\n");
+  return JSON.stringify({ files, commits });
 }
 
 /**
@@ -248,7 +293,11 @@ function omittedMaintainers(
     .map(({ authorId, at }) => ({ authorId, at }));
 }
 
-function render(input: PlanPromptInput, data: readonly DataBlock[]): IssuePrompt {
+function render(
+  input: PlanPromptInput,
+  data: readonly DataBlock[],
+  extraRun: Readonly<Record<string, string>> = {},
+): IssuePrompt {
   for (const comment of input.issue.comments) checkComment(comment);
   const hosted =
     input.instructions === undefined
@@ -259,7 +308,12 @@ function render(input: PlanPromptInput, data: readonly DataBlock[]): IssuePrompt
     ...hosted.overlay,
     data,
     maxDataChars: input.maxDataChars,
-    run: { ...hosted.run, ...issueRun(input.issue), ...linesRun(input.maxChangedLines) },
+    run: {
+      ...hosted.run,
+      ...issueRun(input.issue),
+      ...linesRun(input.maxChangedLines),
+      ...extraRun,
+    },
     nonce: input.nonce,
   });
   return {
@@ -285,31 +339,66 @@ export function renderPlanPrompt(input: PlanPromptInput): IssuePrompt {
 /**
  * Renders the builder's prompt.
  *
- * Invariant: the accepted plan is quoted as data, ahead of the issue, so a
- * tight budget cuts the issue before the plan. The same quoting rules as
- * {@link renderPlanPrompt} apply to the issue.
+ * Invariant: the accepted plan is JSON, quoted as data, ahead of the issue,
+ * so a tight budget cuts the issue before the plan. A plan that would be cut
+ * is refused instead, and the prompt is not rendered. When the plan has no
+ * test, Run carries `noTest`, written here from the plan the host accepted.
+ * The same quoting rules as {@link renderPlanPrompt} apply to the issue.
+ *
+ * @throws {TypeError} when the plan has both a test and `noTest`, or neither,
+ * or `maxDataChars` is not a non-negative integer.
  */
-export function renderBuildPrompt(input: BuildPromptInput): IssuePrompt {
-  return render(input, [
-    { kind: "accepted-plan", text: planText(input.plan), maxChars: ACCEPTED_PLAN_CAP },
-    ...issueBlocks(input.issue),
-  ]);
+export function renderBuildPrompt(input: BuildPromptInput): BuildPromptResult {
+  const budget = requireBudget(input.maxDataChars);
+  const plan = requirePlan(input.plan);
+  if (plan.length > ACCEPTED_PLAN_CAP || plan.length > budget) {
+    return { ok: false, why: "accepted-plan" };
+  }
+  return {
+    ok: true,
+    prompt: render(
+      input,
+      [
+        { kind: "accepted-plan", text: plan, maxChars: ACCEPTED_PLAN_CAP },
+        ...issueBlocks(input.issue),
+      ],
+      planRun(input.plan),
+    ),
+  };
 }
 
 /**
  * The builder's prompt for a run that continues work the host saved.
- * The Saved work block lists the files and commits already there.
+ * Saved work is JSON (`files` and `commits`) and is refused when it would be
+ * cut, including when the plan has already used the budget.
  *
- * @throws {TypeError} when the list is empty.
+ * @throws {TypeError} when the list is empty, or for the same plan errors as
+ * {@link renderBuildPrompt}.
  */
 export function renderContinueBuildPrompt(
   input: BuildPromptInput & { readonly saved: SavedWork },
-): IssuePrompt {
-  return render(input, [
-    { kind: "accepted-plan", text: planText(input.plan), maxChars: ACCEPTED_PLAN_CAP },
-    { kind: "saved-work", text: savedText(input.saved), maxChars: SAVED_WORK_CAP },
-    ...issueBlocks(input.issue),
-  ]);
+): BuildPromptResult {
+  const budget = requireBudget(input.maxDataChars);
+  const plan = requirePlan(input.plan);
+  if (plan.length > ACCEPTED_PLAN_CAP || plan.length > budget) {
+    return { ok: false, why: "accepted-plan" };
+  }
+  const saved = savedJson(input.saved);
+  if (saved.length > SAVED_WORK_CAP || plan.length + saved.length > budget) {
+    return { ok: false, why: "saved-work" };
+  }
+  return {
+    ok: true,
+    prompt: render(
+      input,
+      [
+        { kind: "accepted-plan", text: plan, maxChars: ACCEPTED_PLAN_CAP },
+        { kind: "saved-work", text: saved, maxChars: SAVED_WORK_CAP },
+        ...issueBlocks(input.issue),
+      ],
+      planRun(input.plan),
+    ),
+  };
 }
 
 /**

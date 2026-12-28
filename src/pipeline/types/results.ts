@@ -257,11 +257,21 @@ export interface PlanEvidence {
 /** A concern the planner may name. It can only add a question about one. */
 export type PlanConcern = "money" | "art" | "legal" | "security" | "approval";
 
+/**
+ * Why a plan or a part names no proving test.
+ * `documentation`: the change is documentation only.
+ * `unknown`: there is no test yet, and the plan's `question` is set.
+ */
+export type NoTestReason = "documentation" | "unknown";
+
 /** One smaller change, when a plan does not fit one pull request. */
 export interface PlanPart {
   readonly change: string;
   readonly files: readonly string[];
+  /** Absent when `noTest` is set. */
   readonly test?: ProvingTest;
+  /** Why there is no test. Absent when `test` is set. */
+  readonly noTest?: NoTestReason;
   readonly estimatedLines: number;
 }
 
@@ -276,14 +286,26 @@ export interface PlanRule {
  * to do with it. Nothing calls the planner yet.
  */
 export interface PlanAnswer {
-  /** What will change, in plain words, or what could be established before a question. */
+  /**
+   * What will change, in plain words, or what could be established before a
+   * question. For `already-done`, exactly `nothing to change`.
+   */
   readonly change: string;
+  /** Empty when `premise` is `already-done`. */
   readonly files: readonly string[];
-  /** Absent when the change is documentation only, or when there is no test yet. */
+  /**
+   * Absent when `noTest` is set, and when `premise` is `already-done`.
+   * `already-done` has neither `test` nor `noTest`.
+   */
   readonly test?: ProvingTest;
-  /** Changed lines, added plus removed. */
+  /**
+   * Why `test` is absent. Absent when `test` is set, and when `premise` is
+   * `already-done`.
+   */
+  readonly noTest?: NoTestReason;
+  /** Changed lines, added plus removed. `0` when `premise` is `already-done`. */
   readonly estimatedLines: number;
-  /** Empty when one pull request can hold the change. */
+  /** Empty when one pull request can hold the change, and when `premise` is `already-done`. */
   readonly parts: readonly PlanPart[];
   /** The one thing a person must decide. Absent when nothing blocks on a person. */
   readonly question?: string;
@@ -291,11 +313,16 @@ export interface PlanAnswer {
   readonly rule?: PlanRule;
   /**
    * `still-true`: the issue still needs the work. `partly-done`: `change`
-   * covers only what is missing. `already-done`: there is no further work,
-   * and `evidence` shows that.
+   * covers only what is missing, and `evidence` shows what is already there.
+   * `already-done`: there is no further work, `change` is `nothing to change`,
+   * `files` and `parts` are empty, `estimatedLines` is 0, and `evidence`
+   * shows that.
    */
   readonly premise: PlanPremise;
-  /** Empty unless a line is quoted. Non-empty when `premise` is `already-done`. */
+  /**
+   * Empty unless a line is quoted. Non-empty when `premise` is `partly-done`
+   * or `already-done`.
+   */
   readonly evidence: readonly PlanEvidence[];
   /** Empty when the plan names no concern. */
   readonly concerns: readonly PlanConcern[];
@@ -313,13 +340,25 @@ export type BuildCompletion = "full" | "partial";
  */
 export interface BuildAnswer {
   readonly outcome: BuildOutcome;
-  /** `full` when the plan is done, `partial` when work remains. */
+  /**
+   * `full` when nothing remains: `leftOut` is empty, and the outcome is
+   * `built` or `no-change`. For `no-change`, `full` means nothing needed
+   * doing. `partial` when work remains. `built` and `no-change` then name it
+   * in `leftOut`. `blocked` and `too-large` are `partial`.
+   */
   readonly completion: BuildCompletion;
-  /** For `no-change`, the reason nothing was committed. */
+  /**
+   * What the builder reports. For `blocked`, `too-large` and `no-change`, why,
+   * and that an earlier commit exists when one does. The host does not read a
+   * commit as the outcome.
+   */
   readonly summary: string;
   /** Empty when the change is documentation only, or when nothing was built. */
   readonly tests: readonly BuiltTest[];
-  /** What was not done. Empty when nothing was left out. */
+  /**
+   * What was not done. Empty when `completion` is `full`. Non-empty when
+   * `built` or `no-change` is `partial`.
+   */
   readonly leftOut: readonly string[];
 }
 
