@@ -226,7 +226,7 @@ describe("judgeDecision", () => {
   const GROUND = { rule: "repo-rule", elsewhere: "not-ours", person: "needs-person" } as const;
   const claims = ["rule", "elsewhere", "person"] as const;
   const stands = (changedHere = true, quote = PASSAGE, source = SOURCE) => ({
-    ...{ source, quote, lines: quote, changedHere },
+    ...{ source, quote, lines: quote, changedHere, newHere: false },
   });
   const refused = (why: DecisionWhy) => ({ withheld: false, why });
 
@@ -249,11 +249,24 @@ describe("judgeDecision", () => {
     }
   });
 
-  it("counts a new file for elsewhere and person, and never for a rule", () => {
+  it("counts a new file for elsewhere only", () => {
     const added = file({ base: null, newHere: true });
-    assert.equal(judgeDecision(answer({ elsewhere: true }), [added]).withheld, true);
-    assert.equal(judgeDecision(answer({ person: true }), [added]).withheld, true);
-    assert.deepEqual(judgeDecision(answer({ rule: true }), [added]), refused("not-found"));
+    const copy = judgeDecision(answer({ elsewhere: true }), [added]);
+    assert.equal(copy.withheld && copy.passages[0]?.newHere, true);
+    const evidence = ["person", "rule"].map((ground) =>
+      passage(ground as "person" | "rule", "Changes to this module need a sign-off."),
+    );
+    const signOff = { ...added, head: "Changes to this module need a sign-off." };
+    const asked = answer({ person: true, rule: true, evidence });
+    assert.deepEqual(judgeDecision(asked, [signOff]), refused("not-found"));
+  });
+
+  it("shows the passage in the middle when its line is too long to show", () => {
+    const long = `${"before ".repeat(200)}${PASSAGE}${" after".repeat(200)}`;
+    const judged = judgeDecision(answer({ rule: true }), [file({ base: long, head: long })]);
+    const lines = judged.withheld ? (judged.passages[0]?.lines ?? "") : "";
+    assert.ok(lines.includes(PASSAGE.toLowerCase()), lines);
+    assert.ok(lines.length <= 602 && lines.startsWith("…") && lines.endsWith("…"), lines);
   });
 
   it("does not let a passage prove a ground it was not given for", () => {
@@ -272,7 +285,7 @@ describe("judgeDecision", () => {
     ]);
     assert.deepEqual(judged, {
       ...{ withheld: true, ground: "repo-rule", reason: REASON },
-      passages: [{ source: SOURCE, quote, lines: `- ${line}`, changedHere: true }],
+      passages: [{ source: SOURCE, quote, lines: `- ${line}`, changedHere: true, newHere: false }],
     });
   });
 

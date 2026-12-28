@@ -15,7 +15,7 @@ First name the **main remedy**: what would remove the problem itself. When the f
 3. `rule`: Does a written rule or a documented contract in this repository forbid the main remedy?
 4. `wrong`: Does the code already do what the finding asks for, or is what it reports not the case? (This one is only written down.)
 
-A yes to 1, 2 or 3 needs **evidence**: one to three passages, each with the question it answers (`for`) and the path of its file in this repository, copied word for word (whole sentences, 20 to 300 characters), that state the origin, the requirement or the rule. Without such a passage the answer is no. The author of a change must not be able to add a text that shields it: a passage counts only if it stood there before the change. For 1 and 2 it also counts in a file that this change adds. The data lists the files this change touches. Quote from a file that is not on that list whenever one states it.
+A yes to 1, 2 or 3 needs **evidence**: one to three passages, each with the question it answers (`for`) and the path of its file in this repository, copied word for word (whole sentences, 20 to 300 characters), that state the origin, the requirement or the rule. Without such a passage the answer is no. The author of a change must not be able to add a text that shields it: a passage counts only if it stood there before the change. For 1 it also counts in a file that this change adds. The data lists the files this change touches. Quote from a file that is not on that list whenever one states it.
 
 A missing test or a wrong text that the finding itself reports as the problem is an ordinary remedy: four times no. Hard or large is no ground for yes. When you are not sure, the answer is no.
 

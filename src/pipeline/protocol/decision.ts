@@ -171,7 +171,8 @@ function normalisePassage(text: string): string {
 
 /** The whole lines of `text` that hold the passage, or null when it is not there. */
 function linesHolding(text: string, passage: string): string | null {
-  const at = normalisePassage(text).indexOf(passage);
+  const whole = normalisePassage(text);
+  const at = whole.indexOf(passage);
   if (at < 0) return null;
   const held: string[] = [];
   let start = 0;
@@ -183,7 +184,12 @@ function linesHolding(text: string, passage: string): string | null {
     start = end + 1;
   }
   const shown = held.join("\n");
-  return shown.length > MAX_SHOWN_CHARS ? `${shown.slice(0, MAX_SHOWN_CHARS)}…` : shown;
+  if (shown.length <= MAX_SHOWN_CHARS) return shown;
+  // Too long to show whole: the passage in the middle, in comparison form.
+  const around = Math.floor((MAX_SHOWN_CHARS - passage.length) / 2);
+  const from = Math.max(0, at - around);
+  const to = at + passage.length + around;
+  return `${from > 0 ? "…" : ""}${whole.slice(from, to)}${to < whole.length ? "…" : ""}`;
 }
 
 function acceptableSource(source: string): boolean {
@@ -191,7 +197,7 @@ function acceptableSource(source: string): boolean {
   return isRepoFilePath(source) && !/^[A-Za-z]:/u.test(source);
 }
 
-/** Grounds in the order a yes is taken. Only `rule` never counts in a file the pull request adds. */
+/** Grounds in the order a yes is taken. Only `elsewhere` counts in a file the pull request adds. */
 const GROUNDS = [
   { key: "rule", ground: "repo-rule" },
   { key: "elsewhere", ground: "not-ours" },
@@ -239,12 +245,12 @@ function prove(
   const lines = linesHolding(file.head, passage);
   if (lines === null) return "not-found";
   if (file.newHere) {
-    if (claim === "rule") return "not-found";
+    if (claim !== "elsewhere") return "not-found";
   } else {
     if (file.base === null) return "unreadable";
     if (!normalisePassage(file.base).includes(passage)) return "not-found";
   }
-  return { source, quote, lines, changedHere: file.changedHere };
+  return { source, quote, lines, changedHere: file.changedHere, newHere: file.newHere };
 }
 
 /**
@@ -254,8 +260,7 @@ function prove(
  * other. It must be in the file at the head and at the base: text the pull
  * request adds to a file does not count, whatever it is called, and text it
  * removes or rewrites no longer counts. In a file that did not exist at the
- * base, `elsewhere` and `person` stand (a copy that was just added), a `rule`
- * does not. One standing passage is enough, in the order rule, elsewhere,
+ * base, only `elsewhere` stands (a copy that was just added). One standing passage is enough, in the order rule, elsewhere,
  * person. `wrong` never withholds. Anything missing, unreadable or not found
  * does not.
  */

@@ -294,6 +294,8 @@ export interface StandingPassage {
   readonly lines: string;
   /** Whether this pull request changes that file. Reported, never a gate. */
   readonly changedHere: boolean;
+  /** Whether this pull request adds that file. The notice says so. */
+  readonly newHere: boolean;
 }
 
 /**
