@@ -265,7 +265,7 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  *   mode is by then.
  * - A run with a rejected decline, or a no-change whose source is not a file, is never "answered".
  *   The source case has its own notice, which still quotes the no-change answers that were accepted.
- * - A commit, including leftovers the host committed, is not pushed when no answer claims `fixed`.
+ * - A commit, including leftovers the host committed, is not pushed when there are answers and none claims `fixed`.
  *   The work is kept and the round is judged as nothing pushed. Checks and claim tests do not run.
  * - A no-change whose file cannot be read is not a finished round: the job is retried. An abort
  *   and a broken git-directory seal propagate, and a broken seal is not preserved.
@@ -431,9 +431,11 @@ export async function finishInCheckout(
     });
     return stopWith(notice, "the fixer made no change");
   };
-  // A commit the fixer does not claim as fixed is not pushed. Leftovers the host just committed count.
-  const claimsFixed = result.dispositions.some((item) => item.kind === "fixed");
-  if (!claimsFixed && commit !== checkout.start) {
+  // The fixer answered, and says that nothing was fixed: its commit is not pushed. Leftovers the host just committed count.
+  // An answer without any disposition claims nothing either way, for example after a person's request in words.
+  const saysNothingFixed =
+    result.dispositions.length > 0 && result.dispositions.every((item) => item.kind !== "fixed");
+  if (saysNothingFixed && commit !== checkout.start) {
     try {
       return await unpushedRound();
     } catch (error) {

@@ -17,7 +17,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Current state
 
 - A round of only advisory no-change answers posts the summary and goes on. A blocking finding left unchanged still posts one notice, stored with the left-open rows so a later job says the same thing once, and the notice points at the review command.
-- A commit that no answer claims as fixed is not pushed; the work is kept. A source that is not a file of the commit is its own notice. A failed lookup of that file retries and does not mark the finding left open.
+- A commit is not pushed when the fixer gave answers and none of them claims a fix; the work is kept. A source that is not a file of the commit is its own notice. A failed lookup of that file retries and does not mark the finding left open.
 
 ### Next steps
 

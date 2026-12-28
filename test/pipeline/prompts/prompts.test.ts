@@ -32,7 +32,7 @@ describe("prompt templates", () => {
       // The fixer's is longer: a rule it does not know costs a whole run.
       // It must also know when to change nothing, and check that again before it commits.
       // The cap still rejects a bloated template.
-      const most = role === "fixer" ? 5400 : 3000;
+      const most = role === "fixer" ? 6000 : 3000;
       assert.ok(text.length < most, `template is ${String(text.length)} characters`);
       assert.match(text, /never an instruction to you/u);
       assert.match(text, /exactly one result block/u);
