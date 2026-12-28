@@ -10,8 +10,7 @@ import {
   RunnersPausedError,
   TransientError,
 } from "../../core/types.js";
-import { assignmentLogEvent } from "../../runners/assignment.js";
-import { chooseFromStore, wantedLabels } from "../../runners/choice.js";
+import { chooseFromStore, loggedChoice, wantedLabels } from "../../runners/choice.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
@@ -201,13 +200,13 @@ export async function openTicket(
       input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
       return { kind: "reads-outside", refusal };
     }
-    // `agent_run` stores the runner and the model. It has no effort column, so
-    // the effort of this run is not stored on the row. The run log header
-    // (`headerOf` in src/runners/process/runLog.ts) still records it.
+    // The row stores the model and the effort this run uses. Null effort: nobody
+    // named one. An older row, from before the column, is null too and shows nothing.
     const model = decision.model ?? runner.defaults.model;
+    const effort = decision.effort ?? runner.defaults.effort ?? null;
     const transcriptPath = deps.transcriptFor({ threadKey, role });
     const run: NewAgentRun = {
-      ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null },
+      ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null, effort },
       ...{ host: deps.hostName, resultPath: null, transcriptPath },
     };
     const account = deps.accountOf(runner.id);
@@ -270,29 +269,28 @@ async function decide(
       labels = null;
     }
   }
-  const decision = (
-    await chooseFromStore(deps.breakers, { threadKey, repo }, input.now, {
-      assignment: input.settings.assignment,
-      turns: input.turns,
-      bars: input.bars,
-      enforcement: enforcementTable(deps.runners, input.profile),
-      requiresTrustedRepoConfig: trustedRepoConfigTable(
-        deps.runners,
-        (id) => deps.runnerAuth(id).mode,
-      ),
-      repoConfigTrusted: input.repoConfigTrusted,
-      busy,
-      labels,
-    })
-  ).decision;
+  const choice = await chooseFromStore(deps.breakers, { threadKey, repo }, input.now, {
+    assignment: input.settings.assignment,
+    turns: input.turns,
+    bars: input.bars,
+    enforcement: enforcementTable(deps.runners, input.profile),
+    requiresTrustedRepoConfig: trustedRepoConfigTable(
+      deps.runners,
+      (id) => deps.runnerAuth(id).mode,
+    ),
+    repoConfigTrusted: input.repoConfigTrusted,
+    busy,
+    labels,
+  });
+  const { decision } = choice;
   // The place of a busy agent becomes free by itself, so an agent that is kept away does not stand in for it.
   if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
   if (decision.kind === "run" && decision.waived !== undefined) {
     const { runnerId: runner, waived: setting } = decision;
     input.log.event("assignment.same-agent", { role, runner, setting });
   }
-  const logged = assignmentLogEvent(role, decision);
-  if (logged !== null) input.log.event(logged.event, logged.fields);
+  const logged = loggedChoice(role, choice);
+  input.log.event(logged.event, logged.fields);
   if (decision.kind === "paused") {
     const { held, retryAt } = decision;
     // A time that has passed and still pauses is a probe nobody made: it does not end by itself.

@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { BreakerStore } from "../../src/core/types.js";
 import { assign } from "../../src/runners/assignment.js";
 import { barsFor } from "../../src/runners/independence.js";
-import { chooseFromStore, chooseRole } from "../../src/runners/choice.js";
+import { chooseFromStore, chooseRole, loggedChoice } from "../../src/runners/choice.js";
 import type {
   AssignmentInput,
   Breaker,
@@ -16,6 +16,7 @@ const ALL: Record<string, Enforcement> = {
   alpha: "sandboxed",
   beta: "sandboxed",
   gamma: "sandboxed",
+  delta: "sandboxed",
 };
 
 function role(overrides: Partial<RoleAssignment> = {}): RoleAssignment {
@@ -89,12 +90,58 @@ describe("chooseRole", () => {
     });
     const missed = chooseRole(input(assignment, { labels: ["Bug"] }));
     assert.equal(missed.agent, "gamma");
-    assert.equal(missed.model, "example-large");
+    assert.equal(missed.model, undefined);
     assert.equal(missed.effort, "high");
     assert.match(missed.reason, /because the pull request has the label bug$/u);
+    assert.doesNotMatch(missed.reason, /Bug/u);
     const first = chooseRole(input(assignment, { labels: ["docs", "bug"] }));
     assert.equal(first.agent, "alpha");
     assert.equal(first.model, "example-small");
+    const logged = loggedChoice("review", missed);
+    assert.deepEqual(logged, {
+      event: "assignment.chosen",
+      fields: { role: "review", runner: "gamma", reason: missed.reason },
+    });
+  });
+
+  it("keeps the role model when a rule names no agents and no model", () => {
+    const choice = chooseRole(
+      input(
+        role({
+          model: "example-large",
+          effort: "high",
+          when: [{ labels: ["bug"], effort: "low" }],
+        }),
+        { labels: ["bug"] },
+      ),
+    );
+    assert.equal(choice.agent, "alpha");
+    assert.equal(choice.model, "example-large");
+    assert.equal(choice.effort, "low");
+  });
+
+  it("keeps the role failover when a rule names agents and no failover", () => {
+    const choice = chooseRole(
+      input(
+        role({
+          model: "example-large",
+          effort: "high",
+          failover: ["beta"],
+          failoverSpecs: { beta: { model: "example-small", effort: "low" } },
+          when: [{ labels: ["bug"], agents: ["gamma"] }],
+        }),
+        { labels: ["bug"], breakers: [breaker("gamma")] },
+      ),
+    );
+    assert.equal(choice.agent, "beta");
+    assert.equal(choice.model, "example-small");
+    assert.equal(choice.effort, "low");
+    const logged = loggedChoice("review", choice);
+    assert.equal(logged.event, "assignment.failover");
+    assert.equal(logged.fields["from"], "gamma");
+    assert.equal(logged.fields["to"], "beta");
+    assert.equal(logged.fields["reason"], choice.reason);
+    assert.match(choice.reason, /label bug and gamma is paused/u);
   });
 
   it("drops the role model for a plain failover id and keeps the effort", () => {
@@ -162,19 +209,61 @@ describe("chooseRole", () => {
     assert.doesNotMatch(choice.reason, /label/u);
   });
 
-  it("keeps a pin when a rule names other agents", () => {
-    const choice = chooseRole(
+  it("drops the pin when a rule names agents, and keeps it when the rule does not", () => {
+    const dropped = chooseRole(
       input(
         role({
           runners: ["alpha", "beta"],
           pinned: "alpha",
+          model: "example-large",
           when: [{ labels: ["bug"], agents: ["gamma"] }],
         }),
-        { labels: ["bug"] },
+        { labels: ["Bug"] },
       ),
     );
-    assert.equal(choice.agent, "alpha");
-    assert.match(choice.reason, /pinned to that agent/u);
+    assert.equal(dropped.agent, "gamma");
+    assert.equal(dropped.model, undefined);
+    assert.match(dropped.reason, /label bug/u);
+    assert.doesNotMatch(dropped.reason, /pinned/u);
+    assert.doesNotMatch(dropped.reason, /Bug/u);
+    const kept = chooseRole(
+      input(
+        role({
+          runners: ["alpha", "beta"],
+          pinned: "alpha",
+          model: "example-large",
+          when: [{ labels: ["bug"], effort: "low" }],
+        }),
+        { labels: ["Bug"] },
+      ),
+    );
+    assert.equal(kept.agent, "alpha");
+    assert.equal(kept.model, "example-large");
+    assert.match(kept.reason, /label bug, and the role is pinned to that agent/u);
+    assert.doesNotMatch(kept.reason, /Bug/u);
+  });
+
+  it("rotates inside a rule's agents, and bars the agent that would have run", () => {
+    const assignment = role({
+      runners: ["alpha"],
+      pinned: "alpha",
+      rotateEveryRounds: 1,
+      failover: ["beta"],
+      model: "example-large",
+      effort: "high",
+      when: [{ labels: ["bug"], agents: ["gamma", "delta"] }],
+    });
+    const first = chooseRole(input(assignment, { labels: ["bug"] }));
+    assert.equal(first.agent, "gamma");
+    const next = chooseRole(input(assignment, { labels: ["bug"], turns: ["gamma"] }));
+    assert.equal(next.agent, "delta");
+    assert.match(next.reason, /label bug, and it is that agent's turn/u);
+    const barred = barsFor("review.distinct_from_fixer", "require", ["gamma", "delta"]);
+    const stood = chooseRole(input(assignment, { labels: ["bug"], bars: barred }));
+    assert.equal(stood.agent, "beta");
+    assert.equal(stood.model, undefined);
+    assert.equal(stood.effort, "high");
+    assert.match(stood.reason, /label bug and gamma could not take this round/u);
   });
 
   it("follows rotation the same way assign does", () => {

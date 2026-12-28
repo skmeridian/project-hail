@@ -6,7 +6,7 @@
  * role's model and keeps its effort.
  */
 import type { BreakerStore } from "../core/types.js";
-import { assign } from "./assignment.js";
+import { assign, assignmentLogEvent } from "./assignment.js";
 import { pauseFor, readBreakers } from "./breakers.js";
 import type { ThreadSubject } from "./breakers.js";
 import type {
@@ -48,13 +48,27 @@ function matchingRule(
   );
 }
 
-/** The assignment `assign` sees after one rule. A pin stays: a rule cannot set it. */
+/**
+ * The assignment `assign` sees after one rule.
+ *
+ * A rule that names agents does not keep the role's model: a model id belongs
+ * to one agent, so those agents use their own. It also has no pin. It keeps
+ * the role's effort, and the role's failover when it names none. A rule that
+ * names no agents keeps the role's model and pin unless it sets its own.
+ */
 export function assignmentFor(base: RoleAssignment, rule?: LabelRule): RoleAssignment {
   if (rule === undefined) return base;
+  const named = rule.agents;
+  const namesAgents = named !== undefined;
+  const { model, pinned, ...rest } = base;
   return {
-    ...base,
-    ...(rule.agents === undefined ? {} : { runners: [...rule.agents] }),
-    ...(rule.model === undefined ? {} : { model: rule.model }),
+    ...rest,
+    ...(namesAgents ? { runners: [...named] } : pinned === undefined ? {} : { pinned }),
+    ...(rule.model !== undefined
+      ? { model: rule.model }
+      : namesAgents || model === undefined
+        ? {}
+        : { model }),
     ...(rule.effort === undefined ? {} : { effort: rule.effort }),
     ...(rule.failover === undefined
       ? {}
@@ -98,12 +112,14 @@ function why(
     const base = "because who set the labels could not be read, so the role's own list is used";
     return stood === undefined ? base : `${base}, and ${stood}`;
   }
-  if (assignment.pinned !== undefined && stood === undefined) {
-    return "because the role is pinned to that agent";
-  }
   if (rule !== undefined && input.labels !== null) {
     const base = `because the pull request has the label ${hitLabel(rule, input.labels)}`;
-    return stood === undefined ? base : `${base} and ${stood}`;
+    if (stood !== undefined) return `${base} and ${stood}`;
+    if (assignment.pinned !== undefined) {
+      return `${base}, and the role is pinned to that agent`;
+    }
+    if ((assignment.rotateEveryRounds ?? 0) > 0) return `${base}, and it is that agent's turn`;
+    return base;
   }
   if (stood !== undefined) return `because ${stood}`;
   if (assignment.pinned !== undefined) return "because the role is pinned to that agent";
@@ -167,4 +183,21 @@ export async function chooseFromStore(
     return { reason: decision.reason, decision };
   }
   return chooseRole({ ...input, breakers });
+}
+
+/**
+ * The log event for a choice. The first choice is `assignment.chosen`. A
+ * stand-in, a pause and a halt keep their event names and gain `reason`: the
+ * plain words from `chooseRole`, with label spelling from the operator's file.
+ */
+export function loggedChoice(
+  role: string,
+  choice: RoleChoice,
+): { readonly event: string; readonly fields: Readonly<Record<string, string>> } {
+  const logged = assignmentLogEvent(role, choice.decision);
+  if (logged === null) {
+    const runner = choice.decision.kind === "run" ? choice.decision.runnerId : "";
+    return { event: "assignment.chosen", fields: { role, runner, reason: choice.reason } };
+  }
+  return { event: logged.event, fields: { ...logged.fields, reason: choice.reason } };
 }

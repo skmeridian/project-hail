@@ -161,6 +161,16 @@ describe("checkConfig", () => {
     assert.equal(warned(roles(both, helper)), false);
     assert.equal(warned(roles({ ...helper, failover: ["second"] }, helper)), false);
     assert.equal(warned(roles({ agents: ["second"] }, helper)), false);
+    assert.equal(
+      warned(
+        roles(
+          { agents: ["second"], when: [{ labels: ["bug"], agents: ["helper"] }] },
+          { agents: ["helper"] },
+        ),
+      ),
+      true,
+      "a rule that names only the fixer",
+    );
     assert.equal(warned({ ...roles(helper, helper), fix: { enabled: false } }), false);
     for (const [value, warns] of [
       ["require", true],
@@ -203,6 +213,24 @@ describe("checkConfig", () => {
     assert.deepEqual(noted(acme, { type: "agent", agents: ["second"] }), ["outside and"]);
     assert.deepEqual(noted(acme, { type: "agent", agents: ["third"] }), ["cannot tell"]);
     assert.deepEqual(noted(acme, { type: "native-review", accounts: ["1002"] }), [], "a person");
+    const base = minimal();
+    const ruled = checkConfig({
+      ...base,
+      agents: { helper: cli, second: { ...cli, family: "acme" } },
+      reviewers: { outside: { type: "agent", agents: ["second"] } },
+      defaults: {
+        ...(base["defaults"] as Record<string, unknown>),
+        roles: {
+          review: { agents: ["helper"] },
+          fix: { agents: ["helper"], when: [{ labels: ["bug"], agents: ["second"] }] },
+        },
+        external_review: { reviewers: ["outside"] },
+      },
+    });
+    assert.match(
+      ruled.notes.find((note) => note.path.endsWith("external_review.reviewers"))?.message ?? "",
+      /model family acme/u,
+    );
   });
 
   it("lists the agents of an external reviewer with its rules, while the stage runs", () => {

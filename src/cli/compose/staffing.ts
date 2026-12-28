@@ -4,6 +4,7 @@ import type { ConfigIssue } from "../../config/errors.js";
 import { agentReviewersOf, externalFixerRule, reviewStagesOf } from "../../config/reviewStages.js";
 import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
 import { assign, preferenceOrder } from "../../runners/assignment.js";
+import { assignmentFor } from "../../runners/choice.js";
 import { barsFor } from "../../runners/independence.js";
 import type {
   Bar,
@@ -23,6 +24,14 @@ const ROUNDS = 60;
 /** Every agent that may ever take the role: its first choices and its failover list. */
 function mayTake(role: RoleAssignment): string[] {
   return [...new Set([...preferenceOrder(role, []), ...role.failover])];
+}
+
+/**
+ * Each way the role can be staffed: as written, and once per `when` rule.
+ * The lists are not unioned, so a rule that leaves a single agent still shows.
+ */
+function ways(role: RoleAssignment): string[][] {
+  return [mayTake(role), ...(role.when ?? []).map((rule) => mayTake(assignmentFor(role, rule)))];
 }
 
 /** Whether the role changes agents from round to round. */
@@ -206,49 +215,65 @@ export function staffingOf(config: HailConfig): AgentStaffing {
     agents[repo.slug] = lines;
     if (!apart || review === undefined || fix === undefined) continue;
 
-    /** Agents of `first` after whose work nobody but themselves could take `next`. */
-    const alone = (first: string[], next: string[]): string =>
-      first.filter((id) => next.every((other) => other === id)).join(", ");
     const at = (section: "review" | "fix", key: string): string =>
       formatPath(["repos", repo.slug, section, key]);
-    const [reviewers, fixers] = [mayTake(review), mayTake(fix)];
+    const reviewWays = ways(review);
+    const fixWays = ways(fix);
+    const named = (ids: ReadonlySet<string>): string => [...ids].join(", ");
     // An agent that may never answer its own findings only fixes what another one raised.
-    const canFix = fixers.filter(
-      (id) => answers !== "require" || reviewers.some((other) => other !== id),
-    );
-    const selfReview = alone(canFix, reviewers);
-    if (selfReview !== "" && own !== "off") {
+    // Each rule is its own staffing: a rule that leaves one agent is not hidden by the role's list.
+    const selfReview = new Set<string>();
+    for (const fixers of fixWays) {
+      for (const reviewers of reviewWays) {
+        const canFix = fixers.filter(
+          (id) => answers !== "require" || reviewers.some((other) => other !== id),
+        );
+        for (const id of canFix) {
+          if (reviewers.length > 0 && reviewers.every((other) => other === id)) selfReview.add(id);
+        }
+      }
+    }
+    if (selfReview.size > 0 && own !== "off") {
       const path = at("review", "distinct_from_fixer");
+      const who = named(selfReview);
       if (own === "require") {
         warnings.push({
           path,
           message:
-            `is require, and ${selfReview} is the only agent that may review what it fixed: ` +
+            `is require, and ${who} is the only agent that may review what it fixed: ` +
             "every review after such a fix stops with a notice. Add a second agent to roles.review " +
             "(agents or failover), or set this to prefer to accept a review by the change's own author when there is no other",
         });
       } else {
         notes.push({
           path,
-          message: `is prefer, and there is no other agent: ${selfReview} reviews what it fixed itself`,
+          message: `is prefer, and there is no other agent: ${who} reviews what it fixed itself`,
         });
       }
     }
-    const selfFix = alone(reviewers, fixers);
-    if (selfFix !== "" && answers !== "off") {
+    const selfFix = new Set<string>();
+    for (const reviewers of reviewWays) {
+      for (const fixers of fixWays) {
+        for (const id of reviewers) {
+          if (fixers.length > 0 && fixers.every((other) => other === id)) selfFix.add(id);
+        }
+      }
+    }
+    if (selfFix.size > 0 && answers !== "off") {
+      const who = named(selfFix);
       const path = at("fix", "distinct_from_reviewer");
       if (answers === "require") {
         warnings.push({
           path,
           message:
-            `is require, and ${selfFix} is the only agent that may answer the findings it raised: ` +
+            `is require, and ${who} is the only agent that may answer the findings it raised: ` +
             "every such fix stops with a notice. Add a second agent to roles.fix (agents or failover), " +
             "or set this to prefer to accept the same agent when there is no other",
         });
       } else {
         notes.push({
           path,
-          message: `is prefer, and there is no other agent: ${selfFix} answers the findings it raised itself`,
+          message: `is prefer, and there is no other agent: ${who} answers the findings it raised itself`,
         });
       }
     }

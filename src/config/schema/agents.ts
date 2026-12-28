@@ -131,7 +131,10 @@ const failoverEntry = z.union([
 
 /**
  * The first rule whose labels include one label on the pull request replaces
- * the fields it sets. Anything it leaves out stays as written on the role.
+ * the fields it sets. A rule that names agents and no model does not keep the
+ * role's model, and it has no pin. It keeps the role's effort, and the role's
+ * failover when it names none. A rule that names no agents keeps the role's
+ * model, pin and failover unless it sets its own.
  */
 const whenRule = z.strictObject({
   labels: z.array(text).min(1),

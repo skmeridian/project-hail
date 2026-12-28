@@ -25,7 +25,12 @@ export interface RoleAssignment {
    * dropped and its effort is kept.
    */
   readonly failoverSpecs?: Readonly<Record<string, FailoverOverlay>>;
-  /** First matching label wins. A field the rule leaves out stays on the role. */
+  /**
+   * First matching label wins. A rule that names agents drops the role's model
+   * and its pin, and keeps the role's effort and, when it names none, its
+   * failover. A rule that names no agents keeps the model and the pin unless
+   * it sets its own.
+   */
   readonly when?: readonly LabelRule[];
 }
 

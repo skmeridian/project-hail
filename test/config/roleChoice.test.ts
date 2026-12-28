@@ -150,18 +150,20 @@ describe("role choice in configuration", () => {
       ),
       [],
     );
-    assert.ok(
+    assert.deepEqual(
       said(
         {
           review: {
-            agents: ["alpha", "beta"],
+            agents: ["alpha"],
             pinned: "alpha",
+            effort: "high",
             when: [{ labels: ["bug"], agents: ["beta"] }],
           },
           fix: { agents: ["alpha"] },
         },
-        { alpha: cli("example-cli"), beta: cli("example-cli") },
-      ).includes("is pinned to alpha, so a when rule's agents are not used"),
+        { alpha: cli("example-cli"), beta: cli("gemini") },
+      ),
+      ["beta cannot take review at effort high: this agent cannot be given an effort"],
     );
     assert.deepEqual(
       said(

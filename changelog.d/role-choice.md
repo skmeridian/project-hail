@@ -6,4 +6,4 @@ A role may list `when` rules. The first rule whose label is on the pull request,
 
 `chooseRole` is the one choice for review, fix and resolve: agent, model, effort and a reason. `hail config check` prints each role, its rules and its backups, and warns when a known agent cannot do the role.
 
-`agent_run` already stores the runner and the model. It has no effort column, so the effort is not stored on the row. The run log header still records it.
+`agent_run` stores the runner, the model and the effort of a run. A row written before the effort column has none. The run log header records them too.

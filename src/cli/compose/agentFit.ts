@@ -84,12 +84,6 @@ function judge(
     seen.add(message);
     issues.push({ path: formatPath(path), message });
   };
-  if (
-    assignment.pinned !== undefined &&
-    (assignment.when ?? []).some((rule) => rule.agents !== undefined)
-  ) {
-    add(`is pinned to ${assignment.pinned}, so a when rule's agents are not used`);
-  }
   for (const use of usesOf(assignment)) {
     const agent = config.agents[use.id];
     if (agent === undefined || !known(agent)) continue;

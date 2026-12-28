@@ -1,7 +1,8 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
 import { externalFixerRule, reviewStagesOf } from "../reviewStages.js";
+import type { FailoverEntry } from "../schema/agents.js";
+import { failoverIds } from "../seats.js";
 import type { HailConfig, RepoConfig } from "../types.js";
-import { able } from "./families.js";
 
 /** An agent as a seat runs it: the seat's model replaces the agent's own, except for a stand-in. */
 interface Seated {
@@ -11,22 +12,58 @@ interface Seated {
   readonly model: string | undefined;
 }
 
-type Seat = Parameters<typeof able>[0] & { readonly model?: string | undefined };
+/** One `when` rule as the same-tool check reads it. A model left out is absent, not inherited. */
+interface RuleView {
+  readonly agents?: readonly string[] | undefined;
+  readonly model?: string | undefined;
+  readonly failover?: readonly FailoverEntry[] | undefined;
+}
 
-function seatedIn(config: HailConfig, seat: Seat): Seated[] {
-  const own = able({ ...seat, failover: [] });
-  const seats = able(seat).map((id, index) => {
+interface Seat {
+  readonly agents: readonly string[];
+  readonly failover: readonly FailoverEntry[];
+  readonly pinned?: string | undefined;
+  readonly model?: string | undefined;
+  readonly when?: readonly RuleView[] | undefined;
+}
+
+/**
+ * One way the seat is staffed. A rule that names agents uses their own model
+ * when it names none, and it has no pin. A rule that names no agents keeps
+ * the seat's model and pin.
+ */
+function viewOf(seat: Seat, rule?: RuleView): Seat {
+  if (rule === undefined) return { ...seat, when: undefined };
+  const named = rule.agents;
+  const namesAgents = named !== undefined;
+  const model = rule.model !== undefined ? rule.model : namesAgents ? undefined : seat.model;
+  return {
+    agents: namesAgents ? named : seat.agents,
+    ...(namesAgents || seat.pinned === undefined ? {} : { pinned: seat.pinned }),
+    failover: rule.failover ?? seat.failover,
+    ...(model === undefined ? {} : { model }),
+  };
+}
+
+function seatedOnce(config: HailConfig, seat: Seat): Seated[] {
+  const first = seat.pinned === undefined ? [...seat.agents] : [seat.pinned];
+  const own = first.length;
+  return [...first, ...failoverIds(seat.failover)].flatMap((id, index) => {
     const agent = config.agents[id];
     if (agent === undefined) return [];
     const tool =
       agent.type === "cli" ? ["cli", agent.adapter] : ["direct", agent.api, agent.base_url ?? ""];
-    const standIn = index < own.length ? undefined : seat.failover[index - own.length];
+    const standIn = index < own ? undefined : seat.failover[index - own];
     const overlay =
-      index < own.length ? seat.model : typeof standIn === "object" ? standIn.model : undefined;
-    const model = overlay ?? agent.model;
-    return [{ id, tool: tool.join(" "), model }];
+      index < own ? seat.model : typeof standIn === "object" ? standIn.model : undefined;
+    return [{ id, tool: tool.join(" "), model: overlay ?? agent.model }];
   });
-  return seats.flat();
+}
+
+/** The seat as written, and once for each rule, with that rule's own model. */
+function seatedIn(config: HailConfig, seat: Seat): Seated[] {
+  const views = [viewOf(seat), ...(seat.when ?? []).map((rule) => viewOf(seat, rule))];
+  return views.flatMap((view) => seatedOnce(config, view));
 }
 
 /** Two names for one tool. Where one of them names no model, it can be the other's. */
