@@ -24,10 +24,10 @@ import {
   openAnswerFacts,
   postFixSummary,
   renderFixSummary,
+  stillOpenFacts,
   storedLeftOpen,
-  storedNoChange,
 } from "./fixAfter.js";
-import type { StoredAnswer, StoredLeftOpen, StoredNoChange } from "./fixAfter.js";
+import type { AnswerFact, NoChangeFact, StoredLeftOpen } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { describeEffect, isDone, markDone, standingRow } from "./effect.js";
@@ -267,32 +267,27 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       }
       return left;
     };
-    /** Facts on an older per-finding row, or null when none of those rows carry them. */
-    const leftOpenFacts = async (
-      open: readonly StoredFinding[],
-    ): Promise<readonly StoredNoChange[] | null> => {
-      for (const finding of open) {
-        const row = await standingRow(kit, scope, leftOpenRow(finding));
-        if (row?.state !== "confirmed") continue;
-        const facts = storedNoChange(row.detail);
-        if (facts !== null) return facts;
-      }
-      return null;
-    };
     /** Every finding this round leaves open, in the one row, before the notice. */
     const rememberLeftOpen = async (
-      facts: readonly StoredNoChange[],
-      answers: readonly StoredAnswer[],
+      facts: readonly NoChangeFact[],
+      answers: readonly AnswerFact[],
       except: readonly string[],
+      judgedKeys: readonly string[],
     ): Promise<void> => {
+      const stamp = <T extends { readonly finding: string }>(
+        items: readonly T[],
+      ): (T & { readonly key: string })[] =>
+        items.flatMap((item) => {
+          const finding = work.findings.find((one) => one.id === item.finding);
+          return finding === undefined ? [] : [{ ...item, key: leftOpenRow(finding).key }];
+        });
       const keys = work.findings
         .filter((finding) => !except.includes(finding.id))
         .map((finding) => leftOpenRow(finding).key);
       if (keys.length === 0) return;
-      const judgedIds = work.findings.map((finding) => finding.id);
       const standing = await standingRow(kit, scope, roundRow);
       const previous = standing?.state === "confirmed" ? storedLeftOpen(standing.detail) : null;
-      const detail = leftOpenDetail(previous, keys, judgedIds, facts, answers);
+      const detail = leftOpenDetail(previous, keys, judgedKeys, stamp(facts), stamp(answers));
       if (standing?.state === "confirmed") {
         await describeEffect(kit, scope, roundRow, detail);
         return;
@@ -319,8 +314,8 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         ],
       );
     const unchangedNotice = (
-      facts: readonly StoredNoChange[],
-      answers: readonly StoredAnswer[] = [],
+      facts: readonly NoChangeFact[],
+      answers: readonly AnswerFact[] = [],
     ): Notice =>
       stopNotice(
         "gate-blocked",
@@ -504,20 +499,20 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (!asksAgain && fresh.length === 0) {
       const stored = await remembered();
       if (stored?.noChange != null) {
-        skipped("fixer-no-change");
-        return stopWith(
-          unchangedNotice(stored.noChange, stored.answered),
-          "an earlier round left these findings unchanged; nothing was run",
-        );
-      }
-      // A row from before the one-row record carries the facts on a finding of its own.
-      const facts = stored === null ? await leftOpenFacts(all) : null;
-      if (facts !== null) {
-        skipped("fixer-no-change");
-        return stopWith(
-          unchangedNotice(facts),
-          "an earlier round left these findings unchanged; nothing was run",
-        );
+        const openKeys = new Set<string>();
+        for (const finding of all) {
+          if (work.blockingIds.includes(finding.id)) openKeys.add(leftOpenRow(finding).key);
+        }
+        for (const finding of work.declinedFindings) openKeys.add(leftOpenRow(finding).key);
+        const picked = stillOpenFacts(stored, openKeys);
+        // No fact still names a blocking finding that is open: the ordinary notice.
+        if (picked.noChange.length > 0) {
+          skipped("fixer-no-change");
+          return stopWith(
+            unchangedNotice(picked.noChange, picked.answered),
+            "an earlier round left these findings unchanged; nothing was run",
+          );
+        }
       }
       skipped("findings-open");
       return leftOpen("an earlier round answered these findings; nothing was run");
@@ -723,6 +718,10 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
       const facts = acceptedNoChangeFacts(judged);
       const answers = openAnswerFacts(judged, work.blockingIds, handedBack);
+      const judgedKeys = judged.flatMap((claim) => {
+        const finding = work.findings.find((item) => item.id === claim.finding);
+        return finding === undefined ? [] : [leftOpenRow(finding).key];
+      });
       // One row first, naming every finding left open. A crash after it posts this notice
       // and does not ask a model about those findings.
       if (stopForNoChange || open > 0) {
@@ -730,6 +729,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           stopForNoChange ? facts : [],
           stopForNoChange ? answers : [],
           handedBack,
+          judgedKeys,
         );
       }
       if (stopForNoChange) {

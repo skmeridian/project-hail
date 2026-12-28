@@ -17,10 +17,13 @@ import {
   leftOpenDetail,
   noChangeWhy,
   renderThreadReply,
+  stillOpenFacts,
+  storedLeftOpen,
 } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
+import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import { fingerprintFinding } from "../../../src/pipeline/protocol/findingIdentity.js";
 import type { Finding } from "../../../src/pipeline/types.js";
@@ -1310,7 +1313,11 @@ test("a round that only leaves findings unchanged posts one notice and no summar
   assert.equal(w.agents.calls.length, 1, "no model is asked the same again");
   assert.deepEqual(followUpKinds(again), ["run.notice"]);
   assert.equal(again.followUps?.[0]?.dedupeKey, outcome.followUps?.[0]?.dedupeKey);
-  assert.equal(notices(again)[0]?.["detail"], notices(outcome)[0]?.["detail"]);
+  const repeated = JSON.stringify(notices(again)[0]);
+  assert.match(repeated, /F1 was left unchanged/u);
+  assert.match(repeated, /vendor\/header\.js/u);
+  // The thread is not a blocking finding, so its no-change is not repeated.
+  assert.doesNotMatch(repeated, /written rules forbid/u);
   assert.equal(notices(again)[0]?.["what"], notices(outcome)[0]?.["what"]);
 });
 
@@ -1688,6 +1695,74 @@ test("a crash after the left-open row posts one notice and does not ask again", 
   const told = JSON.stringify(notices(again)[0]);
   assert.match(told, /F1 was left unchanged/u);
   assert.match(told, /F2 was left unchanged/u);
+});
+
+test("a later job does not repeat a no-change for a finding the review dropped", async () => {
+  const w = await ready();
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  assert.equal((await run(w)).reason, "fixer-no-change");
+
+  const f2: Finding = { ...F1, id: "F2", title: "Bounds", file: "src/bounds.ts", line: 4 };
+  await recordVerdict(w, "changes", [f2]);
+  w.agent.instructions = { specLines: [SPEC] };
+  w.agents.script(
+    fixed({
+      dispositions: [{ finding: "F2", kind: "declined", reason: "As told.", specRef: SPEC }],
+    }),
+  );
+  assert.equal((await run(w)).reason, "findings-open");
+
+  const again = await run(w);
+  assert.equal(again.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 2, "the open finding is not asked again");
+  const told = JSON.stringify(notices(again)[0]);
+  assert.match(told, /findings-open/u);
+  assert.doesNotMatch(told, /left unchanged/u);
+  assert.doesNotMatch(told, /upstream copy/u);
+});
+
+test("a reused finding id does not keep the previous no-change on the new finding", async () => {
+  const w = await ready();
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  assert.equal((await run(w)).reason, "fixer-no-change");
+
+  await recordVerdict(w, "changes", [
+    { ...F1, title: "Another defect", file: "src/other.ts", line: 9 },
+  ]);
+  w.agent.instructions = { specLines: [SPEC] };
+  w.agents.script(fixed({ dispositions: [decline(SPEC)] }));
+  assert.equal((await run(w)).reason, "findings-open");
+  const stored = (await w.effects.get(THREAD, "fix-left-open", head))?.detail?.["noChange"];
+  assert.ok(Array.isArray(stored) && stored.length === 1);
+  assert.equal((stored[0] as { finding?: string }).finding, "F1");
+  assert.equal(typeof (stored[0] as { key?: string }).key, "string");
+
+  const again = await run(w);
+  assert.equal(again.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 2);
+  const told = JSON.stringify(notices(again)[0]);
+  assert.match(told, /findings-open/u);
+  assert.doesNotMatch(told, /left unchanged/u);
+  assert.doesNotMatch(told, /upstream copy/u);
+});
+
+test("an older per-finding row without facts still counts as left open", async () => {
+  const w = await ready();
+  const head = w.head();
+  const { title, file, line } = F1;
+  const print = fingerprintFinding(
+    { title, ...(file === undefined ? {} : { file }), ...(line === undefined ? {} : { line }) },
+    "internal",
+  );
+  const key = `${head}:${F1.id}:${diffHash(JSON.stringify([print.path, print.line, print.titleHash]))}`;
+  await w.effects.confirm(THREAD, "fix-left-open", key, {});
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "findings-open");
+  assert.equal(w.agents.calls.length, 0);
 });
 
 test("a rejected decline is not an answer: one notice, no pass", async () => {
@@ -2254,18 +2329,67 @@ test("a repository without a fixer records that the round for the merge queue's 
   assert.deepEqual([detail?.["tried"], detail?.["told"]], [true, false]);
 });
 
-test("a finding that was answered again loses its older answer in the stored round", () => {
-  const unchanged = (finding: string) => ({
-    ...{ finding, ground: "not-ours" as const, source: "vendor/ORIGIN.md", reason: "A copy." },
+test("a finding answered again replaces the stored fact with the same key", () => {
+  const fact = (key: string, finding: string) => ({
+    key,
+    finding,
+    ground: "not-ours" as const,
+    source: "vendor/ORIGIN.md",
+    reason: "A copy.",
   });
-  const deferred = { finding: "F1", claimed: "deferred" as const, answer: "Deferred to #9." };
   const previous = {
     keys: ["k1", "k2"],
-    noChange: [unchanged("F1"), unchanged("F2")],
+    noChange: [fact("k1", "F1"), fact("k2", "F2")],
     answered: [],
   };
-  const detail = leftOpenDetail(previous, ["k1"], ["F1"], [], [deferred]);
+  const deferred = {
+    key: "k1",
+    finding: "F1",
+    claimed: "deferred" as const,
+    answer: "Deferred to #9.",
+  };
+  const detail = leftOpenDetail(previous, ["k1"], ["k1"], [], [deferred]);
   assert.deepEqual(detail["findings"], ["k1", "k2"]);
-  assert.deepEqual(detail["noChange"], [unchanged("F2")]);
+  assert.deepEqual(detail["noChange"], [fact("k2", "F2")]);
   assert.deepEqual(detail["answered"], [deferred]);
+
+  // The same id on another key is another finding. A bare id does not drop the older fact.
+  const other = {
+    key: "k3",
+    finding: "F1",
+    claimed: "deferred" as const,
+    answer: "Deferred to #8.",
+  };
+  const kept = leftOpenDetail(previous, ["k3"], ["F1"], [], [other]);
+  assert.deepEqual(kept["noChange"], [fact("k1", "F1"), fact("k2", "F2")]);
+  assert.deepEqual(kept["answered"], [other]);
+});
+
+test("a stored no-change is used only while its finding is still open, and a row without keys is unreadable", () => {
+  const fact = (key: string, finding: string) => ({
+    key,
+    finding,
+    ground: "not-ours" as const,
+    source: "vendor/a.js",
+    reason: "A copy.",
+  });
+  const detail = leftOpenDetail(null, ["k-old"], ["k-old"], [fact("k-old", "F1")], []);
+  const stored = storedLeftOpen(detail);
+  assert.ok(stored);
+  assert.deepEqual(stillOpenFacts(stored, new Set(["k-new"])).noChange, []);
+  assert.deepEqual(stillOpenFacts(stored, new Set(["k-old"])).noChange, [fact("k-old", "F1")]);
+  assert.equal(
+    storedLeftOpen({
+      findings: ["k-old"],
+      noChange: [{ finding: "F1", ground: "not-ours", source: "vendor/a.js", reason: "A copy." }],
+    }),
+    null,
+  );
+  assert.equal(
+    storedLeftOpen({
+      findings: ["k-old"],
+      answered: [{ finding: "F1", claimed: "declined", answer: "Declined." }],
+    }),
+    null,
+  );
 });
