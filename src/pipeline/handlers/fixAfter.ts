@@ -3,10 +3,11 @@
  * against what it measured, post the replies and the summary, and resolve
  * only the threads whose claims held.
  */
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, JsonObject, JsonValue } from "../../core/types.js";
 import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
+import { MAX_NOTICE_FIELD_CHARS } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
 import {
   decideThreadResolution,
@@ -81,7 +82,7 @@ const flat = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0
  * instruction line; a deferral and a no-change close nothing. A no-change
  * whose source is not a regular file of the judged commit is rejected. A
  * measurement that could not be made is an `infra-error`, never verified
- * and never refuted.
+ * and never refuted. An abort and a broken git-directory seal propagate.
  */
 export async function judgeClaims(
   checkout: Pick<FixCheckout, "observeClaim" | "sourceFile">,
@@ -200,8 +201,23 @@ const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0
 
 const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
 
-/** How long of the fixer's own reason is quoted. The notice field is capped again around it. */
+/** How long of the fixer's own reason is quoted in one sentence. A notice shares a tighter budget. */
 const REASON_CAP = 500;
+
+/** How long of a source path is quoted before a notice has to share its field. */
+const SOURCE_CAP = 200;
+
+/** Longest reason and longest path of each answer in one notice, tried in this order until all fit. */
+const ROOM: readonly (readonly [reason: number, source: number])[] = [
+  [REASON_CAP, SOURCE_CAP],
+  [400, SOURCE_CAP],
+  [300, SOURCE_CAP],
+  [200, SOURCE_CAP],
+  [100, 100],
+  [0, 100],
+  [0, 40],
+  [0, 10],
+];
 
 const GROUND_WORDS: Readonly<Record<NoChangeGround, string>> = {
   "not-ours": "a copy from outside this repository, so its source has to change",
@@ -209,6 +225,58 @@ const GROUND_WORDS: Readonly<Record<NoChangeGround, string>> = {
   "repo-rule": "the repository's written rules forbid the change",
   "not-a-problem": "the finding is wrong",
 };
+
+const GROUND_NAMES: readonly NoChangeGround[] = [
+  "not-ours",
+  "needs-person",
+  "repo-rule",
+  "not-a-problem",
+];
+
+function isGround(value: string): value is NoChangeGround {
+  return (GROUND_NAMES as readonly string[]).includes(value);
+}
+
+/** An accepted no-change kept with the left-open row, so a later run posts the same notice. */
+export interface StoredNoChange {
+  readonly finding: string;
+  readonly ground: NoChangeGround;
+  readonly source: string;
+  /** The fixer's reason. Untrusted text. */
+  readonly reason: string;
+}
+
+function isJsonRecord(value: JsonValue): value is { readonly [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A non-empty JSON list. A type predicate, so the items stay `JsonValue` rather than `any`. */
+function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[] {
+  return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * The no-change facts on a left-open row, in the order the notice quotes them.
+ * Null when the row has none, or the list is not whole: those rows stay `findings-open`.
+ */
+export function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
+  const raw = detail?.["noChange"];
+  if (!isJsonList(raw)) return null;
+  const facts: StoredNoChange[] = [];
+  for (const item of raw) {
+    if (!isJsonRecord(item)) return null;
+    const finding = item["finding"];
+    const ground = item["ground"];
+    const source = item["source"];
+    const reason = item["reason"];
+    if (typeof finding !== "string" || typeof source !== "string" || typeof reason !== "string") {
+      return null;
+    }
+    if (typeof ground !== "string" || !isGround(ground)) return null;
+    facts.push({ finding, ground, source, reason });
+  }
+  return facts;
+}
 
 /** An accepted no-change: the host found the source file and left the finding open. */
 export function acceptedNoChange(claim: JudgedClaim): claim is JudgedClaim & {
@@ -225,10 +293,60 @@ export function acceptedNoChange(claim: JudgedClaim): claim is JudgedClaim & {
   );
 }
 
+/** The accepted no-change answers, in disposition order, as stored on a left-open row. */
+export function acceptedNoChangeFacts(claims: readonly JudgedClaim[]): StoredNoChange[] {
+  return claims.filter(acceptedNoChange).map((claim) => ({
+    finding: claim.finding,
+    ground: claim.ground,
+    source: claim.source,
+    reason: claim.because,
+  }));
+}
+
+function plainSource(source: string): string {
+  // eslint-disable-next-line no-control-regex -- replacing control characters is the point
+  const cleaned = source.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?");
+  return cleaned.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Untrusted text cut to `maxChars` after the outbound guard. The guard's own
+ * truncation note is never the result: the input shrinks until the guarded
+ * text fits, so a later guard of the same text does not grow it.
+ */
+function fitGuarded(text: string, commandTags: readonly string[], maxChars: number): string {
+  if (maxChars <= 0 || text === "") return "";
+  let clip = text.slice(0, maxChars);
+  const guard = (value: string): string =>
+    guardOutbound(value, {
+      origin: "untrusted",
+      maxChars: value.length + 64,
+      commandTags,
+    }).text;
+  let guarded = guard(clip);
+  while ((guarded.length > maxChars || guarded.includes("\n")) && clip.length > 0) {
+    clip = clip.slice(0, -1);
+    guarded = guard(clip);
+  }
+  return guarded.includes("\n") ? "" : guarded;
+}
+
+/** A path as inline code. The guard breaks a mention inside the code span. */
+function asCode(text: string, commandTags: readonly string[], maxChars: number): string {
+  return `\`${fitGuarded(text, commandTags, maxChars)}\``;
+}
+
+function oneSentence(id: string, ground: string, sourceCode: string, reason: string): string {
+  const tail = reason === "" ? "" : ` ${reason}`;
+  const line = `${id} was left unchanged (${ground}). Source: ${sourceCode}.${tail}`;
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
 /**
  * One sentence for an accepted no-change: the finding, the ground in plain
- * words, the source file, and the fixer's reason. The reason is untrusted
- * and is capped. The sentence is also what a notice quotes.
+ * words, the source file as inline code, and the fixer's reason. Both the
+ * reason and the source are untrusted. The sentence is what a summary and a
+ * thread reply quote.
  */
 export function noChangeSentence(
   claim: {
@@ -239,17 +357,50 @@ export function noChangeSentence(
   },
   commandTags: readonly string[],
 ): string {
-  const because = guardOutbound(claim.because.replace(/\s+/gu, " ").trim(), {
-    origin: "untrusted",
-    maxChars: REASON_CAP,
-    commandTags,
-  }).text;
-  const source = claim.source.replace(/\s+/gu, " ").trim();
-  const tail = because === "" ? "" : ` ${because}`;
-  const line =
-    `${cleanId(claim.finding)} was left unchanged (${GROUND_WORDS[claim.ground]}). ` +
-    `Source: ${source}.${tail}`;
-  return /[.!?]$/u.test(line) ? line : `${line}.`;
+  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+  const source = asCode(plainSource(claim.source), commandTags, SOURCE_CAP);
+  return oneSentence(cleanId(claim.finding), GROUND_WORDS[claim.ground], source, because);
+}
+
+/**
+ * The `why` of a no-change notice: every accepted answer, shortened so the
+ * field stays within `maxChars` after the outbound guard. All share the room
+ * alike, and reasons give theirs up before paths. Every finding keeps its id,
+ * its ground and the start of its path.
+ */
+export function noChangeWhy(
+  facts: readonly StoredNoChange[],
+  commandTags: readonly string[],
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  const pieces = facts.map((fact) => ({
+    id: cleanId(fact.finding),
+    ground: GROUND_WORDS[fact.ground],
+    source: plainSource(fact.source),
+    reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+  }));
+  const render = (reasonCap: number, sourceCap: number): string =>
+    pieces
+      .map(({ id, ground, source, reason }) =>
+        oneSentence(
+          id,
+          ground,
+          asCode(source, commandTags, sourceCap),
+          fitGuarded(reason, commandTags, reasonCap),
+        ),
+      )
+      .join(" ");
+  const fits = (text: string): boolean => {
+    if (text.length > maxChars) return false;
+    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
+    return !guarded.truncated && guarded.text.length <= maxChars;
+  };
+  let text = "";
+  for (const [reasonCap, sourceCap] of ROOM) {
+    text = render(reasonCap, sourceCap);
+    if (fits(text)) break;
+  }
+  return text;
 }
 
 /** One host-written statement per finding: what was claimed and what the host found. */

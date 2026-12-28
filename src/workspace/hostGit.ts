@@ -750,9 +750,16 @@ export class GitHost implements HostGit {
     file: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    if (!isTreePath(file)) return null;
-    const commit = await this.resolveCommit(workspace, sha, signal);
-    if (commit === null) return null;
+    if (!isTreePath(file) || !isCommitId(sha)) return null;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    // A missing name exits 1. Exit 128 and every other failure throw: an unreadable commit is not a missing file.
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...at(workspace, signal), okExitCodes: [0, 1] },
+    );
+    if (read.exitCode !== 0) return null;
+    const commit = read.stdout.trim();
+    if (!isCommitId(commit)) return null;
     const listed = await this.options.git.run(
       ["ls-tree", "-z", "--full-tree", commit, "--", file],
       { ...at(workspace, signal), env: { GIT_LITERAL_PATHSPECS: "1" } },

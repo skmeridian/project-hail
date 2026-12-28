@@ -5,7 +5,7 @@
  * verifies the fixer's claims and only then answers and resolves threads.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, JsonObject } from "../../core/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { aiSkippedEvent } from "../aiSkip.js";
 import { repoContentTrusted } from "../consent/types.js";
@@ -17,14 +17,17 @@ import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
 import {
   acceptedNoChange,
+  acceptedNoChangeFacts,
   answerThreads,
-  noChangeSentence,
+  noChangeWhy,
   postFixSummary,
   renderFixSummary,
+  storedNoChange,
 } from "./fixAfter.js";
+import type { StoredNoChange } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone } from "./effect.js";
+import { isDone, markDone, standingRow } from "./effect.js";
 import { answerFixCommand, answerIsAsked } from "./fixAnswer.js";
 import { fixTrust, readableThreads } from "./fixThreads.js";
 import { checkOutputRoom } from "./fixPrompt.js";
@@ -135,10 +138,13 @@ interface QueueWork {
  *   again directly before the run and before the push.
  * - Threads are answered by the host and resolved only on verified claims, and
  *   never over a comment the fixer was not shown (`saysMoreThanShown`).
- * - The fixer never answers for the review: a blocking finding it declined or
- *   deferred stays open, no pass is recorded, and one notice asks a person to
- *   decide. The same findings are not handed to a model again at this head
- *   unless a person asks (`fix` or `retry`).
+ * - The fixer never answers for the review: a blocking finding it declined,
+ *   deferred or left unchanged stays open, no pass is recorded, and one
+ *   notice asks a person to decide. An advisory finding left unchanged is
+ *   named in the summary and the pull request goes on. The same findings are
+ *   not handed to a model again at this head unless a person asks (`fix` or
+ *   `retry`). The no-change notice is stored with those rows, so a later job
+ *   at this head posts that same notice once.
  * - A declined external finding is recorded as declined, not as that
  *   reviewer's approval. The external stage looks once more; when the
  *   reviewer still asks for changes the loop ends in one notice.
@@ -245,6 +251,23 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       }
       return left;
     };
+    /** Facts stored with a left-open row of this head, or null when none of the rows carry them. */
+    const leftOpenFacts = async (
+      open: readonly StoredFinding[],
+    ): Promise<readonly StoredNoChange[] | null> => {
+      for (const finding of open) {
+        const row = await standingRow(kit, scope, leftOpenRow(finding));
+        if (row?.state !== "confirmed") continue;
+        const facts = storedNoChange(row.detail);
+        if (facts !== null) return facts;
+      }
+      return null;
+    };
+    const reviewAgain = [
+      "If a finding contradicts something you have decided, write the decision as a `Spec:` line",
+      `in the description and comment ${tagHint(scope.settings.tags.review)}.`,
+      "Hail then reviews this commit again, and that review counts.",
+    ].join(" ");
     const openNotice = (count?: number): Notice =>
       stopNotice(
         "gate-blocked",
@@ -256,8 +279,19 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         },
         [
           "Decide the open findings: change the code, or merge the pull request yourself.",
-          `If a finding contradicts something you have decided, write the decision as a \`Spec:\` line in the description and comment ${tagHint(scope.settings.tags.review)}. Hail then reviews this commit again, and that review counts.`,
+          reviewAgain,
         ],
+      );
+    const unchangedNotice = (facts: readonly StoredNoChange[]): Notice =>
+      stopNotice(
+        "gate-blocked",
+        at,
+        {
+          reason: "fixer-no-change",
+          what: "The fixer left a finding unchanged, and the finding stays open.",
+          why: noChangeWhy(facts, settings.commandTags),
+        },
+        ["Make the change where it belongs.", reviewAgain],
       );
     const trust = fixTrust(kit, scope);
     const forExternal = await advisoryRoundOpen(kit, scope, threadKey, headSha);
@@ -429,6 +463,14 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return held;
     }
     if (!asksAgain && fresh.length === 0) {
+      const facts = await leftOpenFacts(all);
+      if (facts !== null) {
+        skipped("fixer-no-change");
+        return stopWith(
+          unchangedNotice(facts),
+          "an earlier round left these findings unchanged; nothing was run",
+        );
+      }
       skipped("findings-open");
       return leftOpen("an earlier round answered these findings; nothing was run");
     }
@@ -579,9 +621,27 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       fix,
       readable,
     );
-    // A round that only leaves findings unchanged posts one stop, not the "nothing to push" summary.
-    const leavesUnchanged = mode === "answered" && judged.some(acceptedNoChange);
-    if (!leavesUnchanged) {
+    const tally = `${String(resolvedThreads)} thread(s) resolved`;
+    // An external reviewer still has its own say, so a decline hands its finding back to that stage.
+    const handedBack =
+      mode === "answered"
+        ? judged
+            .filter(({ judgement, finding }) => {
+              const external = !work.internalIds.includes(finding);
+              return (
+                judgement === "accepted" && external && findings.some(({ id }) => id === finding)
+              );
+            })
+            .map(({ finding }) => finding)
+        : [];
+    if (mode === "answered") {
+      if (forExternal) await endAdvisoryRound(kit, scope, threadKey, headSha);
+      for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
+    }
+    const open = work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
+    // Only a blocking finding left unchanged stops the pull request. An advisory one is named and the round goes on.
+    const stopForNoChange = mode === "answered" && open > 0 && judged.some(acceptedNoChange);
+    if (!stopForNoChange) {
       const leftQueue = await leftQueueSentence(left, pushed);
       const summary = renderFixSummary(
         newHead,
@@ -602,7 +662,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         await toldLeftQueue(left);
       }
     }
-    const tally = `${String(resolvedThreads)} thread(s) resolved`;
     if (mode === "shadow") {
       // The remote head never moved: nothing is queued at a head that does not exist there, and the
       // thread ends here in a recorded state, so the next event does not run the same round again.
@@ -612,41 +671,22 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       return after;
     }
     if (mode === "answered") {
-      if (forExternal) await endAdvisoryRound(kit, scope, threadKey, headSha);
-      // An external reviewer still has its own say, so a decline hands its finding back to that stage.
-      // Nobody looks at a declined finding of the internal review again, so it stays open for a person.
-      const handedBack = judged
-        .filter(({ judgement, finding }) => {
-          const external = !work.internalIds.includes(finding);
-          return judgement === "accepted" && external && findings.some(({ id }) => id === finding);
-        })
-        .map(({ finding }) => finding);
-      for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
-      if (leavesUnchanged) {
+      if (stopForNoChange) {
+        const facts = acceptedNoChangeFacts(judged);
+        const stored: JsonObject = {
+          noChange: facts.map((fact): JsonObject => ({
+            finding: fact.finding,
+            ground: fact.ground,
+            source: fact.source,
+            reason: fact.reason,
+          })),
+        };
         for (const finding of work.findings) {
-          if (!handedBack.includes(finding.id)) await markDone(kit, scope, leftOpenRow(finding));
+          if (handedBack.includes(finding.id)) continue;
+          await markDone(kit, scope, leftOpenRow(finding), stored);
         }
-        const why = judged
-          .filter(acceptedNoChange)
-          .map((claim) => noChangeSentence(claim, settings.commandTags))
-          .join(" ");
-        const notice = stopNotice(
-          "gate-blocked",
-          at,
-          {
-            reason: "fixer-no-change",
-            what: "The fixer left a finding unchanged, and the finding stays open.",
-            why,
-          },
-          [
-            "Make the change where it belongs.",
-            `To give a maintainer instruction, write a \`Spec:\` line in the description and comment ${tagHint(scope.settings.tags.retry)}.`,
-          ],
-        );
-        return stopWith(notice, `the fixer left a finding unchanged; ${tally}`);
+        return stopWith(unchangedNotice(facts), `the fixer left a finding unchanged; ${tally}`);
       }
-      const open =
-        work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
       if (open > 0) {
         for (const finding of work.findings) {
           if (!handedBack.includes(finding.id)) await markDone(kit, scope, leftOpenRow(finding));

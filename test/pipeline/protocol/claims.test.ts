@@ -9,6 +9,7 @@ import {
   judgeNoChange,
   specLineId,
 } from "../../../src/pipeline/protocol/index.js";
+import { WorkspaceTamperedError } from "../../../src/workspace/agentRepo.js";
 import type {
   FixClaimObservation,
   FixClaimPolicy,
@@ -96,6 +97,24 @@ describe("judgeNoChange", () => {
   it("measures nothing when the lookup fails", async () => {
     const ask = (): Promise<string | null> => Promise.reject(new Error("git failed"));
     assert.deepEqual(await judgeNoChange("vendor/header.js", ask), { kind: "infra-error" });
+  });
+
+  it("rethrows an abort and a broken git-directory seal", async () => {
+    for (const name of ["AbortError", "TimeoutError"]) {
+      const error = new Error("stopped");
+      error.name = name;
+      const ask = (): Promise<string | null> => Promise.reject(error);
+      await assert.rejects(
+        () => judgeNoChange("vendor/header.js", ask),
+        (caught: unknown) => caught === error,
+      );
+    }
+    const tamper = new WorkspaceTamperedError();
+    const ask = (): Promise<string | null> => Promise.reject(tamper);
+    await assert.rejects(
+      () => judgeNoChange("vendor/header.js", ask),
+      (caught: unknown) => caught === tamper,
+    );
   });
 });
 

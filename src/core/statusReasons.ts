@@ -150,6 +150,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   shadowed: "Shadow mode wrote the notice down and did not post it.",
   "size-limit-passed": "The change is over a size limit that only warns.",
   "stage-off": "This step is switched off for the repository.",
+  "source-not-file": "The fixer named a source that is not a file of this commit.",
   stale: "The security result is for an older commit. Hail needs a new one.",
   superseded: "Newer work took its place.",
   "update-already-shadowed": "The update of this commit was already made in shadow mode.",
@@ -274,7 +275,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "fix-answer-not-posted": "The answers of the fixer could not be posted.",
   "fix-too-large": "The fix is larger than a size limit leaves room for, so it was not pushed.",
   "fixer-no-change":
-    "The fixer left a finding unchanged, and a person has to change it where it belongs or give an instruction.",
+    "The fixer left a blocking finding unchanged. Change it where it belongs, or decide it and ask for another review.",
   "forge-not-found": "The code host did not find what was to be merged.",
   "forge-not-mergeable": "The code host says that it cannot be merged.",
   "forge-protection-refused": "The branch rules of the code host refused the merge.",

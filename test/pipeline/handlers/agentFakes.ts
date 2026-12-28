@@ -414,6 +414,10 @@ export class FakeFixCheckouts {
    * test sets another. `null`: the path is missing. Not called otherwise.
    */
   sourceMode: string | null = "100644";
+  /** When set, `sourceFile` rejects with this instead of reporting a mode. */
+  sourceFault: Error | null = null;
+  /** Modes by path. A path absent here uses `sourceMode`. */
+  sourceModes: { readonly [path: string]: string | null } | null = null;
   /** What the checks answer, one per run; the last one stays. Not noted in `calls` while nothing is configured. */
   checkRuns: CheckRun[] = [{ kind: "none" }];
   /** The tests the last run of the checks was told prove the fixes. */
@@ -524,7 +528,11 @@ export class FakeFixCheckouts {
       keepCommit: () => note("keepCommit", this.keepOutcome),
       preserve: () => note("preserve", this.preserveOutcome),
       observeClaim: () => note("observeClaim", this.observation),
-      sourceFile: () => note("sourceFile", this.sourceMode),
+      sourceFile: (path: string) => {
+        const listed = this.sourceModes?.[path];
+        const mode = listed === undefined ? this.sourceMode : listed;
+        return note("sourceFile", this.sourceFault ?? mode);
+      },
     });
   }
 }

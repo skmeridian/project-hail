@@ -9,12 +9,12 @@ import type { PullRequest } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import type { FailureVerdict } from "../../runners/types.js";
 import { beforePush } from "../merge/queue.js";
-import { fixRejectedNotice } from "../notices.js";
+import { MAX_NOTICE_FIELD_CHARS, fixRejectedNotice } from "../notices.js";
 import { dispositionCoverage } from "../protocol/coverage.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
 import { decideRetry } from "../stepBudget.js";
 import type { Finding, ParsedResult } from "../types.js";
-import { judgeClaims } from "./fixAfter.js";
+import { acceptedNoChangeFacts, judgeClaims, noChangeWhy } from "./fixAfter.js";
 import type { JudgedClaim } from "./fixAfter.js";
 import { ownership } from "./common.js";
 import type { Scope } from "./common.js";
@@ -63,6 +63,10 @@ const JUDGED_BY: ReadonlySet<string> = new Set([
   "test-disabled",
   "test-expectation-changed",
 ]);
+
+function named(error: unknown, name: string): boolean {
+  return typeof error === "object" && error !== null && "name" in error && error.name === name;
+}
 
 /** A path as inline code: untrusted, so nothing in it can end the code or the line. */
 const shownPath = (path: string): string =>
@@ -118,9 +122,8 @@ export interface Pushed {
   readonly judged: readonly JudgedClaim[];
   /**
    * `pushed`: commits left the host. `shadow`: a dry run passed every check
-   * and nothing left. `answered`: the fixer changed nothing and answered
-   * every finding by deferring it or by a decline the host accepted, which
-   * is a finished round.
+   * and nothing left. `answered`: nothing was pushed, and every finding was
+   * deferred, declined on a trusted instruction, or left unchanged. A finished round.
    */
   readonly mode: "pushed" | "shadow" | "answered";
   /** `shadow` only: whether the commit was stored, or was too large for it. */
@@ -261,6 +264,11 @@ export function answerable(scene: Pick<FixScene, "findings" | "threadIds">): Fin
  * - A round that starts from a commit of shadow mode never sends, whatever the
  *   mode is by then.
  * - A run with a rejected decline, or a no-change whose source is not a file, is never "answered".
+ *   The source case has its own notice, which still quotes the no-change answers that were accepted.
+ * - A commit, including leftovers the host committed, is not pushed when no answer claims `fixed`.
+ *   The work is kept and the round is judged as nothing pushed. Checks and claim tests do not run.
+ * - A no-change whose file cannot be read is not a finished round: the job is retried. An abort
+ *   and a broken git-directory seal propagate, and a broken seal is not preserved.
  * - Before a push is sent, the agents that worked in the checkout are
  *   recorded as the authors of the commit it sends, and the round's answer is
  *   kept, so a crash after the push loses neither.
@@ -368,6 +376,70 @@ export async function finishInCheckout(
       secrets.actions,
     );
     return stopWith(notice, "the secret scan refused the push");
+  }
+
+  /** Nothing left the host. A lookup that could not be made retries; it is not a finished round. */
+  const unpushedRound = async (): Promise<OutcomeWithFollowUps | Pushed> => {
+    const answered =
+      result.dispositions.length > 0 &&
+      result.dispositions.every((item) => item.kind !== "fixed") &&
+      dispositionCoverage(answerable(scene), result).complete;
+    const judged = answered ? await judge() : [];
+    if (
+      judged.some((claim) => claim.claimed === "no-change" && claim.judgement === "infra-error")
+    ) {
+      throw new TransientError("a no-change source could not be read");
+    }
+    const rejected = judged.filter((claim) => claim.judgement === "rejected");
+    if (answered && rejected.length === 0) {
+      // Every finding was declined on good ground, deferred, or left unchanged: a finished round.
+      return { newHead: headSha, result, judged, mode: "answered" };
+    }
+    const declined = rejected.filter((claim) => claim.claimed === "declined");
+    const sources = rejected.filter(
+      (claim) => claim.claimed === "no-change" && claim.reason === "source-not-file",
+    );
+    if (sources.length > 0 && declined.length === 0) {
+      const accepted = acceptedNoChangeFacts(judged);
+      const lead =
+        `${String(sources.length)} no-change answer(s) name a source that is not a file of this commit, ` +
+        "so those findings stay open.";
+      const room = MAX_NOTICE_FIELD_CHARS - lead.length - 1;
+      const more =
+        accepted.length === 0 || room < 1
+          ? ""
+          : ` ${noChangeWhy(accepted, scene.settings.commandTags, room)}`;
+      const notice = stopNotice("fix-failed", at, {
+        reason: "source-not-file",
+        what: "The fixer named a source that is not a file of this commit.",
+        why: `${lead}${more}`,
+      });
+      return stopWith(notice, "a no-change named something that is not a file");
+    }
+    if (rejected.length > 0) {
+      const notice = stopNotice("fix-failed", at, {
+        reason: "decline-rejected",
+        what: "The fixer declined findings without a valid ground and changed nothing.",
+        why: `${String(declined.length)} decline(s) cite no maintainer instruction that is in force, so the findings of this commit are still open.`,
+      });
+      return stopWith(notice, "a decline was rejected; nothing was changed");
+    }
+    const notice = stopNotice("fix-failed", at, {
+      reason: "no-change",
+      what: "The fixer changed nothing.",
+      why: "The fixer's run ended without a commit and without answering every finding, so the findings of this commit are still open.",
+    });
+    return stopWith(notice, "the fixer made no change");
+  };
+  // A commit the fixer does not claim as fixed is not pushed. Leftovers the host just committed count.
+  const claimsFixed = result.dispositions.some((item) => item.kind === "fixed");
+  if (!claimsFixed && commit !== checkout.start) {
+    try {
+      return await unpushedRound();
+    } catch (error) {
+      if (named(error, "WorkspaceTamperedError")) keep.work = false;
+      throw error;
+    }
   }
 
   const proofs = result.dispositions.filter((one) => one.kind === "fixed");
@@ -520,30 +592,7 @@ export async function finishInCheckout(
     }
     case "nothing-to-push": {
       keep.work = false;
-      const answered =
-        result.dispositions.length > 0 &&
-        result.dispositions.every((item) => item.kind !== "fixed") &&
-        dispositionCoverage(answerable(scene), result).complete;
-      const judged = answered ? await judge() : [];
-      const rejected = judged.filter((claim) => claim.judgement === "rejected").length;
-      if (answered && rejected === 0) {
-        // Every finding was declined on good ground, deferred, or left unchanged: a finished round.
-        return { newHead: headSha, result, judged, mode: "answered" };
-      }
-      if (rejected > 0) {
-        const notice = stopNotice("fix-failed", at, {
-          reason: "decline-rejected",
-          what: "The fixer declined findings without a valid ground and changed nothing.",
-          why: `${String(rejected)} decline(s) cite no maintainer instruction that is in force, so the findings of this commit are still open.`,
-        });
-        return stopWith(notice, "a decline was rejected; nothing was changed");
-      }
-      const notice = stopNotice("fix-failed", at, {
-        reason: "no-change",
-        what: "The fixer changed nothing.",
-        why: "The fixer's run ended without a commit and without answering every finding, so the findings of this commit are still open.",
-      });
-      return stopWith(notice, "the fixer made no change");
+      return unpushedRound();
     }
     case "refused": {
       const rules = [...new Set(push.violations.map((violation) => violation.rule))];

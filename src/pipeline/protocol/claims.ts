@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { isAbort } from "../../runners/direct/errors.js";
 import type { Disposition, FixClaimCheck } from "../types.js";
 
 /** One instruction line taken from a trusted pull request body, with the id prompts and declines use for it. */
@@ -230,6 +231,15 @@ function isCheckoutPath(text: string): boolean {
   return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
+function brokenSeal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "WorkspaceTamperedError"
+  );
+}
+
 /**
  * Judges a `no-change` answer against the git mode of its `source`.
  *
@@ -238,7 +248,8 @@ function isCheckoutPath(text: string): boolean {
  * a symlink (`120000`) and any path that could leave the repository are
  * `source-not-file`, the same as any other rejected answer. An unsafe path
  * is rejected without calling `lookup`, so the lookup cannot make it a file.
- * A lookup that fails is an `infra-error`: nothing was measured.
+ * A lookup that fails is an `infra-error`: nothing was measured. An abort
+ * and a broken git-directory seal are not that: they propagate.
  * The answer closes nothing: the finding stays open.
  */
 export async function judgeNoChange(
@@ -249,7 +260,8 @@ export async function judgeNoChange(
   let mode: string | null;
   try {
     mode = await lookup(source);
-  } catch {
+  } catch (error) {
+    if (isAbort(error) || brokenSeal(error)) throw error;
     return { kind: "infra-error" };
   }
   if (mode !== "100644" && mode !== "100755") {

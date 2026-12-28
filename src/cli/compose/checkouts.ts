@@ -554,8 +554,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       },
       sourceFile: async (file) => {
         if (!isRepoPath(file)) return null;
-        const commit = landed ?? (await hostGit.head(workspace, signal));
-        return hostGit.fileMode(workspace, commit, file, signal);
+        // Not the commit of a round that is not pushed: its author must not cite a file it just added.
+        return hostGit.fileMode(workspace, landed ?? start, file, signal);
       },
     };
   };

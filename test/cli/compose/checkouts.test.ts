@@ -850,6 +850,16 @@ describe("composeCheckouts", () => {
     assert.match(Buffer.from(saved[0]?.patch ?? []).toString("utf8"), /half done/u);
   });
 
+  it("looks a cited file up in the commit the round began at, not among what the fixer just added", async () => {
+    await withFix(await compose(), await requestFor(), async (checkout) => {
+      await commitFiles(root.git, checkout.cwd, { "docs/new.md": "invented\n" }, "add a note");
+      assert.equal(await checkout.sourceFile("src/a.txt"), "100644");
+      assert.equal(await checkout.sourceFile("docs/new.md"), null);
+      assert.equal(await checkout.sourceFile("src"), "040000");
+      assert.equal(await checkout.sourceFile("../outside"), null);
+    });
+  });
+
   it("without a test runner a claim is never run, so it cannot be verified", async () => {
     const ports = await compose();
     await withFix(ports, await requestFor(), async (checkout) => {
