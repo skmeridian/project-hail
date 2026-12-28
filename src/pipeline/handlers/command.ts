@@ -40,6 +40,7 @@ import { isLoopStep } from "./carried.js";
 import { countsForHead, liftHolds, refuse } from "./commandAct.js";
 import type { Act } from "./commandAct.js";
 import { arriveAtHead, headBefore, isAnswered, writtenAt } from "./commandTime.js";
+import { recordDecisionCut } from "./decisionCut.js";
 import { COMMAND_ACTIONS, commandFacts, commandsIn, judgeCommand } from "./commandRead.js";
 import type { CommandName } from "./commandRead.js";
 import type { HandlerDeps, OptInTime } from "./deps.js";
@@ -154,8 +155,14 @@ async function carryOn(act: Act, fresh = false): Promise<NewJob[]> {
   return planStep(deps, ctx, threadKey, head, stage, act.allowed, () => baseTipOf(scope, pr));
 }
 
-/** Another attempt at this head, unless its merge was sent with an unknown outcome, which is answered and changes nothing. Otherwise: void the notices that stand at it, start its waits afresh, let the external reviewers be asked again, wake what waits for a command, re-drive. */
-async function tryAgain(act: Act): Promise<NewJob[]> {
+/**
+ * Another attempt at this head, unless its merge was sent with an unknown
+ * outcome, which is answered and changes nothing. Otherwise: void the notices
+ * that stand at it, start its waits afresh, let the external reviewers be
+ * asked again, wake what waits for a command, re-drive.
+ * `endsDecision` is only the retry command: that request ends reuse of decision facts.
+ */
+async function tryAgain(act: Act, endsDecision = false): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr } = act;
   const head = pr.headSha;
   if (!act.sawHead) return carryOn(act);
@@ -175,6 +182,7 @@ async function tryAgain(act: Act): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
+  if (endsDecision) await recordDecisionCut(deps, scope, threadKey, act.comment.id);
   // Without this the brake would stop the step again before it starts. The round limits stay.
   for (const step of [REVIEW_STEP, FIX_STEP]) {
     await deps.agentStep.steps.forgive({ threadKey, headSha: head, step });
@@ -275,6 +283,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return planStep(deps, ctx, threadKey, head, stage, a.allowed, () => baseTipOf(scope, pr));
     }
     case "fix": {
+      await recordDecisionCut(deps, scope, threadKey, comment.id);
       await deps.threads.ensure(threadKey, scope.repo.slug, scope.pr.number, pr.ref.repo.id);
       const planned = await planStep(deps, ctx, threadKey, head, "run.fixer", a.allowed, () =>
         baseTipOf(scope, pr),
@@ -283,7 +292,7 @@ async function act(name: CommandName, a: Act): Promise<NewJob[]> {
       return planned.map((job) => (job.kind === "run.fixer" ? askedFor(job, comment.id) : job));
     }
     case "retry":
-      return tryAgain(a);
+      return tryAgain(a, true);
     case "extend": {
       if (!(await countsForHead(a, name))) return [];
       const grant = { threadKey, head, grantedBy: by, commentId: comment.id };

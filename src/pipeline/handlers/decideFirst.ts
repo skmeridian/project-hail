@@ -7,7 +7,8 @@
  * A failure of this call (capacity, timeout, launch, an unreadable answer, a
  * refused ticket) ends the step for this job and hands every finding to the
  * fixer. An abort, a lost lease, withdrawn consent and a paused runner still
- * propagate. A person's request skips the step, and nothing stored withholds.
+ * propagate. The round of a person's `bot:fix` or `bot:retry` skips the step.
+ * A decision fact from before that request is not used again.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { LeaseLostError, RunnersPausedError } from "../../core/types.js";
@@ -23,15 +24,25 @@ import type { TurnInput } from "./agentTurn.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import { renderDecisionPrompt } from "./decidePrompt.js";
+import { decisionStands, latestDecisionEpoch, namesTold } from "./decisionCut.js";
+import type { ToldName } from "./decisionCut.js";
 import { describeEffect, markDone, standingRow } from "./effect.js";
 import {
+  attachNoChangeNotice,
+  everyBlockingTold,
   leftOpenDetail,
   leftOpenKey,
   noChangeNoticeWhy,
   noChangeWhat,
   storedLeftOpen,
 } from "./fixAfter.js";
-import type { NoChangeFact, StoredDecided, StoredLeftOpen, StoredNoChange } from "./fixAfter.js";
+import type {
+  NamedRef,
+  NoChangeFact,
+  StoredDecided,
+  StoredLeftOpen,
+  StoredNoChange,
+} from "./fixAfter.js";
 import type { FixSettings } from "./fixPorts.js";
 import { LEFT_OPEN_EFFECT } from "./fixWork.js";
 import { fixTurn } from "./fixRound.js";
@@ -60,6 +71,12 @@ export interface DecideFirstRequest {
   readonly files: readonly ChangedFile[];
   readonly specLines: readonly string[];
   readonly asksAgain: boolean;
+  /** This fixer job is the round of a `bot:fix` or `bot:retry`. The step does not run. */
+  readonly skipForRequest: boolean;
+  /** External findings already declined. They block, and a notice has to name them. */
+  readonly declined: readonly StoredFinding[];
+  /** External findings whose text could not be read. Silence is never right while this is above zero. */
+  readonly unreadable: number;
   readonly at: NoticeContext;
   readonly commandTags: readonly string[];
   readonly actions: readonly string[];
@@ -115,11 +132,35 @@ function skip(log: Logger, head: string, why: string): void {
   log.event("fix.decide.skipped", { head, reason: why });
 }
 
-function go(findings: readonly StoredFinding[], withheld: readonly NoChangeFact[] = []): DecideGo {
-  const drop = new Set(withheld.map((fact) => fact.finding));
+/**
+ * Whether this call will ask, carry or stop: the setting is on, a blocking
+ * finding is not a check, and nobody has asked for a fix. The fixer leaves
+ * the merge queue first in that case.
+ */
+export function decisionEngages(
+  enabled: boolean,
+  findings: readonly { readonly id: string }[],
+  blockingIds: readonly string[],
+  asksAgain: boolean,
+): boolean {
+  if (!enabled || asksAgain) return false;
+  return findings.some(
+    (finding) => blockingIds.includes(finding.id) && !isCheckFinding(finding.id),
+  );
+}
+
+function go(
+  findings: readonly StoredFinding[],
+  headSha: string,
+  withheld: readonly NoChangeFact[] = [],
+): DecideGo {
+  const drop = new Set(withheld.flatMap((fact) => (fact.key === undefined ? [] : [fact.key])));
   return {
     kind: "go",
-    findings: drop.size === 0 ? findings : findings.filter((finding) => !drop.has(finding.id)),
+    findings:
+      drop.size === 0
+        ? findings
+        : findings.filter((finding) => !drop.has(leftOpenKey(headSha, finding))),
     withheld,
   };
 }
@@ -133,18 +174,51 @@ function withheldHere(
   stored: StoredLeftOpen | null,
   headSha: string,
   findings: readonly StoredFinding[],
+  spec: string,
+  latest: number,
 ): NoChangeFact[] {
   const keys = new Set(findings.map((finding) => leftOpenKey(headSha, finding)));
-  return (stored?.noChange ?? []).filter((fact) => fact.byDecision === true && keys.has(fact.key));
+  return (stored?.noChange ?? []).filter(
+    (fact) =>
+      fact.byDecision === true &&
+      keys.has(fact.key) &&
+      decisionStands(fact.spec, fact.epoch, spec, latest),
+  );
 }
 
-/** `fresh` replaces an older fact for the same finding. */
+/**
+ * Answered at this head, by ledger key. A decision answer counts only while
+ * its `Spec:` hash still matches. A fixer that already left the finding open
+ * counts without one. A stale decision answer does not.
+ */
+function alreadyAnswered(
+  stored: StoredLeftOpen | null,
+  finding: StoredFinding,
+  headSha: string,
+  spec: string,
+  latest: number,
+): boolean {
+  const key = leftOpenKey(headSha, finding);
+  const withheld = (stored?.noChange ?? []).find(
+    (fact) => fact.key === key && fact.byDecision === true,
+  );
+  const decided = (stored?.decided ?? []).find((item) => item.key === key);
+  if (withheld !== undefined || decided !== undefined) {
+    const holds =
+      (withheld !== undefined && decisionStands(withheld.spec, withheld.epoch, spec, latest)) ||
+      (decided !== undefined && decisionStands(decided.spec, decided.epoch, spec, latest));
+    return holds;
+  }
+  return (stored?.keys ?? []).includes(key);
+}
+
+/** `fresh` replaces an older fact for the same ledger key. */
 function mergeFacts(
   fresh: readonly NoChangeFact[],
   older: readonly NoChangeFact[],
 ): NoChangeFact[] {
-  const ids = new Set(fresh.map((fact) => fact.finding));
-  return [...older.filter((fact) => !ids.has(fact.finding)), ...fresh];
+  const keys = new Set(fresh.flatMap((fact) => (fact.key === undefined ? [] : [fact.key])));
+  return [...older.filter((fact) => fact.key === undefined || !keys.has(fact.key)), ...fresh];
 }
 
 /** The role's idle limit, never longer than this step's own time limit. */
@@ -172,6 +246,8 @@ async function load(
   deps: AgentStepDeps,
   threadKey: string,
   headSha: string,
+  spec: string,
+  latest: number,
 ): Promise<{ readonly here: StoredLeftOpen | null; readonly held: readonly HeldFact[] }> {
   const rows = await deps.kit.effects.list(LEFT_OPEN_EFFECT, { threadKey });
   const held: HeldFact[] = [];
@@ -183,19 +259,22 @@ async function load(
     if (row.key === headSha) here = stored;
     for (const fact of stored.noChange ?? []) {
       if (fact.byDecision !== true || fact.at === undefined || fact.spec === undefined) continue;
+      if (!decisionStands(fact.spec, fact.epoch, spec, latest)) continue;
       if (fact.print === undefined || fact.quoted === undefined || fact.quoted.length === 0) {
         continue;
       }
       held.push({
-        fact: { ...fact, at: fact.at, spec: fact.spec, print: fact.print, quoted: fact.quoted },
+        fact: {
+          ...fact,
+          at: fact.at,
+          spec: fact.spec,
+          print: fact.print,
+          quoted: fact.quoted,
+        },
       });
     }
   }
   return { here, held };
-}
-
-function answeredKeys(stored: StoredLeftOpen | null): Set<string> {
-  return new Set([...(stored?.keys ?? []), ...(stored?.decided ?? []).map((item) => item.key)]);
 }
 
 async function sameBlob(
@@ -231,7 +310,6 @@ async function bytesMatch(
 }
 
 async function confirmCarry(
-  deps: AgentStepDeps,
   request: DecideFirstRequest,
   checkout: Checkout,
   pending: readonly StoredFinding[],
@@ -245,14 +323,13 @@ async function confirmCarry(
       if (item.fact.at === headSha || item.fact.spec !== spec) continue;
       if (!sameFinding(item.fact.print, finding.fingerprint)) continue;
       if (!(await bytesMatch(checkout, item, finding, headSha))) continue;
-      // Told only when the earlier head's notice was posted. The files match, so `at` becomes this head.
-      const { told: already, ...rest } = item.fact;
-      const told = already === true || (await noticePosted(deps, request, item.fact.at));
+      // The files match, so the fact now belongs to this head. Whether it was told is a posted notice, not the fact.
       carried.push({
-        ...rest,
+        ...item.fact,
         finding: finding.id,
         at: headSha,
-        ...(told ? { told: true } : {}),
+        key: leftOpenKey(headSha, finding),
+        print: finding.fingerprint,
       });
       break;
     }
@@ -268,6 +345,10 @@ async function storeCarried(
 ): Promise<void> {
   const stamped: StoredNoChange[] = [];
   for (const fact of facts) {
+    if (fact.key !== undefined) {
+      stamped.push({ ...fact, key: fact.key });
+      continue;
+    }
     const finding = request.findings.find((item) => item.id === fact.finding);
     if (finding === undefined) continue;
     stamped.push({ ...fact, key: leftOpenKey(request.headSha, finding) });
@@ -331,22 +412,10 @@ async function storeAnswers(
   await markDone(deps.kit, scope, row, detail);
 }
 
-/** The head whose stored facts name the finding has a posted `fixer-no-change` notice. */
-async function noticePosted(
-  deps: AgentStepDeps,
-  request: DecideFirstRequest,
-  head: string,
-): Promise<boolean> {
-  const row = await standingRow(deps.kit, request.scope, {
-    threadKey: request.threadKey,
-    kind: TERMINAL_NOTICE_EFFECT,
-    key: head,
-    head,
-  });
-  return row?.state === "confirmed" && row.detail?.["reason"] === "fixer-no-change";
-}
-
-/** The notice was already posted at an earlier head. No second one. The terminal row still stands. */
+/**
+ * Every open blocking finding was named in a posted notice. The terminal row
+ * still stands, so the loop does not run again, and it names no finding.
+ */
 async function quiet(deps: AgentStepDeps, request: DecideFirstRequest): Promise<DecideStop> {
   const { scope, threadKey, headSha } = request;
   await markDone(
@@ -366,16 +435,56 @@ async function quiet(deps: AgentStepDeps, request: DecideFirstRequest): Promise<
   };
 }
 
-function withheldStop(request: DecideFirstRequest, facts: readonly NoChangeFact[]): DecideStop {
-  const notice = stopNotice(
-    "gate-blocked",
-    request.at,
-    {
-      reason: "fixer-no-change",
-      what: noChangeWhat(facts),
-      why: noChangeNoticeWhy(facts, [], request.commandTags),
-    },
-    request.actions,
+function noticeNameOf(
+  request: DecideFirstRequest,
+  id: string,
+  key: string | undefined,
+): NamedRef | undefined {
+  const pool = [...request.open, ...request.declined];
+  const byKey =
+    key === undefined ? undefined : pool.find((item) => leftOpenKey(request.headSha, item) === key);
+  if (byKey !== undefined)
+    return { key: leftOpenKey(request.headSha, byKey), print: byKey.fingerprint };
+  const matches = pool.filter((item) => item.id === id);
+  const finding = matches.length === 1 ? matches[0] : undefined;
+  if (finding === undefined) return undefined;
+  return { key: leftOpenKey(request.headSha, finding), print: finding.fingerprint };
+}
+
+function withheldStop(
+  request: DecideFirstRequest,
+  facts: readonly NoChangeFact[],
+  told: readonly ToldName[],
+  latest: number,
+): DecideStop {
+  const namedFacts = facts.map((fact): NoChangeFact & { readonly name?: NamedRef } => {
+    const name = noticeNameOf(request, fact.finding, fact.key);
+    return name === undefined ? fact : { ...fact, name };
+  });
+  const covered = new Set(
+    namedFacts.flatMap((fact) => (fact.name === undefined ? [] : [fact.name.key])),
+  );
+  const blocking = request.open.filter((finding) => request.blockingIds.includes(finding.id));
+  const open = [...blocking, ...request.declined]
+    .filter((finding) => !covered.has(leftOpenKey(request.headSha, finding)))
+    .map((finding) => ({
+      id: finding.id,
+      name: { key: leftOpenKey(request.headSha, finding), print: finding.fingerprint },
+    }));
+  const { why, named } = noChangeNoticeWhy(namedFacts, [], request.commandTags, {
+    open,
+    unreadable: request.unreadable,
+    told,
+  });
+  const notice = attachNoChangeNotice(
+    stopNotice(
+      "gate-blocked",
+      request.at,
+      { reason: "fixer-no-change", what: noChangeWhat(facts), why },
+      request.actions,
+    ),
+    named,
+    latest,
   );
   return {
     kind: "stop",
@@ -384,20 +493,31 @@ function withheldStop(request: DecideFirstRequest, facts: readonly NoChangeFact[
 }
 
 /**
- * Withheld blocking findings stop the fixer. The stop is silent only when every
- * one of them was already named in a posted notice. A check that remains is
- * still the fixer's work.
+ * Withheld blocking findings stop the fixer. The stop is silent only when a
+ * posted notice named every finding that is open and blocks, and nothing was
+ * unreadable. A check that remains is still the fixer's work.
  */
 async function finish(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
   withheld: readonly NoChangeFact[],
 ): Promise<DecideResult> {
-  const kept = go(request.findings, withheld);
+  const kept = go(request.findings, request.headSha, withheld);
   const blockingLeft = kept.findings.some((finding) => request.blockingIds.includes(finding.id));
   if (!blockingLeft && withheld.length > 0) {
-    if (withheld.every((fact) => fact.told === true)) return quiet(deps, request);
-    return withheldStop(request, withheld);
+    const latest = await latestDecisionEpoch(deps.kit, request.scope, request.threadKey);
+    const told = await namesTold(deps.kit, request.scope, request.threadKey, latest);
+    const blocking = request.open.filter((finding) => request.blockingIds.includes(finding.id));
+    if (
+      everyBlockingTold(
+        { findings: blocking, declined: request.declined, unreadable: request.unreadable },
+        told,
+        request.headSha,
+      )
+    ) {
+      return quiet(deps, request);
+    }
+    return withheldStop(request, withheld, told, latest);
   }
   return kept;
 }
@@ -413,6 +533,7 @@ interface Asked {
   readonly carried: number;
   readonly nonce: string;
   readonly spec: string;
+  readonly latest: number;
   readonly processLeft: { current: boolean };
 }
 
@@ -433,7 +554,7 @@ async function judgeAsked(
   );
   if (unreadable) {
     skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   const paths = unique(
     parsed.findings.flatMap((item) =>
@@ -448,7 +569,7 @@ async function judgeAsked(
   } catch (error) {
     if (propagates(error)) throw error;
     skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   const withheld: StoredNoChange[] = [];
   const decided: StoredDecided[] = [];
@@ -466,7 +587,13 @@ async function judgeAsked(
     const first = judgement?.withheld === true ? judgement.passages[0] : undefined;
     if (judgement?.withheld !== true || first === undefined) {
       const saidWrong = item.decision.kind === "answer" && item.decision.answer.wrong;
-      decided.push({ key, finding: item.id, ...(saidWrong ? { wrong: true } : {}) });
+      decided.push({
+        key,
+        finding: item.id,
+        spec,
+        epoch: asked.latest,
+        ...(saidWrong ? { wrong: true } : {}),
+      });
       continue;
     }
     const quoted = unique(judgement.passages.map((passage) => passage.source));
@@ -479,7 +606,14 @@ async function judgeAsked(
         changedHere: first.changedHere,
       },
       ...(first.newHere ? { newHere: true } : {}),
-      ...{ byDecision: true, at: headSha, quoted, spec, print: finding.fingerprint },
+      ...{
+        byDecision: true,
+        at: headSha,
+        quoted,
+        spec,
+        print: finding.fingerprint,
+        epoch: asked.latest,
+      },
       ...(item.decision.kind === "answer" && item.decision.answer.wrong ? { wrong: true } : {}),
     };
     withheld.push(fact);
@@ -515,14 +649,14 @@ async function runAsked(
   const opened = await openTicket(deps, asked.turn);
   if ("kind" in opened) {
     skip(ctx.log, headSha, opened.kind);
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   const model = opened.model ?? "";
   if (!fix.decideFirst.models.includes(model)) {
     await deps.budget.release(opened.reservationId);
     await deps.runs.finish(opened.runId, { state: "exited", exitCode: null, failure: null });
     skip(ctx.log, headSha, "model");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   const rendered = renderDecisionPrompt({
     findings: toAsk.map((finding) => ({
@@ -553,11 +687,11 @@ async function runAsked(
   if (ctx.signal.aborted) throw abortError(ctx.signal);
   if (asked.processLeft.current || result.processLeft === true) {
     skip(ctx.log, headSha, "launch");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   if (result.timedOut || result.idleKilled) {
     skip(ctx.log, headSha, "timeout");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   if (!result.ok) {
     const event = exhaustionEventFor(opened.runner.id, result.failure, opened.runner.local);
@@ -568,14 +702,14 @@ async function runAsked(
         runner: opened.runner.id,
       });
       skip(ctx.log, headSha, result.failure.class);
-      return go(request.findings, baseline);
+      return go(request.findings, headSha, baseline);
     }
     if (result.failure.class === "capacity" || result.failure.class === "launch") {
       skip(ctx.log, headSha, result.failure.class);
-      return go(request.findings, baseline);
+      return go(request.findings, headSha, baseline);
     }
     skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, baseline);
+    return go(request.findings, headSha, baseline);
   }
   return judgeAsked(deps, request, asked, result);
 }
@@ -589,8 +723,8 @@ export async function decideFirst(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
 ): Promise<DecideResult> {
-  const { ctx, findings, blockingIds, asksAgain, headSha, fix } = request;
-  if (!fix.decideFirst.enabled) return go(findings);
+  const { ctx, findings, blockingIds, asksAgain, skipForRequest, headSha, fix } = request;
+  if (!fix.decideFirst.enabled) return go(findings, headSha);
   const blocking = findings.filter(
     (finding) => blockingIds.includes(finding.id) && !isCheckFinding(finding.id),
   );
@@ -599,18 +733,20 @@ export async function decideFirst(
   );
   if (blocking.length === 0) {
     if (checks) skip(ctx.log, headSha, "checks");
-    return go(findings);
+    return go(findings, headSha);
   }
-  if (asksAgain) {
+  if (asksAgain || skipForRequest) {
     skip(ctx.log, headSha, "asked");
-    return go(findings);
+    return go(findings, headSha);
   }
 
   const spec = diffHash(request.specLines.join("\n"));
-  const stored = await load(deps, request.threadKey, headSha);
-  const remembered = withheldHere(stored.here, headSha, request.open);
-  const answered = answeredKeys(stored.here);
-  const pending = blocking.filter((finding) => !answered.has(leftOpenKey(headSha, finding)));
+  const latest = await latestDecisionEpoch(deps.kit, request.scope, request.threadKey);
+  const stored = await load(deps, request.threadKey, headSha, spec, latest);
+  const remembered = withheldHere(stored.here, headSha, request.open, spec, latest);
+  const pending = blocking.filter(
+    (finding) => !alreadyAnswered(stored.here, finding, headSha, spec, latest),
+  );
   if (pending.length === 0) {
     skip(ctx.log, headSha, "answered");
     return finish(deps, request, remembered);
@@ -627,12 +763,12 @@ export async function decideFirst(
   } catch (error) {
     if (propagates(error)) throw error;
     skip(ctx.log, headSha, "checkout");
-    return go(findings, remembered);
+    return go(findings, headSha, remembered);
   }
 
   const processLeft = { current: false };
   try {
-    const carried = await confirmCarry(deps, request, checkout, pending, stored.held, spec);
+    const carried = await confirmCarry(request, checkout, pending, stored.held, spec);
     await storeCarried(deps, request, carried);
     const carriedIds = new Set(carried.map((fact) => fact.finding));
     const toAsk = pending.filter((finding) => !carriedIds.has(finding.id));
@@ -657,7 +793,7 @@ export async function decideFirst(
       ...waitNotices(deps.kit, ctx, request.scope, request.at),
     };
     return await runAsked(deps, request, {
-      ...{ ctx, checkout, turn, toAsk, baseline, spec, processLeft },
+      ...{ ctx, checkout, turn, toAsk, baseline, spec, processLeft, latest },
       carried: carried.length,
       nonce: deps.newNonce(),
     });

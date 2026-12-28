@@ -16,7 +16,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines from the file, and whether the pull request added or changed it. An answer is carried to a later head with the same finding and byte-identical files; the stop there is silent only when a posted notice named every finding that is open. `bot:fix` and `bot:retry` skip the step.
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines, whether the pull request added or changed the file, and when a finding could not be read. An answer carries when the finding, the Spec hash and the files match. The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A person's `bot:fix` or `bot:retry` skips that round and a decision stored before it is not used again; a later round may ask. When the step will ask, carry or stop, the pull request leaves the merge queue first.
 
 ### Next steps
 

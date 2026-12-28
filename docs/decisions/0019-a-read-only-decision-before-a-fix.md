@@ -20,12 +20,13 @@ Only a ground the host can prove counts. The step names one to three passages; t
 
 The step is off by default (`fix.decide_first`). Turning it on requires a non-empty list of model names (`fix.decide_first_models`), so the call is bound to models the operator named. It has its own time limit (`fix.decide_first_minutes`).
 
-The fix handler calls the step when `fix.decide_first` is on, before it leaves the merge queue and before the fixer's ticket. The prompt, the parser and the judge are what it uses. A proven ground maps onto the fixer's no-change grounds: `elsewhere` to `not-ours`, `person` to `needs-person`, `rule` to `repo-rule`.
+The fix handler calls the step when `fix.decide_first` is on, before the fixer's ticket. When the step will ask, carry or stop, the pull request leaves the merge queue first. The prompt, the parser and the judge are what it uses. A proven ground maps onto the fixer's no-change grounds: `elsewhere` to `not-ours`, `person` to `needs-person`, `rule` to `repo-rule`.
 
 ## Consequences
 
-- A person who disagrees with a refusal comments `bot:fix` or `bot:retry`, and the step is skipped, so nothing stored withholds.
-- A carried answer needs the same finding and byte-identical files.
+- A person who comments `bot:fix` or `bot:retry` skips the step for that round, and a decision stored before the request is not used again. A later round with no such request may ask.
+- A carried answer needs the same finding, the same `Spec:` hash and byte-identical files. A stored answer at the same head is asked again when that hash differs.
+- The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A no-change notice that names a finding no posted notice at this head has named is its own notice; the same set is posted once.
 - When the step is on, a round that has blocking findings costs one more model call.
 - A passage the pull request added, removed or rewrote does not count as a repository rule.
 - A yes the host cannot prove is the same as a no: the fixer still runs.

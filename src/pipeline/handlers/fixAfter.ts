@@ -16,12 +16,14 @@ import {
   judgeNoChange,
 } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type {
-  ClaimJudgement,
-  FindingFingerprint,
-  FixClaimCheck,
-  NoChangeGround,
+import {
+  sameFinding,
+  type ClaimJudgement,
+  type FindingFingerprint,
+  type FixClaimCheck,
+  type NoChangeGround,
 } from "../types.js";
+import type { Notice } from "../types.js";
 import type { Scope } from "./common.js";
 import { diffHash } from "./reviewedBase.js";
 import { effect, markDone } from "./effect.js";
@@ -260,13 +262,15 @@ export interface NoChangeFact {
   readonly changedHere?: boolean;
   /** Whether this pull request adds that file. The notice says so ahead of `changedHere`. */
   readonly newHere?: boolean;
-  /**
-   * Set when, and only when, the `fixer-no-change` notice that named this
-   * finding was posted. A summary does not set it.
-   */
-  readonly told?: true;
   /** Set when the read-only decision gave this fact. Absent: the fixer did. */
   readonly byDecision?: true;
+  /**
+   * The decision-cut epoch in force when this fact was stored. Absent counts
+   * as zero. A person's fix or retry makes an earlier one unused.
+   */
+  readonly epoch?: number;
+  /** The finding's ledger key, once it has been stored or carried to a head. */
+  readonly key?: string;
   /** The head the decision was given at. A later head compares file bytes with it. */
   readonly at?: string;
   /** Every file a standing passage named. */
@@ -299,6 +303,13 @@ function isJsonArray(value: JsonValue | undefined): value is readonly JsonValue[
 /** A non-empty JSON list. A type predicate, so the items stay `JsonValue` rather than `any`. */
 function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[] {
   return isJsonArray(value) && value.length > 0;
+}
+
+/** A whole number, absent, or malformed. */
+function storedEpoch(value: JsonValue | undefined): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
+  return value;
 }
 
 /** A present string, absent, or malformed. */
@@ -368,13 +379,15 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
     const byDecision = item["byDecision"];
     const wrong = item["wrong"];
     const told = item["told"];
+    const epoch = storedEpoch(item["epoch"]);
     if (
       quote === null ||
       lines === null ||
       at === null ||
       spec === null ||
       quoted === null ||
-      print === null
+      print === null ||
+      epoch === null
     ) {
       return null;
     }
@@ -382,6 +395,7 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
     if (newHere !== undefined && typeof newHere !== "boolean") return null;
     if (byDecision !== undefined && byDecision !== true) return null;
     if (wrong !== undefined && wrong !== true) return null;
+    // An old row may still say `told`. It is not read: a posted notice is the proof.
     if (told !== undefined && told !== true) return null;
     facts.push({
       ...{ key, finding, ground, source, reason },
@@ -390,12 +404,12 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
       ...(changedHere === undefined ? {} : { changedHere }),
       ...(newHere === undefined ? {} : { newHere }),
       ...(byDecision === true ? { byDecision: true } : {}),
-      ...(told === true ? { told: true } : {}),
       ...(at === undefined ? {} : { at }),
       ...(quoted === undefined ? {} : { quoted }),
       ...(spec === undefined ? {} : { spec }),
       ...(print === undefined ? {} : { print }),
       ...(wrong === true ? { wrong: true } : {}),
+      ...(epoch === undefined ? {} : { epoch }),
     });
   }
   return facts;
@@ -410,8 +424,8 @@ function noChangeRecord(fact: StoredNoChange): JsonObject {
     ...(fact.lines === undefined ? {} : { lines: fact.lines }),
     ...(fact.changedHere === undefined ? {} : { changedHere: fact.changedHere }),
     ...(fact.newHere === undefined ? {} : { newHere: fact.newHere }),
-    ...(fact.told === true ? { told: true } : {}),
     ...(fact.byDecision === true ? { byDecision: true } : {}),
+    ...(fact.epoch === undefined ? {} : { epoch: fact.epoch }),
     ...(fact.at === undefined ? {} : { at: fact.at }),
     ...(fact.quoted === undefined ? {} : { quoted: [...fact.quoted] }),
     ...(fact.spec === undefined ? {} : { spec: fact.spec }),
@@ -524,6 +538,16 @@ export interface StoredDecided {
   readonly finding: string;
   /** The decision said the finding was wrong. */
   readonly wrong?: true;
+  /** Hash of the `Spec:` lines in force. Absent on a row from before that check: asked again. */
+  readonly spec?: string;
+  /** The decision-cut epoch in force. Absent counts as zero. */
+  readonly epoch?: number;
+}
+
+/** A finding a posted notice named in full. */
+export interface NamedRef {
+  readonly key: string;
+  readonly print: FindingFingerprint;
 }
 
 /** What one row for a head stores: the findings left open, and the notice's facts. */
@@ -576,10 +600,18 @@ function storedDecided(raw: JsonValue | undefined): readonly StoredDecided[] | n
     const key = item["key"];
     const finding = item["finding"];
     const wrong = item["wrong"];
+    const spec = optionalText(item["spec"]);
+    const epoch = storedEpoch(item["epoch"]);
     if (typeof key !== "string" || key === "") return null;
     if (typeof finding !== "string" || finding === "") return null;
     if (wrong !== undefined && wrong !== true) return null;
-    decided.push({ key, finding, ...(wrong === true ? { wrong: true } : {}) });
+    if (spec === null || epoch === null) return null;
+    decided.push({
+      ...{ key, finding },
+      ...(wrong === true ? { wrong: true } : {}),
+      ...(spec === undefined ? {} : { spec }),
+      ...(epoch === undefined ? {} : { epoch }),
+    });
   }
   return decided;
 }
@@ -694,9 +726,37 @@ export function leftOpenDetail(
             key: item.key,
             finding: item.finding,
             ...(item.wrong === true ? { wrong: true } : {}),
+            ...(item.spec === undefined ? {} : { spec: item.spec }),
+            ...(item.epoch === undefined ? {} : { epoch: item.epoch }),
           })),
         }),
   };
+}
+
+/**
+ * Silence only when a posted notice named every finding that is open and
+ * blocks at this head, and nothing was unreadable. `findings` is every
+ * blocking finding, not only the ones this round just saw.
+ */
+export function everyBlockingTold(
+  open: {
+    readonly findings: readonly { readonly id: string; readonly fingerprint: FindingFingerprint }[];
+    readonly declined: readonly { readonly id: string; readonly fingerprint: FindingFingerprint }[];
+    readonly unreadable: number;
+  },
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+  headSha: string,
+): boolean {
+  if (open.unreadable > 0) return false;
+  const items = [...open.findings, ...open.declined];
+  if (items.length === 0) return false;
+  return items.every((finding) =>
+    told.some(
+      (item) =>
+        item.key === leftOpenKey(headSha, finding) ||
+        (item.print !== undefined && sameFinding(item.print, finding.fingerprint)),
+    ),
+  );
 }
 
 /** The ledger key of one finding at one head. The same recipe as the fix handler's row. */
@@ -840,61 +900,97 @@ function andMore(body: string, rest: number): string {
  * still names every finding does not fit, as many as fit are named and the
  * rest are counted (`and N more`).
  */
-export function noChangeWhy(
-  facts: readonly NoChangeFact[],
-  commandTags: readonly string[],
-  maxChars = MAX_NOTICE_FIELD_CHARS,
-): string {
-  const pieces = facts.map((fact) => {
+type NamedFact = NoChangeFact & { readonly name?: NamedRef };
+
+interface FactPiece {
+  readonly id: string;
+  readonly ground: string;
+  readonly source: string;
+  readonly reason: string;
+  readonly lines: string;
+  readonly decision: boolean;
+  readonly status: string;
+  readonly name?: NamedRef;
+}
+
+function factPieces(facts: readonly NamedFact[], commandTags: readonly string[]): FactPiece[] {
+  return facts.map((fact) => {
     const lines = fact.lines ?? fact.quote;
-    const decision = fact.byDecision === true && lines !== undefined;
     return {
       id: cleanId(fact.finding),
       ground: GROUND_WORDS[fact.ground],
       source: plainSource(fact.source),
       reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
       lines: fitGuarded((lines ?? "").replace(/\s+/gu, " ").trim(), commandTags, LINES_CAP),
-      decision,
+      decision: fact.byDecision === true && lines !== undefined,
       status: fileStatus(fact.newHere === true, fact.changedHere === true),
+      ...(fact.name === undefined ? {} : { name: fact.name }),
     };
   });
-  const sentence = (
-    piece: (typeof pieces)[number],
-    reasonCap: number,
-    sourceCap: number,
-  ): string => {
-    const source = asCode(piece.source, commandTags, sourceCap);
-    const clipped = fitGuarded(piece.reason, commandTags, reasonCap);
-    // The reason gives its room up first. The lines shrink only after that. The status never does.
-    const linesCap = reasonCap > 0 ? LINES_CAP : sourceCap;
-    return piece.decision
-      ? passageSentence(
-          piece.id,
-          piece.ground,
-          source,
-          fitGuarded(piece.lines, commandTags, linesCap),
-          clipped,
-          piece.status,
-        )
-      : oneSentence(piece.id, piece.ground, source, clipped);
-  };
-  const fits = (text: string): boolean => {
-    if (text.length > maxChars) return false;
-    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
-    return !guarded.truncated && guarded.text.length <= maxChars;
-  };
+}
+
+function factSentence(
+  piece: FactPiece,
+  commandTags: readonly string[],
+  reasonCap: number,
+  sourceCap: number,
+): string {
+  const source = asCode(piece.source, commandTags, sourceCap);
+  const clipped = fitGuarded(piece.reason, commandTags, reasonCap);
+  // The reason gives its room up first. The lines shrink only after that. The status never does.
+  const linesCap = reasonCap > 0 ? LINES_CAP : sourceCap;
+  return piece.decision
+    ? passageSentence(
+        piece.id,
+        piece.ground,
+        source,
+        fitGuarded(piece.lines, commandTags, linesCap),
+        clipped,
+        piece.status,
+      )
+    : oneSentence(piece.id, piece.ground, source, clipped);
+}
+
+function fieldFits(text: string, commandTags: readonly string[], maxChars: number): boolean {
+  if (text.length > maxChars) return false;
+  const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
+  return !guarded.truncated && guarded.text.length <= maxChars;
+}
+
+function namesOf(pieces: readonly { readonly name?: NamedRef }[]): NamedRef[] {
+  return pieces.flatMap((piece) => (piece.name === undefined ? [] : [piece.name]));
+}
+
+/** The no-change sentences, and which findings those sentences name in full. */
+function fitNoChange(
+  facts: readonly NamedFact[],
+  commandTags: readonly string[],
+  maxChars: number,
+): { readonly text: string; readonly named: readonly NamedRef[] } {
+  const pieces = factPieces(facts, commandTags);
+  const fits = (text: string): boolean => fieldFits(text, commandTags, maxChars);
   for (const [reasonCap, sourceCap] of ROOM) {
-    const text = pieces.map((piece) => sentence(piece, reasonCap, sourceCap)).join(" ");
-    if (fits(text)) return text;
+    const text = pieces
+      .map((piece) => factSentence(piece, commandTags, reasonCap, sourceCap))
+      .join(" ");
+    if (fits(text)) return { text, named: namesOf(pieces) };
   }
   const [reasonCap, sourceCap] = ROOM[ROOM.length - 1] ?? [0, 10];
-  const sentences = pieces.map((piece) => sentence(piece, reasonCap, sourceCap));
+  const sentences = pieces.map((piece) => factSentence(piece, commandTags, reasonCap, sourceCap));
   for (let count = sentences.length - 1; count >= 0; count -= 1) {
     const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
-    if (fits(text)) return text;
+    if (fits(text)) return { text, named: namesOf(pieces.slice(0, count)) };
   }
   const only = andMore("", sentences.length);
-  return fits(only) ? only : only.slice(0, Math.max(0, maxChars));
+  return { text: fits(only) ? only : only.slice(0, Math.max(0, maxChars)), named: [] };
+}
+
+export function noChangeWhy(
+  facts: readonly NoChangeFact[],
+  commandTags: readonly string[],
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  return fitNoChange(facts, commandTags, maxChars).text;
 }
 
 function answerSentence(item: AnswerFact, commandTags: readonly string[]): string {
@@ -907,45 +1003,108 @@ function answerSentence(item: AnswerFact, commandTags: readonly string[]): strin
   return said === "" ? `${id} was ${item.claimed}.` : `${id}: ${said}`;
 }
 
-/** Companion answers, as many as fit in `maxChars`, then `and N more`. */
-function answeredWhy(
-  answers: readonly AnswerFact[],
+interface NoticeLine {
+  readonly text: string;
+  readonly name?: NamedRef;
+}
+
+/** As many whole lines as fit, then `and N more`. A line only counted is not named. */
+function packLines(
+  lines: readonly NoticeLine[],
   commandTags: readonly string[],
   maxChars: number,
-): string {
-  if (maxChars <= 0 || answers.length === 0) return "";
-  const sentences = answers.map((item) => answerSentence(item, commandTags));
-  const fits = (text: string): boolean => {
-    if (text.length > maxChars) return false;
-    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
-    return !guarded.truncated && guarded.text.length <= maxChars;
-  };
-  for (let count = sentences.length; count >= 0; count -= 1) {
-    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
-    if (text !== "" && fits(text)) return text;
+): { readonly text: string; readonly named: readonly NamedRef[] } {
+  if (maxChars <= 0 || lines.length === 0) return { text: "", named: [] };
+  const fits = (text: string): boolean => text !== "" && fieldFits(text, commandTags, maxChars);
+  for (let count = lines.length; count >= 0; count -= 1) {
+    const text = andMore(
+      lines
+        .slice(0, count)
+        .map((line) => line.text)
+        .join(" "),
+      lines.length - count,
+    );
+    if (!fits(text)) continue;
+    return { text, named: namesOf(lines.slice(0, count)) };
   }
-  return "";
+  return { text: "", named: [] };
+}
+
+function alreadyTold(
+  name: NamedRef | undefined,
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+): boolean {
+  if (name === undefined) return false;
+  return told.some(
+    (item) =>
+      item.key === name.key || (item.print !== undefined && sameFinding(item.print, name.print)),
+  );
+}
+
+/** Untold findings first, so a later notice can name what an earlier one only counted. */
+function untoldFirst<T extends { readonly name?: NamedRef }>(
+  items: readonly T[],
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+): T[] {
+  return [...items].sort(
+    (left, right) => Number(alreadyTold(left.name, told)) - Number(alreadyTold(right.name, told)),
+  );
 }
 
 /**
- * The no-change notice, then the other blocking findings left open and what
- * was answered for them. The no-change answers keep most of the field.
+ * The no-change notice, then the other blocking findings left open, what was
+ * answered for them, and, when some could not be read, that fact. The
+ * no-change answers keep most of the field. `named` is only what the text
+ * names in full.
  */
 export function noChangeNoticeWhy(
-  facts: readonly NoChangeFact[],
-  answers: readonly AnswerFact[],
+  facts: readonly NamedFact[],
+  answers: readonly (AnswerFact & { readonly name?: NamedRef })[],
   commandTags: readonly string[],
+  extra?: {
+    readonly open?: readonly { readonly id: string; readonly name: NamedRef }[];
+    readonly unreadable?: number;
+    readonly told?: readonly { readonly key: string; readonly print?: FindingFingerprint }[];
+  },
   maxChars = MAX_NOTICE_FIELD_CHARS,
-): string {
-  if (answers.length === 0) return noChangeWhy(facts, commandTags, maxChars);
-  const reserved = Math.min(Math.floor(maxChars / 2), 400);
-  const lead = noChangeWhy(facts, commandTags, Math.max(1, maxChars - reserved));
-  const room = maxChars - lead.length - (lead === "" ? 0 : 1);
-  const tail = answeredWhy(answers, commandTags, Math.max(0, room));
-  if (tail === "") return lead;
-  if (lead === "") return tail;
-  const joined = `${lead} ${tail}`;
-  return joined.length <= maxChars ? joined : joined.slice(0, maxChars);
+): { readonly why: string; readonly named: readonly NamedRef[] } {
+  const told = extra?.told ?? [];
+  const unread = (extra?.unreadable ?? 0) > 0 ? "Some findings could not be read." : "";
+  const budget = Math.max(1, maxChars - (unread === "" ? 0 : unread.length + 1));
+  const tail = untoldFirst(
+    [
+      ...answers.map((item): NoticeLine => ({
+        text: answerSentence(item, commandTags),
+        ...(item.name === undefined ? {} : { name: item.name }),
+      })),
+      ...(extra?.open ?? []).map((item): NoticeLine => ({
+        text: `${cleanId(item.id)} stays open.`,
+        name: item.name,
+      })),
+    ],
+    told,
+  );
+  const reserved = tail.length === 0 ? 0 : Math.min(Math.floor(budget / 2), 400);
+  const lead = fitNoChange(untoldFirst(facts, told), commandTags, Math.max(1, budget - reserved));
+  const room = budget - lead.text.length - (lead.text === "" ? 0 : 1);
+  const packed = packLines(tail, commandTags, Math.max(0, room));
+  const body = [lead.text, packed.text].filter((text) => text !== "").join(" ");
+  const why = [body, unread].filter((text) => text !== "").join(" ");
+  return {
+    why: why.length <= maxChars ? why : why.slice(0, maxChars),
+    named: [...lead.named, ...packed.named],
+  };
+}
+
+/** A no-change notice whose key is the set of finding keys its text names. The same set is the same key. */
+export function attachNoChangeNotice(
+  notice: Notice,
+  named: readonly NamedRef[],
+  epoch: number,
+): Notice {
+  if (notice.reason !== "fixer-no-change" || named.length === 0) return notice;
+  const keys = [...new Set(named.map((item) => item.key))].sort();
+  return { ...notice, distinguish: diffHash(keys.join("\0")), named, epoch };
 }
 
 /** One host-written statement per finding: what was claimed and what the host found. */

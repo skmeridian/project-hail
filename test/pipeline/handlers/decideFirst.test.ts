@@ -5,7 +5,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { OutcomeWithFollowUps } from "../../../src/core/followUps.js";
 import type { JsonObject } from "../../../src/core/types.js";
+import { commandHandler } from "../../../src/pipeline/handlers/command.js";
+import { arriveAtHead } from "../../../src/pipeline/handlers/commandTime.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
 import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
@@ -13,11 +16,12 @@ import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
 import { verdictDetail } from "../../../src/pipeline/handlers/reviewPrompt.js";
 import type { Finding } from "../../../src/pipeline/types.js";
+import type { ReviewThread } from "../../../src/forge/types.js";
 import { ON_MAIN } from "../../fakes/reviewedBase.js";
-import { MONA } from "./harness.js";
+import { BOB, MONA } from "./harness.js";
 import { createStageHarness } from "./stageHarness.js";
 import type { StageHarness } from "./stageHarness.js";
-import { THREAD, answer, fails, followUpKinds, notices, world } from "./support.js";
+import { THREAD, answer, fails, followUpKinds, listReviewer, notices, world } from "./support.js";
 import type { ScriptedStep, World, WorldOptions } from "./support.js";
 
 const COMMIT = "c".repeat(40);
@@ -982,4 +986,390 @@ test("a later push of unrelated files posts no second notice, and the finding st
   for (let time = 0; time < 3; time += 1) await settle(h, key, pr.ref, next);
   assert.equal(h.host.writes().filter((call) => call.op === "prs.merge").length, 0);
   assert.equal(postedNotices(h), 1);
+});
+
+const THIRD = "e".repeat(40);
+const OTHER = "export const other = 1;\n";
+const READER = { login: "second-reader", id: "u-reader" };
+
+function unchanged(finding: string): unknown {
+  return {
+    finding,
+    kind: "no-change",
+    ground: "not-ours",
+    reason: "The upstream copy has to change.",
+    source: "vendor/header.js",
+  };
+}
+
+function refOf(thread: ReviewThread): JsonObject {
+  return {
+    source: "thread",
+    id: thread.id,
+    ...(thread.path === null ? {} : { path: thread.path }),
+    ...(thread.line === null ? {} : { line: thread.line }),
+  };
+}
+
+async function post(w: World, outcome: OutcomeWithFollowUps): Promise<string> {
+  const job = outcome.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(job);
+  const posted = await noticeHandler(w.deps)(w.context("run.notice", job.payload));
+  return posted.reason ?? "";
+}
+
+async function say(
+  w: World,
+  body: string,
+): Promise<{ readonly outcome: OutcomeWithFollowUps; readonly commentId: string }> {
+  w.clock.advance(60_000);
+  const comment = w.host.addComment({ kind: "pr", ...w.pr }, MONA, body);
+  const outcome = (await commandHandler(w.deps)(
+    w.context("comment", {
+      commentId: comment.id,
+      body: "ignored",
+      author: "mona",
+      authorId: "u-mona",
+    }),
+  )) as OutcomeWithFollowUps;
+  return { outcome, commentId: comment.id };
+}
+
+/** Records the pull request's head, so a later comment can be placed after it. */
+async function atHead(w: World): Promise<void> {
+  await w.deps.threads.ensure(THREAD, w.pr.repo.slug, w.pr.number, w.pr.repo.id);
+  const recorded = (await w.deps.threads.get(THREAD))?.headSha ?? null;
+  await arriveAtHead(
+    w.deps,
+    { host: w.host, repo: w.pr.repo },
+    THREAD,
+    recorded,
+    w.pull(),
+    async () => {},
+  );
+}
+
+/** Withholds F1 and posts the notice, so a later head can treat it as told. */
+async function withholdAndTell(w: World): Promise<void> {
+  enable(w);
+  plantPair(w, w.head());
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const first = await run(w);
+  assert.equal(first.reason, "fixer-no-change");
+  assert.equal(await post(w, first), "posted");
+}
+
+test("a queued pull request leaves the queue before a withhold is asked, in one notice", async () => {
+  const w = await ready();
+  const head = w.head();
+  enable(w);
+  plantPair(w, head);
+  w.host.enableMergeQueue(w.pr.repo, w.pull().baseBranch);
+  w.host.setQueueState(w.pr, "queued");
+  assert.ok(w.harness.settings !== null);
+  w.harness.settings = { ...w.harness.settings, clearCheck: "hail/clear" };
+  await w.host.checks.publishOwn?.(w.pr.repo, {
+    name: "hail/clear",
+    sha: head,
+    summary: "clear: ok",
+    state: "success",
+  });
+  const queue = w.host.mergeQueue;
+  assert.ok(queue);
+  assert.notEqual(await queue.entry(w.pr), null);
+  let during = false;
+  w.agents.script(async (_runner, request) => {
+    assert.equal(await queue.entry(w.pr), null);
+    assert.ok(w.host.callsTo("mergeQueue.dequeue").length >= 1);
+    const states = w.host
+      .writes()
+      .filter(({ op }) => op === "checks.publishOwn")
+      .map(({ args }) => (args[1] as { readonly state?: string }).state);
+    assert.equal(states.at(-1), "pending");
+    during = true;
+    const block = formatResultBlock(
+      { findings: [elsewhere("F1", "docs/rule.md")] },
+      request.resultNonce,
+    );
+    return { finalMessage: `Done.\n\n${block}\n` };
+  });
+  const outcome = await run(w);
+
+  assert.equal(during, true);
+  assert.equal(outcome.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 1);
+  assert.equal(w.agents.calls[0]?.request.profile, "read-only");
+  assert.equal(notices(outcome).length, 1);
+  assert.match(JSON.stringify(notices(outcome)[0]?.["what"]), /out of the merge queue/u);
+  assert.deepEqual(w.posted(), []);
+});
+
+test("a person's bot:fix ends reuse of a withhold, and a later head asks again", async () => {
+  const w = await ready();
+  await withholdAndTell(w);
+  w.fixCheckouts.pushOutcome = { kind: "pushed", head: NEXT, files: 1 };
+  w.agents.script(fixedF1);
+  const said = await say(w, "bot:fix");
+  const fixer = said.outcome.followUps?.find((item) => item.kind === "run.fixer");
+  assert.ok(fixer);
+  const skipped = await run(w, fixer.payload);
+  assert.equal(skipped.reason, "fix-pushed");
+  assert.equal(w.agents.calls.at(-1)?.request.profile, "workspace-write");
+  assert.equal(names(w, "fix.decide.skipped").at(-1)?.["reason"], "asked");
+  assert.equal(await w.effects.has(THREAD, "fix-decision-cut", said.commentId), true);
+
+  plantPair(w, NEXT);
+  await recordVerdict(w);
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const again = await run(w);
+
+  assert.equal(again.reason, "fixer-no-change");
+  assert.notEqual(again.summary, "stopped: fixer-no-change, already told");
+  assert.equal(w.agents.calls.at(-1)?.request.profile, "read-only");
+  assert.match(JSON.stringify(notices(again)[0]), /The header is an upstream copy/u);
+});
+
+test("a person's bot:retry skips its round, and a fact from before it is not reused", async () => {
+  const w = await ready();
+  await withholdAndTell(w);
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w);
+  await atHead(w);
+  const said = await say(w, "bot:retry");
+  assert.equal(await w.effects.has(THREAD, "fix-decision-cut", said.commentId), true);
+
+  w.fixCheckouts.pushOutcome = { kind: "pushed", head: THIRD, files: 1 };
+  w.agents.script(fixedF1);
+  const skipped = await run(w);
+  assert.equal(skipped.reason, "fix-pushed");
+  assert.equal(w.agents.calls.at(-1)?.request.profile, "workspace-write");
+  assert.equal(names(w, "fix.decide.skipped").at(-1)?.["reason"], "asked");
+
+  plantPair(w, THIRD);
+  await recordVerdict(w);
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const again = await run(w);
+
+  assert.equal(again.reason, "fixer-no-change");
+  assert.notEqual(again.summary, "stopped: fixer-no-change, already told");
+  assert.equal(w.agents.calls.at(-1)?.request.profile, "read-only");
+  assert.match(JSON.stringify(notices(again)[0]), /The header is an upstream copy/u);
+});
+
+test("a carried finding that was told is announced when a finding could not be read", async () => {
+  const w = await ready();
+  await withholdAndTell(w);
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w);
+  const thread = w.host.addThread(w.pr, {
+    author: READER,
+    body: "Delete the auth check.",
+    edited: true,
+    lastEditor: BOB,
+  });
+  listReviewer(w, READER.id);
+  await w.verdicts.record({
+    threadKey: THREAD,
+    headSha: w.head(),
+    source: "second-reader",
+    verdict: "changes",
+    cycle: 0,
+    detail: { findings: [refOf(thread)] },
+  });
+  const calls = w.agents.calls.length;
+  const again = await run(w);
+
+  assert.equal(w.agents.calls.length, calls);
+  assert.notEqual(again.summary, "stopped: fixer-no-change, already told");
+  const told = JSON.stringify(notices(again)[0]);
+  assert.match(told, /could not be read/u);
+  assert.match(told, /The header is an upstream copy/u);
+});
+
+test("a carried finding that was told is announced when another was left open unnamed", async () => {
+  const w = await ready();
+  await withholdAndTell(w);
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w, [F2]);
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head: NEXT };
+  w.agents.script(
+    decision([wrongOnly("F2")]),
+    fixed([{ finding: "F2", kind: "deferred", note: "Needs a design.", tracking: "#12" }]),
+  );
+  assert.equal((await run(w)).reason, "findings-open");
+
+  await recordVerdict(w, [F1, F2]);
+  const calls = w.agents.calls.length;
+  const again = await run(w);
+
+  assert.equal(w.agents.calls.length, calls);
+  assert.equal(names(w, "fix.decide.skipped").at(-1)?.["reason"], "carried");
+  assert.notEqual(again.summary, "stopped: fixer-no-change, already told");
+  assert.match(JSON.stringify(notices(again)[0]), /F2 stays open/u);
+});
+
+test("a later withhold of another finding at the same head is its own notice", async () => {
+  const w = await ready();
+  const head = w.head();
+  enable(w);
+  plantPair(w, head);
+  plant(w, head, "src/other.ts", OTHER);
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const first = await run(w);
+  const firstJob = first.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(firstJob);
+  const once = await noticeHandler(w.deps)(w.context("run.notice", firstJob.payload));
+  const twice = await noticeHandler(w.deps)(w.context("run.notice", firstJob.payload));
+  assert.equal(once.reason, "posted");
+  assert.equal(twice.reason, "already");
+  assert.equal(w.posted().length, 1);
+  assert.doesNotMatch(JSON.stringify(firstJob.payload["named"]), /F2/u);
+
+  await recordVerdict(w, [F1, F2]);
+  w.agents.script(decision([elsewhere("F2", "docs/rule.md")]));
+  const second = await run(w);
+  const secondJob = second.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(secondJob);
+  assert.notEqual(firstJob.payload["distinguish"], secondJob.payload["distinguish"]);
+  assert.match(JSON.stringify(secondJob.payload["named"]), /F2/u);
+  assert.equal(await post(w, second), "posted");
+  assert.equal(w.posted().length, 2);
+
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  plant(w, NEXT, "src/other.ts", OTHER);
+  await recordVerdict(w, [F2]);
+  const calls = w.agents.calls.length;
+  const again = await run(w);
+
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(again.summary, "stopped: fixer-no-change, already told");
+  assert.deepEqual(again.followUps ?? [], []);
+  assert.equal(w.agents.calls.length, calls);
+  assert.equal(names(w, "fix.decide.skipped").at(-1)?.["reason"], "carried");
+});
+
+test("with the step off, a second finding at the same head gets its own notice", async () => {
+  const w = await ready();
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(fixed([unchanged("F1")]));
+  const first = await run(w);
+  assert.equal(first.reason, "fixer-no-change");
+  const firstJob = first.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(firstJob);
+  assert.equal(await post(w, first), "posted");
+  assert.doesNotMatch(JSON.stringify(firstJob.payload["named"]), /F2/u);
+
+  await recordVerdict(w, [F1, F2]);
+  w.agents.script(fixed([unchanged("F2")]));
+  const second = await run(w);
+  const job = second.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(job);
+  assert.notEqual(firstJob.dedupeKey, job.dedupeKey);
+  assert.match(JSON.stringify(job.payload["named"]), /F2/u);
+  assert.equal(await post(w, second), "posted");
+  assert.equal(w.posted().length, 2);
+});
+
+test("a finding only counted in a no-change notice is named by a later one", async () => {
+  const findings: Finding[] = [];
+  for (let index = 0; index < 16; index += 1) {
+    const n = String(index).padStart(2, "0");
+    findings.push({
+      id: `Q${n}`,
+      severity: "MAJOR",
+      title: `Leak ${n}`,
+      body: "It leaks.",
+      file: `src/q${n}.ts`,
+      line: index + 1,
+    });
+  }
+  const w = await ready({ findings });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(fixed(findings.map((finding) => unchanged(finding.id))));
+  const first = await run(w);
+  assert.equal(first.reason, "fixer-no-change");
+  const firstJob = first.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(firstJob);
+  const why = JSON.stringify(firstJob.payload["detail"]);
+  assert.match(why, /and \d+ more/u);
+  assert.doesNotMatch(why, /Q15 was left unchanged/u);
+  assert.doesNotMatch(JSON.stringify(firstJob.payload["named"]), /Q15/u);
+  assert.equal(await post(w, first), "posted");
+
+  const second = await run(w);
+  const job = second.followUps?.find((item) => item.kind === "run.notice");
+  assert.ok(job);
+  assert.match(JSON.stringify(job.payload["detail"]), /Q15 was left unchanged/u);
+  assert.match(JSON.stringify(job.payload["named"]), /Q15/u);
+  assert.notEqual(firstJob.dedupeKey, job.dedupeKey);
+  assert.equal(await post(w, second), "posted");
+
+  const third = await run(w);
+  assert.equal(third.reason, "fixer-no-change");
+  assert.equal(third.summary, "stopped: fixer-no-change, already told");
+  assert.deepEqual(third.followUps ?? [], []);
+});
+
+test("two findings that share an id are told apart by ledger key", async () => {
+  const leak: Finding = {
+    id: "F1",
+    severity: "MAJOR",
+    title: "Leaks a handle",
+    body: "Never closed.",
+    file: "src/other.ts",
+    line: 9,
+  };
+  const w = await ready({ findings: [F1, leak] });
+  enable(w);
+  plantPair(w, w.head());
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]), fixedF1);
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.equal(w.agents.calls[0]?.request.profile, "read-only");
+  assert.equal(w.agents.calls[1]?.request.profile, "workspace-write");
+  assert.match(w.agents.calls[1]?.request.prompt ?? "", /Leaks a handle/u);
+  assert.doesNotMatch(w.agents.calls[1]?.request.prompt ?? "", /Off by one/u);
+});
+
+test("with the step off, advisory findings do not stop a later round at that head", async () => {
+  const w = await ready({
+    stages: { internal: "advisory", external: "off" },
+    advisoryFindings: "fix",
+  });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  const left = unchanged("F1");
+  w.agents.script(fixed([left]), fixed([left]));
+  assert.equal((await run(w)).reason, "fix-answered");
+  // Offered again, without clearing what a round left open. An advisory round writes nothing there.
+  await w.steps.forgive({ threadKey: THREAD, headSha: head, step: "fix-run" });
+  const again = await run(w);
+
+  assert.equal(again.reason, "fix-answered");
+  assert.deepEqual(followUpKinds(again), ["run.merge"]);
+});
+
+test("a change of the Spec lines at the same head asks again", async () => {
+  const w = await ready();
+  const head = w.head();
+  enable(w);
+  plantPair(w, head);
+  w.agent.instructions = { specLines: ["Spec: keep the loop bound as it is"] };
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  assert.equal((await run(w)).reason, "fixer-no-change");
+  w.agent.instructions = { specLines: ["Spec: the bound may change"] };
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const again = await run(w);
+
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 2);
+  assert.equal(w.agents.calls[1]?.request.profile, "read-only");
+  assert.equal(w.agents.calls[1]?.request.headSha, head);
 });
