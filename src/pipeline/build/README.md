@@ -19,4 +19,4 @@
 | `mayClose.ts`        | When the host may write a closing line. The host writes the only reference to an issue                     |
 | `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split             |
 
-The repository settings are `build` in configuration. They are accepted and nothing reads them. The roles `plan` and `build`, and a website to look and to change the order, are planned and are not built. See [ADR 0008](../../../docs/decisions/0008-issue-to-pull-request-builder.md).
+Part links track `nothing left to do` separately from merged work. Push checks include issue/repository/cancel facts and time-based place waits. The repository settings are `build` in configuration. They are accepted and nothing reads them. The roles `plan` and `build`, and a website to look and to change the order, are planned and are not built. See [ADR 0008](../../../docs/decisions/0008-issue-to-pull-request-builder.md).

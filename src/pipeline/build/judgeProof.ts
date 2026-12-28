@@ -30,6 +30,10 @@ export interface ProofFacts {
    * approval, including an approval of a different patch, is false.
    */
   readonly dependencyApproval: Read<boolean>;
+  /** Repository globs that are documentation regardless of extension. */
+  readonly neverDocumentation: Read<readonly string[]>;
+  /** Host checked whether a test was deleted, skipped or removed. */
+  readonly testTampered: Read<boolean>;
 }
 
 /** Whether the change is proved, exempt, or neither. `not proven here` is not a pass. */
@@ -141,13 +145,19 @@ function baseName(file: string): string {
 }
 
 /** Documentation is a text, markup or image type. A folder name does not make it so. */
-function isDocumentation(file: string): boolean {
+function isDocumentation(file: string, extra: readonly string[]): boolean {
   const name = baseName(file).toLowerCase();
+  if (/^(?:cmakelists|requirements.*|constraints|robots)\.txt$/u.test(name)) return false;
+  if (matchesAny(extra, file)) return true;
+  if (/(^|\/)docs(\/|$)/iu.test(file.replaceAll("\\", "/"))) return true;
   if (PLAIN.has(name)) return true;
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return false;
   const extension = name.slice(dot + 1);
-  return MARKUP.has(extension) || TEXT.has(extension) || IMAGE.has(extension);
+  if (MARKUP.has(extension) || IMAGE.has(extension)) return true;
+  if (TEXT.has(extension))
+    return /^(?:readme|changelog|license|notice|authors)(?:[._-].*)?\.txt$/iu.test(name);
+  return false;
 }
 
 /**
@@ -170,14 +180,14 @@ function otherClass(file: string): ExemptClass | "mixed" | null {
  * documentation are CI, and a dependency and documentation are a dependency.
  * A program file belongs to none of them.
  */
-function exemptClass(files: readonly string[]): ExemptClass | null {
+function exemptClass(files: readonly string[], extra: readonly string[]): ExemptClass | null {
   if (files.length === 0 || files.length > SCAN) return null;
   let shared: ExemptClass | null = null;
   let sawDoc = false;
   for (const file of files) {
     const kind = otherClass(file);
     if (kind === "mixed") return null;
-    const doc = isDocumentation(file);
+    const doc = isDocumentation(file, extra);
     if (kind === null && !doc) return null;
     if (doc) sawDoc = true;
     if (kind !== null) {
@@ -236,12 +246,21 @@ function failure(base: TestRun, head: TestRun): string {
  * Nothing calls this yet.
  */
 export function judgeProof(facts: ProofFacts): ProofRuling {
+  if (!facts.neverDocumentation.ok) return notProven("The documentation paths could not be read.");
   if (!facts.changedPaths.ok) return notProven("The changed paths could not be read.");
   if (facts.changedPaths.value.length === 0) return notProven("No path changed.");
   if (facts.changedPaths.value.length > SCAN) {
     return notProven("Not every changed path could be read.");
   }
-  const exempt = exemptClass(facts.changedPaths.value);
+  const exempt = exemptClass(facts.changedPaths.value, facts.neverDocumentation.value);
+  if (exempt === "tests") {
+    if (!facts.testTampered.ok)
+      return notProven("Whether tests were removed or skipped could not be read.");
+    if (facts.testTampered.value)
+      return notProven(
+        "A test was deleted, skipped or removed, so tests-only changes are not exempt.",
+      );
+  }
   if (exempt === "documentation" || exempt === "tests" || exempt === "ci") {
     return { outcome: "exempt", class: exempt, reason: EXEMPT_REASON[exempt] };
   }

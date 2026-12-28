@@ -15,7 +15,7 @@ export interface ConcernRules {
  */
 export interface PlanApproval {
   readonly digest: string;
-  readonly concerns: readonly string[];
+  readonly concerns: readonly { readonly kind: FoundConcern["kind"]; readonly text: string }[];
 }
 
 /** Where the check runs, and what the host read there. */
@@ -77,21 +77,26 @@ function cleanDigest(value: string): boolean {
  * The concerns an approval of exactly this plan already named, or null when
  * there is no such approval. Unreadable is null.
  */
-function approvedConcerns(facts: ConcernFacts): readonly string[] | null {
+function approvedConcerns(facts: ConcernFacts): PlanApproval["concerns"] | null {
   if (!facts.approved.ok || facts.approved.value === null || !facts.planDigest.ok) return null;
   const { digest, concerns } = facts.approved.value;
   if (!cleanDigest(facts.planDigest.value) || !cleanDigest(digest)) return null;
   if (facts.planDigest.value !== digest) return null;
   const broken = concerns.some(
-    (about) => about !== about.trim() || about.length > 200 || /[\r\n]/u.test(about),
+    ({ text, kind }) =>
+      text !== text.trim() || text.length > 200 || /[\r\n]/u.test(text) || kind === "unread",
   );
   if (broken) return null;
   return concerns;
 }
 
-function alreadyHad(concerns: readonly string[], about: string): boolean {
-  const key = about.toLowerCase();
-  return concerns.some((item) => item.toLowerCase() === key);
+function alreadyHad(concerns: PlanApproval["concerns"], item: FoundConcern): boolean {
+  return (
+    item.kind !== "unread" &&
+    concerns.some(
+      (saved) => saved.kind === item.kind && saved.text.toLowerCase() === item.about.toLowerCase(),
+    )
+  );
 }
 
 /** A word or phrase as itself, not as part of a longer word. */
@@ -103,12 +108,7 @@ function mentions(body: string, word: string): boolean {
 }
 
 function keep(found: FoundConcern[], item: FoundConcern): void {
-  if (found.length < CAP) {
-    found.push(item);
-    return;
-  }
-  if (found.some((concern) => concern.about === "more")) return;
-  found.push(unread("more", "More concerns match than this list holds."));
+  found.push(item);
 }
 
 function scan<T>(items: readonly T[], take: (item: T) => void): boolean {
@@ -209,8 +209,15 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
     if (cut) keep(found, unread("added", "Not every added question could be checked."));
   }
 
+  const pendingAll =
+    approval === null ? found : found.filter((item) => !alreadyHad(approval, item));
   const pending =
-    approval === null ? found : found.filter((item) => !alreadyHad(approval, item.about));
+    pendingAll.length > CAP
+      ? [
+          ...pendingAll.slice(0, CAP - 1),
+          unread("more", "More concerns match than this list holds."),
+        ]
+      : pendingAll;
   if (pending.length === 0) {
     if (approval === null) {
       return { outcome: "clear", concerns: [], reason: "Nothing here needs a question first." };

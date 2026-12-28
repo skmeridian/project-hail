@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { glob, text } from "./primitives.js";
+import { tryParseDuration } from "../../util/duration.js";
+import { glob, globs, text, duration } from "./primitives.js";
 
 /** Priority labels, highest first, when a repository does not name its own. */
 export const DEFAULT_BUILD_PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
@@ -45,6 +46,13 @@ const between = (min: number, max: number): string => `must be from ${min} to ${
 
 const countBetween = (min: number, max: number) =>
   z.int().min(min, between(min, max)).max(max, between(min, max));
+
+const placeNoticeAfter = duration.refine((value) => {
+  const milliseconds = tryParseDuration(value);
+  return (
+    milliseconds !== null && milliseconds >= 60_000 && milliseconds <= 30 * 24 * 60 * 60 * 1000
+  );
+}, "must be from 1m to 30d");
 
 /**
  * Whether a person must approve the plan before a build. `labels` is checked
@@ -140,6 +148,10 @@ export const build = z
      * limit it is published when it still merges cleanly. Nothing calls it yet.
      */
     max_rechecks: countBetween(1, 10).default(2),
+    /** Time a stored build waits for a place before one notice. */
+    place_notice_after: placeNoticeAfter.default("2h"),
+    /** Paths that are documentation for proof classification. */
+    never_documentation: globs.max(64, "must name at most 64 paths").default(["**/prompts/**"]),
     /**
      * Share of `limits.pr` one plan may use, greater than 0 and at most 1.
      * Nothing calls it yet.

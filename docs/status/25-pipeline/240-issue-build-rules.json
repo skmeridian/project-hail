@@ -19,5 +19,5 @@
     "test/pipeline/build/gates.test.ts",
     "test/config/build.test.ts"
   ],
-  "limits": "Unit tests of the pure rules and the configuration. Nothing calls the rules. No issue is read and no pull request is created."
+  "limits": "Unit-tested pure rules and configuration. Covers approval-bound plans, consent history rulings, split completion, proof path classification, total attempts, push-time repository/issue/cancel checks, and time-based waiting. Nothing calls the rules. No issue is read and no pull request is created."
 }

@@ -37,6 +37,8 @@ describe("build settings", () => {
     assert.equal(build.max_open_prs, 3);
     assert.equal(build.attempts, 2);
     assert.equal(build.max_rechecks, 2);
+    assert.equal(build.place_notice_after, "2h");
+    assert.deepEqual(build.never_documentation, ["**/prompts/**"]);
     assert.equal(build.max_share, 0.5);
     assert.equal(build.max_parts, 5);
     assert.deepEqual(build.order.priorities, ["P0", "P1", "P2", "P3"]);
@@ -77,6 +79,13 @@ describe("build settings", () => {
       [{ attempts: 11 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
+      [{ place_notice_after: "31d" }, "defaults.build.place_notice_after", /from 1m to 30d/u],
+      [{ place_notice_after: "0s" }, "defaults.build.place_notice_after", /duration/u],
+      [
+        { never_documentation: Array.from({ length: 65 }, () => "src/**") },
+        "defaults.build.never_documentation",
+        /at most 64/u,
+      ],
       [{ max_parts: 1 }, "defaults.build.max_parts", /from 2 to 20/u],
       [{ max_parts: 21 }, "defaults.build.max_parts", /from 2 to 20/u],
       [{ max_share: 0 }, "defaults.build.max_share", /greater than 0/u],

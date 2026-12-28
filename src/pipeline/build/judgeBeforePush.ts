@@ -8,27 +8,33 @@ import type { AccountRole, Read } from "./facts.js";
 export interface PushFacts {
   /** A finished build is stored. False: there is nothing to publish. */
   readonly stored: Read<boolean>;
+  readonly issueOpen: Read<boolean>;
+  readonly enabled: Read<boolean>;
+  readonly cancelled: Read<boolean>;
   readonly labelOn: Read<boolean>;
   readonly appliedBy: Read<AccountRole>;
   /** Digest of the title and the body now. */
   readonly digest: Read<string>;
-  /** Digest of the title and the body when the label was set. */
-  readonly optedDigest: Read<string>;
+  /** Complete edit-history ruling supplied by the host. */
+  readonly optInHistory: Read<
+    { readonly state: "stands"; readonly digest: string } | { readonly state: "needs-label" }
+  >;
+  /** Digest the stored plan and build were based on. */
+  readonly plannedDigest?: Read<string>;
   readonly held: Read<boolean>;
   /**
-   * Open pull requests Hail created, from the code host's list plus our own
-   * rows, including builds in flight.
+   * Deduplicated by pull request number and excludes this stored build.
+   * Builds waiting for a place count only when starting a new build.
    */
   readonly openCount: Read<number>;
   /** `build.max_open_prs`. */
   readonly maxOpenPrs: number;
-  /** How many times this stored build has already waited for a place. */
-  readonly waited: number;
-  /**
-   * How many waits are allowed before the one notice. The host passes
-   * `build.attempts`. The notice is returned once, when `waited` reaches it.
-   */
-  readonly maxWaits: number;
+  /** When the current wait for a place began and the time now. */
+  readonly waitBeganAt: Read<number | null>;
+  readonly now: Read<number>;
+  /** `build.place_notice_after`, in milliseconds. */
+  readonly placeNoticeAfter: number;
+  readonly placeNoticeSent: Read<boolean>;
   /** A pull request already exists for this issue. */
   readonly pullRequest: Read<boolean>;
   /**
@@ -66,6 +72,7 @@ export type PushRuling =
       readonly blocks: false;
       readonly reason: string;
     }
+  | { readonly outcome: "wait"; readonly blocks: false; readonly reason: string }
   | {
       readonly outcome: "stop";
       readonly free: true;
@@ -137,24 +144,68 @@ export function pullRequestState(reviewRequired: Read<boolean>): OpenState {
  * never built again. Nothing calls this yet.
  */
 export function judgeBeforePush(facts: PushFacts): PushRuling {
+  if (!facts.issueOpen.ok) return stop("Whether the issue is open could not be read.");
+  if (!facts.issueOpen.value) return stop("The issue is not open.");
+  if (!facts.enabled.ok) return stop("Whether building is enabled could not be read.");
+  if (!facts.enabled.value) return stop("Building is off for this repository.");
+  if (!facts.cancelled.ok) return stop("Whether the build was cancelled could not be read.");
+  if (facts.cancelled.value) return stop("The build was cancelled.");
   if (!facts.labelOn.ok) return stop("The build label could not be read.");
   if (!facts.labelOn.value) return stop("The build label is not on the issue.");
   if (!facts.appliedBy.ok || !maintains(facts.appliedBy.value)) {
     return stop("The build label was not set by a maintainer.");
   }
   const digest = digestOf(facts.digest);
-  const opted = digestOf(facts.optedDigest);
-  if (digest === null || opted === null) return stop("The issue text could not be read.");
-  if (digest !== opted) {
-    return stop("The issue text is not the text that was opted in, so a new opt-in is needed.");
-  }
+  if (!facts.optInHistory.ok) return stop("The issue edit history could not be read.");
+  if (facts.optInHistory.value.state === "needs-label")
+    return stop("The issue text changed after opt-in, so set the label again.");
+  if (digest === null) return stop("The issue text could not be read.");
+  if (digest !== facts.optInHistory.value.digest)
+    return stop("The opt-in does not stand for the current issue text, so set the label again.");
+  if (
+    facts.plannedDigest !== undefined &&
+    (!facts.plannedDigest.ok || facts.plannedDigest.value !== digest)
+  )
+    return stop("The issue text changed after planning, so set the label again.");
+  if (digest === null) return stop("The issue text could not be read.");
   if (!facts.held.ok) return stop("Whether the issue is held could not be read.");
-  if (facts.held.value) return stop("The issue is held, so nothing is published.");
   if (!facts.pullRequest.ok)
     return stop("Whether this issue has a pull request could not be read.");
   if (facts.pullRequest.value) return stop("This issue already has a pull request.");
   if (!facts.stored.ok || !facts.stored.value) {
     return stop("There is no stored build to publish, and a build is not started from here.");
+  }
+  if (!facts.held.ok) return stop("Whether the issue is held could not be read.");
+  if (facts.held.value)
+    return {
+      outcome: "wait",
+      blocks: false,
+      reason: "The issue is held, so the stored build waits.",
+    };
+  if (!usableCap(facts.maxOpenPrs)) return stop("The limit on open pull requests is not usable.");
+  if (!facts.openCount.ok || !whole(facts.openCount.value)) {
+    return stop("The number of open pull requests could not be read.");
+  }
+  if (facts.openCount.value >= facts.maxOpenPrs) {
+    if (
+      !facts.now.ok ||
+      !facts.waitBeganAt.ok ||
+      !Number.isFinite(facts.now.value) ||
+      (facts.waitBeganAt.value !== null && !Number.isFinite(facts.waitBeganAt.value)) ||
+      !Number.isSafeInteger(facts.placeNoticeAfter) ||
+      facts.placeNoticeAfter < 1
+    )
+      return stop("The wait for a place could not be read.");
+    if (!facts.placeNoticeSent.ok)
+      return stop("Whether the wait notice was already sent could not be read.");
+    const elapsed =
+      facts.waitBeganAt.value !== null &&
+      facts.now.value - facts.waitBeganAt.value >= facts.placeNoticeAfter;
+    const notice = elapsed && !facts.placeNoticeSent.value;
+    const reason = notice
+      ? "There is no room for another pull request. This is the one notice, and the stored build waits."
+      : "There is no room for another pull request, so the stored build waits.";
+    return { outcome: "wait for a place", notice, blocks: false, reason };
   }
   const moved = baseCounts(facts);
   if (moved === "unread") return stop("The base could not be read.");
@@ -186,18 +237,6 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
       reason:
         "The build changed nothing. That is a normal result: one notice, and it is not published.",
     };
-  }
-  if (!usableCap(facts.maxOpenPrs)) return stop("The limit on open pull requests is not usable.");
-  if (!facts.openCount.ok || !whole(facts.openCount.value)) {
-    return stop("The number of open pull requests could not be read.");
-  }
-  if (!usableCap(facts.maxWaits) || !whole(facts.waited)) return stop("The wait is not usable.");
-  if (facts.openCount.value >= facts.maxOpenPrs) {
-    const notice = facts.waited === facts.maxWaits;
-    const reason = notice
-      ? "There is no room for another pull request. This is the one notice, and the stored build waits and is not built again."
-      : "There is no room for another pull request, so the stored build waits and is not built again.";
-    return { outcome: "wait for a place", notice, blocks: false, reason };
   }
   if (atLimit) {
     return {

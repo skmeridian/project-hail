@@ -1,0 +1,1 @@
+Fixed: Issue builder pure rules now preserve split completion, plan approval, consent history, attempt limits, and safe push waits. Added bounded settings for place notices and documentation paths. **Behaviour change:** `no-change` no longer closes an issue.

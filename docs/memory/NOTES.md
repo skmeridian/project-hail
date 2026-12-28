@@ -12,6 +12,23 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issue builder rules revised
+
+### Current state
+
+- ADR 0008 and the pure build rules now cover approval-bound plans, split completion, push-time safety facts and waits, test proof classification, and total failed-attempt limits. `build.place_notice_after` defaults to `2h`; `build.never_documentation` defaults to `**/prompts/**`. The rules remain uncalled.
+- Verification is in progress; the requested focused suites and static checks still need final results.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
 ## 2026-12-28: Issue to pull request, the publish bounds
 
 ### Current state

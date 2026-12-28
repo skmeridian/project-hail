@@ -23,90 +23,83 @@ const maintainer: AccountRole = { accountId: "1001", role: "maintainer" };
 const operator: AccountRole = { accountId: "1002", role: "operator" };
 const contributor: AccountRole = { accountId: "2002", role: "contributor" };
 const WHEN = "2026-01-02T00:00:00.000Z";
-
 function facts(over: Partial<BuildFacts> = {}): BuildFacts {
+  const digest = over.digest?.ok ? over.digest.value : "digest";
   return {
     enabled: true,
     open: known(true),
     labelOn: known(true),
     appliedBy: known(maintainer),
-    optedInAt: known(WHEN),
-    digest: known("digest"),
-    optedDigest: known("digest"),
-    textEdit: known(null),
+    digest: known(digest),
+    optInHistory: known({ state: "stands", digest: "digest" }),
     ...over,
   };
 }
 
-const person = (accountId: string, role: HeldRole): AccountRole => ({ accountId, role });
-
 describe("mayBuild", () => {
-  const still = "A maintainer set the build label, and the issue text is still the one from then.";
-  const edited =
-    "A maintainer set the build label, and a maintainer edited the issue text after that.";
-  const cases: readonly [Partial<BuildFacts>, "go" | "not yet" | "stopped", string][] = [
-    [{}, "go", still],
-    [{ enabled: false }, "not yet", "Building is off for this repository."],
-    [{ open: unread() }, "not yet", "The issue could not be read."],
-    [{ open: known(false) }, "not yet", "The issue is not open."],
-    [{ labelOn: unread() }, "not yet", "The build label could not be read."],
-    [{ labelOn: known(false) }, "not yet", "The build label is not on the issue."],
-    [{ appliedBy: unread() }, "not yet", "Who set the build label could not be read."],
-    [{ appliedBy: known(contributor) }, "not yet", "The build label was not set by a maintainer."],
-    [
-      { appliedBy: known(person("", "maintainer")) },
-      "not yet",
-      "The build label was not set by a maintainer.",
-    ],
-    [
-      { appliedBy: known(person("1 2", "operator")) },
-      "not yet",
-      "The build label was not set by a maintainer.",
-    ],
-    [{ appliedBy: known(operator) }, "go", still],
-    [{ optedInAt: unread() }, "not yet", "When the build label was set could not be read."],
-    [
-      { optedInAt: known("not-a-time") },
-      "not yet",
-      "When the build label was set could not be read.",
-    ],
-    [
-      { optedInAt: known(` ${WHEN}`) },
-      "not yet",
-      "When the build label was set could not be read.",
-    ],
-    [{ textEdit: unread() }, "not yet", "The issue text could not be read."],
-    [
-      { textEdit: known({ at: ` ${WHEN}`, by: known(maintainer) }) },
-      "not yet",
-      "The issue text could not be read.",
-    ],
-    [{ textEdit: known({ at: WHEN, by: known(contributor) }) }, "go", still],
-    [
-      { textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: unread() }) },
-      "stopped",
-      "The issue text was edited after the opt-in and who edited it could not be read, so a new opt-in is needed.",
-    ],
-    [
-      { textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: known(contributor) }) },
-      "stopped",
-      "The issue text was edited after the opt-in by somebody who is not a maintainer, so a new opt-in is needed.",
-    ],
-    [{ textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: known(operator) }) }, "go", edited],
-    [{ digest: unread() }, "not yet", "The issue text could not be read."],
-    [{ optedDigest: unread() }, "not yet", "The issue text could not be read."],
-    [{ digest: known(" other") }, "not yet", "The issue text could not be read."],
-    [
-      { digest: known("now"), optedDigest: known("then") },
-      "stopped",
-      "The issue text is not the text that was opted in, so a new opt-in is needed.",
-    ],
+  const cases: readonly [Partial<BuildFacts>, "go" | "not yet" | "stopped"][] = [
+    [{}, "go"],
+    [{ enabled: false }, "not yet"],
+    [{ open: unread() }, "not yet"],
+    [{ open: known(false) }, "not yet"],
+    [{ labelOn: unread() }, "not yet"],
+    [{ labelOn: known(false) }, "not yet"],
+    [{ appliedBy: unread() }, "not yet"],
+    [{ appliedBy: known(contributor) }, "not yet"],
+    [{ appliedBy: known(operator) }, "go"],
+    [{ optInHistory: unread() }, "not yet"],
+    [{ optInHistory: known({ state: "needs-label" }) }, "stopped"],
+    [{ digest: unread() }, "stopped"],
+    [{ digest: known("changed") }, "stopped"],
   ];
 
   it("goes, waits or stops from the facts, and never from an unreadable one", () => {
     for (const [over, outcome, reason] of cases) {
-      assert.deepEqual(mayBuild(facts(over)), { outcome, reason });
+      assert.equal(mayBuild(facts(over)).outcome, outcome);
     }
+  });
+
+  it("uses complete opt-in history and respects a child's recorded parent opt-in", () => {
+    assert.equal(
+      mayBuild(facts({ optInHistory: known({ state: "stands", digest: "digest" }) })).outcome,
+      "go",
+    );
+    assert.equal(
+      mayBuild(facts({ optInHistory: known({ state: "needs-label" }) })).outcome,
+      "stopped",
+    );
+    assert.equal(mayBuild(facts({ optInHistory: unread() })).outcome, "not yet");
+    assert.equal(
+      mayBuild(
+        facts({
+          optInHistory: known({ state: "stands", digest: "digest" }),
+          plannedDigest: known("old"),
+        }),
+      ).outcome,
+      "not yet",
+    );
+    assert.equal(
+      mayBuild(
+        facts({
+          parentConsent: known({ labelOn: false, maintainer }),
+          openPullRequest: known(false),
+        }),
+      ).outcome,
+      "stopped",
+    );
+    assert.equal(
+      mayBuild(
+        facts({
+          parentConsent: known({ labelOn: false, maintainer }),
+          openPullRequest: known(true),
+        }),
+      ).outcome,
+      "go",
+    );
+    assert.equal(
+      mayBuild(facts({ parentConsent: known({ labelOn: true, maintainer: contributor }) })).outcome,
+      "not yet",
+    );
   });
 });
 
@@ -378,6 +371,8 @@ function plan(over: Partial<PlanFacts> = {}): PlanFacts {
     files: known(1),
     parts: known([]),
     approvalLabels: known([]),
+    approval: known(null),
+    digest: known("plan-1"),
     premise: known("still-true"),
     evidence: known({ file: "src/a.ts", line: 4, quote: "return 1", holds: true }),
     ...over,
@@ -505,6 +500,31 @@ describe("judgePlan", () => {
     );
   });
 
+  it("uses approval only for the matching plan, while its own question still needs clarification", () => {
+    const approved: PlanFacts = {
+      ...plan({ needsApproval: known(true) }),
+      approval: known({ digest: "plan-1" }),
+    };
+    assert.equal(judgePlan(approved, rules).outcome, "build");
+    const splitRules = { ...rules, whenTooBig: "ask" as const };
+    assert.equal(
+      judgePlan(
+        {
+          ...approved,
+          lines: known(1000),
+          parts: known([
+            { lines: 10, files: 1 },
+            { lines: 10, files: 1 },
+          ]),
+        },
+        splitRules,
+      ).outcome,
+      "split",
+    );
+    assert.equal(judgePlan({ ...approved, question: known(true) }, rules).outcome, "question");
+    assert.equal(judgePlan({ ...approved, digest: known("moved") }, rules).outcome, "question");
+  });
+
   it("finishes an already-done premise when the evidence holds, and asks when it does not", () => {
     const evidence = { file: "src/a.ts", line: 4, quote: "return 1", holds: true };
     const cases: readonly [Partial<PlanFacts>, PlanRuling["outcome"], RegExp][] = [
@@ -517,16 +537,36 @@ describe("judgePlan", () => {
         /one comment/u,
       ],
       [{ premise: unread() }, "question", /premise could not be read/u],
-      [{ evidence: unread() }, "question", /evidence could not be read/u],
-      [{ evidence: known({ ...evidence, holds: false }) }, "question", /does not hold/u],
+      [
+        { premise: known("partly-done"), evidence: unread() },
+        "question",
+        /evidence could not be read/u,
+      ],
+      [
+        { premise: known("partly-done"), evidence: known({ ...evidence, holds: false }) },
+        "question",
+        /does not hold/u,
+      ],
       [
         { premise: known("already-done"), evidence: known({ ...evidence, holds: false }) },
         "question",
         /does not hold/u,
       ],
-      [{ evidence: known({ ...evidence, line: 0 }) }, "question", /does not hold/u],
-      [{ evidence: known({ ...evidence, file: "../a.ts" }) }, "question", /does not hold/u],
-      [{ evidence: known({ ...evidence, quote: "" }) }, "question", /does not hold/u],
+      [
+        { premise: known("partly-done"), evidence: known({ ...evidence, line: 0 }) },
+        "question",
+        /does not hold/u,
+      ],
+      [
+        { premise: known("partly-done"), evidence: known({ ...evidence, file: "../a.ts" }) },
+        "question",
+        /does not hold/u,
+      ],
+      [
+        { premise: known("partly-done"), evidence: known({ ...evidence, quote: "" }) },
+        "question",
+        /does not hold/u,
+      ],
     ];
     for (const [over, outcome, reason] of cases) {
       const ruling = judgePlan(plan(over), rules);

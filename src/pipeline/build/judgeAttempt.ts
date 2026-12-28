@@ -2,6 +2,10 @@ import type { Read } from "./facts.js";
 
 /** What the host knows about one attempt, a hold, or a cancel. */
 export interface AttemptFacts {
+  /** Failed attempts already recorded, including this attempt. */
+  readonly failedAttempts: number;
+  /** Total attempt limit. */
+  readonly maxAttempts: number;
   /** A person cancelled while the build was running. */
   readonly cancelled: Read<boolean>;
   /**
@@ -64,6 +68,15 @@ export function judgeAttempt(facts: AttemptFacts): AttemptRuling {
   if (waiting.value !== null) {
     return skip(waiting.value.endsWith(".") ? waiting.value : `${waiting.value}.`);
   }
+  if (
+    !Number.isSafeInteger(facts.failedAttempts) ||
+    facts.failedAttempts < 0 ||
+    !Number.isSafeInteger(facts.maxAttempts) ||
+    facts.maxAttempts < 1
+  )
+    return stop("The attempt count could not be read, so this stops.");
+  if (facts.failedAttempts >= facts.maxAttempts)
+    return stop("The total attempt limit is reached, so this stops and the slot is free.");
   if (!facts.failed.ok)
     return stop("The failure could not be read, so this stops and the slot is free.");
   if (!facts.previous.ok) {
@@ -112,6 +125,8 @@ export interface PartLink {
   readonly merged: Read<boolean>;
   /** It failed, or its pull request was closed without a merge. */
   readonly failed: Read<boolean>;
+  /** Plan premise already-done with evidence, or completed no-change/full. */
+  readonly nothingLeft: Read<boolean>;
 }
 
 /** What the host does with one part. A stored build is not built again. */
@@ -153,7 +168,13 @@ export function judgeParts(
       rulings.push({ number: part.number, outcome: "stop", notice, blocks: false, reason });
       if (notice) noticed = true;
     };
-    if (!issueNumber(part.number) || !part.failed.ok || !part.merged.ok || !part.built.ok) {
+    if (
+      !issueNumber(part.number) ||
+      !part.failed.ok ||
+      !part.merged.ok ||
+      !part.built.ok ||
+      !part.nothingLeft.ok
+    ) {
       rest = "stop";
       stopHere(`Part ${named} could not be read, so the rest stops.`);
       continue;
@@ -161,6 +182,16 @@ export function judgeParts(
     if (part.failed.value) {
       rest = "stop";
       stopHere(`Issue ${named} failed or was closed without a merge, so the rest stops.`);
+      continue;
+    }
+    if (part.nothingLeft.value) {
+      rulings.push({
+        number: part.number,
+        outcome: "done",
+        notice: false,
+        blocks: false,
+        reason: "Nothing is left to do for this part, so it counts as done.",
+      });
       continue;
     }
     if (rest === "stop") {

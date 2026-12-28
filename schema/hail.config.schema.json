@@ -1366,6 +1366,12 @@
         "max_open_prs": { "default": 3, "type": "integer", "minimum": 1, "maximum": 20 },
         "attempts": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
         "max_rechecks": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
+        "place_notice_after": { "default": "2h", "$ref": "#/$defs/__schema3" },
+        "never_documentation": {
+          "default": ["**/prompts/**"],
+          "maxItems": 64,
+          "$ref": "#/$defs/__schema61"
+        },
         "max_share": { "default": 0.5, "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
         "max_parts": { "default": 5, "type": "integer", "minimum": 2, "maximum": 20 },
         "order": {

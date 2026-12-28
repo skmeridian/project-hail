@@ -44,6 +44,10 @@ export interface PlanFacts {
    * labels. Unreadable matters only then, and only when the plan fits.
    */
   readonly approvalLabels: Read<readonly string[]>;
+  /** Maintainer approved this exact plan digest; unreadable is no approval. */
+  readonly approval: Read<{ readonly digest: string } | null>;
+  /** Digest of this plan. */
+  readonly digest: Read<string>;
 }
 
 /** The repository's size and approval settings, as plain numbers and words. */
@@ -100,6 +104,11 @@ function evidenceHolds(evidence: PremiseEvidence): boolean {
 function premiseRuling(facts: PlanFacts): PlanRuling | null {
   if (!facts.premise.ok) return question("The premise could not be read.");
   const premise = facts.premise.value;
+  if (premise === "still-true") return null;
+  if (premise === "partly-done" && !facts.evidence.ok)
+    return question("The evidence could not be read.");
+  if (premise === "partly-done" && facts.evidence.ok && !evidenceHolds(facts.evidence.value))
+    return question("The evidence does not hold.");
   if (!facts.evidence.ok) return question("The evidence could not be read.");
   if (!evidenceHolds(facts.evidence.value)) return question("The evidence does not hold.");
   if (premise === "already-done") {
@@ -172,8 +181,19 @@ function approvalOrBuild(facts: PlanFacts, rules: PlanRules): PlanRuling {
   if (mode !== "never" && mode !== "labels" && mode !== "always") {
     return question("The size limit is not usable.");
   }
+  if (approvedPlan(facts))
+    return { outcome: "build", reason: "The approved plan is stored and built as it is." };
   if (mustApprove(facts, rules)) return { outcome: "wait for approval", reason: WAIT };
   return { outcome: "build", reason: FITS };
+}
+
+function approvedPlan(facts: PlanFacts): boolean {
+  return (
+    facts.approval.ok &&
+    facts.approval.value !== null &&
+    facts.digest.ok &&
+    facts.approval.value.digest === facts.digest.value
+  );
 }
 
 function tooBig(facts: PlanFacts, rules: PlanRules): PlanRuling {
@@ -185,7 +205,7 @@ function tooBig(facts: PlanFacts, rules: PlanRules): PlanRuling {
   const problem = problemInParts(facts, rules);
   if (problem !== null) return question(problem);
   if (!known) return question("The size limit is not usable.");
-  if (mode === "ask") {
+  if (mode === "ask" && !approvedPlan(facts)) {
     return {
       outcome: "ask before the split",
       reason: "It is larger than one pull request, so a person is asked before it is split.",
@@ -225,7 +245,8 @@ export function judgePlan(facts: PlanFacts, rules: PlanRules): PlanRuling {
   if (facts.unclear.value) return question("The issue is unclear or contradicts itself.");
   if (!facts.needsApproval.ok)
     return question("Whether the issue needs an approval could not be read.");
-  if (facts.needsApproval.value) return question("The issue needs money, art or another approval.");
+  if (facts.needsApproval.value && !approvedPlan(facts))
+    return question("The issue needs money, art or another approval.");
   if (!facts.question.ok) return question("Whether the plan has a question could not be read.");
   if (facts.question.value) return question("The plan has a question.");
   if (!facts.protectedPath.ok) {

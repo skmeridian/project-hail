@@ -1,4 +1,4 @@
-import { atMillis, maintains } from "./facts.js";
+import { maintains } from "./facts.js";
 import type { AccountRole, Read } from "./facts.js";
 
 /** What was known about one issue when the host asked whether to build it. */
@@ -11,17 +11,18 @@ export interface BuildFacts {
   readonly labelOn: Read<boolean>;
   /** Who set that label. */
   readonly appliedBy: Read<AccountRole>;
-  /** When that label was set. */
-  readonly optedInAt: Read<string>;
   /** Digest of the title and the body now. */
   readonly digest: Read<string>;
-  /** Digest of the title and the body when the label was set. The opt-in binds to it. */
-  readonly optedDigest: Read<string>;
-  /**
-   * The last edit of the title or the description, or null when there has
-   * been none. `by` is who edited it.
-   */
-  readonly textEdit: Read<{ readonly at: string; readonly by: Read<AccountRole> } | null>;
+  /** Complete host history ruling; unreadable is no consent. */
+  readonly optInHistory: Read<
+    { readonly state: "stands"; readonly digest: string } | { readonly state: "needs-label" }
+  >;
+  /** Digest of the text from which a stored plan was made. */
+  readonly plannedDigest?: Read<string>;
+  /** Parent opt-in and its recorded maintainer for a child issue. */
+  readonly parentConsent?: Read<{ readonly labelOn: boolean; readonly maintainer: AccountRole }>;
+  /** An open pull request makes child work proceed under its own label. */
+  readonly openPullRequest?: Read<boolean>;
 }
 
 /** Whether a build may go on. `stopped` means an opt-in was withdrawn. */
@@ -47,47 +48,31 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
   if (!facts.open.value) return notYet("The issue is not open.");
   if (!facts.labelOn.ok) return notYet("The build label could not be read.");
   if (!facts.labelOn.value) return notYet("The build label is not on the issue.");
-  if (!facts.appliedBy.ok) return notYet("Who set the build label could not be read.");
-  if (!maintains(facts.appliedBy.value)) {
+  if (!facts.appliedBy.ok || !maintains(facts.appliedBy.value))
     return notYet("The build label was not set by a maintainer.");
+  if (facts.parentConsent !== undefined) {
+    if (!facts.parentConsent.ok) return notYet("The parent's opt-in could not be read.");
+    if (
+      !facts.parentConsent.value.labelOn &&
+      !(facts.openPullRequest?.ok && facts.openPullRequest.value)
+    )
+      return stopped(
+        "The parent opt-in was removed, so this child stops until it has a pull request.",
+      );
+    if (!maintains(facts.parentConsent.value.maintainer))
+      return notYet("The maintainer recorded with the parent opt-in could not be read.");
   }
-  if (!facts.optedInAt.ok) return notYet("When the build label was set could not be read.");
-  const optedIn = atMillis(facts.optedInAt.value);
-  if (optedIn === null) return notYet("When the build label was set could not be read.");
-  if (!facts.digest.ok || !facts.optedDigest.ok) return notYet("The issue text could not be read.");
-  const digest = facts.digest.value;
-  const optedDigest = facts.optedDigest.value;
+  if (!facts.optInHistory.ok) return notYet("The issue edit history could not be read.");
+  if (facts.optInHistory.value.state === "needs-label")
+    return stopped("The issue text changed after opt-in, so a new label is needed.");
+  if (!facts.digest.ok || facts.digest.value !== facts.optInHistory.value.digest)
+    return stopped(
+      "The issue text is not the text the opt-in stands for, so a new label is needed.",
+    );
   if (
-    digest === "" ||
-    optedDigest === "" ||
-    digest !== digest.trim() ||
-    optedDigest !== optedDigest.trim()
-  ) {
-    return notYet("The issue text could not be read.");
-  }
-  if (digest !== optedDigest) {
-    return stopped("The issue text is not the text that was opted in, so a new opt-in is needed.");
-  }
-  if (!facts.textEdit.ok) return notYet("The issue text could not be read.");
-
-  const edit = facts.textEdit.value;
-  if (edit === null) {
-    return go("A maintainer set the build label, and the issue text is still the one from then.");
-  }
-  const edited = atMillis(edit.at);
-  if (edited === null) return notYet("The issue text could not be read.");
-  if (edited <= optedIn) {
-    return go("A maintainer set the build label, and the issue text is still the one from then.");
-  }
-  if (!edit.by.ok) {
-    return stopped(
-      "The issue text was edited after the opt-in and who edited it could not be read, so a new opt-in is needed.",
-    );
-  }
-  if (!maintains(edit.by.value)) {
-    return stopped(
-      "The issue text was edited after the opt-in by somebody who is not a maintainer, so a new opt-in is needed.",
-    );
-  }
-  return go("A maintainer set the build label, and a maintainer edited the issue text after that.");
+    facts.plannedDigest !== undefined &&
+    (!facts.plannedDigest.ok || facts.plannedDigest.value !== facts.digest.value)
+  )
+    return notYet("A maintainer changed the issue text after planning, so the plan is made again.");
+  return go("The complete edit history shows that the opt-in stands for this issue text.");
 }

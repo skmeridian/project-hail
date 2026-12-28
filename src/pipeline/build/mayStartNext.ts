@@ -5,8 +5,9 @@ export interface StartFacts {
   /** `build.max_open_prs`. */
   readonly maxOpenPrs: number;
   /**
-   * Open pull requests Hail created, plus builds already in flight. One
-   * number: the cap counts both.
+   * The deduplicated count of Hail's open pull requests plus our rows, keyed
+   * by pull request number. Excludes the build being judged. Rows waiting
+   * for a place are included only when selecting a new build.
    */
   readonly openCount: Read<number>;
   /** Whether a build is already running for this repository. */
