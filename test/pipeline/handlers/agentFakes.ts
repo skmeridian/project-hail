@@ -34,6 +34,7 @@ import type {
   AgentStepPorts,
   Checkout,
   CheckoutRequest,
+  FileAtCommit,
   NoncedRunRequest,
   ReadingRefusal,
   RoleSettings,
@@ -270,30 +271,31 @@ export class SwitchBudget {
   }
 }
 
-/** Checkouts that exist only as counters. */
-/** Host-git reads for a fake checkout. An empty string is a file that is there. */
+/** Host-git reads for a fake checkout. A missing key is absent. */
 function blobReads(
   blobs: ReadonlyMap<string, string>,
   mergeBase: () => string,
-): Pick<Checkout, "textAt" | "blobAt" | "mergeBase"> {
-  const textAt = (commit: string, path: string): Promise<string | null> => {
+): Pick<Checkout, "readAt" | "blobAt" | "mergeBase"> {
+  const readAt = (commit: string, path: string): Promise<FileAtCommit> => {
     const text = blobs.get(`${commit}\0${path}`);
-    return Promise.resolve(text === undefined ? null : text);
+    if (text === undefined) return Promise.resolve({ kind: "absent" });
+    return Promise.resolve({ kind: "text", text });
   };
   return {
-    textAt,
+    readAt,
     blobAt: async (commit, path) => {
-      const text = await textAt(commit, path);
-      return text === null ? null : diffHash(text);
+      const read = await readAt(commit, path);
+      return read.kind === "text" ? diffHash(read.text) : null;
     },
     mergeBase: () => Promise.resolve(mergeBase()),
   };
 }
 
+/** Checkouts that exist only as counters. */
 export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
-  /** File text keyed by `${commit}\\0${path}`. Unset: the path is not a regular file. */
+  /** File text keyed by commit and path. Unset: the path is absent at that commit. */
   readonly blobs = new Map<string, string>();
   /** What `mergeBase` answers until a test names a commit. */
   mergeBaseSha = "unknown";

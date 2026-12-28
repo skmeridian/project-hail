@@ -210,6 +210,9 @@ const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").s
 /** How long of the fixer's own reason is quoted in one sentence. A notice shares a tighter budget. */
 const REASON_CAP = 500;
 
+/** How long of the file's own lines is quoted before the reason has to give its room up. */
+const LINES_CAP = 500;
+
 /** How long of a source path is quoted before a notice has to share its field. */
 const SOURCE_CAP = 200;
 
@@ -251,8 +254,17 @@ export interface NoChangeFact {
   readonly reason: string;
   /** The passage that stood, when a read-only decision withheld the finding. */
   readonly quote?: string;
+  /** The whole lines of the file that the passage stands in. */
+  readonly lines?: string;
   /** Whether this pull request changes the file that passage is in. */
   readonly changedHere?: boolean;
+  /** Whether this pull request adds that file. The notice says so ahead of `changedHere`. */
+  readonly newHere?: boolean;
+  /**
+   * Set when, and only when, the `fixer-no-change` notice that named this
+   * finding was posted. A summary does not set it.
+   */
+  readonly told?: true;
   /** Set when the read-only decision gave this fact. Absent: the fixer did. */
   readonly byDecision?: true;
   /** The head the decision was given at. A later head compares file bytes with it. */
@@ -289,12 +301,6 @@ function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[]
   return isJsonArray(value) && value.length > 0;
 }
 
-/**
- * The no-change facts on a left-open row, in the order the notice quotes them.
- * Null when the list is not whole, or a fact has no finding key. A row written
- * that way (never released) is unreadable: there is no path that reads it by
- * finding id.
- */
 /** A present string, absent, or malformed. */
 function optionalText(value: JsonValue | undefined): string | undefined | null {
   if (value === undefined) return undefined;
@@ -329,6 +335,12 @@ function storedPaths(value: JsonValue | undefined): readonly string[] | undefine
   return paths;
 }
 
+/**
+ * The no-change facts on a left-open row, in the order the notice quotes them.
+ * Null when the list is not whole, or a fact has no finding key. A row written
+ * that way (never released) is unreadable: there is no path that reads it by
+ * finding id.
+ */
 function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
   const raw = detail?.["noChange"];
   if (!isJsonList(raw)) return null;
@@ -346,24 +358,39 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
     }
     if (typeof ground !== "string" || !isGround(ground)) return null;
     const quote = optionalText(item["quote"]);
+    const lines = optionalText(item["lines"]);
     const at = optionalText(item["at"]);
     const spec = optionalText(item["spec"]);
     const quoted = storedPaths(item["quoted"]);
     const print = storedPrint(item["print"]);
     const changedHere = item["changedHere"];
+    const newHere = item["newHere"];
     const byDecision = item["byDecision"];
     const wrong = item["wrong"];
-    if (quote === null || at === null || spec === null || quoted === null || print === null) {
+    const told = item["told"];
+    if (
+      quote === null ||
+      lines === null ||
+      at === null ||
+      spec === null ||
+      quoted === null ||
+      print === null
+    ) {
       return null;
     }
     if (changedHere !== undefined && typeof changedHere !== "boolean") return null;
+    if (newHere !== undefined && typeof newHere !== "boolean") return null;
     if (byDecision !== undefined && byDecision !== true) return null;
     if (wrong !== undefined && wrong !== true) return null;
+    if (told !== undefined && told !== true) return null;
     facts.push({
       ...{ key, finding, ground, source, reason },
       ...(quote === undefined ? {} : { quote }),
+      ...(lines === undefined ? {} : { lines }),
       ...(changedHere === undefined ? {} : { changedHere }),
+      ...(newHere === undefined ? {} : { newHere }),
       ...(byDecision === true ? { byDecision: true } : {}),
+      ...(told === true ? { told: true } : {}),
       ...(at === undefined ? {} : { at }),
       ...(quoted === undefined ? {} : { quoted }),
       ...(spec === undefined ? {} : { spec }),
@@ -380,7 +407,10 @@ function noChangeRecord(fact: StoredNoChange): JsonObject {
     ...{ key: fact.key, finding: fact.finding, ground: fact.ground },
     ...{ source: fact.source, reason: fact.reason },
     ...(fact.quote === undefined ? {} : { quote: fact.quote }),
+    ...(fact.lines === undefined ? {} : { lines: fact.lines }),
     ...(fact.changedHere === undefined ? {} : { changedHere: fact.changedHere }),
+    ...(fact.newHere === undefined ? {} : { newHere: fact.newHere }),
+    ...(fact.told === true ? { told: true } : {}),
     ...(fact.byDecision === true ? { byDecision: true } : {}),
     ...(fact.at === undefined ? {} : { at: fact.at }),
     ...(fact.quoted === undefined ? {} : { quoted: [...fact.quoted] }),
@@ -726,31 +756,39 @@ function oneSentence(id: string, ground: string, sourceCode: string, reason: str
   return /[.!?]$/u.test(line) ? line : `${line}.`;
 }
 
-function changedHereSentence(changedHere: boolean): string {
-  return changedHere
-    ? "This pull request changes that file."
-    : "This pull request does not change that file.";
+/** Host text. `newHere` wins. Empty when this pull request neither adds nor changes the file. */
+function fileStatus(newHere: boolean, changedHere: boolean): string {
+  if (newHere) return "Added by this pull request.";
+  if (changedHere) return "Changed by this pull request.";
+  return "";
 }
 
-/** The decision's sentence. The changed-here clause stays outside the clipped passage. */
+/**
+ * The decision's sentence: the finding, the file, the whole lines, the model's
+ * reason, then whether this pull request added or changed the file. The status
+ * stays outside anything that was shortened.
+ */
 function passageSentence(
   id: string,
   ground: string,
   sourceCode: string,
-  quote: string,
-  changedHere: boolean,
+  lines: string,
+  reason: string,
+  status: string,
 ): string {
-  const when = changedHereSentence(changedHere);
-  const line = `${id} was left unchanged (${ground}). The passage in ${sourceCode} stood: ${quote} ${when}`;
+  const stood = lines === "" ? "" : ` The lines stood: ${lines}.`;
+  const why = reason === "" ? "" : ` ${reason}`;
+  const body = `${id} was left unchanged (${ground}). Source: ${sourceCode}.${stood}${why}`;
+  const line = status === "" ? body : `${body} ${status}`;
   return /[.!?]$/u.test(line) ? line : `${line}.`;
 }
 
 /**
  * One sentence for an accepted no-change: the finding, the ground in plain
  * words, the source file as inline code, and the fixer's reason. A decision
- * quotes the passage that stood and whether this pull request changes that
- * file. Both the reason and the source are untrusted. The sentence is what a
- * summary and a thread reply quote.
+ * quotes the model's reason and the whole lines the passage stands in, then
+ * whether this pull request added or changed that file. The reason, the lines
+ * and the source are untrusted. The sentence is what a summary and a notice quote.
  */
 export function noChangeSentence(
   claim: {
@@ -759,7 +797,9 @@ export function noChangeSentence(
     readonly source: string;
     readonly because: string;
     readonly quote?: string;
+    readonly lines?: string;
     readonly changedHere?: boolean;
+    readonly newHere?: boolean;
     readonly byDecision?: true;
   },
   commandTags: readonly string[],
@@ -767,9 +807,18 @@ export function noChangeSentence(
   const source = asCode(plainSource(claim.source), commandTags, SOURCE_CAP);
   const id = cleanId(claim.finding);
   const ground = GROUND_WORDS[claim.ground];
-  if (claim.byDecision === true && claim.quote !== undefined) {
-    const quote = fitGuarded(claim.quote.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
-    return passageSentence(id, ground, source, quote, claim.changedHere === true);
+  const lines = claim.lines ?? claim.quote;
+  if (claim.byDecision === true && lines !== undefined) {
+    const stood = fitGuarded(lines.replace(/\s+/gu, " ").trim(), commandTags, LINES_CAP);
+    const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+    return passageSentence(
+      id,
+      ground,
+      source,
+      stood,
+      because,
+      fileStatus(claim.newHere === true, claim.changedHere === true),
+    );
   }
   const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
   return oneSentence(id, ground, source, because);
@@ -785,7 +834,9 @@ function andMore(body: string, rest: number): string {
 /**
  * The `why` of a no-change notice: every accepted answer, shortened so the
  * field stays within `maxChars` after the outbound guard. All share the room
- * alike, and reasons give theirs up before paths. When the shortest text that
+ * alike. A decision gives up its reason first, then its lines and path, and
+ * never the words that say the file was added or changed. A fixer's reason
+ * gives its room up before the path. When the shortest text that
  * still names every finding does not fit, as many as fit are named and the
  * rest are counted (`and N more`).
  */
@@ -795,15 +846,16 @@ export function noChangeWhy(
   maxChars = MAX_NOTICE_FIELD_CHARS,
 ): string {
   const pieces = facts.map((fact) => {
-    const decision = fact.byDecision === true && fact.quote !== undefined;
-    const shown = decision ? (fact.quote ?? "") : fact.reason;
+    const lines = fact.lines ?? fact.quote;
+    const decision = fact.byDecision === true && lines !== undefined;
     return {
       id: cleanId(fact.finding),
       ground: GROUND_WORDS[fact.ground],
       source: plainSource(fact.source),
-      reason: fitGuarded(shown.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+      reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+      lines: fitGuarded((lines ?? "").replace(/\s+/gu, " ").trim(), commandTags, LINES_CAP),
       decision,
-      changedHere: fact.changedHere === true,
+      status: fileStatus(fact.newHere === true, fact.changedHere === true),
     };
   });
   const sentence = (
@@ -813,8 +865,17 @@ export function noChangeWhy(
   ): string => {
     const source = asCode(piece.source, commandTags, sourceCap);
     const clipped = fitGuarded(piece.reason, commandTags, reasonCap);
+    // The reason gives its room up first. The lines shrink only after that. The status never does.
+    const linesCap = reasonCap > 0 ? LINES_CAP : sourceCap;
     return piece.decision
-      ? passageSentence(piece.id, piece.ground, source, clipped, piece.changedHere)
+      ? passageSentence(
+          piece.id,
+          piece.ground,
+          source,
+          fitGuarded(piece.lines, commandTags, linesCap),
+          clipped,
+          piece.status,
+        )
       : oneSentence(piece.id, piece.ground, source, clipped);
   };
   const fits = (text: string): boolean => {

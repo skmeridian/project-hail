@@ -24,6 +24,8 @@ The fix handler calls the step when `fix.decide_first` is on, before it leaves t
 
 ## Consequences
 
+- A person who disagrees with a refusal comments `bot:fix` or `bot:retry`, and the step is skipped, so nothing stored withholds.
+- A carried answer needs the same finding and byte-identical files.
 - When the step is on, a round that has blocking findings costs one more model call.
 - A passage the pull request added, removed or rewrote does not count as a repository rule.
 - A yes the host cannot prove is the same as a no: the fixer still runs.

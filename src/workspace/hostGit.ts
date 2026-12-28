@@ -40,6 +40,7 @@ import { restoreTree } from "./restoreTree.js";
 import { countNewlyIgnored, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, putBlob, takeFiles } from "./treeMerge.js";
 import type {
+  CommitFile,
   ConcludeOutcome,
   HostGit,
   LockfileRegeneration,
@@ -767,21 +768,36 @@ export class GitHost implements HostGit {
     return listedFileMode(listed.stdout, file);
   }
 
-  async fileText(
+  async readFile(
     workspace: Workspace,
     sha: string,
     file: string,
     signal?: AbortSignal,
-  ): Promise<string | null> {
-    const entry = await this.treeEntry(workspace, sha, file, signal);
-    if (entry === null || !isRegularMode(entry.mode)) return null;
+  ): Promise<CommitFile> {
+    if (!isTreePath(file) || !isCommitId(sha)) return { kind: "unreadable" };
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const where = at(workspace, signal);
+    // Exit 1 is a missing commit. Exit 128 and every other failure throw.
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...where, okExitCodes: [0, 1] },
+    );
+    if (read.exitCode !== 0) return { kind: "unreadable" };
+    const commit = read.stdout.trim();
+    if (!isCommitId(commit)) return { kind: "unreadable" };
+    const listed = await this.options.git.run(
+      ["ls-tree", "-z", "--full-tree", commit, "--", file],
+      { ...where, env: { GIT_LITERAL_PATHSPECS: "1" } },
+    );
+    const entry = listedBlob(listed.stdout, file);
+    if (entry === null) return { kind: "absent" };
+    if (!isRegularMode(entry.mode)) return { kind: "unreadable" };
     const size = Number(await this.options.git.text(["cat-file", "-s", entry.blob], where));
-    if (!Number.isFinite(size) || size > BLOB_TEXT_LIMIT) return null;
+    if (!Number.isFinite(size) || size > BLOB_TEXT_LIMIT) return { kind: "unreadable" };
     const body = await this.options.git.run(["cat-file", "blob", entry.blob], where);
-    if (body.stdoutBytes.includes(0)) return null;
-    if (Buffer.byteLength(body.stdout) !== body.stdoutBytes.length) return null;
-    return body.stdout;
+    if (body.stdoutBytes.includes(0)) return { kind: "unreadable" };
+    if (Buffer.byteLength(body.stdout) !== body.stdoutBytes.length) return { kind: "unreadable" };
+    return { kind: "text", text: body.stdout };
   }
 
   async blobOf(

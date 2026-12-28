@@ -242,8 +242,8 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
         .hostGitFor(request.pull.ref.repo)
         .contains(workspace, workspace.headSha, sha, request.signal),
     // The host's git directory, never the directory an agent is given.
-    textAt: (commit, path) =>
-      options.hostGitFor(request.pull.ref.repo).fileText(workspace, commit, path, request.signal),
+    readAt: (commit, path) =>
+      options.hostGitFor(request.pull.ref.repo).readFile(workspace, commit, path, request.signal),
     blobAt: (commit, path) =>
       options.hostGitFor(request.pull.ref.repo).blobOf(workspace, commit, path, request.signal),
     mergeBase: async () => {

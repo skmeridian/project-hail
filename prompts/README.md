@@ -1,6 +1,6 @@
 # prompts
 
-Prompt templates handed to agents, one file per role: [`reviewer.md`](reviewer.md), [`fixer.md`](fixer.md), [`decider.md`](decider.md), [`resolver.md`](resolver.md). The decider is not wired yet: nothing calls it.
+Prompt templates handed to agents, one file per role: [`reviewer.md`](reviewer.md), [`fixer.md`](fixer.md), [`decider.md`](decider.md), [`resolver.md`](resolver.md). The fixer calls the decider when `fix.decide_first` is on, in a read-only checkout, before it edits.
 
 - Templates are written for this project from scratch and contain no organisation-specific content.
 - **A template is static text with no placeholders.** The renderer (`src/pipeline/prompts.ts`) puts it first, unchanged, so every run of a role starts with the same bytes and a provider's prompt cache can serve them. Nothing is ever substituted into a template, so no value can land among the instructions.

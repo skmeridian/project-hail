@@ -408,6 +408,17 @@ export type PushOutcome =
   | { readonly kind: "head-moved"; readonly remoteHead: Sha | null };
 
 /**
+ * One file at one commit, from a single read.
+ * `text` is a regular file's text. `absent` is a commit that can be read and
+ * has no such path. `unreadable` is a missing commit, a symlink, anything else
+ * that is not a regular file, a file over 1 MiB, or a file that is not text.
+ */
+export type CommitFile =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unreadable" };
+
+/**
  * Git operations the host performs on a workspace. Agents never push and
  * never merge the base: they commit locally and the host does the rest.
  * Every operation runs in the host's own git directory and first checks its
@@ -542,22 +553,23 @@ export interface HostGit {
     signal?: AbortSignal,
   ): Promise<string | null>;
   /**
-   * The text of a regular file in commit `sha`, read in the host's git
-   * directory. Null when the path is unsafe, the file is absent, it is not a
-   * regular file (a symlink is not followed), or it is larger than 1 MiB.
-   * A commit that cannot be read throws, so a missing file is never reported
-   * for an unreadable commit.
+   * One file at one commit: its text, or that it was absent, or that it could
+   * not be read. A missing commit, a symlink, anything that is not a regular
+   * file, a file over 1 MiB and a file that is not text are unreadable. Absent
+   * is only a commit that can be read and has no such path. A failure of git
+   * itself throws.
    */
-  fileText(
+  readFile(
     workspace: Workspace,
     sha: string,
     file: string,
     signal?: AbortSignal,
-  ): Promise<string | null>;
+  ): Promise<CommitFile>;
   /**
    * The blob id of a regular file in commit `sha`, or null when the path is
-   * unsafe, the file is absent, or it is not a regular file. A symlink is not
-   * followed. A commit that cannot be read throws.
+   * unsafe, the file is absent, it is not a regular file, or the commit cannot
+   * be read. A symlink is not followed. A missing file and an unreadable
+   * commit are both null.
    */
   blobOf(
     workspace: Workspace,

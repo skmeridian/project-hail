@@ -514,6 +514,19 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         const picked = stillOpenFacts(stored, openKeys);
         // No fact still names a blocking finding that is open: the ordinary notice.
         if (picked.noChange.length > 0) {
+          // Silent only when a posted notice named every finding that is open.
+          const told = new Set(
+            picked.noChange.filter((fact) => fact.told === true).map((fact) => fact.key),
+          );
+          if (work.unreadable === 0 && [...openKeys].every((key) => told.has(key))) {
+            await markDone(kit, scope, terminal, { reason: "fixer-no-change" });
+            return {
+              kind: "done",
+              reason: "fixer-no-change",
+              summary: "stopped: fixer-no-change, already told",
+              followUps: [],
+            };
+          }
           skipped("fixer-no-change");
           return stopWith(
             unchangedNotice(picked.noChange, picked.answered),
@@ -580,7 +593,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (looked.kind === "stop") return looked.outcome;
     findings = looked.findings;
     const withheldFacts = looked.withheld;
-    const carriedFacts = looked.carried;
     const promptInput: FixPromptInput = {
       checkOutput,
       pull,
@@ -698,10 +710,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
             })
             .map(({ finding }) => finding)
         : [];
-    const carriedIds = new Set(carriedFacts.map((fact) => fact.finding));
-    const open =
-      work.blockingIds.filter((id) => !handedBack.includes(id) && !carriedIds.has(id)).length +
-      work.unreadable;
+    const open = work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
     // Only a blocking finding left unchanged stops the pull request. An advisory one is named
     // in the summary and the round goes on. A finding the decision withheld counts the same.
     const stopForNoChange =
@@ -720,7 +729,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         settings,
         pushed,
         checks,
-        [...withheldFacts, ...carriedFacts],
+        withheldFacts,
       );
       const posted = await postFixSummary(
         deps,
@@ -750,22 +759,26 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         return finding === undefined ? [] : [leftOpenRow(finding).key];
       });
       // Every answered round stores its facts. A later job reads only what is still open.
-      // A carried finding is not stamped onto this head: that would tell the person again.
-      await rememberLeftOpen(facts, answers, [...handedBack, ...carriedIds], judgedKeys);
+      await rememberLeftOpen(facts, answers, handedBack, judgedKeys);
       if (stopForNoChange) {
+        // Silent only when a posted notice named every finding that stays open.
+        const told = new Set(
+          facts.filter((fact) => fact.told === true).map((fact) => fact.finding),
+        );
+        const untold = work.blockingIds.filter((id) => !handedBack.includes(id) && !told.has(id));
+        if (work.unreadable === 0 && untold.length === 0) {
+          await markDone(kit, scope, terminal, { reason: "fixer-no-change" });
+          return {
+            kind: "done",
+            reason: "fixer-no-change",
+            summary: "stopped: fixer-no-change, already told",
+            followUps: [],
+          };
+        }
         return stopWith(
           unchangedNotice(facts, answers),
           `the fixer left a finding unchanged; ${tally}`,
         );
-      }
-      if (open === 0 && carriedFacts.length > 0) {
-        await markDone(kit, scope, terminal);
-        return {
-          kind: "done",
-          reason: "fixer-no-change",
-          summary: "stopped: fixer-no-change, already told",
-          followUps: [],
-        };
       }
       if (open > 0) {
         return leftOpen(`the round is finished and findings stay open; ${tally}`, open);
