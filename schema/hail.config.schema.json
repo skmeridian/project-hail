@@ -297,6 +297,15 @@
         "root": { "$ref": "#/$defs/__schema2" },
         "host_root": { "$ref": "#/$defs/__schema2" },
         "accept_detection_only": { "default": false, "type": "boolean" },
+        "run_as": {
+          "type": "object",
+          "properties": {
+            "user": { "type": "string", "pattern": "^[a-z_][a-z0-9_-]{0,31}$" },
+            "via": { "type": "string", "const": "sudo" }
+          },
+          "required": ["user", "via"],
+          "additionalProperties": false
+        },
         "mode": { "default": "ephemeral", "type": "string", "enum": ["ephemeral", "per-thread"] },
         "ttl": { "default": "24h", "$ref": "#/$defs/__schema3" },
         "max_disk": { "default": "20GB", "$ref": "#/$defs/__schema43" },

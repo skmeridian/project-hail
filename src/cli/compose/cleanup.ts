@@ -15,6 +15,7 @@ import { PgLeaseReader } from "../../core/leasesPg.js";
 import { endOrphanProcesses } from "../../core/orphanProcesses.js";
 import { ownershipWriteFence } from "../../core/ownershipFence.js";
 import { processRemover, starterLives } from "../../core/processRemover.js";
+import type { ProcessControl } from "../../core/processRemover.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { retentionRules, runRetention } from "../../core/retention.js";
@@ -22,6 +23,7 @@ import type { RetentionResult } from "../../core/retention.js";
 import type { ScheduledTask } from "../../core/tickSchedule.js";
 import type { Clock, JobKind, Logger } from "../../core/types.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
+import { callRunAs } from "../../runners/process/runAsCall.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
 import type { DiskSpace } from "../../util/diskSpace.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
@@ -177,6 +179,28 @@ interface CleanupInput {
 }
 
 // The stores only pass text, numbers, dates and null, which is what the driver accepts.
+/**
+ * The janitor's view of processes. With `workspace.run_as` the recorded pid
+ * is sudo, which this user often cannot signal, and another user's marker is
+ * not readable here. The launcher, as that user, ends only the named marker.
+ */
+function processControlFor(config: HailConfig): ProcessControl {
+  const user = config.workspace.run_as?.user;
+  return createProcessControl({
+    killer: createTreeKiller(),
+    ...(user === undefined
+      ? {}
+      : {
+          runAs: {
+            call: async (op, marker) => {
+              const result = await callRunAs({ user, frame: { op, marker } });
+              return { code: result.code, stdout: result.stdout };
+            },
+          },
+        }),
+  });
+}
+
 const rowsOf = (db: Db): Queryable => ({
   query: (text, values = []) => db.query(text, values as readonly SqlParam[]),
 });
@@ -203,7 +227,7 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
   const roots = await rootsOf(config);
   const { root, host_root: hostRoot } = config.workspace;
   if (roots === null || root === undefined || hostRoot === undefined) return null;
-  const control = createProcessControl({ killer: createTreeKiller() });
+  const control = processControlFor(config);
   try {
     return await runJanitor(
       {
@@ -214,6 +238,19 @@ async function cleanHost(input: CleanupInput): Promise<JanitorReport | null> {
         policy: toJanitorPolicy(config),
         readHostDisk: () => fullerDisk([root, hostRoot]),
         removers: { process: processRemover(control) },
+        ...(config.workspace.run_as === undefined
+          ? {}
+          : {
+              openPath: async (directory: string) => {
+                const result = await callRunAs({
+                  user: config.workspace.run_as?.user ?? "",
+                  frame: { op: "open", directories: [directory] },
+                  timeoutMs: 180_000,
+                });
+                if (result.code !== 0)
+                  throw new Error("the agent-owned workspace could not be opened for cleanup");
+              },
+            }),
         starterLives: (row) => starterLives(control, row),
         // The lock workers hold while they use the object cache (`MirrorCache`): same key, the path.
         lockStore: createTryAdvisoryLock(db),
@@ -257,7 +294,7 @@ export function endOrphansTask(input: {
           ...{ host, now, log, runLostAfterMs, graceMs, runs: runsOf(db) },
           store: new PgResourceStore(rows, now),
           leases: new PgLeaseReader(rows),
-          control: createProcessControl({ killer: createTreeKiller() }),
+          control: processControlFor(config),
         });
         const summary = `${String(ended)} left-over processes ended, ${String(failed)} failed`;
         return { summary, counts: { ended, failed } };

@@ -8,6 +8,9 @@ import type { KillReason, ProcessExit, ProcessHost, ProcessNote } from "../types
 import type { SpawnSpec, SpawnedProcess } from "../types.js";
 import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
+import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
+import { encodeFrame, isRunUser, shippedLauncherPath } from "./runAs.js";
+import { callRunAs } from "./runAsCall.js";
 import { LineSplitter } from "./lineSplitter.js";
 import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./strays.js";
 import { START_SLACK_MS, WINDOWS_START_SLACK_MS } from "./strays.js";
@@ -249,16 +252,57 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const startedAt = clock.now().getTime();
     let child: ChildProcess;
+    // Under another user the control pipe, not a signal, ends the tree: sudo is not signalable.
+    let heldStdin = false;
     try {
-      child = nodeSpawn(start.file, [...start.args], {
-        cwd: spec.cwd,
-        env: { ...start.env },
-        stdio: ["pipe", "pipe", "pipe"],
-        // POSIX: the child leads its own process group, which is what a tree kill signals.
-        detached: platform !== "win32",
-        windowsHide: true,
-        windowsVerbatimArguments: start.verbatim,
-      });
+      if (spec.runAs !== undefined) {
+        if (platform !== "linux") {
+          return neverStarted({ launchError: "workspace.run_as works on Linux only" });
+        }
+        if (!isRunUser(spec.runAs.user)) {
+          return neverStarted({
+            launchError: "workspace.run_as.user is not a usable account name",
+          });
+        }
+        const marker = spec.env[RUN_MARKER_ENV] ?? "";
+        if (!isRunMarker(marker)) return neverStarted({ launchError: "the run has no marker" });
+        const nodePath = spec.runAs.node ?? process.execPath;
+        const launcher = spec.runAs.launcher ?? shippedLauncherPath();
+        child = nodeSpawn(
+          spec.runAs.sudo ?? "sudo",
+          ["-n", "-u", spec.runAs.user, "--", nodePath, launcher],
+          {
+            cwd: spec.cwd,
+            env: { PATH: "/usr/bin:/bin", LANG: "C" },
+            stdio: ["pipe", "pipe", "pipe"],
+            detached: false,
+            windowsHide: true,
+          },
+        );
+        heldStdin = true;
+        child.stdin?.on("error", () => undefined);
+        child.stdin?.write(
+          encodeFrame({
+            op: "run",
+            command: start.file,
+            args: [...start.args],
+            cwd: spec.cwd,
+            env: Object.entries(start.env),
+            ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
+            marker,
+          }),
+        );
+      } else {
+        child = nodeSpawn(start.file, [...start.args], {
+          cwd: spec.cwd,
+          env: { ...start.env },
+          stdio: ["pipe", "pipe", "pipe"],
+          // POSIX: the child leads its own process group, which is what a tree kill signals.
+          detached: platform !== "win32",
+          windowsHide: true,
+          windowsVerbatimArguments: start.verbatim,
+        });
+      }
     } catch (error) {
       return neverStarted({ launchError: describe(error) });
     }
@@ -359,6 +403,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const pid = child.pid;
       if (exitSeen || settled || pid === undefined) return;
       reason ??= why;
+      if (heldStdin) child.stdin?.end();
       // A look first helps: once the tree is signalled, a detached descendant has no parent left
       // to betray it. But the kill never waits for it beyond the bound, and not at all at zero.
       const looked =
@@ -389,7 +434,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
           settle();
           return;
         }
-        child.kill("SIGKILL");
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // A child running as root (sudo) cannot be signalled. The control pipe is what ends it.
+        }
         confirmKill(attempts + 1);
       }, killConfirmMs);
     };
@@ -450,6 +499,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let cleaned = false;
     let closed = false;
     child.on("exit", (code) => {
+      if (heldStdin) child.stdin?.end();
       exitSeen = true;
       endedAt = clock.now().getTime();
       exitCode = normaliseExitCode(code);
@@ -465,6 +515,21 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         const strays = new Set(descendants.survivors(rows));
         for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
         await killer.killPids([...strays]);
+        if (spec.runAs !== undefined) {
+          const directories: readonly string[] = [spec.cwd, ...(spec.ownDirs ?? [])];
+          if (
+            (
+              await callRunAs({
+                user: spec.runAs.user,
+                frame: { op: "open", directories },
+                timeoutMs: 180_000,
+              })
+            ).code !== 0
+          ) {
+            // Preserve a completed answer. Callers that need to inspect or
+            // mutate the tree perform their own checked open before doing so.
+          }
+        }
       };
       void cleanup()
         .catch(() => undefined)
@@ -510,8 +575,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     });
 
     // A child that exits without reading its input must not crash the host with a broken pipe.
-    child.stdin?.on("error", () => undefined);
-    child.stdin?.end(spec.stdin ?? "");
+    // A run_as child keeps the pipe open: its close is the request to end the tree.
+    if (!heldStdin) {
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(spec.stdin ?? "");
+    }
 
     if (child.pid !== undefined) {
       if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);

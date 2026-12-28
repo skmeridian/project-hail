@@ -27,6 +27,12 @@ export interface ProcessControl {
   findByMarker(marker: string): Promise<readonly ProcessIdentity[]>;
   /** Kills the process and everything it started. Resolves in a bounded time, also when it fails. */
   killTree(pid: number): Promise<void>;
+  /**
+   * Ends processes of another user that carry `marker`, which this user cannot
+   * signal. Absent when every child runs as this user. A missing method is not
+   * a failure.
+   */
+  reapMarker?(marker: string): Promise<void>;
 }
 
 /** The note of a ledger row that names the process that started this one: the worker. */
@@ -70,6 +76,10 @@ const STILL_RUNNING = "the process is still running after it was killed";
  *   find the child by its marker and kill it.
  * - A pid with neither generation nor marker cannot be verified and is never
  *   killed on the ledger's word alone.
+ * - A pid that is already gone, while the row still has a marker, is searched
+ *   for by that marker. The recorded pid of a `run_as` child is `sudo`, and
+ *   the agent tree can outlive it. Two rows never share a marker, so one
+ *   worker's pass does not end the other's job.
  * - A row counts as removed only when the process is gone afterwards. One that
  *   is still running is reported as a failure, so the row stays and the next
  *   pass tries again. When it could not be confirmed, the remover rejects,
@@ -88,7 +98,11 @@ export function processRemover(control: ProcessControl): ResourceRemover {
     if (left > 0) return { removed: false, error: STILL_RUNNING };
     return { removed: true, note: found.length === 0 ? "no such process" : note };
   };
+  const reap = async (marker: string | undefined): Promise<void> => {
+    if (marker !== undefined && control.reapMarker !== undefined) await control.reapMarker(marker);
+  };
   return async (resource) => {
+    await reap(resource.marker);
     if (resource.locator === "") {
       if (resource.marker === undefined) return { removed: true, note: "nothing to find" };
       return killMarked(resource.marker, "found by marker and killed");
@@ -102,7 +116,12 @@ export function processRemover(control: ProcessControl): ResourceRemover {
       return { removed: true, note: "left alone: no generation to verify the process by" };
     }
     const live = await control.inspect(pid);
-    if (live === null) return { removed: true, note: "no such process" };
+    if (live === null) {
+      if (resource.marker !== undefined) {
+        return killMarked(resource.marker, "recorded process is gone");
+      }
+      return { removed: true, note: "no such process" };
+    }
     if (live.generation !== resource.generation) {
       return { removed: true, note: "left alone: the process id was reused by another process" };
     }

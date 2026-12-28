@@ -10,7 +10,17 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
 
----
+## 2026-12-28: The agents under a user of their own
+
+### Current state
+
+- `workspace.run_as` runs the agents, and every command that runs code of a pull request, as a second Linux account through one `sudo` rule for the launcher. At start Hail proves as that account that it cannot read the App key, the configuration, secret files, Hail's environment or other people's sign-ins, and that the database asks for a password.
+- After a run the files of the agents are opened to the shared group, so the host can read and remove them. Files with several hard links are left alone.
+- `scripts/test-run-as-throwaway.sh` tries it with two real accounts, only on a machine that is thrown away. It passed in a Debian container; the CI job `test-run-as` runs it on Ubuntu.
+
+### Next steps
+
+- Try it on a permanent installation with systemd, and refuse Windows drives inside WSL before the first agent runs.
 
 ## 2026-12-28: Plan and build results agree with the prompts
 

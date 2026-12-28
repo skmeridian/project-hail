@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Clock, Logger, ResourceRecord, ResourceTracker } from "../core/types.js";
@@ -7,6 +7,7 @@ import { CHECKOUT_OF } from "../core/types.js";
 import type { MirrorCache } from "./cache.js";
 import { readStamp } from "./cache.js";
 import { resetGitDirConfig, sealGitDir, writeAgentRepo } from "./agentRepo.js";
+import { shareAgentTree, shareHostObjects } from "./agentTree.js";
 import type { GitAuth, GitRunner } from "./git.js";
 import type { KeyedLock, ReleaseLock } from "./lock.js";
 import { initBare, objectFormatOf, readObjectFormat } from "./objectFormat.js";
@@ -49,6 +50,14 @@ export interface GitWorkspaceManagerOptions {
   /** This host's name in the ledger. */
   readonly host: string;
   readonly policy: WorkspacePolicy;
+  /**
+   * The checkout is also used by `workspace.run_as`. Directories stay owned
+   * by this user; the group (from a setgid parent) may write. The host's git
+   * objects are made readable and the rest of that git dir is not.
+   */
+  readonly shareWithAgent?: boolean;
+  /** Repairs group access after agent processes end and before host cleanup. */
+  readonly openAgentTree?: (directory: string) => Promise<void>;
 }
 
 /**
@@ -133,6 +142,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
         return;
       }
       try {
+        await this.options.openAgentTree?.(dirs.agentDir);
         await removeTree(layout.root, dirs.agentDir);
         await tracker.release(record.id);
         await removeTree(layout.hostRoot, dirs.hostDir);
@@ -148,7 +158,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       }
     };
     try {
-      await makeScratch(dirs);
+      await makeScratch(dirs, this.options.shareWithAgent === true);
       const fromCache = await this.populate(request, dirs);
       return {
         workspace: await this.describe(request, dirs, record.id, false, fromCache),
@@ -245,7 +255,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
         const record = await tracker.register({ ...common, locator: dirs.agentDir, ...needs });
         resourceId = record.id;
         hostResourceId = hostRecord.id;
-        await makeScratch(dirs);
+        await makeScratch(dirs, this.options.shareWithAgent === true);
         await writeFile(stamp, JSON.stringify({ resourceId }), "utf8");
         await writeFile(hostStamp, JSON.stringify({ resourceId: hostRecord.id }), "utf8");
         fromCache = await this.populate(request, dirs);
@@ -361,6 +371,17 @@ export class GitWorkspaceManager implements WorkspaceManager {
       throw new Error("the workspace is not at the requested head after checkout");
     }
     await writeAgentRepo(repoDir, path.join(hostDir, "git"), request.branch, request.headSha);
+    if (this.options.shareWithAgent === true) {
+      await shareAgentTree(repoDir);
+      await shareHostObjects(layout.hostRoot, path.join(hostDir, "git"));
+      for (const dir of [
+        dirs.agentDir,
+        path.join(dirs.agentDir, "home"),
+        path.join(dirs.agentDir, "tmp"),
+      ]) {
+        await chmod(dir, 0o2770).catch(() => undefined);
+      }
+    }
   }
 
   private async describe(
@@ -402,10 +423,15 @@ export class GitWorkspaceManager implements WorkspaceManager {
  * work root, and the host's (git directory and scratch space) under the
  * host root.
  */
-async function makeScratch(dirs: Dirs): Promise<void> {
-  await mkdir(path.join(dirs.agentDir, "home"), { recursive: true });
-  await mkdir(path.join(dirs.agentDir, "tmp"), { recursive: true });
+async function makeScratch(dirs: Dirs, share: boolean): Promise<void> {
+  const home = path.join(dirs.agentDir, "home");
+  const tmp = path.join(dirs.agentDir, "tmp");
+  await mkdir(home, { recursive: true });
+  await mkdir(tmp, { recursive: true });
   await mkdir(path.join(dirs.hostDir, "tmp"), { recursive: true });
+  if (!share) return;
+  // The kernel copies setgid from the parent but not the group-write bit.
+  for (const dir of [dirs.agentDir, home, tmp]) await chmod(dir, 0o2770);
 }
 
 /** The remote and its credentials as one value; anonymous when the request has none. */

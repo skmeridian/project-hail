@@ -68,18 +68,20 @@ export function workerStartProblems(config: HailConfig, agentJobs: boolean): Con
       );
     }
     const enforcement = weakestWriteEnforcement(config);
-    // Agents run as the worker's own account, and the worker has to write its host root.
+    // Another user is judged on the machine, from the directory mode. This
+    // refusal is only the case where the agent is the worker's own account.
     if (
       enforcement !== null &&
       enforcement !== "sandboxed" &&
+      config.workspace.run_as === undefined &&
       !config.workspace.accept_detection_only
     ) {
       add(
         ["workspace", "accept_detection_only"],
-        "is false. Agents that write (roles fix and resolve) run as the worker's own account, so such " +
-          "an agent could change what Hail keeps in workspace.host_root. The safer way is an agent " +
-          "with a sandbox and min_enforcement: sandboxed on these roles; this build cannot run " +
-          "agents under an account of their own. Set this to true only to accept that Hail notices " +
+        "is false. Agents that write (roles fix and resolve) run as the worker's own account unless " +
+          "workspace.run_as names another user, so such an agent could change what Hail keeps in " +
+          "workspace.host_root. The safer way is an agent with a sandbox and min_enforcement: sandboxed " +
+          "on these roles, or workspace.run_as. Set this to true only to accept that Hail notices " +
           "such a change afterwards and does not prevent it",
       );
     }

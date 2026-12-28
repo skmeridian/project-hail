@@ -243,7 +243,10 @@ async function runPrepared(
   const maxFinalBytes = limits.maxFinalMessageBytes ?? 1024 * 1024;
   const dirs = jobDirsUnder(request.scratchDir);
   try {
-    for (const dir of [request.scratchDir, dirs.home, dirs.tmp, dirs.cache]) deps.fs.mkdir(dir);
+    for (const dir of [request.scratchDir, dirs.home, dirs.tmp, dirs.cache]) {
+      deps.fs.mkdir(dir);
+      if (deps.runAs !== undefined) deps.fs.share?.(dir);
+    }
     for (const file of plan.files ?? []) {
       const target = insideScratch(request.scratchDir, file.path, platform);
       if (target === null) {
@@ -277,6 +280,8 @@ async function runPrepared(
     hostSet: { [RESULT_FILE_ENV]: resultPath },
     gitSafety,
     agentGitHooks,
+    ...(deps.runAs?.home === undefined ? {} : { signInHome: deps.runAs.home }),
+    ...(deps.runAs === undefined ? {} : { safeDirectory: request.cwd }),
   });
   if (childEnv.refused.length > 0) {
     // Names only: a refused variable's value is never logged.
@@ -315,6 +320,7 @@ async function runPrepared(
     ...(request.signal === undefined ? {} : { signal: request.signal }),
     ...(request.onActivity === undefined ? {} : { onWork: request.onActivity }),
     ...(request.openCallSince === undefined ? {} : { openCallSince: request.openCallSince }),
+    ...(deps.runAs === undefined ? {} : { runAs: { user: deps.runAs.user } }),
   };
   const expiresAt = new Date(
     deps.clock.now().getTime() + request.timeoutMs + (limits.ledgerSlackMs ?? 60 * MINUTE_MS),

@@ -233,6 +233,84 @@ Keep patterns narrow. A wrong `usage-exhausted` pauses a healthy runner; a misse
 
 Anchoring narrows the match; it does not prove who wrote a line. An agent that prints a line beginning exactly like the CLI's error into a scanned stream can still be misread.
 
+## Running as another user
+
+`workspace.run_as` runs agent processes, and every command that runs a pull request's code (setup, checks, claim tests, lockfile rebuild), as one Linux user. Absent, they run as the worker, as before. Host git, the supervisor and the direct runner stay the worker's own processes: host git holds the forge credential, and the direct runner is not composed into a worker.
+
+```yaml
+workspace:
+  run_as:
+    user: hail-agent
+    via: sudo
+```
+
+Hail starts the process with an argument array, `sudo -n -u hail-agent -- /usr/bin/node /opt/hail/dist/runners/process/runAsLauncher.js`, and never a shell string. The allowlisted environment is a length-prefixed frame on stdin, which sudo keeps open. Nothing in it is an argument, so it is not visible in the process list, and sudo's environment rules do not matter. The launcher re-execs itself as the leader of a new session (Node cannot call `setsid` on the process it is already in; a shebang is not used). The same frame is handed to that leader on the IPC channel the re-exec opens. An extra pipe cannot carry it: Node's pipes above stderr are readable by the parent only, and sudo closes them. The command runs in that process group. When the control pipe closes, including because Hail was killed with `kill -9`, the leader ends the group. The janitor later asks the same launcher, as that user, to end whatever still carries that run's marker. It never signals every process of the user. Two workers share the user and do not share a marker, so one does not end the other's job. The ledger row is written before `sudo` is started.
+
+An agent can deliberately clear its marker and start a session that escapes the recorded process group; without root, Hail cannot reliably close every such process, so startup reports unowned processes of the agent account and never kills them because a person may be logged in over SSH.
+
+Checkout sharing mirrors an owner's executable bit to the group, but leaves files with multiple hard links unchanged so a link into a package store cannot change that shared file's mode; the agent can read those files without chmod.
+
+The rule an operator adds, and the line a worker prints when the check fails, is this and nothing wider. The paths are the node binary and the launcher this build ships:
+
+```
+hail ALL=(hail-agent) NOPASSWD: /usr/bin/node /opt/hail/dist/runners/process/runAsLauncher.js
+```
+
+Create the user, the group and the directories, then the rule. `hail` is the account the worker runs as. Both accounts are in `hailwork`. The work root is setgid, so a directory Hail creates stays in that group; Hail then sets mode `02770` on the directories the agent must write. Hail does not change its own umask. The host root stays mode `0700` until a checkout exists: Hail then allows walking through to that checkout's `git/objects` and reading the objects, and makes every sibling on that path owner-only (configuration, hooks, transcripts, the object cache). The checkout stays owned by `hail`, so git's ownership check passes for the host; the agent is told `safe.directory` for that one checkout only, never `*`.
+
+```bash
+groupadd --system hailwork
+useradd --system --create-home --gid hailwork --shell /usr/sbin/nologin hail-agent
+usermod -aG hailwork hail
+install -d -m 2770 -o hail -g hailwork /srv/hail/work
+install -d -m 0700 -o hail -g hail /srv/hail/host
+install -d -m 0700 -o hail -g hail /etc/hail
+install -m 0600 -o hail -g hail /etc/hail/hail.env
+install -m 0600 -o hail -g hail /etc/hail/github-app.pem
+install -m 0440 /dev/stdin /etc/sudoers.d/hail-agent <<'EOF'
+hail ALL=(hail-agent) NOPASSWD: /usr/bin/node /opt/hail/dist/runners/process/runAsLauncher.js
+EOF
+```
+
+`visudo -cf /etc/sudoers.d/hail-agent` checks the file. Node must be a binary the agent can execute. A node under a mode `0700` home fails the start check.
+
+With the setting, a worker checks that the agent user cannot read the App key, config, environment file, or configured file-backed secrets (apart from credentials intentionally passed to an agent), and checks database authentication using the configured URL's user name without sending its password. It also requires `/proc/sys/fs/protected_hardlinks` to be `1` and a writable work root. A live worker refuses on failure; shadow mode warns. Runs use umask `0002`; after the marked process group ends, the host asks the launcher to open group access on agent-owned files before it reads or removes them. The janitor repeats that operation before removing a stale workspace and leaves the row registered if it fails. Host Git never sweeps the tree for links; Git treats symlinks as entries, and Hail's own file reads use `plainFile.ts`.
+
+Signing in an agent is optional. A subscription CLI keeps its sign-in in the agent user's home, and an API key is passed only to the agent that needs it, in the frame, not in that home and not on the command line. To sign in, a person can log in as the agent user with a key. `authorized_keys` is owned by root, so the agent cannot add a key. Password login is off.
+
+```bash
+install -d -m 0755 -o root -g root /home/hail-agent/.ssh
+install -m 0644 -o root -g root /path/to/authorized_keys /home/hail-agent/.ssh/authorized_keys
+```
+
+`sshd_config`:
+
+```
+Match User hail-agent
+  AuthenticationMethods publickey
+  PasswordAuthentication no
+```
+
+Then `ssh hail-agent@host` and run the CLI's own sign-in. Log out. The worker does not need this login when the agent uses an API key.
+
+Where the host runs git or reads a file in a checkout the agent can write:
+
+| Place                                       | Why it is safe                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GitRunner`                                 | Names the sealed host git dir. `-c` sets `core.hooksPath`, `core.fsmonitor`, `credential.helper`, `core.attributesFile`, `protocol.ext.allow`, `http.followRedirects`, `core.pager=cat` and an empty `core.sshCommand`. Git does not follow symlink entries as file content; Hail's reads below agent-writable roots use `plainFile.ts`. The host config defines no filter or alias, so `.gitattributes` cannot select a program. |
+| `hostGit` `at` / `hostTip`                  | Host git dir. `HEAD` is read only when it is one regular file with one name.                                                                                                                                                                                                                                                                                                                                                      |
+| `adoptAgentHead`, `moveTree`, `restoreTree` | Go through `GitRunner`. `restoreTree` also unlinks its path before `checkout-index`.                                                                                                                                                                                                                                                                                                                                              |
+| `treeMerge` `checkout-index`                | A directory the host just made (`hostWorkTree`), not the agent checkout. A commit can still materialize a symlink there.                                                                                                                                                                                                                                                                                                          |
+| `scanTrees` `package.json`                  | Read only as a regular file with one name under that host directory. A link or a second name is unlinked and not read.                                                                                                                                                                                                                                                                                                            |
+| `readObjectFormat`                          | The host git config, one regular file, one name.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `readAgentHead`                             | Plain file. Git is not run in the agent repo. `sealGitDir` covers the host git dir only.                                                                                                                                                                                                                                                                                                                                          |
+| `commitChange` / `commitBundle`             | Patches Hail wrote under the host half. The agent cannot write the host root.                                                                                                                                                                                                                                                                                                                                                     |
+| object cache                                | Under the host root, which is not writable by the agent.                                                                                                                                                                                                                                                                                                                                                                          |
+| `plainFile`                                 | A read under an agent-writable root rejects a symlink, a fifo, anything that is not a file, and a file with a second name.                                                                                                                                                                                                                                                                                                        |
+| `hostWrite`                                 | Refuses a second name.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `links.ts`                                  | Pure. It does not read the working tree.                                                                                                                                                                                                                                                                                                                                                                                          |
+| The agent's `.git`                          | The host never opens it. Hooks and filters there run only when the agent runs git, as the agent user.                                                                                                                                                                                                                                                                                                                             |
+
 ## Bundled adapters
 
 Five specs ship with Hail, in `src/runners/adapters/`. None names a model: set the model per runner or per role in configuration, or leave it out and the CLI uses its own default.

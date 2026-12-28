@@ -1,0 +1,1 @@
+Security: `workspace.run_as` runs agent processes and every command that executes a pull request's code as one Linux user, through `sudo -n -u` and Hail's launcher. The worker's key, configuration and database password stay with the worker. Absent, behaviour is unchanged, and live mode warns. Windows and macOS refuse to start while the setting is set. See docs/runners.md.

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, readFile, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { isLeaseNotHeld } from "../core/types.js";
@@ -35,6 +35,7 @@ import type { OpenMerge } from "./openMerge.js";
 import { readConflicts, readSettlement } from "./openMerge.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
+import { readRegular } from "./plainFile.js";
 import { withScratch } from "./remove.js";
 import { restoreTree } from "./restoreTree.js";
 import { countNewlyIgnored, stageTree } from "./stage.js";
@@ -172,8 +173,7 @@ export class GitHost implements HostGit {
     signal?: AbortSignal,
   ): Promise<string> {
     const headFile = path.join(workspace.gitDir, "HEAD");
-    const info = await lstat(headFile).catch(() => null);
-    const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
+    const text = (await readRegular(headFile, 64 * 1024)) ?? "";
     if (text.trim() !== `ref: refs/heads/${workspace.branch}`) throw new WorkspaceTamperedError();
     const read = await this.options.git.run(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${workspace.branch}^{commit}`],

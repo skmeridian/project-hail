@@ -66,8 +66,8 @@ An agent runs arbitrary tool calls in a workspace that contains attacker-influen
 
 - **Credential starvation.** Agent processes receive no code-host credentials. Pushes, comments, labels and merges are done by the host, using short-lived tokens where the code host offers them.
 - Agent processes get an allowlisted environment, not the host's. Arguments are passed as arrays; no shell command line is built from untrusted text.
-- The one secret an agent holds is its own model credential or signed-in session. That is the cost of running it at all.
-- Workspaces are ephemeral: created for a job and deleted after it.
+- The one secret an agent holds is its own model credential or signed-in session. That is the cost of running it at all. With `workspace.run_as` that session lives in the agent user's home, and an API key is handed only to the agent that needs it. The worker's App key, configuration and environment file are not readable by that user; the start check refuses live mode when they are.
+- Workspaces are ephemeral: created for a job and deleted after it. The checkout is group-writable by the agent user and stays owned by the worker, so the worker's git still accepts it. The host's git dir is not a place the agent can write.
 
 ### Impersonating a trusted person or the bot
 
@@ -117,8 +117,9 @@ A read fails, times out or returns something ambiguous.
 - **A compromised code host or model provider.**
 - **Bad code that passes review.** An AI review is not a proof of correctness or security. Hail reduces the chance of an unreviewed merge; it does not make reviewed code safe.
 - **Data sent to model providers.** Repository content is sent to whichever model you configure. If that is unacceptable for a repository, use a model you host, or do not serve that repository.
-- **Agent escape from the workspace by default.** Out of the box an agent is an ordinary child process with the worker's file-system and network access, minus credentials. Containers, restricted users and network egress limits are deployment choices that the design allows and the operator must make.
-- **Supply-chain compromise** of agent tools, of Hail's dependencies, or of the repository's own build scripts, which run when the host executes the repository's checks.
+- **Agent escape from the workspace by default.** Out of the box an agent is an ordinary child process with the worker's file-system and network access, minus credentials. `workspace.run_as` runs it and code-running commands as a separate Linux account. Startup checks file-backed secrets, database authentication, writable roots, and requires `/proc/sys/fs/protected_hardlinks` to be `1`. This does not stop network access. The launcher reaps the marked process group before the host accesses or removes its tree; the janitor retries group-access repair before workspace removal. Hail reads tree files without following links, and Git handles symbolic links as entries. Containers and network egress limits remain the operator's choice.
+  An agent can clear its marker and start an independent session that Hail cannot reliably close without root; startup reports unowned processes of the agent account and does not kill them because a person may be logged in over SSH.
+- **Supply-chain compromise** of agent tools, of Hail's dependencies, or of the repository's own build scripts. Those scripts run as the agent user when `workspace.run_as` is set, and as the worker when it is not.
 - **Denial of service** against the webhook endpoint beyond rejecting unverified requests cheaply.
 
 ## Reporting
