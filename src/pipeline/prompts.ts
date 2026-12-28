@@ -6,7 +6,7 @@ import type { SpecLine } from "./protocol/claims.js";
 import { beginLine, endLine } from "./protocol/extract.js";
 
 /** The agent roles that have a prompt template. */
-export type PromptRole = "reviewer" | "fixer" | "decider" | "resolver";
+export type PromptRole = "reviewer" | "fixer" | "decider" | "resolver" | "planner" | "builder";
 
 /** The template file of each role, relative to the `prompts/` directory. */
 export const PROMPT_FILES: Readonly<Record<PromptRole, string>> = {
@@ -14,6 +14,8 @@ export const PROMPT_FILES: Readonly<Record<PromptRole, string>> = {
   fixer: "fixer.md",
   decider: "decider.md",
   resolver: "resolver.md",
+  planner: "planner.md",
+  builder: "builder.md",
 };
 
 /**
@@ -35,7 +37,14 @@ export type DataKind =
   | "conflicts"
   | "preserved-patch"
   | "base-diff"
-  | "taken-names";
+  | "taken-names"
+  | "issue-title"
+  | "issue-description"
+  | "issue-comment"
+  | "maintainer-comment"
+  | "maintainer-clarification"
+  | "accepted-plan"
+  | "saved-work";
 
 const HEADINGS: Readonly<Record<DataKind, string>> = {
   "pr-title": "Pull request title",
@@ -53,6 +62,13 @@ const HEADINGS: Readonly<Record<DataKind, string>> = {
   "preserved-patch": "Preserved patch",
   "base-diff": "Changes on the base branch",
   "taken-names": "Names taken on the base branch",
+  "issue-title": "Issue title",
+  "issue-description": "Issue description",
+  "issue-comment": "Comment",
+  "maintainer-comment": "Comment from a maintainer",
+  "maintainer-clarification": "Clarification from a maintainer",
+  "accepted-plan": "Accepted plan",
+  "saved-work": "Saved work",
 };
 
 /** One piece of untrusted text for the "Data" section. */
@@ -244,6 +260,14 @@ function cut(text: string, max: number): string {
 }
 
 /**
+ * How much of a data block's text is shown at `max` characters.
+ * Line endings are normalised first, the same way a prompt shows the block.
+ */
+export function fitDataText(text: string, max: number): string {
+  return cut(text.replace(/\r\n?/gu, "\n"), max);
+}
+
+/**
  * A short, stable identifier of the instructions a run was given.
  * Line endings are normalised first, so a checkout with `\r\n` files yields
  * the same version.
@@ -326,7 +350,7 @@ export function renderPrompt(request: PromptRequest): RenderedPrompt {
       throw new TypeError("a data block's maxChars must be a non-negative integer");
     }
     const source = block.text.replace(/\r\n?/gu, "\n");
-    const shown = cut(source, Math.min(remaining, block.maxChars ?? remaining));
+    const shown = fitDataText(source, Math.min(remaining, block.maxChars ?? remaining));
     remaining -= shown.length;
     const wasCut = shown.length < source.length;
     const left = [...(block.omittedFiles ?? []), ...(wasCut ? (block.files ?? []) : [])];
