@@ -6,12 +6,13 @@ import type { SpecLine } from "./protocol/claims.js";
 import { beginLine, endLine } from "./protocol/extract.js";
 
 /** The agent roles that have a prompt template. */
-export type PromptRole = "reviewer" | "fixer" | "resolver";
+export type PromptRole = "reviewer" | "fixer" | "decider" | "resolver";
 
 /** The template file of each role, relative to the `prompts/` directory. */
 export const PROMPT_FILES: Readonly<Record<PromptRole, string>> = {
   reviewer: "reviewer.md",
   fixer: "fixer.md",
+  decider: "decider.md",
   resolver: "resolver.md",
 };
 

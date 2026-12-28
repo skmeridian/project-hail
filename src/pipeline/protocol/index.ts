@@ -10,3 +10,4 @@ export * from "./parse.js";
 export * from "./coverage.js";
 export * from "./findingIdentity.js";
 export * from "./claims.js";
+export * from "./decision.js";

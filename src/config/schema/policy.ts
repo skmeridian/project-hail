@@ -212,6 +212,16 @@ export const fix = z
     distinct_from_reviewer: independence.prefault("prefer"),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
+    /** Whether a read-only step runs before the fixer. Nothing calls it yet. */
+    decide_first: z.boolean().default(false),
+    /** Model names that step may run with, at most 32. Required when `decide_first` is true. Nothing calls it yet. */
+    decide_first_models: z.array(text).max(32, "must name at most 32 models").default([]),
+    /** Time limit of that step, in minutes. Nothing calls it yet. */
+    decide_first_minutes: z
+      .int()
+      .min(1, "must be from 1 to 120 minutes")
+      .max(120, "must be from 1 to 120 minutes")
+      .default(10),
     /** Start the fixer when a person who may use the fix command requests changes, once per review. */
     on_change_request: z.boolean().default(false),
     /** How many failures of another program's merge queue the fixer works on, over the life of a pull request. */

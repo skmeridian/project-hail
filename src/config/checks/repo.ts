@@ -319,4 +319,10 @@ export function checkRepo(
   if (settings.merge.mode === "manual" && settings.merge.delete_branch) {
     report(["merge", "delete_branch"], "has no effect in manual mode, where a human merges");
   }
+  if (settings.fix.decide_first && settings.fix.decide_first_models.length === 0) {
+    report(
+      ["fix", "decide_first_models"],
+      "is required when fix.decide_first is true: name the models this step may run with",
+    );
+  }
 }

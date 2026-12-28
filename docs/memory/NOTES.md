@@ -12,6 +12,30 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: A decision names up to three passages
+
+### Current state
+
+- The read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) keeps at most three passages. Each is given for one ground and counts only when it is at the base and at the head: text the pull request adds, removes or rewrites does not. In a new file it counts for `elsewhere` only. The prompt lists the files the pull request changes. Nothing calls the step.
+
+### Next steps
+
+- Wire the step into the fix handler, before the fixer edits.
+
+---
+
+## 2026-12-28: A read-only decision before a fix, not wired
+
+### Current state
+
+- The prompt, parser and judge for a read-only decision are in the tree ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Nothing calls them. `fix.decide_first` is off and has no effect; when it is on, the configuration must name the models, and the step has its own time limit.
+
+### Next steps
+
+- Wire the step into the fix handler, before the fixer edits.
+
+---
+
 ## 2026-12-28: A stored no-change names only a finding that is still open
 
 ### Current state

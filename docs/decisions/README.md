@@ -38,6 +38,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0016](0016-pull-requests-by-a-listed-bot.md) | Pull requests by a listed bot | Accepted, for shadow mode |
 | [0017](0017-a-check-for-another-merger.md) | A check for another merger | Accepted |
 | [0018](0018-a-failed-merge-test-holds-the-check-back.md) | A failed merge test holds the check for another merger back | Accepted |
+| [0019](0019-a-read-only-decision-before-a-fix.md) | A read-only decision before a fix | Accepted |
 
 ## Template
 

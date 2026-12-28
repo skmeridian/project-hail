@@ -11,7 +11,8 @@ import { parseResult } from "../../../src/pipeline/protocol/index.js";
 const promptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "prompts");
 const load = (role: PromptRole): string =>
   readFileSync(join(promptsDir, PROMPT_FILES[role]), "utf8");
-const ROLES: PromptRole[] = ["reviewer", "fixer", "resolver"];
+/** The roles that edit or review. The decider only reads, and is checked on its own. */
+const ROLES = ["reviewer", "fixer", "resolver"] as const;
 const head = "a".repeat(40);
 
 const request = (over: Partial<PromptRequest> = {}): PromptRequest => ({
