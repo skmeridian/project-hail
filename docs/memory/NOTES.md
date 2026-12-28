@@ -12,6 +12,23 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issue to pull request, rules only
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted. The pure rules are in `src/pipeline/build` (`mayBuild`, `rankBuilds`, `mayStartNext`, `judgePlan`). The `build` settings are accepted and nothing acts on them. Nothing calls the rules.
+- The roles `plan` and `build`, and a website to look at issues and pull requests, to change checked settings and to change the order, are planned. They are not built.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Whether a build's pull request starts as a draft, whether every build must bring a failing test, and which issue source comes second. See ADR 0008.
+
+---
+
 ## 2026-12-28: A decision names up to three passages
 
 ### Current state

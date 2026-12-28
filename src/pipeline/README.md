@@ -10,7 +10,19 @@
 - Rules decide first. A model is called only for judgment (reviewing a diff, writing a fix, resolving a real conflict), and the call is skipped when a rule already decides.
 - A stop that needs a person posts exactly one notice; which stop kinds do is stated in [`AGENTS.md`](../../AGENTS.md) invariant 7.
 
-Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, host-computed size limits, the no-progress detector and the loop governor `decideLoop` (`limits/`), context budgeting and prompt rendering. A read-only decision before a fix (`protocol/decision.ts`, `handlers/decidePrompt.ts`) is pure and nothing calls it yet. In the tree as handlers: the router, the command handler, the notice handler, internal review, the fixer, external review, the merge gate with its executor and the look for lost work (see Handlers below). Not in the tree yet: conflict resolution. Nothing here runs until composition code builds the handlers' dependencies.
+Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, host-computed size limits, the no-progress detector and the loop governor `decideLoop` (`limits/`), context budgeting and prompt rendering. A read-only decision before a fix (`protocol/decision.ts`, `handlers/decidePrompt.ts`) is pure and nothing calls it yet. Turning an issue into a pull request (`build/`) is pure and nothing calls it yet. In the tree as handlers: the router, the command handler, the notice handler, internal review, the fixer, external review, the merge gate with its executor and the look for lost work (see Handlers below). Not in the tree yet: conflict resolution. Nothing here runs until composition code builds the handlers' dependencies.
+
+## Issue to pull request
+
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). Nothing calls them. The roles `plan` and `build`, and a website to look at issues and pull requests and to change the order, are planned and are not built.
+
+| File              | What it holds                                                            |
+| ----------------- | ------------------------------------------------------------------------ |
+| `facts.ts`        | A fact that was read or was not, and whether an account is a maintainer  |
+| `mayBuild.ts`     | Whether one issue may be built                                           |
+| `rankBuilds.ts`   | The order of opted-in issues, and which ones wait                        |
+| `mayStartNext.ts` | One build at a time, under the cap on open pull requests                 |
+| `judgePlan.ts`    | Build, wait, split, ask, propose, question, or stop for a protected path |
 
 ## Handlers
 

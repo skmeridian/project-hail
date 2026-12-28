@@ -325,4 +325,37 @@ export function checkRepo(
       "is required when fix.decide_first is true: name the models this step may run with",
     );
   }
+  checkBuild(settings, report);
+}
+
+/**
+ * The build label must not be the pull request opt-in label, a labels-mode
+ * approval must name a label, and the ranking labels must differ. The mode
+ * and the lists can be set in different places, so this runs on the merge.
+ */
+function checkBuild(settings: Settings, report: RepoIssueSink): void {
+  const { build, consent } = settings;
+  if (
+    (consent.mode === "auto" || consent.mode === "label") &&
+    consent.label.toLowerCase() === build.label.toLowerCase()
+  ) {
+    report(["build", "label"], "must differ from the pull request opt-in label");
+  }
+  if (build.plan_approval.mode === "labels" && build.plan_approval.labels.length < 1) {
+    report(["build", "plan_approval", "labels"], "must name at least one label");
+  }
+  const seen = new Set<string>();
+  const take = (name: string, path: readonly PropertyKey[]): void => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) {
+      report(path, "is also used earlier in the build order; ranking labels must differ");
+    } else {
+      seen.add(key);
+    }
+  };
+  build.order.priorities.forEach((name, index) => {
+    take(name, ["build", "order", "priorities", index]);
+  });
+  if (build.order.top !== undefined) take(build.order.top, ["build", "order", "top"]);
+  take(build.order.bug, ["build", "order", "bug"]);
 }

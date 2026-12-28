@@ -1,0 +1,15 @@
+{
+  "item": "Issue to pull request, the pure rules",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "src/pipeline/build/mayBuild.ts",
+    "src/pipeline/build/rankBuilds.ts",
+    "src/pipeline/build/mayStartNext.ts",
+    "src/pipeline/build/judgePlan.ts",
+    "test/pipeline/build/rules.test.ts",
+    "test/config/build.test.ts"
+  ],
+  "limits": "Unit tests of the pure rules and the configuration. Nothing calls the rules. No issue is read and no pull request is created."
+}

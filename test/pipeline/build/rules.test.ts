@@ -1,0 +1,436 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { AccountRole, HeldRole, Read } from "../../../src/pipeline/build/facts.js";
+import { judgePlan } from "../../../src/pipeline/build/judgePlan.js";
+import type { PlanFacts, PlanRules } from "../../../src/pipeline/build/judgePlan.js";
+import { mayBuild } from "../../../src/pipeline/build/mayBuild.js";
+import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
+import { mayStartNext } from "../../../src/pipeline/build/mayStartNext.js";
+import { rankBuilds } from "../../../src/pipeline/build/rankBuilds.js";
+import type {
+  AppliedLabel,
+  BuildOrder,
+  ManualOrder,
+  RankItem,
+  WaitFor,
+} from "../../../src/pipeline/build/rankBuilds.js";
+
+const known = <T>(value: T): Read<T> => ({ ok: true, value });
+const unread = <T>(): Read<T> => ({ ok: false });
+
+const maintainer: AccountRole = { accountId: "1001", role: "maintainer" };
+const operator: AccountRole = { accountId: "1002", role: "operator" };
+const contributor: AccountRole = { accountId: "2002", role: "contributor" };
+const WHEN = "2026-01-02T00:00:00.000Z";
+
+function facts(over: Partial<BuildFacts> = {}): BuildFacts {
+  return {
+    enabled: true,
+    open: known(true),
+    labelOn: known(true),
+    appliedBy: known(maintainer),
+    optedInAt: known(WHEN),
+    textEdit: known(null),
+    ...over,
+  };
+}
+
+const person = (accountId: string, role: HeldRole): AccountRole => ({ accountId, role });
+
+describe("mayBuild", () => {
+  const still = "A maintainer set the build label, and the issue text is still the one from then.";
+  const edited =
+    "A maintainer set the build label, and a maintainer edited the issue text after that.";
+  const cases: readonly [Partial<BuildFacts>, "go" | "not yet" | "stopped", string][] = [
+    [{}, "go", still],
+    [{ enabled: false }, "not yet", "Building is off for this repository."],
+    [{ open: unread() }, "not yet", "The issue could not be read."],
+    [{ open: known(false) }, "not yet", "The issue is not open."],
+    [{ labelOn: unread() }, "not yet", "The build label could not be read."],
+    [{ labelOn: known(false) }, "not yet", "The build label is not on the issue."],
+    [{ appliedBy: unread() }, "not yet", "Who set the build label could not be read."],
+    [{ appliedBy: known(contributor) }, "not yet", "The build label was not set by a maintainer."],
+    [
+      { appliedBy: known(person("", "maintainer")) },
+      "not yet",
+      "The build label was not set by a maintainer.",
+    ],
+    [
+      { appliedBy: known(person("1 2", "operator")) },
+      "not yet",
+      "The build label was not set by a maintainer.",
+    ],
+    [{ appliedBy: known(operator) }, "go", still],
+    [{ optedInAt: unread() }, "not yet", "When the build label was set could not be read."],
+    [
+      { optedInAt: known("not-a-time") },
+      "not yet",
+      "When the build label was set could not be read.",
+    ],
+    [
+      { optedInAt: known(` ${WHEN}`) },
+      "not yet",
+      "When the build label was set could not be read.",
+    ],
+    [{ textEdit: unread() }, "not yet", "The issue text could not be read."],
+    [
+      { textEdit: known({ at: ` ${WHEN}`, by: known(maintainer) }) },
+      "not yet",
+      "The issue text could not be read.",
+    ],
+    [{ textEdit: known({ at: WHEN, by: known(contributor) }) }, "go", still],
+    [
+      { textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: unread() }) },
+      "stopped",
+      "The issue text was edited after the opt-in and who edited it could not be read, so a new opt-in is needed.",
+    ],
+    [
+      { textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: known(contributor) }) },
+      "stopped",
+      "The issue text was edited after the opt-in by somebody who is not a maintainer, so a new opt-in is needed.",
+    ],
+    [{ textEdit: known({ at: "2026-01-03T00:00:00.000Z", by: known(operator) }) }, "go", edited],
+  ];
+
+  it("goes, waits or stops from the facts, and never from an unreadable one", () => {
+    for (const [over, outcome, reason] of cases) {
+      assert.deepEqual(mayBuild(facts(over)), { outcome, reason });
+    }
+  });
+});
+
+const order: BuildOrder = {
+  topLabel: "urgent",
+  priorityLabels: ["P0", "P1", "P2", "P3"],
+  bugLabel: "bug",
+};
+const plain: BuildOrder = { priorityLabels: ["P0", "P1", "P2", "P3"], bugLabel: "bug" };
+
+function applied(name: string, role: HeldRole = "maintainer", accountId = "1001"): AppliedLabel {
+  return { name, appliedBy: known({ accountId, role }) };
+}
+
+function item(
+  number: number,
+  extras: {
+    readonly at?: string;
+    readonly optedInAt?: Read<string>;
+    readonly labels?: Read<readonly AppliedLabel[]>;
+    readonly manual?: ManualOrder;
+    readonly waitsFor?: WaitFor;
+  } = {},
+): RankItem {
+  const row: RankItem = {
+    number,
+    optedInAt: extras.optedInAt ?? known(extras.at ?? WHEN),
+    labels: extras.labels ?? known([]),
+  };
+  if (extras.manual !== undefined) return { ...row, manual: extras.manual };
+  if (extras.waitsFor !== undefined) return { ...row, waitsFor: extras.waitsFor };
+  return row;
+}
+
+function both(
+  number: number,
+  manual: ManualOrder,
+  waitsFor: WaitFor,
+  extras: { readonly at?: string; readonly labels?: Read<readonly AppliedLabel[]> } = {},
+): RankItem {
+  return { ...item(number, extras), manual, waitsFor };
+}
+
+describe("rankBuilds", () => {
+  it("puts next before a position, then the top label, a priority, a bug and the longest wait", () => {
+    const ranked = rankBuilds(
+      [
+        item(4, { labels: known([applied("bug"), applied("P2")]) }),
+        item(2, { manual: { kind: "position", at: 5 }, labels: known([applied("P0")]) }),
+        item(9, {
+          manual: { kind: "next" },
+          labels: known([applied("urgent"), applied("p0"), applied("bug")]),
+        }),
+        item(3, { at: "2026-01-01T00:00:00.000Z" }),
+        item(7, { at: "2026-03-01T00:00:00.000Z" }),
+        item(8, { manual: { kind: "position", at: -1 } }),
+        item(16, { labels: known([applied("urgent")]) }),
+        item(15, { labels: known([applied("P0")]) }),
+        item(11, { labels: known([applied("bug")]) }),
+      ],
+      order,
+    );
+    assert.deepEqual(
+      ranked.map((row) => row.number),
+      [9, 8, 2, 16, 15, 4, 11, 3, 7],
+    );
+    assert.deepEqual(
+      ranked.map((row) => row.place),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    );
+    assert.equal(
+      ranked[0]?.reason,
+      "It is marked next, it has the top label, it has priority P0, it has the bug label, and it was opted in at 2026-01-02T00:00:00.000Z.",
+    );
+    assert.equal(
+      ranked.every((row) => row.startable),
+      true,
+    );
+  });
+
+  it("ignores a label a maintainer did not apply, and a top label that is not configured", () => {
+    const ranked = rankBuilds(
+      [
+        item(1, {
+          labels: known([applied("P0", "contributor", "2002"), applied("urgent", "none", "3")]),
+        }),
+        item(2, { labels: known([applied("P2", "operator", "9")]) }),
+        item(5, { labels: unread() }),
+      ],
+      plain,
+    );
+    assert.deepEqual(
+      ranked.map((row) => row.number),
+      [2, 1, 5],
+    );
+    assert.match(ranked[0]?.reason ?? "", /it has priority P2/);
+    assert.match(ranked[1]?.reason ?? "", /it has no priority label/);
+    assert.equal(ranked[1]?.reason.includes("top"), false);
+    assert.equal(
+      rankBuilds([item(7)], plain)[0]?.reason,
+      "It has no manual place, it has no priority label, it has no bug label, and it was opted in at 2026-01-02T00:00:00.000Z.",
+    );
+  });
+
+  it("does not start an issue that is not now, unreadable, or waiting, and a circle does not hang", () => {
+    const closed = rankBuilds([item(4, { waitsFor: { number: 9, open: known(false) } })], plain);
+    assert.equal(closed[0]?.startable, true);
+    const held = rankBuilds(
+      [
+        item(3),
+        both(4, { kind: "not now" }, { number: 9, open: known(true) }),
+        item(12, { manual: { kind: "next" }, optedInAt: unread() }),
+        item(6, { manual: { kind: "position", at: 1.5 } }),
+        item(1, { waitsFor: { number: 2, open: unread() } }),
+        item(2, { waitsFor: { number: 1, open: known(true) } }),
+      ],
+      plain,
+    );
+    const by = (number: number) => held.find((row) => row.number === number);
+    assert.equal(by(3)?.startable, true);
+    assert.equal(by(3)?.place, 1);
+    assert.equal(
+      by(4)?.reason,
+      "A person marked it not now. It waits for issue 9, which is still open.",
+    );
+    assert.equal(by(12)?.startable, false);
+    assert.match(by(12)?.reason ?? "", /could not be read/);
+    assert.match(by(2)?.reason ?? "", /still open/);
+    assert.equal((by(2)?.reason ?? "").includes("circle"), false);
+    assert.match(by(6)?.reason ?? "", /manual order could not be read/);
+    assert.match(by(1)?.reason ?? "", /could not be read/);
+    assert.equal((by(1)?.reason ?? "").includes("circle"), false);
+    const circle = rankBuilds(
+      [
+        item(1, { waitsFor: { number: 2, open: known(true) } }),
+        item(2, { waitsFor: { number: 1, open: known(true) } }),
+        item(7, { waitsFor: { number: 7, open: known(true) } }),
+      ],
+      plain,
+    );
+    assert.equal(
+      circle.every((row) => row.startable),
+      false,
+    );
+    assert.match(circle[0]?.reason ?? "", /circle/);
+    const duplicate = rankBuilds(
+      [item(2), item(2, { waitsFor: { number: 2, open: known(true) } })],
+      plain,
+    );
+    const later = duplicate.find((row) => !row.startable);
+    assert.match(later?.reason ?? "", /still open/);
+    assert.equal((later?.reason ?? "").includes("circle"), false);
+    assert.deepEqual(
+      circle.map((row) => row.place),
+      [1, 2, 3],
+    );
+    const chain = Array.from({ length: 50 }, (_, index) => {
+      const number = index + 1;
+      return number === 50
+        ? item(number)
+        : item(number, { waitsFor: { number: number + 1, open: known(true) } });
+    });
+    const walked = rankBuilds(chain, plain);
+    assert.equal(walked.length, 50);
+    assert.equal(walked[0]?.number, 50);
+    assert.equal(walked[0]?.startable, true);
+    assert.match(walked.find((row) => row.number === 10)?.reason ?? "", /issue 11/);
+  });
+});
+
+describe("mayStartNext", () => {
+  const open = (value: number) => ({
+    maxOpenPrs: 3,
+    openCount: known(value),
+    building: known(false),
+  });
+
+  it("starts one build when the count is readable and under the cap", () => {
+    assert.deepEqual(mayStartNext(open(2)), { start: true, reason: "A build may start." });
+    assert.equal(mayStartNext(open(3)).start, false);
+    assert.match(mayStartNext(open(3)).reason, /3 open pull requests, and the limit is 3/);
+    assert.match(mayStartNext({ ...open(0), building: known(true) }).reason, /already running/);
+    assert.match(mayStartNext({ ...open(0), building: unread() }).reason, /could not be read/);
+    assert.match(mayStartNext({ ...open(0), openCount: unread() }).reason, /could not be read/);
+    assert.equal(mayStartNext({ ...open(-1) }).start, false);
+    assert.equal(
+      mayStartNext({ maxOpenPrs: 0, openCount: known(0), building: known(false) }).start,
+      false,
+    );
+  });
+});
+
+const rules: PlanRules = {
+  maxChangedLines: 600,
+  maxFiles: 60,
+  maxShare: 0.5,
+  maxParts: 5,
+  whenTooBig: "split",
+  splitNotice: "comment",
+  approval: { mode: "never", labels: [] },
+};
+
+function plan(over: Partial<PlanFacts> = {}): PlanFacts {
+  return {
+    unclear: known(false),
+    needsApproval: known(false),
+    question: known(false),
+    protectedPath: known(false),
+    lines: known(10),
+    files: known(1),
+    parts: known([]),
+    approvalLabels: known([]),
+    ...over,
+  };
+}
+
+const half = known([
+  { lines: 100, files: 1 },
+  { lines: 100, files: 1 },
+]);
+
+describe("judgePlan", () => {
+  it("builds a plan that fits, and holds it only when approval is required", () => {
+    assert.deepEqual(judgePlan(plan(), rules), {
+      outcome: "build",
+      reason: "The plan fits in one pull request.",
+    });
+    assert.equal(judgePlan(plan({ lines: known(300), files: known(30) }), rules).outcome, "build");
+    assert.equal(
+      judgePlan(plan({ lines: known(301) }), { ...rules, maxShare: 1 }).outcome,
+      "build",
+    );
+    assert.equal(
+      judgePlan(plan({ lines: known(60) }), { ...rules, maxShare: 0.1 }).outcome,
+      "build",
+    );
+    assert.equal(
+      judgePlan(plan({ lines: known(0) }), { ...rules, maxChangedLines: 1 }).outcome,
+      "build",
+    );
+    const always = { ...rules, approval: { mode: "always" as const, labels: [] } };
+    assert.equal(judgePlan(plan(), always).outcome, "wait for approval");
+    assert.equal(
+      judgePlan(plan({ approvalLabels: unread() }), {
+        ...rules,
+        approval: { mode: "labels", labels: ["ship"] },
+      }).outcome,
+      "wait for approval",
+    );
+    assert.equal(
+      judgePlan(plan({ approvalLabels: known(["SHIP"]) }), {
+        ...rules,
+        approval: { mode: "labels", labels: ["ship"] },
+      }).outcome,
+      "wait for approval",
+    );
+    assert.equal(
+      judgePlan(plan({ approvalLabels: known(["other"]) }), {
+        ...rules,
+        approval: { mode: "labels", labels: ["ship"] },
+      }).outcome,
+      "build",
+    );
+    assert.equal(
+      judgePlan(plan(), { ...rules, approval: { mode: "labels", labels: [] } }).outcome,
+      "wait for approval",
+    );
+  });
+
+  it("splits a large plan, asks, proposes, or turns a part that is still too large into a question", () => {
+    const large = plan({ lines: known(400), files: known(2), parts: half });
+    const split = judgePlan(large, rules);
+    assert.equal(split.outcome, "split");
+    if (split.outcome === "split") {
+      assert.equal(split.notice, "comment");
+      assert.match(split.reason, /split into 2 parts, and a comment is posted/);
+    }
+    const quiet = judgePlan(large, { ...rules, splitNotice: "none" });
+    if (quiet.outcome === "split") assert.equal(quiet.notice, "none");
+    const asked = judgePlan(large, { ...rules, whenTooBig: "ask", splitNotice: "none" });
+    assert.equal(asked.outcome, "ask before the split");
+    assert.equal(judgePlan(large, { ...rules, whenTooBig: "propose" }).outcome, "propose only");
+    assert.equal(
+      judgePlan(large, { ...rules, approval: { mode: "always", labels: [] } }).outcome,
+      "split",
+    );
+    const oversized = known([
+      { lines: 301, files: 1 },
+      { lines: 10, files: 1 },
+    ]);
+    for (const whenTooBig of ["split", "ask", "propose"] as const) {
+      const ruling = judgePlan(plan({ lines: known(400), parts: oversized }), {
+        ...rules,
+        whenTooBig,
+      });
+      assert.equal(ruling.outcome, "question");
+      assert.match(ruling.reason, /not split again/);
+    }
+    assert.match(
+      judgePlan(plan({ lines: known(400), parts: known([{ lines: 10, files: 1 }]) }), rules).reason,
+      /at least two/,
+    );
+    const many = known(Array.from({ length: 6 }, () => ({ lines: 10, files: 1 })));
+    assert.match(
+      judgePlan(plan({ lines: known(400), parts: many }), rules).reason,
+      /at most 5 parts/,
+    );
+    assert.equal(
+      judgePlan(plan({ lines: known(61) }), { ...rules, maxShare: 0.1 }).outcome,
+      "question",
+    );
+    assert.equal(
+      judgePlan(plan({ lines: known(1) }), { ...rules, maxChangedLines: 1 }).outcome,
+      "question",
+    );
+  });
+
+  it("asks a question before a protected path, and stops when the path cannot be read", () => {
+    assert.equal(
+      judgePlan(plan({ unclear: known(true), protectedPath: known(true) }), rules).outcome,
+      "question",
+    );
+    assert.match(judgePlan(plan({ unclear: unread() }), rules).reason, /could not be read/);
+    assert.match(judgePlan(plan({ needsApproval: known(true) }), rules).reason, /money, art/);
+    assert.equal(judgePlan(plan({ question: known(true) }), rules).outcome, "question");
+    assert.equal(
+      judgePlan(plan({ protectedPath: unread(), lines: unread() }), rules).outcome,
+      "protected",
+    );
+    assert.equal(judgePlan(plan({ lines: unread() }), rules).outcome, "question");
+    assert.match(judgePlan(plan(), { ...rules, maxChangedLines: 0 }).reason, /not usable/);
+    assert.equal(
+      judgePlan(plan({ lines: known(400) }), { ...rules, maxParts: 1 }).outcome,
+      "question",
+    );
+  });
+});
