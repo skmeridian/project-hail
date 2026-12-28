@@ -36,6 +36,46 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Plan and build results agree with the prompts
+
+### Current state
+
+- For `blocked`, `too-large` and `no-change` the builder makes no further commit and leaves earlier ones. The host decides by the outcome and does not publish those commits.
+- `defuseReferences` rewrites every issue, pull request, merge request and work item reference to plain words. A number is rewritten also inside a code span. Nothing calls it yet.
+- The accepted plan and saved work are JSON. A plan or saved work that would be cut is refused. `noTest` on Run is `documentation` or `unknown`.
+- `partly-done` needs evidence. A missing test needs `noTest`. `already-done` is exactly `nothing to change`, with empty files and parts, estimate 0, and no test. `parseBuild` refuses a completion that contradicts the outcome or `leftOut`. Nothing calls the planner or the builder yet.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
+## 2026-12-28: A plan names a premise; a build names how far it got
+
+### Current state
+
+- A plan's `premise` is `still-true`, `partly-done` or `already-done`. `already-done` needs evidence the host can compare with the base commit. `partly-done` plans only what is missing. Concerns are `money`, `art`, `legal`, `security` or `approval`; the planner can only add a question.
+- A build's `completion` is `full` or `partial`. `no-change` is a valid outcome. Each proving test says whether it needs a module the build adds. `cleanClosingWords` defuses closing keywords. A continue prompt lists saved work. Nothing calls any of this yet.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
+## 2026-12-28: Planner and builder prompts, not wired
+
+### Current state
+
+- The two model calls of a builder are pure and tested: a read-only plan of one issue (`prompts/planner.md`) and a build of the accepted plan (`prompts/builder.md`). The parsers are `parsePlan` and `parseBuild`. Nothing calls them.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
 ## 2026-12-28: A decision names up to three passages
 
 ### Current state

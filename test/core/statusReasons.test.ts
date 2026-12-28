@@ -14,8 +14,8 @@ import { reasonCodesIn } from "./support/reasonCodes.js";
 
 /** Files whose reasons go to a log, an audit row or a caller, never into a job, a wait, an effect or a decision. */
 const NOT_STORED = [
-  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/claims|poll\/\w+|handlers\/(checkLogs|clearCheck|fixAfter|queueEviction|runWatch))\.ts$/u,
-  /^pipeline\/types\/snapshot\.ts$/u,
+  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/(claims|build)|poll\/\w+|handlers\/(checkLogs|clearCheck|fixAfter|queueEviction|runWatch))\.ts$/u,
+  /^pipeline\/types\/(snapshot|results)\.ts$/u,
   /^core\/(janitor\w*|artifacts|selfEvents|ownership|memoryGate|tick|workerLoop)\.ts$/u,
   /^authz\/\w+\.ts$/u,
   /^security\/(vuln\/\w+|fromConfig|allowList)\.ts$/u,
