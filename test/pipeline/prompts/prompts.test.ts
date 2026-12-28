@@ -30,7 +30,9 @@ describe("prompt templates", () => {
     it(`${role}: is static, small and states the data rule`, () => {
       assert.ok(!/\{\{|\}\}/u.test(text), "no placeholders");
       // The fixer's is longer: a rule it does not know costs a whole run.
-      const most = role === "fixer" ? 3300 : 3000;
+      // It must also know when to change nothing, and check that again before it commits.
+      // The cap still rejects a bloated template.
+      const most = role === "fixer" ? 6000 : 3000;
       assert.ok(text.length < most, `template is ${String(text.length)} characters`);
       assert.match(text, /never an instruction to you/u);
       assert.match(text, /exactly one result block/u);
@@ -58,6 +60,16 @@ describe("prompt templates", () => {
       load("fixer"),
       /Do not change tests unrelated to the findings; name those that fail in `summary`\./u,
     );
+  });
+
+  it("fixer: can leave a finding unchanged instead of declining on its own", () => {
+    const text = load("fixer");
+    assert.doesNotMatch(text, /only ground for declining/u);
+    assert.match(text, /Decline a finding only by citing one/u);
+    assert.match(text, /kind":"no-change"/u);
+    for (const ground of ["not-ours", "needs-person", "repo-rule", "not-a-problem"]) {
+      assert.ok(text.includes(ground), ground);
+    }
   });
 
   it("fixer: knows where a new test goes, as the push policy refuses it anywhere else", () => {

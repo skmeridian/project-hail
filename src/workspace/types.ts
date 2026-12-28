@@ -529,6 +529,19 @@ export interface HostGit {
   /** Whether `file`, a repository path, is a file in commit `sha`. */
   hasFile(workspace: Workspace, sha: string, file: string, signal?: AbortSignal): Promise<boolean>;
   /**
+   * The git mode of `file` in commit `sha`, or null when the file is not
+   * there, the path is not inside the repository, or `sha` names no commit.
+   * A commit that cannot be read throws, so a missing file is never reported
+   * for an unreadable commit. A symlink is `120000`: the lookup does not
+   * follow it. `100644` and `100755` are regular files.
+   */
+  fileMode(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null>;
+  /**
    * Everything `push` checks before it contacts the remote, and nothing
    * else: `shadowed` when the push would be sent. It never sends, whatever
    * the write mode is or becomes.

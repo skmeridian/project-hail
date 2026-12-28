@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
+import { MemoryLogger } from "../fakes/logger.js";
+import { sealGitDir } from "../../src/workspace/agentRepo.js";
 import type { Exec, ExecResult, ExecSpec } from "../../src/workspace/exec.js";
 import { buildGitEnv, GitError, GitRunner, splitOutput } from "../../src/workspace/git.js";
+import { GitHost, listedFileMode } from "../../src/workspace/hostGit.js";
+import type { PushPolicy, Workspace } from "../../src/workspace/types.js";
+import { TEST_IDENTITY } from "./support/harness.js";
 
 // Invented values. Deliberately not shaped like any real credential format.
 const PASSWORD = "invented-pass-phrase";
@@ -231,5 +238,120 @@ describe("splitOutput", () => {
   it("accepts LF and CRLF line endings", () => {
     assert.deepEqual(splitOutput("a\r\nb\nc\r\n", "line"), ["a", "b", "c"]);
     assert.deepEqual(splitOutput("a b\0c\0", "nul"), ["a b", "c"]);
+  });
+});
+
+describe("listedFileMode", () => {
+  const listed =
+    [
+      "100644 blob aaa\tvendor/header.js",
+      "120000 blob bbb\tvendor/link.js",
+      "040000 tree ccc\tvendor",
+    ].join("\0") + "\0";
+
+  it("reads the entry's own mode and does not follow a symlink", () => {
+    assert.equal(listedFileMode(listed, "vendor/header.js"), "100644");
+    assert.equal(listedFileMode(listed, "vendor/link.js"), "120000");
+    assert.equal(listedFileMode(listed, "vendor"), "040000");
+    assert.equal(listedFileMode(listed, "vendor/missing.js"), null);
+  });
+});
+
+describe("fileMode", () => {
+  const sha = "a".repeat(40);
+  const policy: PushPolicy = {
+    protectedPaths: [],
+    testPaths: [],
+    harnessPaths: [],
+    lockfiles: [],
+    maxFiles: 1,
+    maxFileBytes: 1,
+    maxChangedLines: 1,
+  };
+
+  class SequencedExec implements Exec {
+    readonly calls: ExecSpec[] = [];
+    private index = 0;
+    constructor(private readonly results: readonly Partial<ExecResult>[]) {}
+    run(spec: ExecSpec): Promise<ExecResult> {
+      this.calls.push(spec);
+      const result = this.results[this.index] ?? {};
+      this.index += 1;
+      return Promise.resolve({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+        timedOut: false,
+        aborted: false,
+        truncated: false,
+        ...result,
+      });
+    }
+  }
+
+  async function workspace(): Promise<{ readonly dir: string; readonly workspace: Workspace }> {
+    const dir = await mkdtemp(path.join(tmpdir(), "hail-file-mode-"));
+    const gitDir = path.join(dir, "git");
+    const hostDir = path.join(dir, "host");
+    await mkdir(gitDir);
+    await mkdir(hostDir);
+    return {
+      dir,
+      workspace: { gitDir, gitDirSeal: await sealGitDir(gitDir), hostDir } as Workspace,
+    };
+  }
+
+  function hostFor(exec: Exec): GitHost {
+    return new GitHost({
+      git: new GitRunner({ exec, hostEnv: {} }),
+      log: new MemoryLogger(),
+      identity: TEST_IDENTITY,
+      lockfiles: [],
+      pushPolicy: policy,
+    });
+  }
+
+  it("throws when the commit cannot be read", async () => {
+    const made = await workspace();
+    try {
+      const exec = new SequencedExec([{ exitCode: 128, stderr: Buffer.from("fatal\n") }]);
+      await assert.rejects(
+        hostFor(exec).fileMode(made.workspace, sha, "src/widget.ts"),
+        (error: unknown) => error instanceof GitError && error.exitCode === 128,
+      );
+    } finally {
+      await rm(made.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when the name is not a commit, without listing the tree", async () => {
+    const made = await workspace();
+    try {
+      const exec = new SequencedExec([{ exitCode: 1 }]);
+      assert.equal(await hostFor(exec).fileMode(made.workspace, sha, "src/widget.ts"), null);
+      assert.equal(exec.calls.length, 1);
+      assert.equal(exec.calls[0]?.args.includes("ls-tree"), false);
+    } finally {
+      await rm(made.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when the file is absent and the mode when it is a blob", async () => {
+    const made = await workspace();
+    try {
+      const missing = new SequencedExec([
+        { exitCode: 0, stdout: Buffer.from(`${sha}\n`) },
+        { exitCode: 0, stdout: Buffer.alloc(0) },
+      ]);
+      assert.equal(await hostFor(missing).fileMode(made.workspace, sha, "src/widget.ts"), null);
+      const listed = `100644 blob ${sha}\tsrc/widget.ts\0`;
+      const present = new SequencedExec([
+        { exitCode: 0, stdout: Buffer.from(`${sha}\n`) },
+        { exitCode: 0, stdout: Buffer.from(listed) },
+      ]);
+      assert.equal(await hostFor(present).fileMode(made.workspace, sha, "src/widget.ts"), "100644");
+    } finally {
+      await rm(made.dir, { recursive: true, force: true });
+    }
   });
 });

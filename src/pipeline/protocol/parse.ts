@@ -98,6 +98,14 @@ function toDisposition(
         note: item.note,
         tracking: item.tracking,
       };
+    case "no-change":
+      return {
+        finding: item.finding,
+        kind: "no-change",
+        ground: item.ground,
+        reason: item.reason,
+        source: item.source,
+      };
   }
 }
 

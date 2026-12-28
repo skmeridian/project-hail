@@ -3,13 +3,21 @@ import { test } from "node:test";
 
 import { RunnersPausedError, TransientError } from "../../../src/core/types.js";
 import type { JsonObject } from "../../../src/core/types.js";
+import { DEFAULT_COMMAND_TAG_SET } from "../../../src/pipeline/handlers/deps.js";
 import { isDone, markDone } from "../../../src/pipeline/handlers/effect.js";
+import { renderNotice } from "../../../src/pipeline/notices.js";
+import { WorkspaceTamperedError } from "../../../src/workspace/agentRepo.js";
 import { HostError, isHostError } from "../../../src/forge/types.js";
 import type { OwnCheck } from "../../../src/forge/types.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
 import { externalFindingId } from "../../../src/pipeline/handlers/fixWork.js";
 import { QUEUE_FAILURE_ELSEWHERE_EFFECT } from "../../../src/pipeline/handlers/queueElsewhere.js";
-import { claimOfThread, renderThreadReply } from "../../../src/pipeline/handlers/fixAfter.js";
+import {
+  claimOfThread,
+  leftOpenDetail,
+  noChangeWhy,
+  renderThreadReply,
+} from "../../../src/pipeline/handlers/fixAfter.js";
 import type { JudgedClaim } from "../../../src/pipeline/handlers/fixAfter.js";
 import type { FixPushOutcome } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { NoncedRunRequest } from "../../../src/pipeline/handlers/ports.js";
@@ -701,7 +709,8 @@ test("a crash before the judgement was kept costs its round, not the record of t
   const w = await ready();
   const head = w.head();
   const deferral = { finding: "F1", kind: "deferred", note: "Larger change.", tracking: "#12" };
-  w.agents.script(...[1, 2].map(() => fixed({ dispositions: [deferral] })));
+  // A commit is pushed only when an answer claims fixed, so the crash is that push.
+  w.agents.script(fixed(), fixed({ dispositions: [deferral] }));
   w.fixCheckouts.onPushed = () => {
     throw new Error("the worker was killed");
   };
@@ -1244,6 +1253,441 @@ test("findings a round left open are worked on again when a person asks, and new
   await recordVerdict(other, "changes", [{ ...F1, title: "Another defect" }]);
   await run(other);
   assert.equal(other.agents.calls.length, 2, "the same id, another finding");
+});
+
+const unchanged = (finding: string, ground = "not-ours"): unknown => ({
+  finding,
+  kind: "no-change",
+  ground,
+  reason: "The upstream copy has to change.",
+  source: "vendor/header.js",
+});
+
+test("a round that only leaves findings unchanged posts one notice and no summary", async () => {
+  const w = await ready();
+  const head = w.head();
+  const thread = w.host.addThread(w.pr, { author: MONA, path: "src/widget.ts", line: 2 });
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(
+    fixed({
+      dispositions: [unchanged("F1"), unchanged(thread.id, "repo-rule")],
+      threadReplies: [{ threadId: thread.id, body: "Leaving it.", resolves: true }],
+    }),
+  );
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fixer-no-change");
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  assert.deepEqual(w.posted(), [], "no nothing-to-push summary");
+  assert.equal(notices(outcome).length, 1);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /fixer-no-change/u);
+  assert.match(told, /left unchanged/u);
+  assert.match(told, /copy from outside this repository/u);
+  assert.match(told, /vendor\/header\.js/u);
+  assert.match(told, /The upstream copy has to change/u);
+  assert.match(told, /repository's written rules forbid/u);
+  assert.match(told, /Make the change where it belongs/u);
+  assert.match(told, /`Spec:` line in the description and comment `bot:review`/u);
+  assert.doesNotMatch(told, /nothing to push/u);
+  const [after] = w.host.peekThreads(w.pr);
+  assert.equal(after?.resolved, false);
+  assert.match(after?.replies[0]?.body ?? "", /left unchanged/u);
+  assert.doesNotMatch(after?.replies[0]?.body ?? "", /^(?:Fixed in|Declined\.|Deferred to)/u);
+  assert.equal(
+    await w.effects.has(THREAD, "thread-settled", `${thread.id}:${after?.replies[0]?.id ?? ""}`),
+    false,
+  );
+  const rows = await w.verdicts.atHead(THREAD, head);
+  assert.deepEqual(
+    rows.map(({ source, verdict }) => [source, verdict]),
+    [["internal", "changes"]],
+  );
+
+  const again = await run(w);
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 1, "no model is asked the same again");
+  assert.deepEqual(followUpKinds(again), ["run.notice"]);
+  assert.equal(again.followUps?.[0]?.dedupeKey, outcome.followUps?.[0]?.dedupeKey);
+  assert.equal(notices(again)[0]?.["detail"], notices(outcome)[0]?.["detail"]);
+  assert.equal(notices(again)[0]?.["what"], notices(outcome)[0]?.["what"]);
+});
+
+test("a pushed round names an accepted no-change on the finding's line", async () => {
+  const f2: Finding = { ...F1, id: "F2", title: "Copied header", file: "vendor/header.js" };
+  const w = await ready({ findings: [F1, f2] });
+  w.agents.script(
+    fixed({
+      dispositions: [
+        {
+          finding: "F1",
+          kind: "fixed",
+          sha: COMMIT,
+          test: "test/widget.test.ts",
+          testName: "counts",
+        },
+        unchanged("F2", "needs-person"),
+      ],
+    }),
+  );
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.deepEqual(followUpKinds(outcome), ["run.internal-review"]);
+  assert.ok(w.fixCheckouts.calls.includes("sourceFile"));
+  const [summary] = w.posted();
+  assert.match(summary ?? "", /What the host found:/u);
+  assert.match(summary ?? "", /F1: claimed fixed, verified/u);
+  assert.match(
+    summary ?? "",
+    /F2 was left unchanged \(it needs something only a person can supply or approve\)\. Source: `vendor\/header\.js`\. The upstream copy has to change\./u,
+  );
+});
+
+test("an advisory finding left unchanged does not stop the pull request", async () => {
+  const w = await ready({
+    stages: { internal: "advisory", external: "off" },
+    advisoryFindings: "fix",
+  });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-answered");
+  assert.deepEqual(followUpKinds(outcome), ["run.merge"]);
+  assert.equal(notices(outcome).length, 0);
+  assert.match(w.posted()[0] ?? "", /F1 was left unchanged/u);
+});
+
+test("a commit is kept and not pushed when no answer claims it fixed", async () => {
+  // Rounds that script nothing-to-push have no commit: the head stays. None of them expects a push.
+  const answers: readonly { readonly disposition: unknown; readonly reason: string }[] = [
+    { disposition: unchanged("F1"), reason: "fixer-no-change" },
+    { disposition: decline(SPEC), reason: "findings-open" },
+    {
+      disposition: {
+        finding: "F1",
+        kind: "deferred",
+        note: "Needs a design.",
+        tracking: "follow-up",
+      },
+      reason: "findings-open",
+    },
+  ];
+  for (const { disposition, reason } of answers) {
+    const w = await ready();
+    w.agent.instructions = { specLines: [SPEC] };
+    w.fixCheckouts.checkRuns = [{ kind: "passed" }];
+    w.agents.script(fixed({ dispositions: [disposition] }));
+    const outcome = await run(w);
+    assert.equal(outcome.reason, reason);
+    assert.equal(
+      w.fixCheckouts.calls.some((call) => call.startsWith("push:")),
+      false,
+    );
+    assert.equal(w.fixCheckouts.calls.includes("runChecks"), false);
+    assert.equal(w.fixCheckouts.calls.includes("observeClaim"), false);
+    assert.equal(w.fixCheckouts.calls.includes("preserve"), true);
+  }
+});
+
+test("an unfinished round that made a commit says the commit was kept and not pushed", async () => {
+  const f2: Finding = { ...F1, id: "F2", title: "Names", file: "src/names.ts", line: 4 };
+  const w = await ready({ findings: [F1, f2] });
+  w.agents.script(
+    fixed({
+      dispositions: [{ finding: "F1", kind: "deferred", note: "Later.", tracking: "follow-up" }],
+    }),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "no-change");
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /made a commit and it was not pushed/u);
+  assert.match(told, /kept and not pushed/u);
+  assert.match(told, /did not answer every finding/u);
+  assert.doesNotMatch(told, /ended without a commit/u);
+  assert.doesNotMatch(told, /changed nothing/u);
+  assert.equal(w.fixCheckouts.calls.includes("preserve"), true);
+  assert.equal(
+    w.fixCheckouts.calls.some((call) => call.startsWith("push:")),
+    false,
+  );
+});
+
+test("a no-change source is posted as code and cannot mention an account", async () => {
+  const source = "types/@name/index.d.ts";
+  const f2: Finding = { ...F1, id: "F2", title: "Types", file: source };
+  const w = await ready({ findings: [F1, f2] });
+  const thread = w.host.addThread(w.pr, { author: MONA, path: source, line: 1 });
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  w.agents.script(
+    fixed({
+      dispositions: [
+        {
+          finding: "F1",
+          kind: "fixed",
+          sha: COMMIT,
+          test: "test/widget.test.ts",
+          testName: "counts",
+        },
+        { finding: "F2", kind: "no-change", ground: "not-ours", reason: "Upstream.", source },
+        {
+          finding: thread.id,
+          kind: "no-change",
+          ground: "repo-rule",
+          reason: "The rules.",
+          source,
+        },
+      ],
+      threadReplies: [{ threadId: thread.id, body: "Leaving the types.", resolves: false }],
+    }),
+  );
+  await run(w);
+  const marked = /`types\/@\u200bname\/index\.d\.ts`/u;
+  assert.match(w.posted()[0] ?? "", marked);
+  assert.match(w.host.peekThreads(w.pr)[0]?.replies[0]?.body ?? "", marked);
+});
+
+test("a no-change whose source is not a file is not told as a rejected decline", async () => {
+  const w = await answering(unchanged("F1"));
+  w.fixCheckouts.sourceMode = null;
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "source-not-file");
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /not a file of this commit/u);
+  assert.doesNotMatch(told, /maintainer instruction/u);
+});
+
+test("a mixed no-change round still names the answers whose files were found", async () => {
+  const f2: Finding = { ...F1, id: "F2", title: "Missing", file: "missing.txt" };
+  const w = await ready({ findings: [F1, f2] });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.fixCheckouts.sourceModes = { "missing.txt": null };
+  w.agents.script(
+    fixed({
+      dispositions: [
+        unchanged("F1"),
+        {
+          finding: "F2",
+          kind: "no-change",
+          ground: "needs-person",
+          reason: "Somebody has to name the file.",
+          source: "missing.txt",
+        },
+      ],
+    }),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "source-not-file");
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /not a file of this commit/u);
+  assert.match(told, /vendor\/header\.js/u);
+  assert.match(told, /copy from outside this repository/u);
+  assert.doesNotMatch(told, /maintainer instruction/u);
+});
+
+test("a no-change whose file cannot be read is not a finished round", async () => {
+  const w = await answering(unchanged("F1"));
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  w.fixCheckouts.sourceFault = new Error("git failed");
+  await assert.rejects(() => run(w), TransientError);
+  await assert.rejects(() => run(w), TransientError);
+  assert.equal(w.agents.calls.length, 2, "the finding was not left open");
+});
+
+test("an abort while reading a no-change source is not turned into a retry", async () => {
+  const w = await answering(unchanged("F1"));
+  const abort = new Error("stopped");
+  abort.name = "AbortError";
+  w.fixCheckouts.sourceFault = abort;
+  await assert.rejects(
+    () => run(w),
+    (error: unknown) => error === abort,
+  );
+});
+
+test("an abort while judging an unpushed commit keeps the work", async () => {
+  const w = await ready();
+  const abort = new Error("stopped");
+  abort.name = "AbortError";
+  w.fixCheckouts.sourceFault = abort;
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  await assert.rejects(
+    () => run(w),
+    (error: unknown) => error === abort,
+  );
+  assert.equal(w.fixCheckouts.calls.includes("preserve"), true);
+  assert.equal(
+    w.fixCheckouts.calls.some((call) => call.startsWith("push:")),
+    false,
+  );
+});
+
+test("a broken git directory while judging an unpushed commit is not preserved", async () => {
+  const w = await ready();
+  w.fixCheckouts.sourceFault = new WorkspaceTamperedError();
+  w.agents.script(fixed({ dispositions: [unchanged("F1")] }));
+  await assert.rejects(
+    () => run(w),
+    (error: unknown) => error instanceof WorkspaceTamperedError,
+  );
+  assert.equal(w.fixCheckouts.calls.includes("preserve"), false);
+});
+
+test("several no-change answers share one notice without losing a finding", async () => {
+  const grounds = ["not-ours", "needs-person", "repo-rule", "not-a-problem"] as const;
+  const files = ["vendor/a.js", "vendor/b.js", "vendor/c.js", "vendor/d.js"];
+  const phrases = [
+    "copy from outside this repository",
+    "only a person can supply",
+    "written rules forbid",
+    "the finding is wrong",
+  ];
+  const findings = files.map((file, index) => ({
+    ...F1,
+    id: `F${String(index + 1)}`,
+    title: `Finding ${String(index + 1)}`,
+    file,
+  }));
+  const w = await ready({ findings });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  w.agents.script(
+    fixed({
+      dispositions: findings.map((finding, index) => ({
+        finding: finding.id,
+        kind: "no-change",
+        ground: grounds[index],
+        reason: `Because ${"x".repeat(450)}`,
+        source: files[index],
+      })),
+    }),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "fixer-no-change");
+  const payload = notices(outcome)[0];
+  assert.ok(payload);
+  const detail = payload["detail"];
+  const what = payload["what"];
+  assert.equal(typeof detail, "string");
+  assert.equal(typeof what, "string");
+  if (typeof detail !== "string" || typeof what !== "string") return;
+  assert.ok(detail.length <= 1_000);
+  const actions = payload["actions"];
+  assert.ok(Array.isArray(actions));
+  const rendered = renderNotice(
+    {
+      kind: "gate-blocked",
+      threadKey: THREAD,
+      head,
+      reason: "fixer-no-change",
+      what,
+      why: detail,
+      actions: actions.filter((item): item is string => typeof item === "string"),
+    },
+    { commandTags: Object.values(DEFAULT_COMMAND_TAG_SET), markerNamespace: null },
+  );
+  const why = rendered.split("\n").find((line) => line.startsWith("- Why:")) ?? "";
+  assert.equal(why.includes("[truncated:"), false);
+  findings.forEach((finding, index) => {
+    assert.match(why, new RegExp(finding.id, "u"));
+    assert.match(why, new RegExp(phrases[index] ?? "", "u"));
+    assert.match(why, new RegExp(files[index] ?? "", "u"));
+  });
+  const again = await run(w);
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(notices(again)[0]?.["detail"], detail);
+  assert.equal(w.agents.calls.length, 1);
+});
+
+test("a no-change notice that cannot name every finding ends with how many remain", () => {
+  const facts = [1, 2, 3, 4, 5, 6].map((n) => ({
+    finding: `F${String(n)}`,
+    ground: "repo-rule" as const,
+    source: `vendor/file-${String(n)}.js`,
+    reason: `Because ${"x".repeat(400)}`,
+  }));
+  const text = noChangeWhy(facts, [], 180);
+  assert.ok(text.length <= 180);
+  assert.match(text, /and \d+ more$/u);
+  const named = [...text.matchAll(/\bF\d\b/gu)].map((match) => match[0]);
+  assert.ok(named.length > 0 && named.length < facts.length);
+  named.forEach((id, index) => {
+    assert.equal(id, `F${String(index + 1)}`);
+  });
+});
+
+test("a blocking no-change notice also names the other open blocking findings", async () => {
+  const f2: Finding = { ...F1, id: "F2", title: "Bounds", file: "src/bounds.ts", line: 4 };
+  const f3: Finding = { ...F1, id: "F3", title: "Names", file: "src/names.ts", line: 8 };
+  const w = await ready({ findings: [F1, f2, f3] });
+  const head = w.head();
+  w.agent.instructions = { specLines: [SPEC] };
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  w.agents.script(
+    fixed({
+      dispositions: [
+        unchanged("F1"),
+        { finding: "F2", kind: "declined", reason: "As told.", specRef: SPEC },
+        { finding: "F3", kind: "deferred", note: "Later.", tracking: "#12" },
+      ],
+    }),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "fixer-no-change");
+  assert.deepEqual(w.posted(), []);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /F1 was left unchanged/u);
+  assert.match(told, /F2: Declined\. Spec:/u);
+  assert.match(told, /keep the loop bound as it is/u);
+  assert.match(told, /F3: Deferred to #12\./u);
+
+  const again = await run(w);
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 1);
+  assert.equal(notices(again)[0]?.["detail"], notices(outcome)[0]?.["detail"]);
+});
+
+test("a crash after the left-open row posts one notice and does not ask again", async () => {
+  const f2: Finding = {
+    ...F1,
+    id: "F2",
+    title: "Copied header",
+    file: "vendor/header.js",
+    line: 9,
+  };
+  const w = await ready({ findings: [F1, f2] });
+  const head = w.head();
+  w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
+  await w.harness.threads.ensure(THREAD, "octo-org/widgets", 7);
+  w.agents.script(fixed({ dispositions: [unchanged("F1"), unchanged("F2")] }));
+  const ledger = w.effects;
+  const confirm = ledger.confirm.bind(ledger);
+  let thrown = false;
+  ledger.confirm = (threadKey, kind, key, detail) => {
+    const done = confirm(threadKey, kind, key, detail);
+    if (thrown || kind !== "fix-left-open") return done;
+    thrown = true;
+    return done.then(() => {
+      throw new Error("killed after the left-open row");
+    });
+  };
+  await assert.rejects(run(w), /killed after the left-open row/u);
+  const rows = w.effects.all().filter((row) => row.kind === "fix-left-open");
+  assert.equal(rows.length, 1);
+  const listed = rows[0]?.detail?.["findings"];
+  assert.ok(Array.isArray(listed) && listed.length === 2);
+
+  const again = await run(w);
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 1);
+  const told = JSON.stringify(notices(again)[0]);
+  assert.match(told, /F1 was left unchanged/u);
+  assert.match(told, /F2 was left unchanged/u);
 });
 
 test("a rejected decline is not an answer: one notice, no pass", async () => {
@@ -1808,4 +2252,20 @@ test("a repository without a fixer records that the round for the merge queue's 
   assert.equal(outcome.reason, "no-fixer");
   const detail = (await w.effects.get(THREAD, kind, head))?.detail;
   assert.deepEqual([detail?.["tried"], detail?.["told"]], [true, false]);
+});
+
+test("a finding that was answered again loses its older answer in the stored round", () => {
+  const unchanged = (finding: string) => ({
+    ...{ finding, ground: "not-ours" as const, source: "vendor/ORIGIN.md", reason: "A copy." },
+  });
+  const deferred = { finding: "F1", claimed: "deferred" as const, answer: "Deferred to #9." };
+  const previous = {
+    keys: ["k1", "k2"],
+    noChange: [unchanged("F1"), unchanged("F2")],
+    answered: [],
+  };
+  const detail = leftOpenDetail(previous, ["k1"], ["F1"], [], [deferred]);
+  assert.deepEqual(detail["findings"], ["k1", "k2"]);
+  assert.deepEqual(detail["noChange"], [unchanged("F2")]);
+  assert.deepEqual(detail["answered"], [deferred]);
 });

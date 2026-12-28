@@ -27,7 +27,10 @@ import { isSizeFinding, isSuperseded } from "./shared.js";
  * agreed to anything.
  */
 export const EXTERNAL_DECLINED_EFFECT = "fix-external-declined";
-/** The record, per finding, that a round at this head answered it without a change and left it open. */
+/**
+ * One row per head: every finding a round left open, and the facts of its notice.
+ * The key is the head. Older rows are one per finding, keyed by the finding.
+ */
 export const LEFT_OPEN_EFFECT = "fix-left-open";
 
 /** An external reviewer states no severity; its request for changes ranks as this one. */

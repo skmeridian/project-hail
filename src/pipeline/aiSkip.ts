@@ -140,7 +140,7 @@ export interface OpenFinding {
   /** Stable identifier of the finding. */
   readonly id: string;
   readonly severity: Severity;
-  /** True once a recorded disposition (fixed, declined or deferred) answers the finding. */
+  /** True once a recorded disposition (fixed, declined, deferred or left unchanged) answers the finding. */
   readonly answered: boolean;
 }
 

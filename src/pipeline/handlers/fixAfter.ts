@@ -3,14 +3,20 @@
  * against what it measured, post the replies and the summary, and resolve
  * only the threads whose claims held.
  */
-import type { HandlerContext } from "../../core/types.js";
+import type { HandlerContext, JsonObject, JsonValue } from "../../core/types.js";
 import type { ReviewThread, ThreadReply } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
 import { formatMarker } from "../../util/markers.js";
+import { MAX_NOTICE_FIELD_CHARS } from "../notices.js";
 import { guardOutbound } from "../outboundGuard.js";
-import { decideThreadResolution, judgeDecline, judgeFixClaim } from "../protocol/claims.js";
+import {
+  decideThreadResolution,
+  judgeDecline,
+  judgeFixClaim,
+  judgeNoChange,
+} from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ClaimJudgement, FixClaimCheck } from "../types.js";
+import type { ClaimJudgement, FixClaimCheck, NoChangeGround } from "../types.js";
 import type { Scope } from "./common.js";
 import { effect, markDone } from "./effect.js";
 import { checkNotes } from "./fixCheckStop.js";
@@ -40,10 +46,11 @@ export const WOULD_RESOLVE_EFFECT = "thread-would-resolve";
 export interface JudgedClaim {
   /** The finding id, or the id of the review thread the disposition answers. */
   readonly finding: string;
-  readonly claimed: "fixed" | "declined" | "deferred";
+  readonly claimed: "fixed" | "declined" | "deferred" | "no-change";
   /**
    * `verified` and `accepted` (a decline that cites a trusted instruction
-   * line) close the finding; everything else leaves it open.
+   * line) are claims that stood. `left-open` is an accepted `no-change`.
+   * None of them is a pass: a decline and a no-change leave the finding open.
    */
   readonly judgement: Exclude<ClaimJudgement, "unanswered">;
   /** Stable lowercase code for a claim that did not hold. */
@@ -51,6 +58,11 @@ export interface JudgedClaim {
   /** The claimed commit and the test that proved it, on a verified claim only. */
   readonly sha?: string;
   readonly test?: string;
+  /** On a `no-change`: why the fixer would not edit, and the file it pointed at. */
+  readonly ground?: NoChangeGround;
+  readonly source?: string;
+  /** The fixer's reason, only when the no-change was accepted. Untrusted text. */
+  readonly because?: string;
   /**
    * The canonical answer, one line, present only where the claim stands and
    * has everything the form names: `Fixed in <sha>. Test: <test>`,
@@ -67,17 +79,32 @@ const flat = (text: string): string => text.replace(/\s+/gu, " ").trim().slice(0
  *
  * Invariant: a claim is verified by what the host measured on the pushed
  * branch, never by its wording; a decline counts only against a trusted
- * instruction line; a deferral closes nothing. A measurement that could not
- * be made is an `infra-error`, never verified and never refuted.
+ * instruction line; a deferral and a no-change close nothing. A no-change
+ * whose source is not a regular file of the judged commit is rejected. A
+ * measurement that could not be made is an `infra-error`, never verified
+ * and never refuted. An abort and a broken git-directory seal propagate.
  */
 export async function judgeClaims(
-  checkout: Pick<FixCheckout, "observeClaim">,
+  checkout: Pick<FixCheckout, "observeClaim" | "sourceFile">,
   result: Pick<CheckedFixResult, "dispositions">,
   specLines: readonly string[],
-  settings: FixSettings,
+  settings: Pick<FixSettings, "claimPolicy">,
 ): Promise<JudgedClaim[]> {
   const judged: JudgedClaim[] = [];
   for (const claim of result.dispositions) {
+    if (claim.kind === "no-change") {
+      const decision = await judgeNoChange(claim.source, (path) => checkout.sourceFile(path));
+      judged.push({
+        finding: claim.finding,
+        claimed: "no-change",
+        judgement: decision.kind,
+        ground: claim.ground,
+        source: claim.source,
+        ...(decision.kind === "rejected" ? { reason: decision.reason } : {}),
+        ...(decision.kind === "left-open" ? { because: claim.reason } : {}),
+      });
+      continue;
+    }
     if (claim.kind === "deferred") {
       const issue = /^#\d+$/u.test(claim.tracking.trim()) ? claim.tracking.trim() : null;
       judged.push({
@@ -145,10 +172,16 @@ export function claimOfThread(
   return judged.find((claim) => claim.finding === threadId) ?? null;
 }
 
-/** A judged claim as `decideThreadResolution` takes it. A decline or a deferral, like silence, closes nothing. */
+/** A judged claim as `decideThreadResolution` takes it. A decline, a deferral or a no-change, like silence, closes nothing. */
 function resolutionClaim(claim: JudgedClaim | null): FixClaimCheck["kind"] | null {
-  if (claim === null || claim.judgement === "deferred" || claim.judgement === "accepted")
+  if (
+    claim === null ||
+    claim.judgement === "deferred" ||
+    claim.judgement === "accepted" ||
+    claim.judgement === "left-open"
+  ) {
     return null;
+  }
   return claim.judgement === "rejected" ? "refuted" : claim.judgement;
 }
 
@@ -168,8 +201,425 @@ const short = (sha: string): string => sha.replace(/[^0-9A-Za-z]/gu, "").slice(0
 
 const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").slice(0, 40);
 
+/** How long of the fixer's own reason is quoted in one sentence. A notice shares a tighter budget. */
+const REASON_CAP = 500;
+
+/** How long of a source path is quoted before a notice has to share its field. */
+const SOURCE_CAP = 200;
+
+/** Longest reason and longest path of each answer in one notice, tried in this order until all fit. */
+const ROOM: readonly (readonly [reason: number, source: number])[] = [
+  [REASON_CAP, SOURCE_CAP],
+  [400, SOURCE_CAP],
+  [300, SOURCE_CAP],
+  [200, SOURCE_CAP],
+  [100, 100],
+  [0, 100],
+  [0, 40],
+  [0, 10],
+];
+
+const GROUND_WORDS: Readonly<Record<NoChangeGround, string>> = {
+  "not-ours": "a copy from outside this repository, so its source has to change",
+  "needs-person": "it needs something only a person can supply or approve",
+  "repo-rule": "the repository's written rules forbid the change",
+  "not-a-problem": "the finding is wrong",
+};
+
+const GROUND_NAMES: readonly NoChangeGround[] = [
+  "not-ours",
+  "needs-person",
+  "repo-rule",
+  "not-a-problem",
+];
+
+function isGround(value: string): value is NoChangeGround {
+  return (GROUND_NAMES as readonly string[]).includes(value);
+}
+
+/** An accepted no-change kept with the left-open row, so a later run posts the same notice. */
+export interface StoredNoChange {
+  readonly finding: string;
+  readonly ground: NoChangeGround;
+  readonly source: string;
+  /** The fixer's reason. Untrusted text. */
+  readonly reason: string;
+}
+
+function isJsonRecord(value: JsonValue): value is { readonly [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A JSON list. A type predicate, so the items stay `JsonValue` rather than `any`. */
+function isJsonArray(value: JsonValue | undefined): value is readonly JsonValue[] {
+  return Array.isArray(value);
+}
+
+/** A non-empty JSON list. A type predicate, so the items stay `JsonValue` rather than `any`. */
+function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[] {
+  return isJsonArray(value) && value.length > 0;
+}
+
+/**
+ * The no-change facts on a left-open row, in the order the notice quotes them.
+ * Null when the row has none, or the list is not whole: those rows stay `findings-open`.
+ */
+export function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
+  const raw = detail?.["noChange"];
+  if (!isJsonList(raw)) return null;
+  const facts: StoredNoChange[] = [];
+  for (const item of raw) {
+    if (!isJsonRecord(item)) return null;
+    const finding = item["finding"];
+    const ground = item["ground"];
+    const source = item["source"];
+    const reason = item["reason"];
+    if (typeof finding !== "string" || typeof source !== "string" || typeof reason !== "string") {
+      return null;
+    }
+    if (typeof ground !== "string" || !isGround(ground)) return null;
+    facts.push({ finding, ground, source, reason });
+  }
+  return facts;
+}
+
+/** An accepted no-change: the host found the source file and left the finding open. */
+export function acceptedNoChange(claim: JudgedClaim): claim is JudgedClaim & {
+  readonly ground: NoChangeGround;
+  readonly source: string;
+  readonly because: string;
+} {
+  return (
+    claim.claimed === "no-change" &&
+    claim.judgement === "left-open" &&
+    claim.ground !== undefined &&
+    claim.source !== undefined &&
+    claim.because !== undefined
+  );
+}
+
+/** The accepted no-change answers, in disposition order, as stored on a left-open row. */
+export function acceptedNoChangeFacts(claims: readonly JudgedClaim[]): StoredNoChange[] {
+  return claims.filter(acceptedNoChange).map((claim) => ({
+    finding: claim.finding,
+    ground: claim.ground,
+    source: claim.source,
+    reason: claim.because,
+  }));
+}
+
+/**
+ * An accepted no-change that stops the pull request: the finding blocks, and
+ * it was not handed back to an external reviewer. A no-change is never a
+ * decline, so it is not handed back; the check stays so a later change cannot
+ * stop on one that was.
+ */
+export function blocksAsNoChange(
+  claim: JudgedClaim,
+  blockingIds: readonly string[],
+  handedBack: readonly string[],
+): boolean {
+  return (
+    acceptedNoChange(claim) &&
+    blockingIds.includes(claim.finding) &&
+    !handedBack.includes(claim.finding)
+  );
+}
+
+/** A blocking finding left open beside a no-change, with the answer the host posted. */
+export interface StoredAnswer {
+  readonly finding: string;
+  readonly claimed: "declined" | "deferred";
+  /** The canonical answer, or empty when the claim stands without one. */
+  readonly answer: string;
+}
+
+/**
+ * Declines and deferrals of blocking findings that stay open, in disposition
+ * order. A handed-back decline belongs to the external stage, not this notice.
+ */
+export function openAnswerFacts(
+  claims: readonly JudgedClaim[],
+  blockingIds: readonly string[],
+  handedBack: readonly string[],
+): StoredAnswer[] {
+  const answers: StoredAnswer[] = [];
+  for (const claim of claims) {
+    if (claim.claimed !== "declined" && claim.claimed !== "deferred") continue;
+    const stood =
+      claim.claimed === "declined"
+        ? claim.judgement === "accepted"
+        : claim.judgement === "deferred";
+    if (!stood) continue;
+    if (!blockingIds.includes(claim.finding) || handedBack.includes(claim.finding)) continue;
+    answers.push({ finding: claim.finding, claimed: claim.claimed, answer: claim.answer ?? "" });
+  }
+  return answers;
+}
+
+/** What one row for a head stores: the findings left open, and the notice's facts. */
+export interface StoredLeftOpen {
+  /** Ledger keys of the findings, each id with its fingerprint, not the bare id. */
+  readonly keys: readonly string[];
+  /** Accepted no-change answers, or null when this round's notice is `findings-open`. */
+  readonly noChange: readonly StoredNoChange[] | null;
+  readonly answered: readonly StoredAnswer[];
+}
+
+function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | null {
+  if (raw === undefined) return [];
+  if (!isJsonArray(raw)) return null;
+  const answers: StoredAnswer[] = [];
+  for (const item of raw) {
+    if (!isJsonRecord(item)) return null;
+    const finding = item["finding"];
+    const claimed = item["claimed"];
+    const answer = item["answer"];
+    if (typeof finding !== "string" || finding === "") return null;
+    if (claimed !== "declined" && claimed !== "deferred") return null;
+    if (typeof answer !== "string") return null;
+    answers.push({ finding, claimed, answer });
+  }
+  return answers;
+}
+
+/**
+ * The round row for one head. Null when it is missing, empty, or not whole:
+ * the fixer is asked again rather than skipping findings the row cannot name.
+ */
+export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null {
+  if (detail === null) return null;
+  const raw = detail["findings"];
+  if (!isJsonList(raw)) return null;
+  const keys: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || item === "") return null;
+    keys.push(item);
+  }
+  let noChange: readonly StoredNoChange[] | null = null;
+  if (detail["noChange"] !== undefined) {
+    noChange = storedNoChange(detail);
+    if (noChange === null) return null;
+  }
+  const answered = storedAnswers(detail["answered"]);
+  if (answered === null) return null;
+  return { keys, noChange, answered };
+}
+
+/** The stored items of findings this round did not judge, then this round's. */
+function withoutJudged<T extends { readonly finding: string }>(
+  previous: readonly T[],
+  judged: readonly string[],
+  next: readonly T[],
+): T[] {
+  return [...previous.filter((item) => !judged.includes(item.finding)), ...next];
+}
+
+/**
+ * The detail of the one left-open row. Findings already stored stay, and this
+ * round's are added. A bare id is not enough: the same id can name a new finding.
+ * An older answer of a finding in `judged` is dropped: this round answered it again.
+ */
+export function leftOpenDetail(
+  previous: StoredLeftOpen | null,
+  keys: readonly string[],
+  judged: readonly string[],
+  facts: readonly StoredNoChange[],
+  answers: readonly StoredAnswer[],
+): JsonObject {
+  const seen = new Set(previous?.keys ?? []);
+  const findings = [...(previous?.keys ?? [])];
+  for (const key of keys) {
+    if (key === "" || seen.has(key)) continue;
+    seen.add(key);
+    findings.push(key);
+  }
+  const noChange = withoutJudged(previous?.noChange ?? [], judged, facts);
+  const answered = withoutJudged(previous?.answered ?? [], judged, answers);
+  return {
+    findings,
+    ...(noChange.length === 0
+      ? {}
+      : {
+          noChange: noChange.map((fact): JsonObject => ({
+            finding: fact.finding,
+            ground: fact.ground,
+            source: fact.source,
+            reason: fact.reason,
+          })),
+        }),
+    ...(answered.length === 0
+      ? {}
+      : {
+          answered: answered.map((item): JsonObject => ({
+            finding: item.finding,
+            claimed: item.claimed,
+            answer: item.answer,
+          })),
+        }),
+  };
+}
+
+function plainSource(source: string): string {
+  // eslint-disable-next-line no-control-regex -- replacing control characters is the point
+  const cleaned = source.replace(/[`\u0000-\u001f\u007f\u2028\u2029]/gu, "?");
+  return cleaned.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Untrusted text cut to `maxChars` after the outbound guard. The guard's own
+ * truncation note is never the result: the input shrinks until the guarded
+ * text fits, so a later guard of the same text does not grow it.
+ */
+function fitGuarded(text: string, commandTags: readonly string[], maxChars: number): string {
+  if (maxChars <= 0 || text === "") return "";
+  let clip = text.slice(0, maxChars);
+  const guard = (value: string): string =>
+    guardOutbound(value, {
+      origin: "untrusted",
+      maxChars: value.length + 64,
+      commandTags,
+    }).text;
+  let guarded = guard(clip);
+  while ((guarded.length > maxChars || guarded.includes("\n")) && clip.length > 0) {
+    clip = clip.slice(0, -1);
+    guarded = guard(clip);
+  }
+  return guarded.includes("\n") ? "" : guarded;
+}
+
+/** A path as inline code. The guard breaks a mention inside the code span. */
+function asCode(text: string, commandTags: readonly string[], maxChars: number): string {
+  return `\`${fitGuarded(text, commandTags, maxChars)}\``;
+}
+
+function oneSentence(id: string, ground: string, sourceCode: string, reason: string): string {
+  const tail = reason === "" ? "" : ` ${reason}`;
+  const line = `${id} was left unchanged (${ground}). Source: ${sourceCode}.${tail}`;
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
+/**
+ * One sentence for an accepted no-change: the finding, the ground in plain
+ * words, the source file as inline code, and the fixer's reason. Both the
+ * reason and the source are untrusted. The sentence is what a summary and a
+ * thread reply quote.
+ */
+export function noChangeSentence(
+  claim: {
+    readonly finding: string;
+    readonly ground: NoChangeGround;
+    readonly source: string;
+    readonly because: string;
+  },
+  commandTags: readonly string[],
+): string {
+  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+  const source = asCode(plainSource(claim.source), commandTags, SOURCE_CAP);
+  return oneSentence(cleanId(claim.finding), GROUND_WORDS[claim.ground], source, because);
+}
+
+/** `body`, then `and N more` when some answers were left out of the field. */
+function andMore(body: string, rest: number): string {
+  if (rest === 0) return body;
+  const suffix = `and ${String(rest)} more`;
+  return body === "" ? suffix : `${body} ${suffix}`;
+}
+
+/**
+ * The `why` of a no-change notice: every accepted answer, shortened so the
+ * field stays within `maxChars` after the outbound guard. All share the room
+ * alike, and reasons give theirs up before paths. When the shortest text that
+ * still names every finding does not fit, as many as fit are named and the
+ * rest are counted (`and N more`).
+ */
+export function noChangeWhy(
+  facts: readonly StoredNoChange[],
+  commandTags: readonly string[],
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  const pieces = facts.map((fact) => ({
+    id: cleanId(fact.finding),
+    ground: GROUND_WORDS[fact.ground],
+    source: plainSource(fact.source),
+    reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+  }));
+  const sentence = (piece: (typeof pieces)[number], reasonCap: number, sourceCap: number): string =>
+    oneSentence(
+      piece.id,
+      piece.ground,
+      asCode(piece.source, commandTags, sourceCap),
+      fitGuarded(piece.reason, commandTags, reasonCap),
+    );
+  const fits = (text: string): boolean => {
+    if (text.length > maxChars) return false;
+    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
+    return !guarded.truncated && guarded.text.length <= maxChars;
+  };
+  for (const [reasonCap, sourceCap] of ROOM) {
+    const text = pieces.map((piece) => sentence(piece, reasonCap, sourceCap)).join(" ");
+    if (fits(text)) return text;
+  }
+  const [reasonCap, sourceCap] = ROOM[ROOM.length - 1] ?? [0, 10];
+  const sentences = pieces.map((piece) => sentence(piece, reasonCap, sourceCap));
+  for (let count = sentences.length - 1; count >= 0; count -= 1) {
+    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
+    if (fits(text)) return text;
+  }
+  const only = andMore("", sentences.length);
+  return fits(only) ? only : only.slice(0, Math.max(0, maxChars));
+}
+
+function answerSentence(item: StoredAnswer, commandTags: readonly string[]): string {
+  const said = fitGuarded(item.answer.replace(/\s+/gu, " ").trim(), commandTags, 300);
+  const id = cleanId(item.finding);
+  return said === "" ? `${id} was ${item.claimed}.` : `${id}: ${said}`;
+}
+
+/** Companion answers, as many as fit in `maxChars`, then `and N more`. */
+function answeredWhy(
+  answers: readonly StoredAnswer[],
+  commandTags: readonly string[],
+  maxChars: number,
+): string {
+  if (maxChars <= 0 || answers.length === 0) return "";
+  const sentences = answers.map((item) => answerSentence(item, commandTags));
+  const fits = (text: string): boolean => {
+    if (text.length > maxChars) return false;
+    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
+    return !guarded.truncated && guarded.text.length <= maxChars;
+  };
+  for (let count = sentences.length; count >= 0; count -= 1) {
+    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
+    if (text !== "" && fits(text)) return text;
+  }
+  return "";
+}
+
+/**
+ * The no-change notice, then the other blocking findings left open and what
+ * was answered for them. The no-change answers keep most of the field.
+ */
+export function noChangeNoticeWhy(
+  facts: readonly StoredNoChange[],
+  answers: readonly StoredAnswer[],
+  commandTags: readonly string[],
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  if (answers.length === 0) return noChangeWhy(facts, commandTags, maxChars);
+  const reserved = Math.min(Math.floor(maxChars / 2), 400);
+  const lead = noChangeWhy(facts, commandTags, Math.max(1, maxChars - reserved));
+  const room = maxChars - lead.length - (lead === "" ? 0 : 1);
+  const tail = answeredWhy(answers, commandTags, Math.max(0, room));
+  if (tail === "") return lead;
+  if (lead === "") return tail;
+  const joined = `${lead} ${tail}`;
+  return joined.length <= maxChars ? joined : joined.slice(0, maxChars);
+}
+
 /** One host-written statement per finding: what was claimed and what the host found. */
-function statement(claim: JudgedClaim): string {
+function statement(claim: JudgedClaim, commandTags: readonly string[]): string {
+  if (acceptedNoChange(claim)) return noChangeSentence(claim, commandTags);
   const why = claim.reason === undefined ? "" : ` (${cleanId(claim.reason)})`;
   return `${cleanId(claim.finding)}: claimed ${claim.claimed}, ${claim.judgement}${why}`;
 }
@@ -207,11 +657,12 @@ export function renderThreadReply(
 ): string {
   const guard = (text: string, maxChars: number): string =>
     guardOutbound(text, { origin: "untrusted", maxChars, commandTags: settings.commandTags }).text;
+  const said = claim === null ? "" : statement(claim, settings.commandTags);
   const first =
     claim === null
       ? "**Hail:** the fixer gave no disposition for this thread; the reply below is its own and the thread stays open."
       : claim.answer === undefined
-        ? `**Hail:** ${statement(claim)}.`
+        ? `**Hail:** ${said.endsWith(".") ? said : `${said}.`}`
         : guard(claim.answer, 500);
   const marker = replyMarker(reply.threadId, newHead, settings);
   const open = claim !== null && nothingProved(claim) ? [PERSON_DECIDES, ""] : [];
@@ -486,7 +937,7 @@ export function renderFixSummary(
     }).text,
   ];
   if (judged.length > 0) lines.push("", "What the host found:");
-  for (const claim of judged) lines.push(`- ${statement(claim)}`);
+  for (const claim of judged) lines.push(`- ${statement(claim, settings.commandTags)}`);
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }

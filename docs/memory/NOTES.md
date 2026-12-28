@@ -12,6 +12,33 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: One left-open row, and a kept commit is named
+
+### Current state
+
+- A round that leaves findings open stores them in one row for that commit, with the facts of a no-change notice. A later job posts that notice from the row and does not ask a model about those findings. A finding that is new since the row still reaches the fixer.
+- An accepted no-change stops the pull request only when that finding blocks. Beside other open blocking findings the notice names those too. An advisory no-change does not skip the summary.
+- When the fixer made a commit and did not answer every finding, the commit is kept and not pushed, and the notice says so.
+
+### Next steps
+
+- None from this change.
+
+---
+
+## 2026-12-28: A no-change answer stops only a blocking finding
+
+### Current state
+
+- A round of only advisory no-change answers posts the summary and goes on. A blocking finding left unchanged still posts one notice, stored with the left-open rows so a later job says the same thing once, and the notice points at the review command.
+- A commit is not pushed when the fixer gave answers and none of them claims a fix; the work is kept. A source that is not a file of the commit is its own notice. A failed lookup of that file retries and does not mark the finding left open.
+
+### Next steps
+
+- None from this change.
+
+---
+
 ## 2026-12-27: Another program's merge queue throws a pull request out
 
 ### Current state

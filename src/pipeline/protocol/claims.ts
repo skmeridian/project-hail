@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { isAbort } from "../../runners/direct/errors.js";
 import type { Disposition, FixClaimCheck } from "../types.js";
 
 /** One instruction line taken from a trusted pull request body, with the id prompts and declines use for it. */
@@ -211,6 +212,62 @@ export function judgeDecline(
     };
   }
   return { kind: "accepted", spec };
+}
+
+/** What the host made of a `no-change`. Either way the finding stays open. */
+export type NoChangeJudgement =
+  | { readonly kind: "left-open" }
+  | { readonly kind: "rejected"; readonly reason: "source-not-file" }
+  | { readonly kind: "infra-error" };
+
+/**
+ * Whether `text` is a path inside the repository. The same rule as the
+ * checkout's own check: pipeline code cannot import that helper. Anything
+ * else is never looked up, so a path cannot leave the tree.
+ */
+function isCheckoutPath(text: string): boolean {
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (text === "" || /[\u0000-\u001f\u007f\\:]/u.test(text)) return false;
+  return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+function brokenSeal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "WorkspaceTamperedError"
+  );
+}
+
+/**
+ * Judges a `no-change` answer against the git mode of its `source`.
+ *
+ * Invariant: `source` must be an existing regular file of the checkout
+ * (`100644` or `100755`) at the judged commit. A missing path, a directory,
+ * a symlink (`120000`) and any path that could leave the repository are
+ * `source-not-file`, the same as any other rejected answer. An unsafe path
+ * is rejected without calling `lookup`, so the lookup cannot make it a file.
+ * A lookup that fails is an `infra-error`: nothing was measured. An abort
+ * and a broken git-directory seal are not that: they propagate.
+ * The answer closes nothing: the finding stays open.
+ */
+export async function judgeNoChange(
+  source: string,
+  lookup: (source: string) => Promise<string | null>,
+): Promise<NoChangeJudgement> {
+  if (!isCheckoutPath(source)) return { kind: "rejected", reason: "source-not-file" };
+  let mode: string | null;
+  try {
+    mode = await lookup(source);
+  } catch (error) {
+    if (isAbort(error) || brokenSeal(error)) throw error;
+    return { kind: "infra-error" };
+  }
+  if (mode !== "100644" && mode !== "100755") {
+    return { kind: "rejected", reason: "source-not-file" };
+  }
+  return { kind: "left-open" };
 }
 
 /** What the host knows when it considers resolving a review thread after a fixer's reply. */

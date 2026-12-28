@@ -187,6 +187,24 @@ describe("fix schema", () => {
     });
   });
 
+  it("accepts a no-change, and leaves an escaping path for the host to reject", () => {
+    const kept = {
+      finding: "F4",
+      kind: "no-change" as const,
+      ground: "not-ours" as const,
+      reason: "The upstream copy has to change.",
+      source: "vendor/header.js",
+    };
+    const parsed = validateResult("fix", { ...fix, dispositions: [kept] });
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.deepEqual(parsed.value.dispositions[0], kept);
+    assert.equal(
+      validateResult("fix", { ...fix, dispositions: [{ ...kept, source: "../outside" }] }).ok,
+      true,
+    );
+  });
+
   it("does not assume a thread reply resolves the thread", () => {
     const parsed = validateResult("fix", {
       summary: "s",
@@ -217,6 +235,30 @@ describe("fix schema", () => {
       },
     ],
     ["a missing start head", { summary: "s" }],
+    [
+      "a no-change without a source",
+      {
+        ...fix,
+        dispositions: [
+          { finding: "F4", kind: "no-change", ground: "not-ours", reason: "Upstream." },
+        ],
+      },
+    ],
+    [
+      "a no-change with an unknown ground",
+      {
+        ...fix,
+        dispositions: [
+          {
+            finding: "F4",
+            kind: "no-change",
+            ground: "elsewhere",
+            reason: "Upstream.",
+            source: "vendor/header.js",
+          },
+        ],
+      },
+    ],
     [
       "a deferral without a tracking reference",
       { ...fix, dispositions: [{ finding: "F1", kind: "deferred", note: "later" }] },

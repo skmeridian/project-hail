@@ -744,6 +744,29 @@ export class GitHost implements HostGit {
     return read.exitCode === 0 && read.stdout.trim() === "blob";
   }
 
+  async fileMode(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (!isTreePath(file) || !isCommitId(sha)) return null;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    // A missing name exits 1. Exit 128 and every other failure throw: an unreadable commit is not a missing file.
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...at(workspace, signal), okExitCodes: [0, 1] },
+    );
+    if (read.exitCode !== 0) return null;
+    const commit = read.stdout.trim();
+    if (!isCommitId(commit)) return null;
+    const listed = await this.options.git.run(
+      ["ls-tree", "-z", "--full-tree", commit, "--", file],
+      { ...at(workspace, signal), env: { GIT_LITERAL_PATHSPECS: "1" } },
+    );
+    return listedFileMode(listed.stdout, file);
+  }
+
   async resolveCommit(
     workspace: Workspace,
     sha: string,
@@ -1027,6 +1050,29 @@ function assertPlainRemote(remote: string, slug: string): void {
   if (carries) {
     throw new WriteRefusedError(PUSH_OP, slug, "the remote URL carries credentials of its own");
   }
+}
+
+/**
+ * Whether `text` is a path inside a commit. The same rule as the checkout's
+ * path check. Anything else is never passed to git.
+ */
+function isTreePath(text: string): boolean {
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
+  if (text === "" || /[\u0000-\u001f\u007f\\:]/u.test(text)) return false;
+  return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+/**
+ * The mode git prints for `file` in `ls-tree -z` output, or null when that
+ * path is absent. The mode is the entry's own, so a symlink stays `120000`
+ * and is not followed.
+ */
+export function listedFileMode(stdout: string, file: string): string | null {
+  for (const entry of splitOutput(stdout, "nul")) {
+    const match = /^(\d{6}) (?:blob|tree|commit) [0-9a-f]+\t(.*)$/su.exec(entry);
+    if (match?.[2] === file) return match[1] ?? null;
+  }
+  return null;
 }
 
 /** Options that make a git call use the host's git directory and never discover one. */

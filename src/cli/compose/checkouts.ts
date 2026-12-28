@@ -552,6 +552,11 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             : { kind: "not-run" };
         return { shaOnBranch, testExists, run };
       },
+      sourceFile: async (file) => {
+        if (!isRepoPath(file)) return null;
+        // Not the commit of a round that is not pushed: its author must not cite a file it just added.
+        return hostGit.fileMode(workspace, landed ?? start, file, signal);
+      },
     };
   };
 
