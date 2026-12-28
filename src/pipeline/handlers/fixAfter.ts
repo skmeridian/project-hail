@@ -204,7 +204,7 @@ const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").s
 const REASON_CAP = 500;
 
 const GROUND_WORDS: Readonly<Record<NoChangeGround, string>> = {
-  "not-ours": "a copy taken from elsewhere or generated, so its source has to change",
+  "not-ours": "a copy from outside this repository, so its source has to change",
   "needs-person": "it needs something only a person can supply or approve",
   "repo-rule": "the repository's written rules forbid the change",
   "not-a-problem": "the finding is wrong",

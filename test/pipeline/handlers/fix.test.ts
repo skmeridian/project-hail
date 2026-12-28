@@ -1275,7 +1275,7 @@ test("a round that only leaves findings unchanged posts one notice and no summar
   const told = JSON.stringify(notices(outcome)[0]);
   assert.match(told, /fixer-no-change/u);
   assert.match(told, /left unchanged/u);
-  assert.match(told, /copy taken from elsewhere or generated/u);
+  assert.match(told, /copy from outside this repository/u);
   assert.match(told, /vendor\/header\.js/u);
   assert.match(told, /The upstream copy has to change/u);
   assert.match(told, /repository's written rules forbid/u);
