@@ -582,6 +582,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     const looked = await decideFirst(deps, {
       ...{ ctx, scope, threadKey, pull, headSha, fix, findings, files, asksAgain, at },
+      open: all,
       blockingIds: work.blockingIds,
       specLines: instructions.specLines,
       commandTags: settings.commandTags,

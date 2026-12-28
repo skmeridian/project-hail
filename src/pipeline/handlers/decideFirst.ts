@@ -52,7 +52,10 @@ export interface DecideFirstRequest {
   readonly pull: PullRequest;
   readonly headSha: string;
   readonly fix: FixSettings;
+  /** What the fixer would get. A finding answered at this head may be left out already. */
   readonly findings: readonly StoredFinding[];
+  /** Every finding that is open at this head, answered or not. */
+  readonly open: readonly StoredFinding[];
   readonly blockingIds: readonly string[];
   readonly files: readonly ChangedFile[];
   readonly specLines: readonly string[];
@@ -605,7 +608,7 @@ export async function decideFirst(
 
   const spec = diffHash(request.specLines.join("\n"));
   const stored = await load(deps, request.threadKey, headSha);
-  const remembered = withheldHere(stored.here, headSha, blocking);
+  const remembered = withheldHere(stored.here, headSha, request.open);
   const answered = answeredKeys(stored.here);
   const pending = blocking.filter((finding) => !answered.has(leftOpenKey(headSha, finding)));
   if (pending.length === 0) {
