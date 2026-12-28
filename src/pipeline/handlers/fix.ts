@@ -164,7 +164,9 @@ interface QueueWork {
  * - When `fix.decide_first` is on, one read-only call on the fixer's agent
  *   can withhold a blocking finding. When that call will ask, carry or stop,
  *   the pull request leaves the merge queue first. It is not a fix round and
- *   not a fixer retry. A person's `bot:fix` or `bot:retry` skips that round,
+ *   not a fixer retry. An answer that cannot be read is asked once more;
+ *   still unreadable, or out of time, it stops in one notice and the fixer
+ *   does not run. A person's `bot:fix` or `bot:retry` skips that round,
  *   and a decision stored before the request is not used again.
  * - A declined external finding is recorded as declined, not as that
  *   reviewer's approval. The external stage looks once more; when the

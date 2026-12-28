@@ -12,6 +12,18 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: An unreadable decision stops
+
+### Current state
+
+- An answer the read-only decision cannot read is asked once more in the same checkout, inside its own time limit, and that second question is stored before it is asked ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Still unreadable, or out of time, one `decision-unanswered` notice is posted, nothing is pushed, and the fixer does not run. No decision fact is stored and the finding is not counted as told. A person's fix or retry command is the way past that notice. No capacity, a pause, or a refused ticket waits and is tried again. A readable "leave it" the host cannot prove is still "fix it".
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
 ## 2026-12-28: The read-only decision runs before a fix
 
 ### Current state

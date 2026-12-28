@@ -4,23 +4,29 @@
  * checkout. A withhold is a no-change fact on the left-open row. The call is
  * not a fix round and not a fixer retry.
  *
- * A failure of this call (capacity, timeout, launch, an unreadable answer, a
- * refused ticket) ends the step for this job and hands every finding to the
- * fixer. An abort, a lost lease, withdrawn consent and a paused runner still
- * propagate. The round of a person's `bot:fix` or `bot:retry` skips the step.
- * A decision fact from before that request is not used again.
+ * An answer that arrives and cannot be read is asked once more, in this
+ * checkout, inside the step's own time limit. That second question is stored
+ * before it is asked, so a crash or a later job does not ask it again. Still
+ * unreadable, or out of time: one notice, no fixer, and no decision fact.
+ * No answer at all (no capacity, a pause, a refused ticket) waits like any
+ * other agent step, and so does a checkout or launch failure. Nothing is
+ * handed to the fixer because the decision failed. An abort, a lost lease
+ * and withdrawn consent propagate. The round of a person's fix or retry
+ * command skips the step. A decision fact from before that request is not
+ * used again.
  */
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
-import { LeaseLostError, RunnersPausedError } from "../../core/types.js";
-import type { HandlerContext, Logger } from "../../core/types.js";
+import { LeaseLostError, RunnersPausedError, TransientError } from "../../core/types.js";
+import type { HandlerContext, JsonObject, Logger } from "../../core/types.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import type { RunResult } from "../../runners/types.js";
 import { judgeDecision, parseDecision } from "../protocol/decision.js";
+import { extractResultBlock } from "../protocol/extract.js";
 import { sameFinding } from "../types.js";
-import type { DecisionFile, FindingFingerprint } from "../types.js";
-import { openTicket, runTicket } from "./agentTurn.js";
-import type { TurnInput } from "./agentTurn.js";
+import type { DecisionFile, FindingFingerprint, ParsedResult } from "../types.js";
+import { NoAgentNowError, openTicket, runTicket } from "./agentTurn.js";
+import type { Ticket, TurnInput } from "./agentTurn.js";
 import { TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import { renderDecisionPrompt } from "./decidePrompt.js";
@@ -35,6 +41,7 @@ import {
   noChangeNoticeWhy,
   noChangeWhat,
   storedLeftOpen,
+  unansweredDecisionWhy,
 } from "./fixAfter.js";
 import type {
   NamedRef,
@@ -46,14 +53,26 @@ import type {
 import type { FixSettings } from "./fixPorts.js";
 import { LEFT_OPEN_EFFECT } from "./fixWork.js";
 import { fixTurn } from "./fixRound.js";
+import { tagHint } from "../notices.js";
 import type { NoticeContext } from "../notices.js";
 import type { AgentStepDeps, Checkout, RoleSettings } from "./ports.js";
 import { readConsentOrRetry, ConsentWithdrawnError } from "./post.js";
+import { repairPrompt } from "./reviewPrompt.js";
 import type { StoredFinding } from "./reviewPrompt.js";
 import { diffHash } from "./reviewedBase.js";
 import { watchRuns } from "./runWatch.js";
-import { stopNotice, stopWith, withoutConsent } from "./shared.js";
+import { refusalStop, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import { waitNotices } from "./pausedNotice.js";
+
+/**
+ * The second question was stored at this head. A later job does not ask it
+ * again. Cleared when that question is answered, or when it never ran and
+ * the job will wait.
+ */
+export const FIX_DECISION_UNANSWERED_EFFECT = "fix-decision-unanswered";
+
+/** The one notice for a decision that gave no answer the host could read. */
+const DECISION_UNANSWERED = "decision-unanswered";
 
 /** What the fix handler needs the step to decide, and what it does with the answer. */
 export interface DecideFirstRequest {
@@ -549,13 +568,6 @@ async function judgeAsked(
     nonce,
     findingIds: toAsk.map((finding) => finding.id),
   });
-  const unreadable = parsed.findings.every(
-    (item) => item.decision.kind === "none" && item.decision.why === "unreadable",
-  );
-  if (unreadable) {
-    skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, headSha, baseline);
-  }
   const paths = unique(
     parsed.findings.flatMap((item) =>
       item.decision.kind === "answer"
@@ -563,14 +575,8 @@ async function judgeAsked(
         : [],
     ),
   );
-  let read: readonly DecisionFile[];
-  try {
-    read = await filesAt(asked.checkout, headSha, paths, request.files);
-  } catch (error) {
-    if (propagates(error)) throw error;
-    skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, headSha, baseline);
-  }
+  // A file that cannot be read is a failure of the step, not a reason to edit.
+  const read = await filesAt(asked.checkout, headSha, paths, request.files);
   const withheld: StoredNoChange[] = [];
   const decided: StoredDecided[] = [];
   let wrong = 0;
@@ -639,25 +645,325 @@ async function judgeAsked(
   return finish(deps, request, mergeFacts(withheld, baseline));
 }
 
+type BlockFailure = Extract<ParsedResult<unknown>, { ok: false }>;
+
+/** Wall time and reported run time, so the second question stays inside the step's limit. */
+interface BudgetClock {
+  readonly budget: number;
+  readonly startedAt: number;
+  usedMs: number;
+}
+
+interface AskScene {
+  readonly deps: AgentStepDeps;
+  readonly request: DecideFirstRequest;
+  readonly asked: Asked;
+  readonly clock: BudgetClock;
+}
+
+type Shot = { readonly kind: "ran" | "timeout"; readonly result: RunResult } | "again";
+
+type FirstAsk =
+  | { readonly kind: "ran" | "timeout"; readonly result: RunResult }
+  | { readonly kind: "refused"; readonly outcome: OutcomeWithFollowUps }
+  | { readonly kind: "model" };
+
+type RepairShot =
+  | { readonly kind: "read"; readonly result: RunResult }
+  | { readonly kind: "unread"; readonly why: BlockFailure["why"] }
+  | { readonly kind: "timeout" }
+  | { readonly kind: "halted" }
+  | { readonly kind: "refused"; readonly outcome: OutcomeWithFollowUps };
+
+function unansweredKey(request: DecideFirstRequest) {
+  const { threadKey, headSha } = request;
+  return { threadKey, kind: FIX_DECISION_UNANSWERED_EFFECT, key: headSha, head: headSha };
+}
+
+/** A failure the worker waits out. A crash, an abort and a lost lease are not. */
+function canWait(error: unknown): boolean {
+  return error instanceof TransientError || error instanceof RunnersPausedError;
+}
+
+function timeLeft(scene: AskScene): number {
+  const wall = scene.request.ctx.clock.now().getTime() - scene.clock.startedAt;
+  const spent = Number.isFinite(wall) ? Math.max(scene.clock.usedMs, wall) : scene.clock.usedMs;
+  return scene.clock.budget - spent;
+}
+
+function take(scene: AskScene, result: RunResult): void {
+  if (Number.isFinite(result.durationMs) && result.durationMs > 0) {
+    scene.clock.usedMs += result.durationMs;
+  }
+}
+
+function modelAllowed(request: DecideFirstRequest, ticket: Ticket): boolean {
+  return request.fix.decideFirst.models.includes(ticket.model ?? "");
+}
+
+function openBlockingIds(request: DecideFirstRequest): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  const add = (id: string): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    ids.push(id);
+  };
+  for (const finding of request.open) {
+    if (request.blockingIds.includes(finding.id)) add(finding.id);
+  }
+  for (const finding of request.declined) add(finding.id);
+  return ids;
+}
+
+function detailWhy(detail: JsonObject | null | undefined): string {
+  const why = detail?.["why"];
+  return typeof why === "string" && why !== "" ? why : "missing";
+}
+
+async function dropTicket(deps: AgentStepDeps, ticket: Ticket): Promise<void> {
+  await deps.budget.release(ticket.reservationId);
+  await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
+}
+
+async function forgetUnanswered(deps: AgentStepDeps, request: DecideFirstRequest): Promise<void> {
+  await deps.kit.effects.clearHead(
+    request.threadKey,
+    FIX_DECISION_UNANSWERED_EFFECT,
+    request.headSha,
+  );
+}
+
+/** One notice. It names no finding as told: nothing was judged. */
+function unansweredNotice(request: DecideFirstRequest): DecideStop {
+  const { tags } = request.scope.settings;
+  const ask = `Comment ${tagHint(tags.fix)} to make the change, or ${tagHint(tags.retry)} to try again.`;
+  const notice = stopNotice(
+    "fix-failed",
+    request.at,
+    {
+      reason: DECISION_UNANSWERED,
+      what: "The read-only look before a fix got no answer it could read.",
+      why: unansweredDecisionWhy(openBlockingIds(request), request.unreadable),
+    },
+    [ask],
+  );
+  return {
+    kind: "stop",
+    outcome: stopWith(notice, "a read-only look got no answer it could read"),
+  };
+}
+
+/** Records the stop once. A later job at this head does not log it again. */
+async function noteStop(
+  deps: AgentStepDeps,
+  request: DecideFirstRequest,
+  why: string,
+): Promise<void> {
+  const key = unansweredKey(request);
+  const standing = await standingRow(deps.kit, request.scope, key);
+  const stored = standing?.state === "confirmed";
+  const logged = stored && standing?.detail?.["stopped"] === true;
+  const detail = { why, stopped: true };
+  if (stored) {
+    if (!logged) await describeEffect(deps.kit, request.scope, key, detail);
+  } else {
+    await markDone(deps.kit, request.scope, key, detail);
+  }
+  if (logged) return;
+  request.ctx.log.event("fix.decide.stopped", {
+    head: request.headSha,
+    reason: why === "timeout" ? "timeout" : "unreadable",
+  });
+}
+
+async function stopUnanswered(
+  deps: AgentStepDeps,
+  request: DecideFirstRequest,
+  why: string,
+): Promise<DecideStop> {
+  await noteStop(deps, request, why);
+  return unansweredNotice(request);
+}
+
+/**
+ * The second question was already stored at this head. Ask nothing. When the
+ * notice was posted, post nothing more.
+ */
+async function heldUnanswered(
+  deps: AgentStepDeps,
+  request: DecideFirstRequest,
+): Promise<DecideStop | null> {
+  const standing = await standingRow(deps.kit, request.scope, unansweredKey(request));
+  if (standing?.state !== "confirmed") return null;
+  const terminal = await standingRow(deps.kit, request.scope, {
+    threadKey: request.threadKey,
+    kind: TERMINAL_NOTICE_EFFECT,
+    key: request.headSha,
+    head: request.headSha,
+  });
+  if (terminal?.state === "confirmed" && terminal.detail?.["reason"] === DECISION_UNANSWERED) {
+    return {
+      kind: "stop",
+      outcome: {
+        kind: "done",
+        reason: DECISION_UNANSWERED,
+        summary: `stopped: ${DECISION_UNANSWERED}`,
+        followUps: [],
+      },
+    };
+  }
+  await noteStop(deps, request, detailWhy(standing.detail));
+  return unansweredNotice(request);
+}
+
+async function runOnce(
+  scene: AskScene,
+  turn: TurnInput,
+  ticket: Ticket,
+  prompt: string,
+): Promise<Shot> {
+  const { deps, request, asked } = scene;
+  const { ctx, checkout } = asked;
+  const result = await runTicket(deps, turn, ticket, {
+    prompt,
+    nonce: asked.nonce,
+    cwd: checkout.cwd,
+    scratchDir: checkout.scratchDir,
+    workspaceId: checkout.workspaceId,
+    headSha: request.headSha,
+    watch: watchRuns(deps.kit, ctx),
+    onActivity: () => ctx.activity(),
+    onProcessLeft: () => {
+      asked.processLeft.current = true;
+    },
+  });
+  if (ctx.signal.aborted) throw abortError(ctx.signal);
+  if (asked.processLeft.current || result.processLeft === true) {
+    throw new TransientError("the agent could not run (launch)");
+  }
+  if (result.timedOut || result.idleKilled) return { kind: "timeout", result };
+  if (!result.ok) {
+    const event = exhaustionEventFor(ticket.runner.id, result.failure, ticket.runner.local);
+    if (event !== null) {
+      await deps.onExhaustion(event, {
+        threadKey: request.threadKey,
+        role: turn.role,
+        runner: ticket.runner.id,
+      });
+      return "again";
+    }
+    throw new TransientError(`the agent could not run (${result.failure.class})`);
+  }
+  return { kind: "ran", result };
+}
+
+/** The first question. A model that is not on the list is not a failure of the call. */
+async function askFirst(scene: AskScene, turn: TurnInput, prompt: string): Promise<FirstAsk> {
+  const { deps, request } = scene;
+  let exhausted = false;
+  for (let tries = 0; tries <= deps.runners.ids().length; tries += 1) {
+    const opened = await openTicket(deps, turn);
+    if ("kind" in opened) return { kind: "refused", outcome: refusalStop(opened, request.at) };
+    if (!modelAllowed(request, opened)) {
+      await dropTicket(deps, opened);
+      if (exhausted) throw new NoAgentNowError("the decision step has no named model left to ask");
+      return { kind: "model" };
+    }
+    const shot = await runOnce(scene, turn, opened, prompt);
+    if (shot === "again") {
+      exhausted = true;
+      continue;
+    }
+    return shot;
+  }
+  throw new NoAgentNowError("every runner for the role reported exhaustion");
+}
+
+/** The one repair, after its row is stored. A wait clears that row so the next job can ask again. */
+async function settleRepair(
+  scene: AskScene,
+  turn: TurnInput,
+  ticket: Ticket,
+  prompt: string,
+): Promise<RepairShot> {
+  const { deps, request, asked } = scene;
+  let current = ticket;
+  for (let tries = 0; tries <= deps.runners.ids().length; tries += 1) {
+    const shot = await runOnce(scene, turn, current, prompt);
+    if (shot === "again") {
+      const next = await openTicket(deps, turn);
+      if ("kind" in next) {
+        await forgetUnanswered(deps, request);
+        return { kind: "refused", outcome: refusalStop(next, request.at) };
+      }
+      if (!modelAllowed(request, next)) {
+        await dropTicket(deps, next);
+        return { kind: "halted" };
+      }
+      current = next;
+      continue;
+    }
+    take(scene, shot.result);
+    if (shot.kind === "timeout") return { kind: "timeout" };
+    const block = extractResultBlock(shot.result.finalMessage, { nonce: asked.nonce });
+    if (!block.ok) return { kind: "unread", why: block.why };
+    return { kind: "read", result: shot.result };
+  }
+  throw new NoAgentNowError("every runner for the role reported exhaustion");
+}
+
+async function askRepair(
+  scene: AskScene,
+  turn: TurnInput,
+  failure: BlockFailure,
+  previous: string,
+): Promise<DecideResult> {
+  const { deps, request, asked } = scene;
+  const limit = timeLeft(scene);
+  if (limit <= 0) return stopUnanswered(deps, request, "timeout");
+  const repairTurn: TurnInput = { ...turn, settings: decisionSettings(turn.settings, limit) };
+  const prompt = repairPrompt(failure, asked.nonce, previous);
+  const opened = await openTicket(deps, repairTurn);
+  if ("kind" in opened) return { kind: "stop", outcome: refusalStop(opened, request.at) };
+  if (!modelAllowed(request, opened)) {
+    await dropTicket(deps, opened);
+    return stopUnanswered(deps, request, failure.why);
+  }
+  // Before the call: a crash here leaves the row, and the next job does not ask again.
+  try {
+    await markDone(deps.kit, request.scope, unansweredKey(request), { why: failure.why });
+  } catch (error) {
+    await dropTicket(deps, opened);
+    throw error;
+  }
+  let shot: RepairShot;
+  try {
+    shot = await settleRepair(scene, repairTurn, opened, prompt);
+  } catch (error) {
+    if (canWait(error)) await forgetUnanswered(deps, request);
+    throw error;
+  }
+  if (shot.kind === "refused") return { kind: "stop", outcome: shot.outcome };
+  if (shot.kind === "halted") return stopUnanswered(deps, request, failure.why);
+  if (shot.kind === "read") {
+    request.ctx.log.event("fix.decide.repair", { head: request.headSha, outcome: "read" });
+    await forgetUnanswered(deps, request);
+    return judgeAsked(deps, request, asked, shot.result);
+  }
+  const outcome = shot.kind === "timeout" ? "timeout" : "unreadable";
+  request.ctx.log.event("fix.decide.repair", { head: request.headSha, outcome });
+  const why = shot.kind === "timeout" ? "timeout" : shot.why;
+  return stopUnanswered(deps, request, why);
+}
+
 async function runAsked(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
   asked: Asked,
 ): Promise<DecideResult> {
-  const { ctx, checkout, toAsk, baseline } = asked;
+  const { ctx, toAsk, baseline } = asked;
   const { headSha, fix } = request;
-  const opened = await openTicket(deps, asked.turn);
-  if ("kind" in opened) {
-    skip(ctx.log, headSha, opened.kind);
-    return go(request.findings, headSha, baseline);
-  }
-  const model = opened.model ?? "";
-  if (!fix.decideFirst.models.includes(model)) {
-    await deps.budget.release(opened.reservationId);
-    await deps.runs.finish(opened.runId, { state: "exited", exitCode: null, failure: null });
-    skip(ctx.log, headSha, "model");
-    return go(request.findings, headSha, baseline);
-  }
   const rendered = renderDecisionPrompt({
     findings: toAsk.map((finding) => ({
       id: finding.id,
@@ -671,47 +977,25 @@ async function runAsked(
     maxDataChars: asked.turn.settings.maxDataChars,
     nonce: asked.nonce,
   });
-  const result = await runTicket(deps, asked.turn, opened, {
-    prompt: rendered.text,
-    nonce: asked.nonce,
-    cwd: checkout.cwd,
-    scratchDir: checkout.scratchDir,
-    workspaceId: checkout.workspaceId,
-    headSha,
-    watch: watchRuns(deps.kit, ctx),
-    onActivity: () => ctx.activity(),
-    onProcessLeft: () => {
-      asked.processLeft.current = true;
-    },
-  });
-  if (ctx.signal.aborted) throw abortError(ctx.signal);
-  if (asked.processLeft.current || result.processLeft === true) {
-    skip(ctx.log, headSha, "launch");
+  const scene: AskScene = {
+    ...{ deps, request, asked },
+    clock: { budget: fix.decideFirst.timeoutMs, startedAt: ctx.clock.now().getTime(), usedMs: 0 },
+  };
+  const first = await askFirst(scene, asked.turn, rendered.text);
+  if (first.kind === "refused") return { kind: "stop", outcome: first.outcome };
+  if (first.kind === "model") {
+    skip(ctx.log, headSha, "model");
     return go(request.findings, headSha, baseline);
   }
-  if (result.timedOut || result.idleKilled) {
-    skip(ctx.log, headSha, "timeout");
-    return go(request.findings, headSha, baseline);
+  take(scene, first.result);
+  if (first.kind === "timeout") return stopUnanswered(deps, request, "timeout");
+  const block = extractResultBlock(first.result.finalMessage, { nonce: asked.nonce });
+  if (!block.ok) {
+    ctx.log.event("fix.decide.unreadable", { head: headSha, why: block.why });
+    if (timeLeft(scene) <= 0) return stopUnanswered(deps, request, "timeout");
+    return askRepair(scene, asked.turn, block, first.result.finalMessage);
   }
-  if (!result.ok) {
-    const event = exhaustionEventFor(opened.runner.id, result.failure, opened.runner.local);
-    if (event !== null) {
-      await deps.onExhaustion(event, {
-        threadKey: request.threadKey,
-        role: asked.turn.role,
-        runner: opened.runner.id,
-      });
-      skip(ctx.log, headSha, result.failure.class);
-      return go(request.findings, headSha, baseline);
-    }
-    if (result.failure.class === "capacity" || result.failure.class === "launch") {
-      skip(ctx.log, headSha, result.failure.class);
-      return go(request.findings, headSha, baseline);
-    }
-    skip(ctx.log, headSha, "unreadable");
-    return go(request.findings, headSha, baseline);
-  }
-  return judgeAsked(deps, request, asked, result);
+  return judgeAsked(deps, request, asked, first.result);
 }
 
 /**
@@ -751,20 +1035,15 @@ export async function decideFirst(
     skip(ctx.log, headSha, "answered");
     return finish(deps, request, remembered);
   }
+  const held = await heldUnanswered(deps, request);
+  if (held !== null) return held;
 
-  let checkout: Checkout;
-  try {
-    checkout = await deps.checkouts.acquire({
-      ...{ pull: request.pull, headSha, threadKey: request.threadKey, jobId: ctx.job.id },
-      profile: "read-only",
-      signal: ctx.signal,
-      onActivity: () => ctx.activity(),
-    });
-  } catch (error) {
-    if (propagates(error)) throw error;
-    skip(ctx.log, headSha, "checkout");
-    return go(findings, headSha, remembered);
-  }
+  const checkout = await deps.checkouts.acquire({
+    ...{ pull: request.pull, headSha, threadKey: request.threadKey, jobId: ctx.job.id },
+    profile: "read-only",
+    signal: ctx.signal,
+    onActivity: () => ctx.activity(),
+  });
 
   const processLeft = { current: false };
   try {

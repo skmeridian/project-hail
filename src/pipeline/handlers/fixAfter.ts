@@ -892,6 +892,38 @@ function andMore(body: string, rest: number): string {
 }
 
 /**
+ * Why a decision that could not be read stopped. Nothing was judged. Every
+ * open blocking finding that fits is named; the rest are counted. A finding
+ * whose text could not be read is said so, and is not named here.
+ */
+export function unansweredDecisionWhy(
+  ids: readonly string[],
+  unreadable: number,
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  const lead = "Nothing was judged.";
+  const unread = unreadable > 0 ? "Some findings could not be read." : "";
+  const seen = new Set<string>();
+  const sentences: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = cleanId(id);
+    sentences.push(label === "" ? "One finding stays open." : `${label} stays open.`);
+  }
+  const tail = unread === "" ? "" : ` ${unread}`;
+  const fits = (text: string): boolean => text.length > 0 && text.length <= maxChars;
+  for (let count = sentences.length; count >= 0; count -= 1) {
+    const named = sentences.slice(0, count).join(" ");
+    const body = named === "" ? lead : `${lead} ${named}`;
+    const text = `${andMore(body, sentences.length - count)}${tail}`;
+    if (fits(text)) return text;
+  }
+  const only = `${andMore(lead, sentences.length)}${tail}`;
+  return only.length <= maxChars ? only : only.slice(0, Math.max(0, maxChars));
+}
+
+/**
  * The `why` of a no-change notice: every accepted answer, shortened so the
  * field stays within `maxChars` after the outbound guard. All share the room
  * alike. A decision gives up its reason first, then its lines and path, and
