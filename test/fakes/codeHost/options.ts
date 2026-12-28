@@ -16,6 +16,9 @@ export const FULL_CAPABILITIES: ForgeCapabilities = {
   editHistory: true,
   reviewerRequest: true,
   branchSync: true,
+  // The fake does not read issues. MemoryIssueSource covers that contract.
+  issueSource: false,
+  issueParts: true,
 };
 
 /** Construction options for {@link FakeCodeHost}. Every field has an invented default. */

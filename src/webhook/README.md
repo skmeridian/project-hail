@@ -8,7 +8,7 @@
 
 - The HMAC is verified over the raw bytes before any parsing; a request that fails verification is rejected without being parsed.
 - Never runs agents and never holds state outside Postgres.
-- Makes no decision. A verified event becomes exactly the delivery and the job that `deliveryOf` and `jobOf` derive; routing and consent happen later, in a worker.
+- Makes no decision. A verified event becomes exactly the delivery and the job that `deliveryOf` and `jobOf` derive; routing and consent happen later, in a worker. Issue events are normalised in the forge adapter and ignored until intake is on. Ingest does not write a build-item row.
 - No response and no log line carries the request body, a signature, an error message or a stack trace.
 
 ## Files

@@ -1,0 +1,589 @@
+import { HostError, RateLimited, isHostError } from "../types.js";
+import type { IssueRef, IssueSource, RepoRef } from "../types.js";
+import type { IssueCommentView, IssuePage, IssueRead, IssueSummary, IssueView } from "../types.js";
+import type { BodyEditPage, Known, LabelTouch, TextTouch } from "../types.js";
+import type { IssueListQuery, IssueReadOptions } from "../types.js";
+import { known, unread } from "../types.js";
+import { parseLinkHeader } from "../pagination.js";
+import { ownerAndName, repoPath } from "./api.js";
+import type { GitHubApi } from "./api.js";
+import { isRecord } from "./json.js";
+import type { JsonRecord } from "./json.js";
+import { ACTOR_FIELDS, graphqlActor } from "./map.js";
+
+/**
+ * GitHub issue reads for a future builder. The open-issue list and the comment
+ * list are one page. The timeline is read to the end, up to a bound; a timeline
+ * that stops early leaves the title renames, the title editor and the label
+ * appliers unread. The body editor, one page of body edits, and, on the first
+ * comment page, the comment editor come from one GraphQL query. An issue nobody
+ * edited is its author, at creation. "Blocked by" stays unread: nothing here
+ * states it. Nothing calls this yet.
+ *
+ * `GET /repos/{owner}/{repo}/issues` also returns pull requests; they are left out.
+ * A rate limit or a transient GraphQL failure fails the read. Any other
+ * GraphQL failure leaves the editors unread and keeps the REST facts.
+ */
+
+const WHAT = "GitHub issue";
+const TIMELINE_PAGE = 100;
+/** Timeline pages. A further page leaves the renames unread rather than throwing. */
+export const TIMELINE_PAGES = 10;
+const BODY_EDITS = 100;
+const DEFAULT_COMMENTS = 30;
+const PAGE_NUMBER = /^[1-9][0-9]{0,5}$/u;
+
+interface Mark {
+  readonly event: string;
+  readonly at: string | null;
+  readonly actorId: string | null;
+  readonly label: string | null;
+  /** A labeled or unlabeled event whose label name could not be read. */
+  readonly blind: boolean;
+}
+
+function fail(expected: string): never {
+  throw new HostError("validation", `${WHAT}: expected ${expected}`);
+}
+
+function bound(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > TIMELINE_PAGE) {
+    fail("a page size from 1 to 100");
+  }
+  return limit;
+}
+
+function pageNumber(cursor: string | undefined): string | undefined {
+  if (cursor === undefined) return undefined;
+  if (!PAGE_NUMBER.test(cursor)) fail("a page cursor that is a page number");
+  return cursor;
+}
+
+function labelName(label: string): string {
+  if (label.trim() === "" || label.includes(",") || /[\r\n]/u.test(label)) {
+    fail("one label name, without a comma");
+  }
+  return label;
+}
+
+function issueNumber(number: number): number {
+  if (!Number.isSafeInteger(number) || number < 1 || number > 2_147_483_647) {
+    fail("a positive issue number");
+  }
+  return number;
+}
+
+/** No header: the host said this is the last page. An unreadable header is unread, not "no next". */
+export function nextCursor(header: string | undefined, origin: string): Known<string | null> {
+  if (header === undefined || header.trim() === "") return known(null);
+  const links = parseLinkHeader(header);
+  if (Object.keys(links).length === 0) return unread();
+  const next = links["next"];
+  if (next === undefined) return known(null);
+  try {
+    const url = new URL(next);
+    const page = url.searchParams.get("page");
+    if (url.origin !== origin || page === null || !PAGE_NUMBER.test(page)) return unread();
+    return known(page);
+  } catch {
+    return unread();
+  }
+}
+
+function linkOf(headers: Readonly<Record<string, string>>): string | undefined {
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === "link") return value;
+  }
+  return undefined;
+}
+
+function stamp(record: JsonRecord, key: string): string | null {
+  if (!(key in record) || record[key] === null) return null;
+  const value = record[key];
+  if (typeof value !== "string" || value === "") fail(`a string at "${key}"`);
+  return value;
+}
+
+function account(record: JsonRecord, key: "user" | "actor"): Known<string> {
+  if (!(key in record) || record[key] === null) return unread();
+  const value = record[key];
+  if (!isRecord(value)) fail(`an object or null at "${key}"`);
+  if (!("id" in value) || value["id"] === null) return unread();
+  const id = value["id"];
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+    fail(`an integer at "${key}.id"`);
+  }
+  return known(String(id));
+}
+
+function bodyOf(record: JsonRecord): Known<string> {
+  if (!("body" in record)) return unread();
+  const body = record["body"];
+  if (body === null) return known("");
+  if (typeof body === "string") return known(body);
+  fail('a string or null at "body"');
+}
+
+function labelsOf(record: JsonRecord): Known<readonly string[]> {
+  if (!("labels" in record)) return unread();
+  const labels = record["labels"];
+  if (!Array.isArray(labels)) fail('an array at "labels"');
+  const names: string[] = [];
+  for (const label of labels) {
+    if (!isRecord(label) || typeof label["name"] !== "string" || label["name"] === "") {
+      return unread();
+    }
+    names.push(label["name"]);
+  }
+  return known(names);
+}
+
+function stateOf(record: JsonRecord): "open" | "closed" {
+  const state = record["state"];
+  if (state !== "open" && state !== "closed") fail('"open" or "closed" at "state"');
+  return state;
+}
+
+function summaryOf(record: JsonRecord): IssueSummary {
+  const number = record["number"];
+  const title = record["title"];
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
+    fail('an integer at "number"');
+  }
+  if (typeof title !== "string") fail('a string at "title"');
+  return { number, title, body: bodyOf(record), state: stateOf(record), labels: labelsOf(record) };
+}
+
+function marks(items: readonly unknown[]): Mark[] {
+  return items.map((item) => {
+    if (!isRecord(item) || typeof item["event"] !== "string") fail("an event object");
+    const event = item["event"];
+    const actor = account(item, "actor");
+    let label: string | null = null;
+    let blind = false;
+    if (event === "labeled" || event === "unlabeled") {
+      const named = item["label"];
+      if (!isRecord(named) || typeof named["name"] !== "string" || named["name"] === "") {
+        blind = true;
+      } else {
+        label = named["name"];
+      }
+    }
+    return {
+      event,
+      at: stamp(item, "created_at"),
+      actorId: actor.known ? actor.value : null,
+      label,
+      blind,
+    };
+  });
+}
+
+function millis(value: string | null): number | null {
+  if (value === null) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function titleTouch(
+  author: Known<string>,
+  created: Known<string>,
+  events: readonly Mark[],
+  complete: boolean,
+): TextTouch {
+  const none: TextTouch = { editorId: unread(), at: unread() };
+  if (!complete) return none;
+  let best: { at: number; id: string | null; iso: string } | null = null;
+  for (const event of events) {
+    if (event.event !== "renamed") continue;
+    const at = millis(event.at);
+    if (at === null || event.at === null) return none;
+    if (best !== null && at === best.at && event.actorId !== best.id) return none;
+    if (best === null || at >= best.at) best = { at, id: event.actorId, iso: event.at };
+  }
+  if (best === null) return { editorId: author, at: created };
+  return {
+    editorId: best.id === null ? unread() : known(best.id),
+    at: known(best.iso),
+  };
+}
+
+function applied(
+  labels: Known<readonly string[]>,
+  events: readonly Mark[],
+  complete: boolean,
+): Known<readonly LabelTouch[]> {
+  if (!complete || !labels.known || events.some((event) => event.blind)) return unread();
+  const touches: LabelTouch[] = [];
+  for (const label of labels.value) {
+    let labeled: { at: number; id: string | null; iso: string } | null = null;
+    let unlabeled = -1;
+    let unsure = false;
+    for (const event of events) {
+      if (event.label !== label || (event.event !== "labeled" && event.event !== "unlabeled")) {
+        continue;
+      }
+      const at = millis(event.at);
+      if (at === null || event.at === null) {
+        unsure = true;
+        break;
+      }
+      if (event.event === "labeled" && (labeled === null || at >= labeled.at)) {
+        labeled = { at, id: event.actorId, iso: event.at };
+      }
+      if (event.event === "unlabeled" && at >= unlabeled) unlabeled = at;
+    }
+    if (unsure || labeled === null || labeled.at <= unlabeled) {
+      touches.push({ label, accountId: unread(), at: unread() });
+    } else {
+      touches.push({
+        label,
+        accountId: labeled.id === null ? unread() : known(labeled.id),
+        at: known(labeled.iso),
+      });
+    }
+  }
+  return known(touches);
+}
+
+/** Every rename. Unread unless the timeline was read to the end. */
+function renamesOf(events: readonly Mark[], done: boolean): Known<readonly TextTouch[]> {
+  if (!done) return unread();
+  const renames: TextTouch[] = [];
+  for (const event of events) {
+    if (event.event !== "renamed") continue;
+    renames.push({
+      editorId: event.actorId === null ? unread() : known(event.actorId),
+      at: event.at === null ? unread() : known(event.at),
+    });
+  }
+  return known(renames);
+}
+
+function commentsOf(items: readonly unknown[]): IssueCommentView[] {
+  return items.map((item) => {
+    if (!isRecord(item)) fail("a comment object");
+    const id = item["id"];
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) fail('an integer at "id"');
+    const created = stamp(item, "created_at");
+    const updated = stamp(item, "updated_at");
+    const edited: Known<boolean> =
+      created === null || updated === null ? unread() : known(created !== updated);
+    return {
+      id: String(id),
+      authorId: account(item, "user"),
+      edited,
+      editorId: unread(),
+      editedAt: edited.known && edited.value && updated !== null ? known(updated) : unread(),
+    };
+  });
+}
+
+function asList(value: unknown, what: string): readonly unknown[] {
+  if (!Array.isArray(value)) fail(what);
+  return value;
+}
+
+const UNREAD_TOUCH: TextTouch = { editorId: unread(), at: unread() };
+
+const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $comments: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      lastEditedAt
+      author { ${ACTOR_FIELDS} }
+      editor { ${ACTOR_FIELDS} }
+      userContentEdits(first: ${String(BODY_EDITS)}) {
+        pageInfo { hasNextPage }
+        nodes {
+          editedAt
+          editor { ${ACTOR_FIELDS} }
+        }
+      }
+      comments(first: $comments) {
+        nodes {
+          fullDatabaseId
+          databaseId
+          lastEditedAt
+          author { ${ACTOR_FIELDS} }
+          editor { ${ACTOR_FIELDS} }
+        }
+      }
+    }
+  }
+}`;
+
+interface CommentEdit {
+  readonly id: string;
+  readonly edited: boolean;
+  readonly authorId: string | null;
+  readonly editorId: string | null;
+  readonly editedAt: string | null;
+}
+
+interface ParsedEditors {
+  readonly issue: JsonRecord;
+  readonly comments: readonly CommentEdit[];
+}
+
+/** A User or Bot account id. Anyone else, a ghost, or a missing id is null. */
+function accountId(node: unknown): string | null {
+  if (!isRecord(node)) return null;
+  const kind = node["__typename"];
+  if (kind !== "User" && kind !== "Bot") return null;
+  const login = node["login"];
+  const id = node["databaseId"];
+  if (typeof login !== "string" || login === "") return null;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
+  return graphqlActor(node)?.id ?? null;
+}
+
+function commentDatabaseId(node: JsonRecord): string | null {
+  const full = node["fullDatabaseId"];
+  if (typeof full === "string" && /^[0-9]+$/u.test(full)) return full;
+  const id = node["databaseId"];
+  if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return String(id);
+  return null;
+}
+
+function parseCommentEdits(issue: JsonRecord): readonly CommentEdit[] {
+  const comments = issue["comments"];
+  if (!isRecord(comments) || !Array.isArray(comments["nodes"])) {
+    throw new HostError("validation", `${WHAT}: expected comment editors`);
+  }
+  return comments["nodes"].map((node) => {
+    if (!isRecord(node)) throw new HostError("validation", `${WHAT}: expected a comment`);
+    const id = commentDatabaseId(node);
+    if (id === null) throw new HostError("validation", `${WHAT}: expected a comment id`);
+    const editedAt = node["lastEditedAt"];
+    const editor = node["editor"];
+    if (editedAt === null && (editor === null || editor === undefined)) {
+      return {
+        id,
+        edited: false,
+        authorId: accountId(node["author"]),
+        editorId: null,
+        editedAt: null,
+      };
+    }
+    if (typeof editedAt !== "string" || editedAt === "") {
+      throw new HostError("validation", `${WHAT}: expected an edit time`);
+    }
+    return {
+      id,
+      edited: true,
+      authorId: accountId(node["author"]),
+      editorId: accountId(editor),
+      editedAt,
+    };
+  });
+}
+
+function parseEditors(data: JsonRecord): ParsedEditors | null {
+  const repository = data["repository"];
+  if (repository === null || repository === undefined) return null;
+  if (!isRecord(repository)) throw new HostError("validation", `${WHAT}: expected a repository`);
+  const issue = repository["issue"];
+  if (issue === null || issue === undefined) return null;
+  if (!isRecord(issue)) throw new HostError("validation", `${WHAT}: expected an issue`);
+  return { issue, comments: parseCommentEdits(issue) };
+}
+
+/**
+ * Nobody edited the body when both the edit time and the editor are null.
+ * The author is the GraphQL account, or the REST account when GraphQL names
+ * none. The two ids disagreeing is unread. A later edit uses `editor`.
+ */
+function bodyTouchFrom(
+  issue: JsonRecord,
+  restAuthor: Known<string>,
+  created: string | null,
+): TextTouch {
+  if (!("lastEditedAt" in issue) || !("author" in issue) || !("editor" in issue))
+    return UNREAD_TOUCH;
+  const editedAt = issue["lastEditedAt"];
+  const editor = issue["editor"];
+  const at = created === null ? unread() : known(created);
+  if (editedAt === null && editor === null) {
+    const gql = accountId(issue["author"]);
+    const rest = restAuthor.known ? restAuthor.value : null;
+    if (gql !== null && rest !== null && gql !== rest) return { editorId: unread(), at };
+    const id = gql ?? rest;
+    return { editorId: id === null ? unread() : known(id), at };
+  }
+  if (typeof editedAt === "string" && editedAt !== "") {
+    const id = accountId(editor);
+    return { editorId: id === null ? unread() : known(id), at: known(editedAt) };
+  }
+  return UNREAD_TOUCH;
+}
+
+/**
+ * One page of body edits. The field being absent is unread, not an empty
+ * history. A page that does not parse is unread too, and does not fail the read.
+ */
+function bodyEditsFrom(issue: JsonRecord): Known<BodyEditPage> {
+  if (!("userContentEdits" in issue)) return unread();
+  const history = issue["userContentEdits"];
+  if (!isRecord(history)) return unread();
+  const pageInfo = history["pageInfo"];
+  if (!isRecord(pageInfo) || typeof pageInfo["hasNextPage"] !== "boolean") return unread();
+  const nodes = history["nodes"];
+  if (!Array.isArray(nodes) || nodes.length > BODY_EDITS) return unread();
+  const edits: TextTouch[] = [];
+  for (const node of nodes) {
+    if (!isRecord(node)) return unread();
+    const editedAt = node["editedAt"];
+    const id = accountId(node["editor"]);
+    edits.push({
+      editorId: id === null ? unread() : known(id),
+      at: typeof editedAt === "string" && editedAt !== "" ? known(editedAt) : unread(),
+    });
+  }
+  return known({ edits, complete: pageInfo["hasNextPage"] === false });
+}
+
+function withEditors(
+  comments: readonly IssueCommentView[],
+  edits: readonly CommentEdit[],
+): IssueCommentView[] {
+  const byId = new Map(edits.map((edit) => [edit.id, edit]));
+  return comments.map((comment) => {
+    const edit = byId.get(comment.id);
+    if (edit === undefined) return comment;
+    if (!edit.edited) {
+      return {
+        ...comment,
+        edited: known(false),
+        editorId: edit.authorId === null ? unread() : known(edit.authorId),
+        editedAt: unread(),
+      };
+    }
+    return {
+      ...comment,
+      edited: known(true),
+      editorId: edit.editorId === null ? unread() : known(edit.editorId),
+      editedAt: edit.editedAt === null ? unread() : known(edit.editedAt),
+    };
+  });
+}
+
+interface Page {
+  readonly body: unknown;
+  readonly next: Known<string | null>;
+}
+
+/** The GitHub `IssueSource`. Reads go through the host's read transport. */
+export function createGitHubIssueSource(api: GitHubApi): IssueSource {
+  const origin = new URL(api.apiUrl).origin;
+
+  async function one(
+    repo: RepoRef,
+    path: string,
+    query?: Record<string, string | number>,
+  ): Promise<Page> {
+    const response = await api.rest({
+      method: "GET",
+      path,
+      repo,
+      ...(query === undefined ? {} : { query }),
+    });
+    if (response.json === undefined) {
+      throw new HostError("transient", `${WHAT}: ${path} answered without JSON`);
+    }
+    return { body: response.json, next: nextCursor(linkOf(response.headers), origin) };
+  }
+
+  return {
+    async listOpen(repo: RepoRef, query: IssueListQuery): Promise<IssuePage> {
+      const limit = bound(query.limit);
+      const cursor = pageNumber(query.cursor);
+      const page = await one(repo, `${repoPath(repo)}/issues`, {
+        state: "open",
+        labels: labelName(query.label),
+        per_page: limit,
+        ...(cursor === undefined ? {} : { page: cursor }),
+      });
+      const issues: IssueSummary[] = [];
+      for (const item of asList(page.body, "a list")) {
+        if (!isRecord(item)) fail("an issue object");
+        if (item["pull_request"] !== undefined && item["pull_request"] !== null) continue;
+        issues.push(summaryOf(item));
+      }
+      return { issues, next: page.next };
+    },
+
+    async read(issue: IssueRef, options: IssueReadOptions = {}): Promise<IssueRead> {
+      const number = issueNumber(issue.number);
+      const limit = bound(options.commentLimit ?? DEFAULT_COMMENTS);
+      const cursor = pageNumber(options.commentCursor);
+      const path = `${repoPath(issue.repo)}/issues/${String(number)}`;
+      let issuePage: Page;
+      try {
+        issuePage = await one(issue.repo, path);
+      } catch (err) {
+        if (isHostError(err, "not_found")) return { kind: "absent" };
+        throw err;
+      }
+      if (!isRecord(issuePage.body)) fail("an object");
+      if (issuePage.body["pull_request"] !== undefined && issuePage.body["pull_request"] !== null) {
+        return { kind: "pull" };
+      }
+      const events: Mark[] = [];
+      let complete = false;
+      let timelineCursor: string | undefined;
+      for (let page = 0; page < TIMELINE_PAGES; page += 1) {
+        const timeline = await one(issue.repo, `${path}/timeline`, {
+          per_page: TIMELINE_PAGE,
+          ...(timelineCursor === undefined ? {} : { page: timelineCursor }),
+        });
+        events.push(...marks(asList(timeline.body, "a timeline")));
+        if (!timeline.next.known || timeline.next.value === null) {
+          complete = timeline.next.known && timeline.next.value === null;
+          break;
+        }
+        timelineCursor = timeline.next.value;
+      }
+      const comments = await one(issue.repo, `${path}/comments`, {
+        per_page: limit,
+        ...(cursor === undefined ? {} : { page: cursor }),
+      });
+      const summary = summaryOf(issuePage.body);
+      const created = stamp(issuePage.body, "created_at");
+      const author = account(issuePage.body, "user");
+      const { owner, name } = ownerAndName(issue.repo);
+      let editors: ParsedEditors | null = null;
+      try {
+        const data = await api.graphql(
+          EDITORS_QUERY,
+          { owner, name, number, comments: limit },
+          { repo: issue.repo },
+        );
+        editors = parseEditors(data);
+      } catch (err) {
+        if (err instanceof RateLimited || isHostError(err, "transient")) throw err;
+        if (!isHostError(err)) throw err;
+      }
+      const restComments = commentsOf(asList(comments.body, "a comment list"));
+      const view: IssueView = {
+        ...summary,
+        titleTouch: titleTouch(
+          author,
+          created === null ? unread() : known(created),
+          events,
+          complete,
+        ),
+        bodyTouch: editors === null ? UNREAD_TOUCH : bodyTouchFrom(editors.issue, author, created),
+        bodyEdits: editors === null ? unread() : bodyEditsFrom(editors.issue),
+        titleRenames: renamesOf(events, complete),
+        applied: applied(summary.labels, events, complete),
+        comments:
+          editors === null || cursor !== undefined
+            ? restComments
+            : withEditors(restComments, editors.comments),
+        commentsNext: comments.next,
+        blockedBy: unread(),
+      };
+      return { kind: "issue", issue: view };
+    },
+  };
+}

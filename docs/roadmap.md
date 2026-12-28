@@ -109,14 +109,14 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ## v0.2: issue to pull request
 
-A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) proposes how; it is not accepted, and nothing is built.
+A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) is accepted. The issue read, the `build_item` table, the opening decision and intake exist. None of them is wired, and intake is off.
 
-| Item                                    | Status      |
-| --------------------------------------- | ----------- |
-| Consent and trust rules for issues      | Not started |
-| Builder role and its result protocol    | Not started |
-| Pull request creation by the host       | Not started |
-| Budgets and notices for builder threads | Not started |
+| Item                                    | Status             |
+| --------------------------------------- | ------------------ |
+| Consent and trust rules for issues      | Started, not wired |
+| Builder role and its result protocol    | Not started        |
+| Pull request creation by the host       | Not started        |
+| Budgets and notices for builder threads | Not started        |
 
 ## v0.3: orchestrator
 

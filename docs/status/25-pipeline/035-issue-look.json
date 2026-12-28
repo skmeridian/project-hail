@@ -1,0 +1,13 @@
+{
+  "item": "Issue look",
+  "level": "not-built",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "src/pipeline/handlers/registry.ts",
+    "src/forge/issueLook.ts",
+    "test/forge/issueLook.test.ts"
+  ],
+  "limits": "No handler. Ingest does not enqueue run.build-look while intake is off. Nothing calls the issue read yet.",
+  "covers": ["job:run.build-look"]
+}

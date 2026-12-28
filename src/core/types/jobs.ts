@@ -30,6 +30,7 @@ export const JOB_KINDS = [
   "reconcile.repo",
   "run.notice",
   "run.external-agent",
+  "run.build-look",
 ] as const;
 
 /** One of {@link JOB_KINDS}. */
@@ -101,6 +102,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.notice": [],
   // A review by a local agent on behalf of an external reviewer.
   "run.external-agent": ["workspace", "agent"],
+  // One look at one issue. Nothing enqueues it until a handler exists.
+  "run.build-look": [],
 };
 
 /** Background work nobody waits for. None of it starts an agent. */

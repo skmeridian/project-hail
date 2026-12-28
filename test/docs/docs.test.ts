@@ -67,6 +67,15 @@ const name = (path: string): string => relative(ROOT, path).split(sep).join("/")
 describe("documentation", () => {
   const files = markdownFiles(ROOT);
 
+  it("says GitHub assembles a CodeHost", () => {
+    const text = read(join(ROOT, "src/forge/README.md"));
+    assert.match(
+      text,
+      /GitHub, GitLab, Gitea\/Forgejo, Azure DevOps and Bitbucket Cloud each assemble a `CodeHost`/u,
+    );
+    assert.doesNotMatch(text, /no assembled `CodeHost`/u);
+  });
+
   it("has no relative link to a missing file or heading", () => {
     const broken: string[] = [];
     for (const file of files) {

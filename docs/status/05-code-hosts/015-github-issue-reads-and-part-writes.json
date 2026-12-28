@@ -1,0 +1,15 @@
+{
+  "item": "GitHub: issue reads (editors) and part writes",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "docs/forges/github.md",
+    "src/forge/github/issueSource.ts",
+    "src/forge/github/issueParts.ts",
+    "test/forge/github/issueSource.test.ts",
+    "test/forge/github/issueParts.test.ts"
+  ],
+  "limits": "Nothing calls these. Not run on GitHub or GitHub Enterprise Server. Blocked by stays unknown. Comment editors are only on the first page. Body edits are one page of userContentEdits; a timeline that does not finish leaves title renames unknown. Sub-issues do not fall back to editing the parent text: a missing route is not-linked. The live check does not try the part writes.",
+  "covers": []
+}

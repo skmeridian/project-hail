@@ -1,0 +1,1 @@
+Added: Hail can read GitHub issues for the coming builder: the labels and who set them, every edit of title and body, and the comments with their authors. It can create, link and close the issues of a split. Issue webhooks and a poll helper would queue `run.build-look`, but that intake is off and nothing calls this yet.

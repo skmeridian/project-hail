@@ -3,7 +3,14 @@ import { timingSafeEqual } from "node:crypto";
 import { HostError, singleHeader } from "../../../src/forge/types.js";
 import type { CheckRun, Checks, CiPipelines, CiReruns } from "../../../src/forge/types.js";
 import type { Comments, EditHistory } from "../../../src/forge/types.js";
-import type { Identity, Issue, Issues, Labels, NormalisedEvent } from "../../../src/forge/types.js";
+import type {
+  Identity,
+  Issue,
+  IssueParts,
+  Issues,
+  Labels,
+  NormalisedEvent,
+} from "../../../src/forge/types.js";
 import type { RepoGraph, RepoMeta, Sha, WebhookSource } from "../../../src/forge/types.js";
 import { copy, lastEditorOf, settled } from "./world.js";
 import type { World } from "./world.js";
@@ -298,6 +305,98 @@ export function fakeIssues(world: World): Issues {
         state: patch.state ?? record.issue.state,
         updatedAt: world.now(),
       };
+      return Promise.resolve();
+    },
+  });
+}
+
+/**
+ * Parts of an issue. A marker already on one of Hail's own issues is returned
+ * instead of posting another. The lookup is inlined in `create`, so that call
+ * is recorded once.
+ */
+export function fakeIssueParts(world: World): IssueParts {
+  const comment = (marker: string): string => `<!-- ${marker} -->`;
+  const lookup = (
+    repo: Parameters<IssueParts["findByMarker"]>[0],
+    marker: string,
+    since: Date,
+  ): Awaited<ReturnType<IssueParts["findByMarker"]>> => {
+    if (!(since instanceof Date) || Number.isNaN(since.getTime())) {
+      throw new HostError("validation", "issue parts: since must be a time");
+    }
+    const needle = comment(marker);
+    const sinceMs = since.getTime();
+    const ownId = world.config.bot.id;
+    const hits: number[] = [];
+    let unsure = false;
+    for (const item of world.repo(repo).issues.values()) {
+      if (!item.issue.body.includes(needle)) continue;
+      const at = Date.parse(item.issue.createdAt);
+      if (Number.isNaN(at)) {
+        unsure = true;
+        continue;
+      }
+      if (at < sinceMs) continue;
+      const authorId = item.issue.author.id;
+      if (ownId === undefined || ownId === "" || authorId === undefined || authorId === "") {
+        unsure = true;
+        continue;
+      }
+      if (authorId !== ownId) continue;
+      hits.push(item.issue.ref.number);
+    }
+    if (unsure) return { outcome: "unknown" };
+    let number: number | null = null;
+    for (const hit of hits) {
+      if (number === null || hit < number) number = hit;
+    }
+    if (number === null) return { outcome: "none" };
+    return { outcome: "found", number, duplicate: hits.length > 1 };
+  };
+  return settled<IssueParts>({
+    create: (repo, draft) => {
+      world.enter("issueParts.create", repo, draft);
+      const found = lookup(repo, draft.marker, draft.since);
+      if (found.outcome === "unknown") {
+        throw new HostError("truncated", "Hail's own issues are not known");
+      }
+      if (found.outcome === "found") {
+        return Promise.resolve({ number: found.number, duplicate: found.duplicate });
+      }
+      const record = world.repo(repo);
+      const number = record.nextNumber;
+      record.nextNumber += 1;
+      const needle = comment(draft.marker);
+      const issue: Issue = {
+        ref: { repo, number },
+        state: "open",
+        title: draft.title,
+        body: draft.body.includes(needle) ? draft.body : `${draft.body}\n${needle}`,
+        author: world.config.bot,
+        labels: [],
+        createdAt: world.now(),
+      };
+      record.issues.set(number, { issue });
+      return Promise.resolve({ number, duplicate: false });
+    },
+    findByMarker: (repo, marker, since) => {
+      world.enter("issueParts.findByMarker", repo, marker, since);
+      return Promise.resolve(lookup(repo, marker, since));
+    },
+    link: (repo, parent, child) => {
+      world.enter("issueParts.link", repo, parent, child);
+      if (parent === child) throw new HostError("validation", "a part cannot be its own parent");
+      world.issue({ repo, number: parent });
+      world.issue({ repo, number: child });
+      return Promise.resolve({ outcome: "linked" });
+    },
+    close: (repo, number) => {
+      world.enter("issueParts.close", repo, number);
+      const record = world.issue({ repo, number });
+      if (record.issue.state !== "closed") {
+        record.issue = { ...record.issue, state: "closed", updatedAt: world.now() };
+      }
       return Promise.resolve();
     },
   });

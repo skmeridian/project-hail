@@ -243,6 +243,8 @@ export function describeCodeHostConformance(options: ConformanceOptions): void {
         assert.equal(host.threads.setResolved !== undefined, caps.threadResolve, "threadResolve");
         assert.equal(host.checks.requiredFor !== undefined, caps.requiredChecks, "requiredChecks");
         assert.equal(host.reviews.requestReview !== undefined, caps.reviewerRequest, "reviewer");
+        assert.equal(host.issueSource !== undefined, caps.issueSource, "issueSource");
+        assert.equal(host.issueParts !== undefined, caps.issueParts, "issueParts");
       });
     });
 
