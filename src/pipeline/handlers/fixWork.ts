@@ -213,6 +213,8 @@ export interface FixWork {
   readonly internalBlockingIds: readonly string[];
   /** Blocking external findings already declined at this head, which the reviewer still raises. */
   readonly declined: number;
+  /** Those of {@link declined} whose text can still be read. */
+  readonly declinedFindings: readonly StoredFinding[];
   /** Failing required checks a fixer already declined at this head on a trusted instruction. */
   readonly declinedChecks: number;
   /** The failing required checks among `findings`, whose logs the fixer is given. */
@@ -314,12 +316,19 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   if (internalBlockingIds.length > 0 && own.open.some(isSuperseded)) {
     // A person decides first whether the change is needed at all, so nothing else is read either.
     // An advisory stage holds nothing up: what the others ask for goes on below.
-    const none = { declined: 0, declinedChecks: 0, checks: [], unreadable: 0 };
+    const none = {
+      declined: 0,
+      declinedFindings: [],
+      declinedChecks: 0,
+      checks: [],
+      unreadable: 0,
+    };
     const ids = { internalIds: [], blockingIds: internalBlockingIds, internalBlockingIds };
     return { findings, ...ids, ...none };
   }
   const internalIds = findings.map((finding) => finding.id);
   const blockingIds = [...internalBlockingIds];
+  const declinedFindings: StoredFinding[] = [];
   let declined = 0;
   let unreadable = 0;
 
@@ -341,7 +350,12 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
       if (now.state === "gone") continue;
       const id = externalFindingId(ref);
       if (await input.declinedAt(id)) {
-        if (blocks) declined += 1;
+        if (blocks) {
+          declined += 1;
+          if (now.text !== null && !taken.has(id)) {
+            declinedFindings.push(quotedFinding(ref, now.text));
+          }
+        }
         continue;
       }
       if (now.text === null || taken.has(id)) {
@@ -387,6 +401,6 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
   }
   return {
     ...{ findings, internalIds, blockingIds, internalBlockingIds },
-    ...{ declined, declinedChecks, unreadable, checks },
+    ...{ declined, declinedFindings, declinedChecks, unreadable, checks },
   };
 }

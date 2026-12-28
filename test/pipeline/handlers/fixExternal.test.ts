@@ -238,6 +238,36 @@ test("a finding that an earlier round left open is not asked again beside a new 
   assert.ok(prompt.includes("Leaks a handle.") && !prompt.includes(F1.body));
 });
 
+test("a blocking no-change names an external decline the reviewer still has to look at", async () => {
+  const { w, thread } = await asked([F1]);
+  answersOnly(w);
+  w.agents.script(
+    says([
+      {
+        finding: "F1",
+        kind: "no-change",
+        ground: "not-ours",
+        reason: "The upstream copy has to change.",
+        source: "vendor/header.js",
+      },
+      decline(thread.id),
+    ]),
+  );
+  const outcome = await run(w);
+  assert.equal(outcome.reason, "fixer-no-change");
+  assert.deepEqual(w.posted(), []);
+  assert.deepEqual(followUpKinds(outcome), ["run.notice"]);
+  const told = JSON.stringify(notices(outcome)[0]);
+  assert.match(told, /F1 was left unchanged/u);
+  assert.match(told, /was declined and is still to be looked at by its reviewer/u);
+  assert.match(told, /Declined\. Spec:/u);
+
+  const again = await run(w);
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls.length, 1);
+  assert.equal(notices(again)[0]?.["detail"], notices(outcome)[0]?.["detail"]);
+});
+
 test("an advisory no-change does not hide an open blocking finding", async () => {
   const stages = { internal: "required", external: "advisory" } as const;
   const w = world({ stages, advisoryFindings: "fix" });

@@ -12,6 +12,18 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: A stored no-change names only a finding that is still open
+
+### Current state
+
+- A no-change fact is stored with the finding's row key. A later job uses it only when that key is a blocking finding open now; otherwise it posts the open-findings notice. An external decline in a round that stopped for a blocking no-change is named in that notice, for its reviewer to look at.
+
+### Next steps
+
+- None from this change.
+
+---
+
 ## 2026-12-28: One left-open row, and a kept commit is named
 
 ### Current state

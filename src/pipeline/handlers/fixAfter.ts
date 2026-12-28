@@ -237,13 +237,20 @@ function isGround(value: string): value is NoChangeGround {
   return (GROUND_NAMES as readonly string[]).includes(value);
 }
 
-/** An accepted no-change kept with the left-open row, so a later run posts the same notice. */
-export interface StoredNoChange {
+/** An accepted no-change: what the notice quotes. The fixer's reason is untrusted text. */
+export interface NoChangeFact {
   readonly finding: string;
   readonly ground: NoChangeGround;
   readonly source: string;
-  /** The fixer's reason. Untrusted text. */
   readonly reason: string;
+}
+
+/**
+ * An accepted no-change kept with the left-open row.
+ * `key` is the finding's row key, the same key as in `findings`.
+ */
+export interface StoredNoChange extends NoChangeFact {
+  readonly key: string;
 }
 
 function isJsonRecord(value: JsonValue): value is { readonly [key: string]: JsonValue } {
@@ -262,23 +269,27 @@ function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[]
 
 /**
  * The no-change facts on a left-open row, in the order the notice quotes them.
- * Null when the row has none, or the list is not whole: those rows stay `findings-open`.
+ * Null when the list is not whole, or a fact has no finding key. A row written
+ * that way (never released) is unreadable: there is no path that reads it by
+ * finding id.
  */
-export function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
+function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | null {
   const raw = detail?.["noChange"];
   if (!isJsonList(raw)) return null;
   const facts: StoredNoChange[] = [];
   for (const item of raw) {
     if (!isJsonRecord(item)) return null;
+    const key = item["key"];
     const finding = item["finding"];
     const ground = item["ground"];
     const source = item["source"];
     const reason = item["reason"];
+    if (typeof key !== "string" || key === "") return null;
     if (typeof finding !== "string" || typeof source !== "string" || typeof reason !== "string") {
       return null;
     }
     if (typeof ground !== "string" || !isGround(ground)) return null;
-    facts.push({ finding, ground, source, reason });
+    facts.push({ key, finding, ground, source, reason });
   }
   return facts;
 }
@@ -298,8 +309,8 @@ export function acceptedNoChange(claim: JudgedClaim): claim is JudgedClaim & {
   );
 }
 
-/** The accepted no-change answers, in disposition order, as stored on a left-open row. */
-export function acceptedNoChangeFacts(claims: readonly JudgedClaim[]): StoredNoChange[] {
+/** The accepted no-change answers, in disposition order. */
+export function acceptedNoChangeFacts(claims: readonly JudgedClaim[]): NoChangeFact[] {
   return claims.filter(acceptedNoChange).map((claim) => ({
     finding: claim.finding,
     ground: claim.ground,
@@ -327,23 +338,32 @@ export function blocksAsNoChange(
 }
 
 /** A blocking finding left open beside a no-change, with the answer the host posted. */
-export interface StoredAnswer {
+export interface AnswerFact {
   readonly finding: string;
   readonly claimed: "declined" | "deferred";
   /** The canonical answer, or empty when the claim stands without one. */
   readonly answer: string;
+  /** A decline handed back: its reviewer still has to look, and this notice says so. */
+  readonly reviewer?: true;
+}
+
+/** {@link AnswerFact} stored on the row, under the finding's row key. */
+export interface StoredAnswer extends AnswerFact {
+  readonly key: string;
 }
 
 /**
  * Declines and deferrals of blocking findings that stay open, in disposition
- * order. A handed-back decline belongs to the external stage, not this notice.
+ * order. A decline handed back to an external reviewer is included: a round
+ * that stops for a blocking no-change does not ask that reviewer, so the
+ * notice names the decline.
  */
 export function openAnswerFacts(
   claims: readonly JudgedClaim[],
   blockingIds: readonly string[],
   handedBack: readonly string[],
-): StoredAnswer[] {
-  const answers: StoredAnswer[] = [];
+): AnswerFact[] {
+  const answers: AnswerFact[] = [];
   for (const claim of claims) {
     if (claim.claimed !== "declined" && claim.claimed !== "deferred") continue;
     const stood =
@@ -351,8 +371,14 @@ export function openAnswerFacts(
         ? claim.judgement === "accepted"
         : claim.judgement === "deferred";
     if (!stood) continue;
-    if (!blockingIds.includes(claim.finding) || handedBack.includes(claim.finding)) continue;
-    answers.push({ finding: claim.finding, claimed: claim.claimed, answer: claim.answer ?? "" });
+    if (!blockingIds.includes(claim.finding)) continue;
+    const reviewer = claim.claimed === "declined" && handedBack.includes(claim.finding);
+    answers.push({
+      finding: claim.finding,
+      claimed: claim.claimed,
+      answer: claim.answer ?? "",
+      ...(reviewer ? { reviewer: true } : {}),
+    });
   }
   return answers;
 }
@@ -372,20 +398,31 @@ function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | nu
   const answers: StoredAnswer[] = [];
   for (const item of raw) {
     if (!isJsonRecord(item)) return null;
+    const key = item["key"];
     const finding = item["finding"];
     const claimed = item["claimed"];
     const answer = item["answer"];
+    const reviewer = item["reviewer"];
+    if (typeof key !== "string" || key === "") return null;
     if (typeof finding !== "string" || finding === "") return null;
     if (claimed !== "declined" && claimed !== "deferred") return null;
     if (typeof answer !== "string") return null;
-    answers.push({ finding, claimed, answer });
+    if (reviewer !== undefined && reviewer !== true) return null;
+    answers.push({
+      key,
+      finding,
+      claimed,
+      answer,
+      ...(reviewer === true ? { reviewer: true } : {}),
+    });
   }
   return answers;
 }
 
 /**
- * The round row for one head. Null when it is missing, empty, or not whole:
- * the fixer is asked again rather than skipping findings the row cannot name.
+ * The round row for one head. Null when it is missing, empty, or not whole,
+ * including a fact or answer written without its finding key: the fixer is
+ * asked again rather than skipping findings the row cannot name.
  */
 export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null {
   if (detail === null) return null;
@@ -406,24 +443,42 @@ export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null
   return { keys, noChange, answered };
 }
 
-/** The stored items of findings this round did not judge, then this round's. */
-function withoutJudged<T extends { readonly finding: string }>(
+/**
+ * The stored facts and answers whose key is a blocking finding open now.
+ * Anything else names a finding the latest review does not still raise
+ * under that identity, so a later notice leaves it out.
+ */
+export function stillOpenFacts(
+  stored: StoredLeftOpen,
+  openKeys: ReadonlySet<string>,
+): {
+  readonly noChange: readonly StoredNoChange[];
+  readonly answered: readonly StoredAnswer[];
+} {
+  const keep = <T extends { readonly key: string }>(items: readonly T[]): T[] =>
+    items.filter((item) => openKeys.has(item.key));
+  return { noChange: keep(stored.noChange ?? []), answered: keep(stored.answered) };
+}
+
+/** Drop stored entries this round answered again, then keep this round's. */
+function replaceByKey<T extends { readonly key: string }>(
   previous: readonly T[],
-  judged: readonly string[],
+  drop: ReadonlySet<string>,
   next: readonly T[],
 ): T[] {
-  return [...previous.filter((item) => !judged.includes(item.finding)), ...next];
+  return [...previous.filter((item) => !drop.has(item.key)), ...next];
 }
 
 /**
  * The detail of the one left-open row. Findings already stored stay, and this
- * round's are added. A bare id is not enough: the same id can name a new finding.
- * An older answer of a finding in `judged` is dropped: this round answered it again.
+ * round's are added. An older fact or answer is replaced when this round
+ * answers that same key again (`judgedKeys`, or a fact or answer stored now).
+ * A bare finding id is not an identity: the same id can name a new finding.
  */
 export function leftOpenDetail(
   previous: StoredLeftOpen | null,
   keys: readonly string[],
-  judged: readonly string[],
+  judgedKeys: readonly string[],
   facts: readonly StoredNoChange[],
   answers: readonly StoredAnswer[],
 ): JsonObject {
@@ -434,14 +489,20 @@ export function leftOpenDetail(
     seen.add(key);
     findings.push(key);
   }
-  const noChange = withoutJudged(previous?.noChange ?? [], judged, facts);
-  const answered = withoutJudged(previous?.answered ?? [], judged, answers);
+  const drop = new Set([
+    ...judgedKeys,
+    ...facts.map((fact) => fact.key),
+    ...answers.map((item) => item.key),
+  ]);
+  const noChange = replaceByKey(previous?.noChange ?? [], drop, facts);
+  const answered = replaceByKey(previous?.answered ?? [], drop, answers);
   return {
     findings,
     ...(noChange.length === 0
       ? {}
       : {
           noChange: noChange.map((fact): JsonObject => ({
+            key: fact.key,
             finding: fact.finding,
             ground: fact.ground,
             source: fact.source,
@@ -452,9 +513,11 @@ export function leftOpenDetail(
       ? {}
       : {
           answered: answered.map((item): JsonObject => ({
+            key: item.key,
             finding: item.finding,
             claimed: item.claimed,
             answer: item.answer,
+            ...(item.reviewer === true ? { reviewer: true } : {}),
           })),
         }),
   };
@@ -534,7 +597,7 @@ function andMore(body: string, rest: number): string {
  * rest are counted (`and N more`).
  */
 export function noChangeWhy(
-  facts: readonly StoredNoChange[],
+  facts: readonly NoChangeFact[],
   commandTags: readonly string[],
   maxChars = MAX_NOTICE_FIELD_CHARS,
 ): string {
@@ -570,15 +633,19 @@ export function noChangeWhy(
   return fits(only) ? only : only.slice(0, Math.max(0, maxChars));
 }
 
-function answerSentence(item: StoredAnswer, commandTags: readonly string[]): string {
+function answerSentence(item: AnswerFact, commandTags: readonly string[]): string {
   const said = fitGuarded(item.answer.replace(/\s+/gu, " ").trim(), commandTags, 300);
   const id = cleanId(item.finding);
+  if (item.reviewer === true) {
+    const lead = `${id} was declined and is still to be looked at by its reviewer.`;
+    return said === "" ? lead : `${lead} ${said}`;
+  }
   return said === "" ? `${id} was ${item.claimed}.` : `${id}: ${said}`;
 }
 
 /** Companion answers, as many as fit in `maxChars`, then `and N more`. */
 function answeredWhy(
-  answers: readonly StoredAnswer[],
+  answers: readonly AnswerFact[],
   commandTags: readonly string[],
   maxChars: number,
 ): string {
@@ -601,8 +668,8 @@ function answeredWhy(
  * was answered for them. The no-change answers keep most of the field.
  */
 export function noChangeNoticeWhy(
-  facts: readonly StoredNoChange[],
-  answers: readonly StoredAnswer[],
+  facts: readonly NoChangeFact[],
+  answers: readonly AnswerFact[],
   commandTags: readonly string[],
   maxChars = MAX_NOTICE_FIELD_CHARS,
 ): string {
