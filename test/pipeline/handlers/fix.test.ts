@@ -2256,7 +2256,7 @@ test("a repository without a fixer records that the round for the merge queue's 
 
 test("a finding that was answered again loses its older answer in the stored round", () => {
   const unchanged = (finding: string) => ({
-    ...{ finding, ground: "elsewhere" as const, source: "vendor/ORIGIN.md", reason: "A copy." },
+    ...{ finding, ground: "not-ours" as const, source: "vendor/ORIGIN.md", reason: "A copy." },
   });
   const deferred = { finding: "F1", claimed: "deferred" as const, answer: "Deferred to #9." };
   const previous = {
