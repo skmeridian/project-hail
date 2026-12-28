@@ -399,7 +399,7 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 
 A new CLI needs no code: name a spec file as the agent's `adapter`, by its path relative to the configuration file. [`examples/adapters/grok.yaml`](../examples/adapters/grok.yaml) does this for the Grok command line. It is an example, not a bundled adapter.
 
-Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription, in the same way as the bundled adapters. Set `GROK_HOME` in the worker's environment.
+Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription, in the same way as the bundled adapters. On 2026-12-27 and 2026-12-28 a live worker used Grok on github.com. The version on those two days was not recorded. It reviewed, pushed fixes and answered review comments. Set `GROK_HOME` in the worker's environment. `grok login`, `codex login` and Claude's sign-in were done by a person in a terminal as the service user (`sudo -iu <user>`), with a link or code opened in a browser on another machine. Hail does not run those commands.
 
 **A trial that has only this CLI** ([try shadow mode](try-shadow-mode.md)). Copy the example to sit next to `hail.config.yaml` and set `adapter` to that file's name (`grok.yaml` when the copy is beside the config). `hail config check` includes the worker's start check. It does not look at `fix.enabled`. It does look up a program for every agent a role still names.
 
@@ -407,10 +407,10 @@ Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription
 - **Reviews only.** Set `defaults.fix.enabled: false`. Leave `roles.fix` with `min_enforcement: sandboxed` and point its agents at this file (the `grok` program must be on `PATH`; the fixer is not started), or remove the `roles.fix` entry and any agent only it used. Do not leave `agents` empty. With the role removed, `accept_detection_only` is not required.
 - **`GROK_HOME`.** `hail config check --here` warns when it is unset and still accepts the file. Export it in the same shell as the worker, to the directory `grok login` uses. There is no default directory in this repository. The agent is started with an empty home, and the variable is passed through only when it is set.
 
-| Role   | Result                                                                                                                               |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Review | Works. The answer, the model and the token counts are read.                                                                          |
-| Fix    | **Fragile.** The one fix tried with the example's present rules worked, with a commit; every earlier write run ended with no answer. |
+| Role   | Result                                                                                                                                                                                                                                                              |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Works. The answer, the model and the token counts are read.                                                                                                                                                                                                         |
+| Fix    | **Fragile.** On 2026-12-25 the one fix tried with the example's present rules worked, with a commit; every earlier write run that day ended with no answer. A live worker later pushed fixes on 2026-12-27 and 2026-12-28. A refused command can still end the run. |
 
 - **One refused command ends the whole run.** Without a person to ask, Grok does not tell the agent "denied" and go on; it cancels the turn, exits with 0 and gives no answer. Hail counts that as a failed run and tries again. The example therefore tells the agent beforehand which commands exist. It cannot run the tests. Prefer another agent for the `fix` role.
 - Both profiles are declared `prompt-only`. The read-only run had read tools only, but it was never asked to write. In the write profile an edit under `.git` was denied by rule. The agent could read a file outside the checkout, and it could write one too until the allow rules were narrowed to the checkout; the narrower rules were not tested against such a write. By its documentation the write sandbox leaves the network open.

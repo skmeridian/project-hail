@@ -2,8 +2,8 @@
   "item": "VM with systemd units (`deploy/systemd`)",
   "level": "docs",
   "wired": "no",
-  "date": "2026-12-25",
+  "date": "2026-12-28",
   "evidence": ["test/deploy/manifests.test.ts", "deploy/README.md", "docs/deployment.md"],
-  "limits": "Never installed on a host. A test checks that every command the units start exists, with its flags; nothing checks the rest of the units.",
+  "limits": "The unit files in deploy/systemd have not been installed and are untested. A transient systemd unit, not these files, ran the shadow poll from 2026-12-26 to 2026-12-28. A test checks that every command the units start exists, with its flags; nothing checks the rest of the units.",
   "covers": ["deploy:systemd"]
 }

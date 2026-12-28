@@ -3,12 +3,13 @@
 #   systemctl enable --now hail-worker@agent
 # One instance is enough: `agent` takes short jobs as well. A worker also polls
 # and cleans the database by itself, so there is no timer unit.
-# STATUS: never installed on a host.
+# STATUS: never installed on a host. docs/setup.md is the install that matches
+# this file. Nothing in the repository has booted it.
 #
-# The agent worker needs git and the agent CLIs you configured on PATH. For a
-# runner that uses a signed-in CLI session, that session's configuration
-# directory must be readable by the `hail` user; add it with a drop-in
-# (`systemctl edit hail-worker@agent`) rather than editing this file.
+# The agent worker needs git, node and the agent CLIs on PATH. Sign-in
+# directories are under /var/lib/hail so ProtectSystem=strict still allows
+# Codex and Grok to renew their files. Do not clear those variables from
+# /etc/hail/hail.env: an empty assignment there overrides the lines below.
 [Unit]
 Description=Project Hail worker (%i)
 Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
@@ -19,6 +20,13 @@ Wants=network-online.target
 Type=simple
 User=hail
 Group=hail
+WorkingDirectory=/var/lib/hail
+UMask=0077
+Environment=HOME=/var/lib/hail
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=CLAUDE_CONFIG_DIR=/var/lib/hail/signin/claude
+Environment=CODEX_HOME=/var/lib/hail/signin/codex
+Environment=GROK_HOME=/var/lib/hail/signin/grok
 EnvironmentFile=/etc/hail/hail.env
 ExecStart=/usr/local/bin/hail worker --mode loop --capabilities %i
 Restart=always
@@ -29,16 +37,24 @@ TimeoutStopSec=130min
 # Kill the whole process tree when the unit stops, so no agent outlives it.
 KillMode=control-group
 
-# /var/lib/hail is cache and scratch only: it can be wiped at any time.
+# /var/lib/hail is cache, scratch and the sign-in directories. StateDirectory
+# creates it and, with ProtectSystem=strict, is the writable tree.
 StateDirectory=hail
+ReadWritePaths=/var/lib/hail
 NoNewPrivileges=yes
 ProtectSystem=strict
+ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+# Operator choice, not a Hail setting. Hail reads the cgroup limit and the
+# machine and uses the smaller. Uncomment from `systemctl edit`, and change
+# the number for this host. 8G is only a starting point.
+# MemoryMax=8G
+# MemorySwapMax=0
 
 [Install]
 WantedBy=multi-user.target

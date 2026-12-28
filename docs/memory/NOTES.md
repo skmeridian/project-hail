@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: What has been tried on a real host
+
+### Current state
+
+- A repository with no `mode` is in shadow mode. Hail writes only where the file says `mode: live`.
+- Polling github.com with a GitHub App ran for about two days, from 2026-12-26 to 2026-12-28, in shadow mode on private repositories, as a transient systemd unit under a Linux user of its own, with a Postgres 17 container bound to 127.0.0.1. It stopped cleanly on SIGINT. The units in `deploy/systemd` were not used and are untested.
+- On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail, webhooks from github.com, Windows, macOS and API-key mode have not been tried on a real host.
+- `grok login`, `codex login` and Claude's sign-in were done by a person in a terminal as the service user (`sudo -iu <user>`), with a link or code opened in a browser on another machine. Hail does not run those commands.
+- The developer script of 2026-12-26 still stands, including its merge. That merge was the script, not Hail.
+
+### Next steps
+
+- A merge by the worker, a webhook delivery from github.com, and a try of the units in `deploy/systemd`, each recorded in `docs/status/` when it happens.
+
+---
+
 ## 2026-12-28: A decision names up to three passages
 
 ### Current state
