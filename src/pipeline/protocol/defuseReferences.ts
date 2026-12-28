@@ -5,11 +5,12 @@
  * real link itself. Nothing calls it yet.
  *
  * Every `#<digits>`, `!<digits>`, `GH-<digits>`, `AB#<digits>`,
- * `owner/repo#<digits>`, `owner/repo!<digits>`, and any http(s) or `www.` URL
- * whose path is an issue, pull request, merge request or work item (GitHub,
+ * `owner/repo#<digits>`, `group/sub/repo!<digits>`, `repo#<digits>`,
+ * `[work_item:<digits>]`, and any URL, also one without `https://`, whose path is an issue, pull request, merge request or work item (GitHub,
  * GitLab, Gitea, Bitbucket, Azure DevOps) becomes `issue N`, `pull request N`,
  * `merge request N` or `work item N`. A repository named by the reference is
- * kept as `in owner/repo`. Words beside the reference do not matter. `_` and
+ * kept as `in owner/repo`, with every group of the path. `C#12` cannot be told
+ * from a project of that name and is rewritten too. Words beside the reference do not matter. `_` and
  * `*` are not part of the number, so markdown emphasis cannot hide it.
  * A bare tracker path such as `/work_items/12` is included; `src/issues/12`
  * is not, because a letter or digit stands against the slash.
@@ -22,14 +23,22 @@
  * nothing. No zero-width character is inserted. Line endings stay as they were.
  */
 
-// eslint-disable-next-line no-control-regex -- a control character ends a URL
-const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'`)\]\u0000-\u001f]+/giu;
+const URL_RE =
+  // eslint-disable-next-line no-control-regex -- a control character ends a URL
+  /\b(?:https?:\/\/|www\.|(?:[a-z0-9-]{1,63}\.){1,10}[a-z]{2,63}(?::\d{1,5})?\/)[^\s<>"'`)\]\u0000-\u001f]+/giu;
 const MARKER =
   /\/(?:_workitems\/edit|work_items|work-items|_workitems|merge_requests|merge-requests|pull-requests|pull-request|pullrequest|pulls|pull|issues|issue)\/(\d{1,10})(?!\d)/iu;
 const TRACKER_PATH =
   /(^|[^A-Za-z0-9/])\/(_workitems\/edit|work_items|work-items|_workitems|merge_requests|merge-requests|pull-requests|pull-request|pullrequest|pulls|pull|issues|issue)\/(\d{1,10})(?![A-Za-z0-9])/giu;
-const OWNER_REF =
-  /(^|[^A-Za-z0-9./-])([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})([#!])(\d{1,10})(?![A-Za-z0-9])/gu;
+const PROJECT = "[A-Za-z0-9][A-Za-z0-9._-]{0,254}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,254}){0,20}";
+const PROJECT_REF = new RegExp(
+  `(^|[^A-Za-z0-9./-])(/?)(${PROJECT})([#!])(\\d{1,10})(?![A-Za-z0-9])`,
+  "gu",
+);
+const BRACKET_REF = new RegExp(
+  `\\[(work_item|issue|merge_request)\\s*:\\s*(?:(${PROJECT})/)?(\\d{1,10})\\]`,
+  "giu",
+);
 const AZURE_REF = /(^|[^A-Za-z0-9])AB#(\d{1,10})(?![A-Za-z0-9])/giu;
 const GH_REF = /(^|[^A-Za-z0-9])GH-(\d{1,10})(?![A-Za-z0-9])/giu;
 const HASH_REF = /(^|[^A-Za-z0-9#])#(\d{1,10})(?![A-Za-z0-9])/gu;
@@ -70,14 +79,23 @@ function defuseTrackerPaths(text: string): string {
   });
 }
 
-function defuseOwnerRefs(text: string): string {
-  OWNER_REF.lastIndex = 0;
+function defuseProjectRefs(text: string): string {
+  PROJECT_REF.lastIndex = 0;
   return text.replace(
-    OWNER_REF,
-    (_match, prefix: string, owner: string, repo: string, mark: string, num: string) => {
+    PROJECT_REF,
+    (_match, prefix: string, slash: string, project: string, mark: string, num: string) => {
       const kind = mark === "!" ? "merge request" : "issue";
-      return `${prefix}${kind} ${num} in ${owner}/${repo}`;
+      return `${prefix}${kind} ${num} in ${slash}${project}`;
     },
+  );
+}
+
+function defuseBrackets(text: string): string {
+  BRACKET_REF.lastIndex = 0;
+  return text.replace(
+    BRACKET_REF,
+    (_match, marker: string, project: string | undefined, num: string) =>
+      `${kindOf(marker)} ${num}${project === undefined ? "" : ` in ${project}`}`,
   );
 }
 
@@ -118,7 +136,7 @@ function defuseBangs(text: string): string {
  * `\r\n` and `\r`) are not changed.
  */
 export function defuseReferences(text: string): string {
-  return defuseBangs(
-    defuseHashes(defuseGh(defuseAzure(defuseOwnerRefs(defuseTrackerPaths(defuseUrls(text)))))),
-  );
+  const plain = defuseBrackets(defuseTrackerPaths(defuseUrls(text)));
+  // AB#12 and GH-12 come first: `AB` would otherwise be read as a project.
+  return defuseBangs(defuseHashes(defuseProjectRefs(defuseGh(defuseAzure(plain)))));
 }

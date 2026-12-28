@@ -8,7 +8,7 @@ import { defuseReferences } from "../../../src/pipeline/protocol/defuseReference
  * a change that stops defusing fails here.
  */
 const STILL_LINKED =
-  /(?:^|[^\w`])(?:#\d+|!\d+)|\bGH-\d+\b|\bAB#\d+\b|[\w.-]+\/[\w.-]+[#]\d+|\/(?:issues|issue|pulls|pull|merge_requests|work_items|_workitems)\/\d+|https?:\/\/\S*(?:\/issues\/|\/pulls?\/|\/merge_requests\/|\/work_items\/|\/_workitems\/)/iu;
+  /(?:^|[^\w`])(?:#\d+|!\d+)|\bGH-\d+\b|\bAB#\d+\b|(?<![\w./:-])[\w./-]*\w[#!]\d+|\[(?:work_item|issue):|\/(?:issues|issue|pulls|pull|merge_requests|work_items|_workitems)\/\d+|https?:\/\/\S*(?:\/issues\/|\/pulls?\/|\/merge_requests\/|\/work_items\/|\/_workitems\/)/iu;
 
 function once(text: string): string {
   const cleaned = defuseReferences(text);
@@ -88,6 +88,34 @@ describe("defuseReferences", () => {
     assert.match(cleaned, /pull request 5\./u);
     assert.match(cleaned, /work item 13/u);
     assert.match(cleaned, /<issue 2>/u);
+  });
+
+  it("defuses a project in nested groups, a bare project, brackets and a URL without a scheme", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["Closes group/sub/repo#12", "Closes issue 12 in group/sub/repo"],
+      ["Closes group/sub/repo!12", "Closes merge request 12 in group/sub/repo"],
+      ["Closes a/b/c/d#3 and #4.", "Closes issue 3 in a/b/c/d and issue 4."],
+      ["Closes /group/repo#5", "Closes issue 5 in /group/repo"],
+      ["fixes widgets#12, widgets!7", "fixes issue 12 in widgets, merge request 7 in widgets"],
+      ["_group/sub/repo#12_", "_issue 12 in group/sub/repo_"],
+      ["closes [work_item:12]", "closes work item 12"],
+      ["closes [issue:group/sub/repo/12]", "closes issue 12 in group/sub/repo"],
+      ["closes github.com/octo-org/widgets/issues/12", "closes issue 12"],
+      ["git.example.com:8443/a/b/c/-/merge_requests/9", "merge request 9"],
+      ["AB#11", "work item 11"],
+    ];
+    for (const [text, plain] of cases) assert.equal(once(text), plain);
+    for (const text of ["https://example.com/page#12", "example.com/docs/page", "src/app.ts/12"]) {
+      assert.equal(defuseReferences(text), text);
+    }
+  });
+
+  it("stays fast on a long text made to slow it down", () => {
+    const started = performance.now();
+    for (const part of ["a_", "a.", "a/", "a.b/", "[issue:a/"]) {
+      defuseReferences(part.repeat(20_000));
+    }
+    assert.ok(performance.now() - started < 5_000);
   });
 
   it("leaves a colour with a letter, a file path, and ordinary prose alone, and no number in code", () => {
