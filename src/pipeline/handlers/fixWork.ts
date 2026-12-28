@@ -356,7 +356,7 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
           declined += 1;
           if (now.text !== null && !taken.has(id)) {
             declinedFindings.push(quotedFinding(ref, now.text));
-          } else if (now.text === null) {
+          } else {
             unreadable += 1;
           }
         }

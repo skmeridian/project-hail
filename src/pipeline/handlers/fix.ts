@@ -583,6 +583,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       });
       // A decision whose Spec hash no longer matches is asked again. Everything else keeps the old stop.
       if (stale.length === 0) {
+        // When all findings were already withheld at this head, a person may
+        // re-enter the head in the merge queue after the notice. Keep that
+        // deliberate entry; this no-work return does not dequeue it.
         if (stored?.noChange != null) {
           const openKeys = new Set<string>();
           for (const finding of all) {

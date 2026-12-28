@@ -22,6 +22,7 @@ import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import type { RunResult } from "../../runners/types.js";
 import { judgeDecision, parseDecision } from "../protocol/decision.js";
+import type { DecisionParse } from "../types.js";
 import { extractResultBlock } from "../protocol/extract.js";
 import { sameFinding } from "../types.js";
 import type { DecisionFile, FindingFingerprint, ParsedResult } from "../types.js";
@@ -65,9 +66,9 @@ import { refusalStop, stopNotice, stopWith, withoutConsent } from "./shared.js";
 import { waitNotices } from "./pausedNotice.js";
 
 /**
- * The second question was stored at this head. A later job does not ask it
- * again. Cleared when that question is answered, or when it never ran and
- * the job will wait.
+ * The second question for one finding set, decision epoch and Spec hash was
+ * stored at this head. A later job does not ask it again. Cleared when that
+ * question is answered, or when it never ran and the job will wait.
  */
 export const FIX_DECISION_UNANSWERED_EFFECT = "fix-decision-unanswered";
 
@@ -554,6 +555,9 @@ interface Asked {
   readonly spec: string;
   readonly latest: number;
   readonly processLeft: { current: boolean };
+  readonly unanswered: UnansweredStamp;
+  /** Finding ids still missing after a readable first block. */
+  readonly repairIds?: readonly string[];
 }
 
 async function judgeAsked(
@@ -561,13 +565,29 @@ async function judgeAsked(
   request: DecideFirstRequest,
   asked: Asked,
   result: RunResult,
+  previous?: DecisionParse,
 ): Promise<DecideResult> {
   const { ctx, toAsk, baseline, nonce, spec } = asked;
   const { headSha } = request;
-  const parsed = parseDecision(result.finalMessage, {
+  const current = parseDecision(result.finalMessage, {
     nonce,
-    findingIds: toAsk.map((finding) => finding.id),
+    findingIds: toAsk
+      .filter((finding) => asked.repairIds === undefined || asked.repairIds.includes(finding.id))
+      .map((finding) => finding.id),
   });
+  const parsed: DecisionParse =
+    previous === undefined
+      ? current
+      : {
+          findings: [
+            ...previous.findings.filter((item) => item.decision.kind === "answer"),
+            ...current.findings,
+          ],
+        };
+  const stillMissing = parsed.findings.filter((item) => item.decision.kind === "none");
+  if (stillMissing.length > 0) {
+    return stopUnanswered(deps, request, "invalid", asked.unanswered);
+  }
   const paths = unique(
     parsed.findings.flatMap((item) =>
       item.decision.kind === "answer"
@@ -675,9 +695,35 @@ type RepairShot =
   | { readonly kind: "halted" }
   | { readonly kind: "refused"; readonly outcome: OutcomeWithFollowUps };
 
-function unansweredKey(request: DecideFirstRequest) {
+interface UnansweredStamp {
+  readonly keys: readonly string[];
+  readonly epoch: number;
+  readonly spec: string;
+}
+
+function unansweredKey(request: DecideFirstRequest, stamp: UnansweredStamp) {
   const { threadKey, headSha } = request;
-  return { threadKey, kind: FIX_DECISION_UNANSWERED_EFFECT, key: headSha, head: headSha };
+  const set = diffHash([...stamp.keys].sort().join("\0"));
+  return {
+    threadKey,
+    kind: FIX_DECISION_UNANSWERED_EFFECT,
+    key: `${headSha}:${stamp.epoch}:${stamp.spec}:${set}`,
+    head: headSha,
+  };
+}
+
+function storedUnansweredStamp(detail: JsonObject | null): UnansweredStamp | null {
+  const keys = detail?.["keys"];
+  const epoch = detail?.["epoch"];
+  const spec = detail?.["spec"];
+  if (
+    !Array.isArray(keys) ||
+    !keys.every((key) => typeof key === "string") ||
+    typeof epoch !== "number" ||
+    typeof spec !== "string"
+  )
+    return null;
+  return { keys, epoch, spec };
 }
 
 /** A failure the worker waits out. A crash, an abort and a lost lease are not. */
@@ -735,7 +781,7 @@ async function forgetUnanswered(deps: AgentStepDeps, request: DecideFirstRequest
 }
 
 /** One notice. It names no finding as told: nothing was judged. */
-function unansweredNotice(request: DecideFirstRequest): DecideStop {
+function unansweredNotice(request: DecideFirstRequest, stamp: UnansweredStamp): DecideStop {
   const { tags } = request.scope.settings;
   const ask = `Comment ${tagHint(tags.fix)} to make the change, or ${tagHint(tags.retry)} to try again.`;
   const notice = stopNotice(
@@ -750,7 +796,10 @@ function unansweredNotice(request: DecideFirstRequest): DecideStop {
   );
   return {
     kind: "stop",
-    outcome: stopWith(notice, "a read-only look got no answer it could read"),
+    outcome: stopWith(
+      { ...notice, distinguish: diffHash([...stamp.keys].sort().join("\0")) },
+      "a read-only look got no answer it could read",
+    ),
   };
 }
 
@@ -759,12 +808,13 @@ async function noteStop(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
   why: string,
+  stamp: UnansweredStamp,
 ): Promise<void> {
-  const key = unansweredKey(request);
+  const key = unansweredKey(request, stamp);
   const standing = await standingRow(deps.kit, request.scope, key);
   const stored = standing?.state === "confirmed";
   const logged = stored && standing?.detail?.["stopped"] === true;
-  const detail = { why, stopped: true };
+  const detail = { why, stopped: true, keys: stamp.keys, epoch: stamp.epoch, spec: stamp.spec };
   if (stored) {
     if (!logged) await describeEffect(deps.kit, request.scope, key, detail);
   } else {
@@ -781,9 +831,10 @@ async function stopUnanswered(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
   why: string,
+  stamp: UnansweredStamp,
 ): Promise<DecideStop> {
-  await noteStop(deps, request, why);
-  return unansweredNotice(request);
+  await noteStop(deps, request, why, stamp);
+  return unansweredNotice(request, stamp);
 }
 
 /**
@@ -793,9 +844,35 @@ async function stopUnanswered(
 async function heldUnanswered(
   deps: AgentStepDeps,
   request: DecideFirstRequest,
+  pending: readonly StoredFinding[],
+  stamp: UnansweredStamp,
 ): Promise<DecideStop | null> {
-  const standing = await standingRow(deps.kit, request.scope, unansweredKey(request));
-  if (standing?.state !== "confirmed") return null;
+  let standing: Awaited<ReturnType<typeof standingRow>> = null;
+  let recorded: UnansweredStamp | null = null;
+  for (const row of await deps.kit.effects.list(FIX_DECISION_UNANSWERED_EFFECT, {
+    threadKey: request.threadKey,
+  })) {
+    const candidate = storedUnansweredStamp(row.detail);
+    if (
+      row.head !== request.headSha ||
+      candidate === null ||
+      candidate.epoch !== stamp.epoch ||
+      candidate.spec !== stamp.spec ||
+      !pending.every((finding) => candidate.keys.includes(leftOpenKey(request.headSha, finding)))
+    )
+      continue;
+    const current = await standingRow(deps.kit, request.scope, {
+      threadKey: request.threadKey,
+      kind: FIX_DECISION_UNANSWERED_EFFECT,
+      key: row.key,
+      head: request.headSha,
+    });
+    if (current?.state !== "confirmed") continue;
+    standing = current;
+    recorded = candidate;
+    break;
+  }
+  if (standing === null || recorded === null) return null;
   const terminal = await standingRow(deps.kit, request.scope, {
     threadKey: request.threadKey,
     kind: TERMINAL_NOTICE_EFFECT,
@@ -813,8 +890,8 @@ async function heldUnanswered(
       },
     };
   }
-  await noteStop(deps, request, detailWhy(standing.detail));
-  return unansweredNotice(request);
+  await noteStop(deps, request, detailWhy(standing.detail), recorded);
+  return unansweredNotice(request, recorded);
 }
 
 async function runOnce(
@@ -842,7 +919,8 @@ async function runOnce(
   if (asked.processLeft.current || result.processLeft === true) {
     throw new TransientError("the agent could not run (launch)");
   }
-  if (result.timedOut || result.idleKilled) return { kind: "timeout", result };
+  if (result.timedOut || timeLeft(scene) <= 0) return { kind: "timeout", result };
+  if (result.idleKilled) throw new TransientError("the agent stopped producing output");
   if (!result.ok) {
     const event = exhaustionEventFor(ticket.runner.id, result.failure, ticket.runner.local);
     if (event !== null) {
@@ -918,43 +996,61 @@ async function askRepair(
   turn: TurnInput,
   failure: BlockFailure,
   previous: string,
+  prior?: DecisionParse,
+  repairIds?: readonly string[],
 ): Promise<DecideResult> {
   const { deps, request, asked } = scene;
+  const targets = repairIds ?? asked.toAsk.map((finding) => finding.id);
+  const repairAsked: Asked = { ...asked, repairIds: targets };
+  const repairScene: AskScene = { ...scene, asked: repairAsked };
+  const stamp = asked.unanswered;
   const limit = timeLeft(scene);
-  if (limit <= 0) return stopUnanswered(deps, request, "timeout");
+  if (limit <= 0) return stopUnanswered(deps, request, "timeout", stamp);
   const repairTurn: TurnInput = { ...turn, settings: decisionSettings(turn.settings, limit) };
-  const prompt = repairPrompt(failure, asked.nonce, previous);
+  const prompt = repairPrompt(failure, asked.nonce, previous, targets);
   const opened = await openTicket(deps, repairTurn);
   if ("kind" in opened) return { kind: "stop", outcome: refusalStop(opened, request.at) };
   if (!modelAllowed(request, opened)) {
     await dropTicket(deps, opened);
-    return stopUnanswered(deps, request, failure.why);
+    await forgetUnanswered(deps, request);
+    throw new NoAgentNowError("the decision step has no named model left to ask");
   }
   // Before the call: a crash here leaves the row, and the next job does not ask again.
   try {
-    await markDone(deps.kit, request.scope, unansweredKey(request), { why: failure.why });
+    await markDone(deps.kit, request.scope, unansweredKey(request, stamp), {
+      why: failure.why,
+      keys: stamp.keys,
+      epoch: stamp.epoch,
+      spec: stamp.spec,
+    });
   } catch (error) {
     await dropTicket(deps, opened);
     throw error;
   }
   let shot: RepairShot;
   try {
-    shot = await settleRepair(scene, repairTurn, opened, prompt);
+    shot = await settleRepair(repairScene, repairTurn, opened, prompt);
   } catch (error) {
     if (canWait(error)) await forgetUnanswered(deps, request);
     throw error;
   }
   if (shot.kind === "refused") return { kind: "stop", outcome: shot.outcome };
-  if (shot.kind === "halted") return stopUnanswered(deps, request, failure.why);
+  if (shot.kind === "halted") {
+    await forgetUnanswered(deps, request);
+    throw new NoAgentNowError("the decision step has no named model left to ask");
+  }
   if (shot.kind === "read") {
     request.ctx.log.event("fix.decide.repair", { head: request.headSha, outcome: "read" });
-    await forgetUnanswered(deps, request);
-    return judgeAsked(deps, request, asked, shot.result);
+    const judged = await judgeAsked(deps, request, repairAsked, shot.result, prior);
+    if (judged.kind !== "stop" || judged.outcome.reason !== DECISION_UNANSWERED) {
+      await forgetUnanswered(deps, request);
+    }
+    return judged;
   }
   const outcome = shot.kind === "timeout" ? "timeout" : "unreadable";
   request.ctx.log.event("fix.decide.repair", { head: request.headSha, outcome });
   const why = shot.kind === "timeout" ? "timeout" : shot.why;
-  return stopUnanswered(deps, request, why);
+  return stopUnanswered(deps, request, why, stamp);
 }
 
 async function runAsked(
@@ -964,6 +1060,7 @@ async function runAsked(
 ): Promise<DecideResult> {
   const { ctx, toAsk, baseline } = asked;
   const { headSha, fix } = request;
+  const stamp = asked.unanswered;
   const rendered = renderDecisionPrompt({
     findings: toAsk.map((finding) => ({
       id: finding.id,
@@ -988,12 +1085,33 @@ async function runAsked(
     return go(request.findings, headSha, baseline);
   }
   take(scene, first.result);
-  if (first.kind === "timeout") return stopUnanswered(deps, request, "timeout");
+  if (first.kind === "timeout") return stopUnanswered(deps, request, "timeout", stamp);
   const block = extractResultBlock(first.result.finalMessage, { nonce: asked.nonce });
   if (!block.ok) {
     ctx.log.event("fix.decide.unreadable", { head: headSha, why: block.why });
-    if (timeLeft(scene) <= 0) return stopUnanswered(deps, request, "timeout");
+    if (timeLeft(scene) <= 0) return stopUnanswered(deps, request, "timeout", stamp);
     return askRepair(scene, asked.turn, block, first.result.finalMessage);
+  }
+  const parsed = parseDecision(first.result.finalMessage, {
+    nonce: asked.nonce,
+    findingIds: asked.toAsk.map((finding) => finding.id),
+  });
+  const missing = parsed.findings.filter((item) => item.decision.kind === "none");
+  if (missing.length > 0) {
+    ctx.log.event("fix.decide.unreadable", { head: request.headSha, why: "finding-answer" });
+    const failure: BlockFailure = {
+      ok: false,
+      why: "invalid",
+      detail: "one or more requested findings had no readable answer",
+    };
+    return askRepair(
+      scene,
+      asked.turn,
+      failure,
+      "Readable answers for the other findings were received and must be kept.",
+      parsed,
+      missing.map((item) => item.id),
+    );
   }
   return judgeAsked(deps, request, asked, first.result);
 }
@@ -1035,7 +1153,12 @@ export async function decideFirst(
     skip(ctx.log, headSha, "answered");
     return finish(deps, request, remembered);
   }
-  const held = await heldUnanswered(deps, request);
+  const stamp: UnansweredStamp = {
+    keys: pending.map((finding) => leftOpenKey(headSha, finding)),
+    epoch: latest,
+    spec,
+  };
+  const held = await heldUnanswered(deps, request, pending, stamp);
   if (held !== null) return held;
 
   const checkout = await deps.checkouts.acquire({
@@ -1072,7 +1195,7 @@ export async function decideFirst(
       ...waitNotices(deps.kit, ctx, request.scope, request.at),
     };
     return await runAsked(deps, request, {
-      ...{ ctx, checkout, turn, toAsk, baseline, spec, processLeft, latest },
+      ...{ ctx, checkout, turn, toAsk, baseline, spec, processLeft, latest, unanswered: stamp },
       carried: carried.length,
       nonce: deps.newNonce(),
     });

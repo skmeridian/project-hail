@@ -165,6 +165,7 @@ async function carryOn(act: Act, fresh = false): Promise<NewJob[]> {
 async function tryAgain(act: Act, endsDecision = false): Promise<NewJob[]> {
   const { deps, ctx, scope, threadKey, pr } = act;
   const head = pr.headSha;
+  if (endsDecision) await recordDecisionCut(deps, scope, threadKey, act.comment.id);
   if (!act.sawHead) return carryOn(act);
   const merge = await mergeRecord(act);
   if (merge === "attempted") {
@@ -182,7 +183,6 @@ async function tryAgain(act: Act, endsDecision = false): Promise<NewJob[]> {
   await deps.effects.clearHead(threadKey, QUEUE_FAILURE_EFFECT, head);
   await deps.effects.clearHead(threadKey, RESOLVE_ENDED_EFFECT, head);
   await voidStops(deps, threadKey, head, true);
-  if (endsDecision) await recordDecisionCut(deps, scope, threadKey, act.comment.id);
   // Without this the brake would stop the step again before it starts. The round limits stay.
   for (const step of [REVIEW_STEP, FIX_STEP]) {
     await deps.agentStep.steps.forgive({ threadKey, headSha: head, step });

@@ -12,6 +12,7 @@ import { commandHandler } from "../../../src/pipeline/handlers/command.js";
 import { arriveAtHead } from "../../../src/pipeline/handlers/commandTime.js";
 import { FIX_DECISION_UNANSWERED_EFFECT } from "../../../src/pipeline/handlers/decideFirst.js";
 import { createFixHandler } from "../../../src/pipeline/handlers/fix.js";
+import { NoAgentNowError } from "../../../src/pipeline/handlers/agentTurn.js";
 import { unansweredDecisionWhy } from "../../../src/pipeline/handlers/fixAfter.js";
 import { EXTERNAL_DECLINED_EFFECT } from "../../../src/pipeline/handlers/fixWork.js";
 import { noticeHandler } from "../../../src/pipeline/handlers/notice.js";
@@ -127,6 +128,10 @@ function plantPair(w: World, commit: string, widget = WIDGET_TEXT, rule = RULE):
 
 function decision(findings: readonly unknown[]): ScriptedStep {
   return answer(() => ({ findings }));
+}
+
+function rawDecision(value: unknown): ScriptedStep {
+  return answer((request: NoncedRunRequest) => formatResultBlock(value, request.resultNonce));
 }
 
 /** A withhold on `elsewhere`: the passage has to be in the file at the head. */
@@ -269,12 +274,29 @@ test("every blocking finding withheld: one notice, no fixer, and the gate is not
   assert.equal(names(w, "fix.decide.done").length, 1);
 });
 
+test("a person may requeue a head whose every finding was already withheld", async () => {
+  const w = await ready();
+  enable(w);
+  plantHead(w, w.head(), "src/widget.ts", WIDGET_TEXT);
+  w.host.setQueueState(w.pr, "queued");
+  w.agents.script(decision([elsewhere("F1", "src/widget.ts")]));
+  assert.equal((await run(w)).reason, "fixer-no-change");
+  const queue = w.host.mergeQueue;
+  assert.ok(queue);
+  const dequeues = w.host.callsTo("mergeQueue.dequeue").length;
+
+  w.host.setQueueState(w.pr, "queued");
+  assert.equal((await run(w)).reason, "fixer-no-change");
+  assert.notEqual(await queue.entry(w.pr), null);
+  assert.equal(w.host.callsTo("mergeQueue.dequeue").length, dequeues);
+});
+
 test("a withheld finding is kept from the fixer, and the summary names it", async () => {
   const w = await ready({ findings: [F1, F2] });
   const head = w.head();
   enable(w);
   plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
-  w.agents.script(decision([elsewhere("F1", "src/widget.ts")]), fixedF2);
+  w.agents.script(decision([elsewhere("F1", "src/widget.ts"), wrongOnly("F2")]), fixedF2);
   const outcome = await run(w);
 
   assert.equal(outcome.reason, "fix-pushed");
@@ -306,7 +328,7 @@ test("when nothing is pushed, the one notice names the finding the decision with
   plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
   w.fixCheckouts.pushOutcome = { kind: "nothing-to-push", head };
   w.agents.script(
-    decision([elsewhere("F1", "src/widget.ts")]),
+    decision([elsewhere("F1", "src/widget.ts"), wrongOnly("F2")]),
     fixed([{ finding: "F2", kind: "deferred", note: "Needs a design.", tracking: "#12" }]),
   );
   const outcome = await run(w);
@@ -743,7 +765,7 @@ test("a withhold named only in a summary is told when a later head carries it al
   enable(w);
   plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
   w.fixCheckouts.pushOutcome = { kind: "pushed", head: NEXT, files: 1 };
-  w.agents.script(decision([elsewhere("F1", "src/widget.ts")]), fixedF2);
+  w.agents.script(decision([elsewhere("F1", "src/widget.ts"), wrongOnly("F2")]), fixedF2);
   const pushed = await run(w);
 
   assert.equal(pushed.reason, "fix-pushed");
@@ -1133,6 +1155,38 @@ test("a person's bot:retry skips its round, and a fact from before it is not reu
   assert.match(JSON.stringify(notices(again)[0]), /The header is an upstream copy/u);
 });
 
+test("a bot:retry cut still expires an old withhold when the head moves before the retry job", async () => {
+  const w = await ready();
+  await withholdAndTell(w);
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w);
+  await atHead(w);
+  const said = await say(w, "bot:retry");
+  assert.equal(await w.effects.has(THREAD, "fix-decision-cut", said.commentId), true);
+
+  w.host.pushHead(w.pr, THIRD);
+  plantPair(w, THIRD);
+  await recordVerdict(w);
+  w.fixCheckouts.pushOutcome = { kind: "pushed", head: THIRD, files: 1 };
+  w.agents.script(fixedF1);
+  const skipped = await run(w);
+
+  assert.equal(skipped.reason, "fix-pushed");
+  plantPair(w, THIRD);
+  await recordVerdict(w);
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const again = await run(w);
+
+  assert.equal(again.reason, "fixer-no-change");
+  assert.equal(w.agents.calls[1]?.request.profile, "workspace-write");
+  assert.equal(w.agents.calls[2]?.request.profile, "read-only");
+  assert.equal(
+    names(w, "fix.decide.skipped").some((entry) => entry["reason"] === "asked"),
+    true,
+  );
+});
+
 test("a carried finding that was told is announced when a finding could not be read", async () => {
   const w = await ready();
   await withholdAndTell(w);
@@ -1162,6 +1216,41 @@ test("a carried finding that was told is announced when a finding could not be r
   const told = JSON.stringify(notices(again)[0]);
   assert.match(told, /could not be read/u);
   assert.match(told, /The header is an upstream copy/u);
+});
+
+test("a carried answer stays in the unanswered set across a crash before its notice", async () => {
+  const w = await ready({ findings: [F1] });
+  enable(w);
+  plantPair(w, w.head());
+  w.agents.script(decision([elsewhere("F1", "docs/rule.md")]));
+  const old = await run(w);
+  assert.equal(old.reason, "fixer-no-change");
+  assert.equal(await post(w, old), "posted");
+
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w, [F1, F2]);
+  w.agents.script(unread(), unread("Still no block."));
+  const first = await run(w);
+  assert.equal(first.reason, "decision-unanswered");
+  const row = (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).at(-1);
+  const keys = row?.detail?.["keys"];
+  assert.ok(Array.isArray(keys));
+  assert.equal(
+    keys.some((key: unknown) => typeof key === "string" && key.startsWith(`${NEXT}:F1:`)),
+    true,
+  );
+  assert.equal(
+    keys.some((key: unknown) => typeof key === "string" && key.startsWith(`${NEXT}:F2:`)),
+    true,
+  );
+  const calls = w.agents.calls.length;
+
+  const again = await run(w);
+  assert.equal(again.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, calls);
+  assert.equal(await post(w, again), "posted");
+  assert.equal(w.posted().length, 2);
 });
 
 test("a carried finding that was told is announced when another was left open unnamed", async () => {
@@ -1378,9 +1467,156 @@ test("an unreadable decision is asked once more, and a readable answer stands", 
   assert.equal(JSON.stringify(names(w, "fix.decide.unreadable")).includes("I will not"), false);
   assert.equal(names(w, "fix.decide.repair")[0]?.["outcome"], "read");
   assert.equal(names(w, "fix.decide.stopped").length, 0);
-  assert.equal(await w.effects.has(THREAD, FIX_DECISION_UNANSWERED_EFFECT, head), false);
+  assert.equal(
+    (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).length,
+    0,
+  );
   assert.equal(await spent(w, head, "fix-run"), 0);
   assert.equal(await spent(w, head, "fix"), 0);
+  assert.equal(w.fixCheckouts.calls.length, 0);
+});
+
+test("a repair with no permitted model waits without a row, then a later job may ask", async () => {
+  const w = await ready();
+  enable(w);
+  plantHead(w, w.head(), "src/widget.ts", WIDGET_TEXT);
+  w.agents.script(() => {
+    const models = w.agent.fixSettings?.decideFirst.models;
+    if (Array.isArray(models)) (models as string[]).splice(0);
+    return { finalMessage: "unreadable response" };
+  });
+
+  await assert.rejects(run(w), (error: unknown) => error instanceof NoAgentNowError);
+  assert.equal(w.agents.calls.length, 1);
+  assert.equal(
+    (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).length,
+    0,
+  );
+
+  enable(w);
+  w.agents.script(unread(), decision([wrongOnly("F1")]), fixedF1);
+  const later = await run(w);
+  assert.equal(later.reason, "fix-pushed");
+  assert.equal(w.agents.calls.length, 4);
+});
+
+test("a valid block with no readable finding answer retries, then stops without storing it", async () => {
+  for (const invalid of [
+    {},
+    { findings: "nope" },
+    { findings: [{ id: "F1" }] },
+    { findings: [wrongOnly("F1"), wrongOnly("F1")] },
+    { findings: Array.from({ length: 101 }, (_, index) => wrongOnly(`X${index}`)) },
+  ]) {
+    const w = await ready();
+    const head = w.head();
+    enable(w);
+    plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
+    w.agents.script(rawDecision(invalid), rawDecision({ findings: [] }));
+    const outcome = await run(w);
+
+    assert.equal(outcome.reason, "decision-unanswered");
+    assert.equal(w.agents.calls.length, 2);
+    assert.match(w.agents.calls[1]?.request.prompt ?? "", /F1/u);
+    assert.equal(w.fixCheckouts.calls.length, 0);
+    assert.equal(await w.effects.get(THREAD, "fix-left-open", head), null);
+  }
+});
+
+test("a partial answer retries only the missing finding and keeps the readable answer", async () => {
+  const w = await ready({ findings: [F1, F2] });
+  enable(w);
+  plantPair(w, w.head());
+  w.agents.script(decision([wrongOnly("F1")]), decision([wrongOnly("F2")]), fixedF1);
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "fix-pushed");
+  assert.equal(w.agents.calls.length, 3);
+  assert.match(w.agents.calls[1]?.request.prompt ?? "", /F2/u);
+  assert.doesNotMatch(w.agents.calls[1]?.request.prompt ?? "", /F1/u);
+  assert.equal(names(w, "fix.decide.wrong").length, 2);
+  assert.ok(w.fixCheckouts.calls.length > 0);
+});
+
+test("a partial repair after an unreadable first answer stops without deciding the omission", async () => {
+  const w = await ready({ findings: [F1, F2] });
+  const head = w.head();
+  enable(w);
+  plantPair(w, head);
+  w.agents.script(unread(), decision([wrongOnly("F1")]), fixedF1);
+
+  const outcome = await run(w);
+
+  assert.equal(outcome.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, 2);
+  assert.equal(w.fixCheckouts.calls.length, 0);
+  assert.equal(await w.effects.get(THREAD, "fix-left-open", head), null);
+  assert.equal(names(w, "fix.decide.stopped").length, 1);
+});
+
+test("a partial repair keeps the whole unanswered row for replay, including after a crash before notice", async () => {
+  for (const crashBeforeNotice of [false, true]) {
+    const w = await ready({ findings: [F1, F2] });
+    const head = w.head();
+    enable(w);
+    plantPair(w, head);
+    w.agents.script(unread(), decision([wrongOnly("F1")]), fixedF1);
+
+    const first = await run(w);
+    assert.equal(first.reason, "decision-unanswered");
+    if (!crashBeforeNotice) assert.equal(await post(w, first), "posted");
+
+    const rows = await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD });
+    assert.equal(rows.length, 1);
+    const keys = rows[0]?.detail?.["keys"];
+    assert.ok(Array.isArray(keys));
+    assert.equal(keys.length, 2);
+    assert.equal(
+      keys.every((key: unknown) => typeof key === "string" && key.startsWith(`${head}:`)),
+      true,
+    );
+    const calls = w.agents.calls.length;
+
+    const again = await run(w);
+
+    assert.equal(again.reason, "decision-unanswered");
+    assert.equal(w.agents.calls.length, calls);
+    assert.equal(w.fixCheckouts.calls.length, 0);
+    assert.equal(notices(again).length, crashBeforeNotice ? 1 : 0);
+    if (crashBeforeNotice) {
+      assert.equal(await post(w, again), "posted");
+      assert.equal(w.posted().length, 1);
+    }
+  }
+});
+
+test("a carried finding is excluded from the pending set when a partial repair is replayed", async () => {
+  const w = await ready({ findings: [F1] });
+  await withholdAndTell(w);
+  w.host.pushHead(w.pr, NEXT);
+  plantPair(w, NEXT);
+  await recordVerdict(w, [F1, F2, F3]);
+  w.agents.script(unread(), decision([wrongOnly("F2")]), fixedF1);
+
+  const first = await run(w);
+
+  assert.equal(first.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, 3);
+  assert.doesNotMatch(w.agents.calls[1]?.request.prompt ?? "", /F1/u);
+  const row = (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).at(-1);
+  const keys = row?.detail?.["keys"];
+  assert.ok(Array.isArray(keys));
+  assert.equal(keys.length, 3);
+  assert.equal(
+    keys.some((key: unknown) => typeof key === "string" && key.includes(":F1:")),
+    true,
+  );
+
+  const calls = w.agents.calls.length;
+  const again = await run(w);
+
+  assert.equal(again.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, calls);
   assert.equal(w.fixCheckouts.calls.length, 0);
 });
 
@@ -1416,6 +1652,21 @@ test("an answer that stays unreadable stops once, with no fixer and no decision"
   assert.equal(w.fixCheckouts.calls.length, 0);
 });
 
+test("a new finding at the same head gets its own unreadable question and notice", async () => {
+  const w = await ready();
+  const head = w.head();
+  enable(w);
+  plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
+  w.agents.script(unread(), unread(), unread(), unread());
+  const first = await run(w);
+  assert.equal(first.reason, "decision-unanswered");
+  await recordVerdict(w, [F1, F2]);
+  const second = await run(w);
+  assert.equal(second.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, 4);
+  assert.notEqual(notices(first)[0]?.["distinguish"], notices(second)[0]?.["distinguish"]);
+});
+
 test("the decision's own time limit stops without a second question or a fixer", async () => {
   const w = await ready();
   const head = w.head();
@@ -1429,7 +1680,10 @@ test("the decision's own time limit stops without a second question or a fixer",
   assert.equal(names(w, "fix.decide.repair").length, 0);
   assert.equal(names(w, "fix.decide.stopped")[0]?.["reason"], "timeout");
   assert.equal(w.fixCheckouts.calls.length, 0);
-  assert.equal(await w.effects.has(THREAD, FIX_DECISION_UNANSWERED_EFFECT, head), true);
+  assert.equal(
+    (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).length,
+    1,
+  );
 
   const later = await ready();
   enable(later);
@@ -1457,7 +1711,10 @@ test("a crash after the first answer does not ask the second question again", as
   try {
     await assert.rejects(run(w), /crash/u);
     assert.equal(w.agents.calls.length, 1);
-    assert.equal(await w.effects.has(THREAD, FIX_DECISION_UNANSWERED_EFFECT, head), true);
+    assert.equal(
+      (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).length,
+      1,
+    );
   } finally {
     w.effects.confirm = real;
   }
@@ -1468,6 +1725,42 @@ test("a crash after the first answer does not ask the second question again", as
   assert.equal(notices(again).length, 1);
   assert.equal(w.fixCheckouts.calls.length, 0);
   assert.equal(names(w, "fix.decide.repair").length, 0);
+});
+
+test("a repair judgement is stored before its unanswered row is cleared", async () => {
+  const w = await ready();
+  const head = w.head();
+  enable(w);
+  plantHead(w, head, "src/widget.ts", WIDGET_TEXT);
+  w.agents.script(unread(), decision([wrongOnly("F1")]), fixedF1);
+  const clear = w.effects.clearHead.bind(w.effects);
+  w.effects.clearHead = async (threadKey, kind, rowHead) => {
+    if (kind === FIX_DECISION_UNANSWERED_EFFECT) throw new Error("crash after judgement");
+    return clear(threadKey, kind, rowHead);
+  };
+  await assert.rejects(run(w), /crash after judgement/u);
+  const stored = await w.effects.get(THREAD, "fix-left-open", head);
+  assert.ok(stored);
+  assert.equal((stored?.detail?.["decided"] as unknown[] | undefined)?.length, 1);
+  assert.equal(w.agents.calls.length, 2);
+
+  w.effects.clearHead = clear;
+  const again = await run(w);
+  assert.notEqual(again.reason, "decision-unanswered");
+  assert.equal(w.agents.calls.length, 3);
+  assert.equal(w.agents.calls[0]?.request.profile, "read-only");
+  assert.equal(w.agents.calls[1]?.request.profile, "read-only");
+  assert.equal(w.agents.calls[2]?.request.profile, "workspace-write");
+});
+
+test("an idle kill with time left waits instead of stopping the pull request", async () => {
+  const w = await ready();
+  enable(w);
+  plantHead(w, w.head(), "src/widget.ts", WIDGET_TEXT);
+  w.agents.script(() => ({ idleKilled: true, ok: false, finalMessage: "", durationMs: 1_000 }));
+  await assert.rejects(run(w), (error: unknown) => error instanceof TransientError);
+  assert.equal(w.budget.settled.length, 1, "the killed run's usage was settled");
+  assert.equal(names(w, "fix.decide.stopped").length, 0);
 });
 
 test("no capacity posts no notice and starts no fixer, and a later run goes on", async () => {
@@ -1481,7 +1774,10 @@ test("no capacity posts no notice and starts no fixer, and a later run goes on",
   assert.equal(w.agents.calls[0]?.request.profile, "read-only");
   assert.equal(w.fixCheckouts.calls.length, 0);
   assert.equal(names(w, "fix.decide.stopped").length, 0);
-  assert.equal(await w.effects.has(THREAD, FIX_DECISION_UNANSWERED_EFFECT, head), false);
+  assert.equal(
+    (await w.effects.list(FIX_DECISION_UNANSWERED_EFFECT, { threadKey: THREAD })).length,
+    0,
+  );
 
   w.agents.script(decision([wrongOnly("F1")]), fixedF1);
   const later = await run(w);
