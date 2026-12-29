@@ -14,7 +14,7 @@ What Project Hail intends to build, in what order, and how far each part has got
 
 Most of v0.1 is "In progress" in one particular way: `hail worker` runs the whole loop, and **no worker has pushed a fix or merged on a real code host**. In live mode the whole loop has run in tests alone; on the real GitHub a worker posted reviews on one pull request, on 2026-12-27. The handler for push events is still a placeholder. Some building blocks are tested libraries that nothing calls yet. The "On `main`" column says which; [status.md](status.md) says what the evidence is.
 
-Statuses are as of 2026-12-26 and change only when code lands. This page is updated by hand and can lag; the working log in [memory/NOTES.md](memory/NOTES.md) is the more current record, and the code is the final one.
+Statuses of v0.1 are as of 2026-12-26, and those of v0.2 and v0.3 are as of 2026-12-28. They change only when code lands. This page is updated by hand and can lag; the working log in [memory/NOTES.md](memory/NOTES.md) is the more current record, and the code is the final one.
 
 ## Foundation
 
@@ -109,24 +109,28 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 
 ## v0.2: issue to pull request
 
-A builder role turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) is accepted. The issue read, the `build_item` table, the opening decision and intake exist. None of them is wired, and intake is off.
+A builder turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) is accepted. The pure rules are on `main` and nothing calls them. A website to look at issues and pull requests, to change checked settings and to change the order is planned, and so are the roles `plan` and `build`. None of that is built.
 
-| Item                                    | Status             |
-| --------------------------------------- | ------------------ |
-| Consent and trust rules for issues      | Started, not wired |
-| Builder role and its result protocol    | Not started        |
-| Pull request creation by the host       | Not started        |
-| Budgets and notices for builder threads | Not started        |
+| Item                                     | Status      | On `main`                                                                                                                                              |
+| ---------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Consent and trust rules for issues       | In progress | `mayBuild` in `src/pipeline/build`. Nothing calls it. Building is off until a repository switches it on.                                               |
+| What Hail remembers about an issue       | In progress | `build_item` (migration 250) and `decidePullStart`. Nothing calls them.                                                                                |
+| Reading issues, and the parts of a split | In progress | `issueSource` and `issueParts` for GitHub. `run.build-look` has no handler and the intake is off.                                                      |
+| Order, the cap and the split             | In progress | `rankBuilds`, `mayStartNext`, `judgePlan`, `judgeBeforePush`, `judgeRun`, `concerns`, `judgeProof`, `mayClose` and `judgeAttempt`. Nothing calls them. |
+| Builder role and its result protocol     | Not started | The roles `plan` and `build`, each with its own agent, model and effort, are planned. They are not roles yet.                                          |
+| Pull request creation by the host        | Not started | Planned. The host does not create a pull request from an issue.                                                                                        |
+| Budgets and notices for builder threads  | Not started | Planned. `build.attempts` and the split notice are settings nothing reads.                                                                             |
+| Read-only status and a website           | Not started | Planned. One read-only source for issues and pull requests, and a website to look, to change checked settings and to change the order. Not built.      |
 
 ## v0.3: orchestrator
 
-Deciding what to work on next across many pull requests and issues.
+Deciding what to work on next across many pull requests and issues. The order of opted-in issues is a pure rule of the builder and nothing calls it. Ranking across repositories is not started.
 
-| Item                                 | Status      |
-| ------------------------------------ | ----------- |
-| Queue ranking                        | Not started |
-| Work-in-progress floor and ceiling   | Not started |
-| Reporting on what is queued, and why | Not started |
+| Item                                 | Status      | On `main`                                                                                          |
+| ------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------- |
+| Queue ranking                        | In progress | `rankBuilds` orders opted-in issues. Nothing calls it. Ranking across repositories is not started. |
+| Work-in-progress floor and ceiling   | In progress | `mayStartNext` allows one build at a time, up to `build.max_open_prs`. Nothing calls it.           |
+| Reporting on what is queued, and why | Not started | A read-only status source and a website are planned. Not built.                                    |
 
 ## Not planned
 
