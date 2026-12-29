@@ -1,3 +1,4 @@
+import { isFullCommitId } from "../../util/commitId.js";
 import { randomUUID } from "node:crypto";
 
 import type { ArtifactStore } from "../../core/artifacts.js";
@@ -236,7 +237,7 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         }
       },
       mergesCleanly: async (tip): Promise<"clean" | "conflict" | "unread"> => {
-        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(tip)) return "unread";
+        if (!isFullCommitId(tip)) return "unread";
         try {
           await assertSealed(workspace.gitDir, workspace.gitDirSeal);
           const host = options.forges.get(request.repo.forgeId);

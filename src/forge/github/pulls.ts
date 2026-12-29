@@ -13,6 +13,8 @@ const WHAT = "GitHub response";
 
 /** "List pull requests files" never returns more than this many files, however many pages are read. */
 const FILES_CAP = 3000;
+/** Most pages of closing issues that are read. One pull request closes one issue or two. */
+const CLOSING_ISSUES_PAGES = 10;
 
 /** The pull request read operations, with GitHub's richer return types. */
 export interface GitHubPullRequestReads extends Pick<
@@ -195,6 +197,8 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
       let after: string | null = null;
       const cursors = new Set<string>();
       for (;;) {
+        if (cursors.size >= CLOSING_ISSUES_PAGES)
+          throw new HostError("truncated", "the pull request closes more issues than are read");
         const data = await api.graphql(
           CLOSING_ISSUES_QUERY,
           { ...pullVariables(pr), after },

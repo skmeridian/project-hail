@@ -166,6 +166,22 @@ describe("GitHub pull request closing issues", () => {
     if (closes === undefined) throw new Error("GitHub pull reads lack closing issue support");
     await assert.rejects(closes(pr), (error: unknown) => isHostError(error, "truncated"));
   });
+
+  it("gives up on a list that does not end", async () => {
+    const { transport, prs } = setup();
+    let page = 0;
+    transport.onGraphql("closingIssuesReferences(first: 100", () => {
+      page += 1;
+      const pageInfo = { hasNextPage: true, endCursor: `cursor-${String(page)}` };
+      const closingIssuesReferences = { nodes: [], pageInfo };
+      return data({ repository: { pullRequest: { closingIssuesReferences } } });
+    });
+    await assert.rejects(
+      async () => prs.closes?.(pr),
+      (error: unknown) => isHostError(error, "truncated"),
+    );
+    assert.equal(transport.requests.length, 10);
+  });
 });
 
 describe("GitHub pull requests: list", () => {

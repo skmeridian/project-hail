@@ -79,8 +79,14 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
   }
   const settings = deps.settingsFor(repo);
   const build = planning.buildFor(repo);
-  if (settings === null || build?.enabled !== true) {
-    return ignore(ctx, EVENT, "build-disabled", "building is off for the repository");
+  const off = (): Outcome =>
+    ignore(ctx, EVENT, "build-disabled", "building is off for the repository");
+  if (settings === null || build === null) return off();
+  if (!build.enabled) {
+    // What has begun on the code host is still brought to its end.
+    const key = { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug };
+    const row = await planning.items.get({ ...key, issue: thread.number });
+    if (row?.state !== "opening") return off();
   }
   const denied = ({ notNow }: { readonly notNow?: boolean }): Outcome => {
     if (notNow === true) throw ownershipLost();
@@ -968,6 +974,18 @@ function openSteps(look: Look, question: BuildQuestion): OpenSteps {
     // A saved build gives its slot back as soon as it has a branch.
     move: (row, to, patch) =>
       move(look, row, to, patch, holdsSlot(row) ? another(look, question) : null),
+    take: async (row, patch) => {
+      const listed = question.openByHail;
+      if (listed === null || (row.state !== "building" && row.state !== "ready")) return false;
+      await ctx.heartbeat();
+      const { key, planning, build } = scope;
+      return planning.leaveSlot({
+        ...{ key, revision: row.revision, from: row.state, to: "opening", patch },
+        next: holdsSlot(row) ? another(look, question) : null,
+        room: { listed, most: build.maxOpenPrs },
+        enqueueId: `${ctx.job.id}:${String(ctx.job.attempts)}:${String(row.revision)}`,
+      });
+    },
     leave: async (row, to, patch, next) => {
       await ctx.heartbeat();
       const { key, planning } = scope;

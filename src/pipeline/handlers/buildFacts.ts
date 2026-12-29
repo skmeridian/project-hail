@@ -271,6 +271,8 @@ const hasLabel = (labels: readonly string[], label: string): boolean =>
 export interface BuildQuestion {
   readonly input: DecideLookInput;
   readonly facts: IssueFacts;
+  /** The open pull requests by Hail that the code host shows, or null when it could not be asked. */
+  readonly openByHail: readonly number[] | null;
 }
 
 /**
@@ -316,10 +318,9 @@ export async function questionOf(
     }
   }
   const ours = new Set(scope.deps.self(key.forge).accountIds);
-  const count = countOpenByHail(
-    pulls?.filter(({ author }) => ours.has(author.id ?? "")).map(({ ref }) => ref.number) ?? null,
-    rows,
-  );
+  const openByHail =
+    pulls?.filter(({ author }) => ours.has(author.id ?? "")).map(({ ref }) => ref.number) ?? null;
+  const count = countOpenByHail(openByHail, rows);
   const issue: LookIssue =
     read === null
       ? { kind: "unread" }
@@ -329,7 +330,7 @@ export async function questionOf(
           ? read
           : { kind: "absent", repositoryReadable: reading.repositoryReadable };
   return {
-    facts,
+    ...{ facts, openByHail },
     input: {
       ...{ enabled: build.enabled, issue, facts: facts.facts, optedInAt: facts.optedInAt, row },
       ...{ rows: placed, order: build.order, maxOpenPrs: build.maxOpenPrs, now },

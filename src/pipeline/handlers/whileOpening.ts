@@ -14,7 +14,9 @@ async function isOpening(deps: HandlerDeps, ctx: HandlerContext): Promise<boolea
   const pr = prOf(deps, ctx.job);
   if (pr === null || planning === undefined) return false;
   const { repo } = pr;
-  if (planning.buildFor(repo)?.enabled !== true) return false;
+  // Also with building switched off: what was begun is still open. Almost always there is none.
+  const rows = await planning.items.opening(repo.forgeId);
+  if (rows.length === 0) return false;
   const host = deps.forges.get(repo.forgeId);
   let pull;
   try {
@@ -27,8 +29,7 @@ async function isOpening(deps: HandlerDeps, ctx: HandlerContext): Promise<boolea
   if (headIsFork || !headBranch.startsWith("hail/")) return false;
   const repoId = ref.repo.id ?? (await host.repo.stableId?.(repo));
   if (repoId === undefined) return false;
-  const rows = await planning.items.inFlight({ forge: repo.forgeId, repoId, repo: repo.slug });
-  return rows.some(({ state, branch }) => state === "opening" && branch === headBranch);
+  return rows.some((row) => row.repoId === repoId && row.branch === headBranch);
 }
 
 /**

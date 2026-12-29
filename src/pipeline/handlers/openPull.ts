@@ -57,6 +57,8 @@ export const OPENING_MS = 24 * 60 * 60_000;
 export interface OpenSteps {
   /** Writes the row from the revision that was read. False: it has moved on. */
   move(row: BuildItem, to: BuildItemState, patch: BuildItemPatch): Promise<boolean>;
+  /** Into `opening`, only while a place is free as counted in the same transaction. False: none, or the row moved on. */
+  take(row: BuildItem, patch: BuildItemPatch): Promise<boolean>;
   /** Leaves `opening` and queues `next`, both or neither. */
   leave(row: BuildItem, to: "open", patch: BuildItemPatch, next: NewJob): Promise<boolean>;
   /** Says a stored reason on the issue, once a round. */
@@ -139,7 +141,7 @@ export async function beginOpening(
     ...{ unreadWaitAt: null, placeWaitAt: null, failure: null },
     ...{ uncheckedSince: scope.now(), uncheckedTries: 0 },
   };
-  return (await steps.move(row, "opening", patch)) ? null : moved(steps);
+  return (await steps.take(row, patch)) ? null : moved(steps);
 }
 
 /** A name is free when no branch has it now and no pull request ever had it. */
@@ -174,7 +176,9 @@ const roundOf = (branch: string): number => Number(/-round-(\d+)$/u.exec(branch)
  * - A pull request is Hail's only by its author's id, its marker, its branch in
  *   this repository and its base. Any other one is never taken over.
  * - Until Hail's label is on the pull request, the issue can still end it.
- *   The holds stand before the label, and the label before the first job.
+ *   The label stands before the first job.
+ * - A row with a number has its holds: they are placed before the number is
+ *   stored. However it ends, a person who sets the label by hand finds them.
  * - What a person took back (a label, a hold, the pull request) stays so.
  */
 export async function openPull(
@@ -186,11 +190,9 @@ export async function openPull(
 ): Promise<End> {
   const { items } = scope.planning;
   const since = started.uncheckedSince ?? scope.now();
-  if (
+  const over =
     started.uncheckedTries >= MOST_OPENING_TRIES ||
-    scope.now().getTime() - since.getTime() >= OPENING_MS
-  )
-    return finish(steps, started, "stopped", "build-opening-stuck", "It took too long.");
+    scope.now().getTime() - since.getTime() >= OPENING_MS;
   const counted = {
     ...{ uncheckedSince: since, uncheckedTries: started.uncheckedTries + 1 },
     ...{ nextTryAt: later(scope, RETRY_MS), unreadWaitAt: null },
@@ -207,13 +209,24 @@ export async function openPull(
     return finish(steps, row, "stopped", "build-result-lost", "The saved build is missing.");
 
   const pulls = await pullsOf(scope, row, branch);
+  const facts = await seen(scope, pulls, marker);
+  if (row.pullNumber === null) {
+    // Its own one goes first into the row, with its holds, whatever comes next.
+    const own = pulls[ownAt(facts)];
+    if (own !== undefined && own.state !== "merged") return note(scope, ctx, steps, row, own);
+  }
   const start = decidePullStart(
     { pullNumber: row.pullNumber, resultCommit: result.commit },
     {
-      pull: { known: true, value: await seen(scope, pulls, marker) },
+      pull: { known: true, value: facts },
       branch: { known: true, value: await headOf(scope, branch) },
     },
   );
+  if (over && start.action !== "merged" && start.action !== "stop") {
+    const [pull] = row.pullNumber === null ? [] : pulls;
+    if (pull !== undefined) await holdUnchecked(scope, ctx, row, pull);
+    return finish(steps, row, "stopped", "build-opening-stuck", "It took too long.");
+  }
   switch (start.action) {
     case "wait":
       return pause(scope, steps, row, UNREAD_MS, "The pull request is not to be seen yet.");
@@ -231,9 +244,11 @@ export async function openPull(
           "build-branch-taken",
           "The branch has another commit.",
         );
-      const number = pulls.find(({ body }) => body.includes(marker))?.ref.number ?? null;
+      const [pull] = pulls;
+      // A person may open it again and set the label.
+      if (pull !== undefined) await holdUnchecked(scope, ctx, row, pull);
       return finish(steps, row, "stopped", "build-pull-closed", "A person closed it.", {
-        ...{ pullNumber: row.pullNumber ?? number, pullState: "closed" },
+        pullState: "closed",
       });
     }
     case "push":
@@ -246,25 +261,73 @@ export async function openPull(
     case "adopt": {
       const pull = pulls.find(({ ref }) => ref.number === start.number);
       if (pull === undefined) return moved(steps);
-      if (row.pullNumber === null) return note(scope, steps, row, pull);
       return present(scope, ctx, steps, row, pull, decision);
     }
   }
 }
 
-/** The number is stored before anything else is done to the pull request. The time counts from here. */
+const PLACED_BY = { id: "", login: "" };
+
+const threadOf = ({ deps }: BuildScope, { ref }: PullRequest): string =>
+  threadKeyFor(ref, deps.forges.defaultForgeId);
+
+/**
+ * Places the holds and then stores the number, before anything else is done to
+ * the pull request. A hold is placed once: one that a person lifted stays
+ * lifted. The time counts from here.
+ */
 async function note(
   scope: BuildScope,
+  ctx: HandlerContext,
   steps: OpenSteps,
   row: BuildItem,
-  { ref }: PullRequest,
+  pull: PullRequest,
 ): Promise<End> {
+  const { ref } = pull;
+  const holds = (row.resultFacts?.holds ?? []).filter(({ kind }) => kind === "concern");
+  for (const [index, { text }] of holds.entries()) {
+    await ctx.heartbeat();
+    await scope.deps.holds.place(
+      threadOf(scope, pull),
+      `build:${String(index + 1)}`,
+      text,
+      PLACED_BY,
+    );
+  }
   const patch = {
     ...{ pullNumber: ref.number, pullState: "open" as const },
     ...{ uncheckedSince: scope.now(), uncheckedTries: 0 },
   };
   return (await steps.move(row, "opening", patch)) ? null : moved(steps);
 }
+
+/**
+ * For an end before the label, which stands only after this check: what the
+ * merge would close may never have been seen, and a person can still set the
+ * label by hand.
+ */
+async function holdUnchecked(
+  scope: BuildScope,
+  ctx: HandlerContext,
+  row: BuildItem,
+  pull: PullRequest,
+): Promise<void> {
+  const labelKey = labelEffect(ctx, pull);
+  if (await isDone(scope.deps, scope, labelKey)) return;
+  const wrong = await closesWrong(scope, row, pull).catch((error: unknown) => {
+    if (isHostError(error)) return "not yet" as const;
+    throw error;
+  });
+  if (wrong === "no") return;
+  await ctx.heartbeat();
+  const text = wrong === "yes" ? CLOSES_OTHERS : CLOSES_UNKNOWN;
+  await scope.deps.holds.place(threadOf(scope, pull), "build:closes", text, PLACED_BY);
+}
+
+const labelEffect = (ctx: HandlerContext, { ref }: PullRequest) => ({
+  ...{ threadKey: ctx.job.threadKey, kind: BUILD_PULL_LABEL_EFFECT },
+  key: String(ref.number),
+});
 
 /** The issue does not ask for it any more. A changed text makes a new plan; everything else ends it. */
 async function withdrawn(
@@ -321,6 +384,12 @@ async function seen(
   }));
 }
 
+/** Where Hail's own pull request is among them, or -1. */
+const ownAt = (facts: readonly SeenPull[]): number =>
+  facts.findIndex(({ marker, authorOwn, headInRepo }) =>
+    [marker, authorOwn, headInRepo].every((fact) => fact.known && fact.value),
+  );
+
 async function headOf(
   { host, repo }: BuildScope,
   branch: string,
@@ -329,10 +398,16 @@ async function headOf(
   return head === null ? null : { head };
 }
 
-/** Whether the issue still asks for the pull request, read again now. */
-const stands = async (steps: OpenSteps, row: BuildItem): Promise<boolean> => {
-  const now = await steps.decide(row);
-  return now.kind === "open" && now.stop === null;
+/**
+ * Whether the issue still asks for the pull request, read again now, and the
+ * row is still the one this look works on. A worker that slept through its
+ * lease sends nothing under an old name.
+ */
+const stands = async (scope: BuildScope, steps: OpenSteps, row: BuildItem): Promise<boolean> => {
+  const decided = await steps.decide(row);
+  if (decided.kind !== "open" || decided.stop !== null) return false;
+  const now = await scope.planning.items.get(scope.key);
+  return now?.state === "opening" && now.revision === row.revision;
 };
 
 /**
@@ -381,8 +456,8 @@ async function push(
       return (await steps.move(row, "opening", { resultFacts })) ? null : moved(steps);
     }
     // The checkout took a while. This is the last look before something is sent.
-    if (!(await stands(steps, row))) return null;
     await ctx.heartbeat();
+    if (!(await stands(scope, steps, row))) return null;
     const sent = await checkout.publish(branch, result.commit);
     switch (sent.kind) {
       case "pushed":
@@ -423,6 +498,7 @@ async function push(
 
 const UNTESTED = "The base branch changed the same files, and no required check tests the merge.";
 const CLOSES_OTHERS = "The code host would close other issues than this one.";
+const CLOSES_UNKNOWN = "It is not known which issues the code host closes with this merge.";
 
 /** Adds a hold within the size of the column. The words of the builder give way first. */
 function withHold(facts: BuildResultFacts | null, text: string): BuildResultFacts | null {
@@ -498,17 +574,7 @@ async function create(
   };
   const mine = async (): Promise<PullRequest | null> => {
     const pulls = await pullsOf(scope, row, branch);
-    const facts = await seen(scope, pulls, marker);
-    const at = facts.findIndex(
-      ({ marker: has, authorOwn, headInRepo }) =>
-        has.known &&
-        has.value &&
-        authorOwn.known &&
-        authorOwn.value &&
-        headInRepo.known &&
-        headInRepo.value,
-    );
-    return pulls[at] ?? null;
+    return pulls[ownAt(await seen(scope, pulls, marker))] ?? null;
   };
   const effectKey = {
     ...{ threadKey: ctx.job.threadKey, kind: BUILD_PULL_EFFECT },
@@ -526,13 +592,13 @@ async function create(
         return { happened: false };
       },
       async () => {
-        if (!(await stands(steps, row))) throw WITHDRAWN;
+        if (!(await stands(scope, steps, row))) throw WITHDRAWN;
       },
     );
     if (made.status === "not-owned") throw ownershipLost();
     if (made.status === "shadowed")
       return await pause(scope, steps, row, SHADOW_MS, "Hail writes nothing now.");
-    if (made.status === "done") return await note(scope, steps, row, made.value);
+    if (made.status === "done") return await note(scope, ctx, steps, row, made.value);
     // It was opened, and the list does not show it yet.
     return await pause(scope, steps, row, UNREAD_MS, "The pull request is not to be seen yet.");
   } catch (error) {
@@ -541,7 +607,7 @@ async function create(
     // "It exists already" is one of these answers, so the code host is asked before it counts as a no.
     if (error.kind === "validation" || error.kind === "conflict") {
       const found = await mine();
-      if (found !== null) return note(scope, steps, row, found);
+      if (found !== null) return note(scope, ctx, steps, row, found);
       // Right after a push the code host may not know the branch yet.
       if (row.uncheckedTries < 5)
         return pause(scope, steps, row, UNREAD_MS, "The code host did not take it yet.");
@@ -562,15 +628,14 @@ async function present(
 ): Promise<End> {
   const { deps, host, repo, key, settings } = scope;
   const target = { kind: "pr" as const, repo, number: pull.ref.number };
-  const threadKey = threadKeyFor(target, deps.forges.defaultForgeId);
+  const threadKey = threadOf(scope, pull);
   const { consent } = settings;
   const label = consent.mode === "label" ? consent.label : null;
-  const labelKey = {
-    ...{ threadKey: ctx.job.threadKey, kind: BUILD_PULL_LABEL_EFFECT },
-    key: String(pull.ref.number),
+  const labelKey = labelEffect(ctx, pull);
+  const declined = async (): Promise<OpenEnd> => {
+    await holdUnchecked(scope, ctx, row, pull);
+    return finish(steps, row, "stopped", "build-pull-declined", "A person does not want it.");
   };
-  const declined = (): Promise<OpenEnd> =>
-    finish(steps, row, "stopped", "build-pull-declined", "A person does not want it.");
   /** A person said `off` on the pull request, or somebody whose role is not known did. */
   const off = async (): Promise<boolean> => {
     const about = { repo, pr: { repo, number: pull.ref.number }, settings };
@@ -586,21 +651,17 @@ async function present(
   const labelled = label !== null && (await isDone(deps, scope, labelKey));
   if (!labelled) {
     // Up to here the issue can still end it. The pull request stays as it is, without a label.
-    if (stop !== null) return withdrawn(steps, row, stop);
+    if (stop !== null) {
+      await holdUnchecked(scope, ctx, row, pull);
+      return withdrawn(steps, row, stop);
+    }
     const wrong = await closesWrong(scope, row, pull);
     if (wrong === "not yet") {
       return pause(scope, steps, row, CLOSES_SOON_MS, "Which issues it closes is not known yet.");
     }
-    const holds = (row.resultFacts?.holds ?? []).filter(({ kind }) => kind === "concern");
-    const by = { id: "", login: "" };
-    for (const [index, { text }] of holds.entries()) {
-      await ctx.heartbeat();
-      // Placed once: a hold that a person lifted stays lifted.
-      await deps.holds.place(threadKey, `build:${String(index + 1)}`, text, by);
-    }
     if (wrong === "yes") {
       await ctx.heartbeat();
-      await deps.holds.place(threadKey, "build:closes", CLOSES_OTHERS, by);
+      await deps.holds.place(threadKey, "build:closes", CLOSES_OTHERS, PLACED_BY);
     }
   }
   let fresh = false;
@@ -621,7 +682,7 @@ async function present(
           return { happened: false };
         },
         async () => {
-          if (!(await stands(steps, row)) || (await off())) throw WITHDRAWN;
+          if (!(await stands(scope, steps, row)) || (await off())) throw WITHDRAWN;
         },
       );
       if (set.status === "not-owned") throw ownershipLost();
@@ -682,7 +743,8 @@ async function closesWrong(
   const others = found.some((one) => one.number !== key.issue || one.repo.toLowerCase() !== slug);
   if (others) return "yes";
   if (found.length > 0) return expected ? "no" : "yes";
-  if (!expected) return "no";
+  // Right after the opening an empty list says nothing yet.
   const since = row.uncheckedSince?.getTime() ?? 0;
-  return now().getTime() - since < CLOSES_KNOWN_MS ? "not yet" : "yes";
+  if (now().getTime() - since < CLOSES_KNOWN_MS) return "not yet";
+  return expected ? "yes" : "no";
 }

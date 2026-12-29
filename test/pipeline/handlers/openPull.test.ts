@@ -432,6 +432,152 @@ describe("opening the pull request of a saved build", () => {
     assert.deepEqual(holds.map(({ id }) => id).sort(), ["build:1", "build:closes"]);
   });
 
+  it("leaves no pull request without its holds, whatever ends it", async () => {
+    const byHand = async (t: Saved): Promise<string[]> => {
+      const [pull] = await t.pulls();
+      assert.ok(pull);
+      assert.equal((await t.s.row(12)).pullNumber, pull.ref.number);
+      t.host.editPr(pull.ref, { labels: ["bot"], state: "open" });
+      const key = `octo-org/widgets#${String(pull.ref.number)}`;
+      return (await t.s.w.deps.holds.active(key)).map(({ id }) => id).sort();
+    };
+    /** Runs `act` when the pull request exists and nothing was done to it yet. */
+    const early = (t: Saved, act: (t: Saved) => unknown) => {
+      const { holds } = t.s.w.deps;
+      const place = holds.place.bind(holds);
+      let first = true;
+      Object.defineProperty(holds, "place", {
+        value: async (...args: Parameters<typeof place>) => {
+          if (first) await act(t);
+          first = false;
+          return place(...args);
+        },
+      });
+    };
+    const first = async (t: Saved) => {
+      const [pull] = await t.pulls();
+      assert.ok(pull);
+      return pull.ref;
+    };
+    const cases: readonly [string, string, (t: Saved) => void][] = [
+      [
+        "withdrawn",
+        "issue-closed",
+        (t) => {
+          early(t, () => t.s.issue(12, { state: "closed" }));
+        },
+      ],
+      [
+        "off",
+        "build-pull-declined",
+        (t) => {
+          early(t, async () =>
+            t.host.addComment({ kind: "pr", ...(await first(t)) }, MONA, "bot:off"),
+          );
+        },
+      ],
+      [
+        "closed",
+        "build-pull-closed",
+        (t) => {
+          early(t, async () => t.host.editPr(await first(t), { state: "closed" }));
+        },
+      ],
+      [
+        "never labelled",
+        "build-opening-stuck",
+        (t) => {
+          t.host.fail("labels.add", "transient", { times: 1000 });
+        },
+      ],
+    ];
+    for (const [name, reason, act] of cases) {
+      const t = await saved();
+      // What it closes is never known in time.
+      t.host.fail("prs.closes", "truncated", { times: 1000 });
+      act(t);
+      await t.goesOn(80);
+      const row = await t.s.row(12);
+      assert.deepEqual([row.state, row.reason], ["stopped", reason], name);
+      assert.deepEqual(await byHand(t), ["build:1", "build:closes"], name);
+    }
+  });
+
+  it("ends what it began when building is switched off meanwhile", async () => {
+    // The worker is gone at that moment, and the next one reads the new settings.
+    for (const pullIsThere of [false, true]) {
+      const t = await saved();
+      const { planning } = t.s.w.deps.agentStep;
+      assert.ok(planning);
+      const buildFor = planning.buildFor.bind(planning);
+      let jobReason: string | undefined;
+      const place = t.s.w.deps.holds.place.bind(t.s.w.deps.holds);
+      const switchOff = async () => {
+        t.life.dead = true;
+        Object.assign(planning, {
+          buildFor: (repo: typeof t.s.repo) => {
+            const build = buildFor(repo);
+            return build === null ? null : { ...build, enabled: false };
+          },
+        });
+        const [pull] = await t.pulls();
+        if (pull === undefined) return;
+        const { job } = await t.s.w.run({
+          ...{ kind: "pr.labeled", threadKey: `octo-org/widgets#${String(pull.ref.number)}` },
+          ...{ dedupeKey: "by-hand", payload: { action: "labeled", label: "bot" } },
+        });
+        jobReason = job.outcome?.reason;
+      };
+      if (pullIsThere)
+        Object.defineProperty(t.s.w.deps.holds, "place", {
+          value: async (...args: Parameters<typeof place>) => {
+            if (jobReason === undefined) await switchOff();
+            return place(...args);
+          },
+        });
+      else t.world.onPush = switchOff;
+      await t.goesOn(1);
+      await t.goesOn();
+      const row = await t.s.row(12);
+      const name = pullIsThere ? "with a pull request" : "before it";
+      assert.deepEqual([row.state, row.reason], ["stopped", "build-disabled"], name);
+      const pulls = await t.pulls();
+      assert.deepEqual(
+        pulls.map(({ labels }) => labels),
+        pullIsThere ? [[]] : [],
+      );
+      assert.equal(jobReason, pullIsThere ? "build-opening" : undefined);
+      // A row that has ended is left alone.
+      assert.equal((await t.s.look()).reason, "build-disabled");
+    }
+  });
+
+  it("sends nothing for a row that another worker has moved on", async () => {
+    const t = await saved();
+    const { planning } = t.s.w.deps.agentStep;
+    assert.ok(planning);
+    const { building } = t.s.w.deps.agentStep;
+    assert.ok(building);
+    const restore = building.checkouts.restore.bind(building.checkouts);
+    let slept = false;
+    Object.assign(building.checkouts, {
+      restore: async (...args: Parameters<typeof restore>) => {
+        const checkout = await restore(...args);
+        if (!slept) {
+          slept = true;
+          const row = await t.s.row(12);
+          const branch = `${BRANCH}-round-2`;
+          await t.s.items.compareAndSet(t.s.key(12), "opening", row.revision, "opening", {
+            ...{ branch, marker: "<!-- hail-build:12:2 -->" },
+          });
+        }
+        return checkout;
+      },
+    });
+    await t.goesOn();
+    assert.ok(t.world.published.every(({ branch }) => branch === `${BRANCH}-round-2`));
+  });
+
   it("leaves the pull request alone while it is being opened", async () => {
     const t = await saved();
     let reason: string | undefined;

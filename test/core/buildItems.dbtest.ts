@@ -186,4 +186,24 @@ describe("postgres build items", () => {
     assert.equal((await store.get(row(3)))?.state, "open");
     assert.deepEqual(await queued(), ["slot-look-2", "slot-look-3"]);
   });
+
+  it("gives the last free place to one of two saved builds", async () => {
+    const store = createPgBuildItemStore(db.db);
+    const row = (issue: number) => ({
+      ...{ forge: "github", repoId: "place-repo", repo: "octo-org/widgets", issue },
+    });
+    for (const issue of [1, 2, 3]) await store.insert({ ...row(issue), state: "ready" });
+    const take = (issue: number, listed: readonly number[], most: number) =>
+      leaveSlot(db.db, {
+        ...{ key: row(issue), revision: 0, from: "ready", to: "opening", next: null },
+        ...{ enqueueId: `place-${String(issue)}`, room: { listed, most } },
+        patch: { branch: `hail/issue-${String(issue)}`, marker: `m${String(issue)}` },
+      });
+    // Both saw one of two places free: number 9 is on the code host already.
+    const taken = await Promise.all([take(1, [9], 2), take(2, [9], 2)]);
+    assert.deepEqual(taken.slice().sort(), [false, true]);
+    const states = await Promise.all([1, 2].map(async (n) => (await store.get(row(n)))?.state));
+    assert.deepEqual(states.slice().sort(), ["opening", "ready"]);
+    assert.equal(await take(3, [9], 3), true);
+  });
 });

@@ -254,11 +254,15 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(parts[1]?.placeWaitAt?.getTime(), at.getTime());
   assert.deepEqual(parts[1]?.result, { commit, planDigest, base });
   assert.equal(parts[1]?.resultAt?.getTime(), at.getTime());
-  const flying = await store.inFlight(key);
+  // One that is open already is not being opened any more.
+  assert.deepEqual(await store.opening(key.forge), []);
+  const begun = { ...key, issue: 15 };
+  await store.insert({ ...begun, state: "opening", branch: "hail/issue-15", marker: "m" });
   assert.deepEqual(
-    flying.map((item) => item.issue),
-    [7],
+    (await store.opening(key.forge)).map((item) => item.issue),
+    [15],
   );
+  assert.deepEqual(await store.opening("elsewhere"), []);
 
   const last = parts[1];
   assert.ok(last);
