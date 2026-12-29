@@ -1,0 +1,3 @@
+Added: `hail --version` names the package version and the commit the build wrote into `dist/cli/commit.txt`. A run from source reads git when it is there, and otherwise says `unknown`. A built program does not call git. `hail status` names the version of each live worker, oldest first.
+
+Added: `hail doctor` checks an installation and writes nothing: one line per check (`ok`, `warning` or `problem`), or `--json`. Exit 0 unless a check is a problem. `--quick` is the alive checks only. `hail report` writes one local file (mode 600, and it will not overwrite) and sends nothing. Read that file before sharing it. Identifiers are replaced by stable placeholders; the file is built from an allowlist, not by scrubbing a blob.

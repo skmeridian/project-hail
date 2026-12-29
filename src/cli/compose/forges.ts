@@ -10,7 +10,14 @@ import {
   githubApiHeaders,
   parseAppPrivateKey,
 } from "../../forge/github/auth.js";
-import { DEFAULT_API_URL, createGitHubCodeHost } from "../../forge/github/index.js";
+import {
+  DEFAULT_API_URL,
+  createGitHubCodeHost,
+  isClassicToken,
+  readTokenReach,
+  repoPath,
+} from "../../forge/github/index.js";
+import { seesMergeSettings } from "../../forge/github/readTokenReach.js";
 import { createWritePacer } from "../../forge/github/pacing.js";
 import { MemoryEtagCache } from "../../forge/etagCache.js";
 import type { EtagCache } from "../../forge/etagCache.js";
@@ -19,8 +26,14 @@ import type { RateBudgetTracker } from "../../forge/rateBudget.js";
 import { SharedPauses } from "../../forge/sharedPauses.js";
 import { FetchTransport } from "../../forge/transport.js";
 import type { FetchFn } from "../../forge/transport.js";
-import type { CodeHost, ForgeRegistry, HttpRequest, RepoRef } from "../../forge/types.js";
-import type { TokenProvider } from "../../forge/types.js";
+import { HostError } from "../../forge/types.js";
+import type {
+  CodeHost,
+  ForgeRegistry,
+  HttpRequest,
+  RepoRef,
+  TokenProvider,
+} from "../../forge/types.js";
 import { guardWrites } from "../../forge/writeGuard.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { parseDuration } from "../../util/duration.js";
@@ -325,4 +338,66 @@ export async function composeForges(
     },
     ids: () => [...hosts.keys()],
   };
+}
+
+/**
+ * What GitHub shows about the credential a served repository would use.
+ * It only reads. An App is asked with its own key (GET the installation),
+ * never by creating an installation token. A personal token is asked with
+ * GET /repos/{owner}/{repo}. A failure is `no` or `unreadable`; the error
+ * text is dropped.
+ */
+export interface ShownAccess {
+  readonly signedIn: "yes" | "no" | "unreadable";
+  /** A personal token whose repository answer could be read. */
+  readonly reach?: "writes" | "reads-only" | "unproven";
+  /** Whether that answer included the merge settings. */
+  readonly mergeSettings?: boolean;
+  /** An App whose installation could be read: whether contents is write. */
+  readonly contentsWrite?: boolean;
+}
+
+/** Sign-in failed closed (hidden or forbidden), as opposed to no answer at all. */
+function refused(error: unknown): boolean {
+  return error instanceof HostError && (error.kind === "not_found" || error.kind === "forbidden");
+}
+
+/** The read behind one code-host line of `hail doctor`. */
+export async function shownAccess(
+  forgeId: string,
+  config: HailConfig,
+  repo: RepoRef,
+  deps: ForgeDeps,
+): Promise<ShownAccess> {
+  const forge = config.forges[forgeId];
+  if (forge === undefined || forge.kind !== "github") return { signedIn: "unreadable" };
+  const apiUrl = forge.base_url ?? DEFAULT_API_URL;
+  let tokens: GitHubTokenSet;
+  try {
+    tokens = await githubTokens(forgeId, forge, apiUrl, deps);
+  } catch {
+    return { signedIn: "unreadable" };
+  }
+  if (tokens.mayWriteContents !== undefined) {
+    try {
+      return { signedIn: "yes", contentsWrite: await tokens.mayWriteContents(repo) };
+    } catch (error) {
+      return { signedIn: refused(error) ? "no" : "unreadable" };
+    }
+  }
+  const transport = new FetchTransport({
+    baseUrl: apiUrl,
+    fetch: deps.fetch,
+    clock: deps.clock,
+    tokens: tokens.write,
+    defaultHeaders: githubApiHeaders(),
+  });
+  try {
+    const answer = await transport.request({ method: "GET", path: repoPath(repo), repo });
+    const access = await tokens.write.token({ repo });
+    const reach = readTokenReach(answer, { classic: isClassicToken(access.value) });
+    return { signedIn: "yes", reach: reach.kind, mergeSettings: seesMergeSettings(answer.json) };
+  } catch (error) {
+    return { signedIn: refused(error) ? "no" : "unreadable" };
+  }
 }

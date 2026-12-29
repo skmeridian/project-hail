@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Installation health
+
+### Current state
+
+- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). A run from source reads git when it is there. `hail status` names each live worker's version from `worker_presence.version`. No migration.
+- `hail doctor` checks an installation and writes nothing. `hail doctor --quick` runs only the checks that say whether Hail is alive. `hail report` writes one local file and sends nothing.
+- The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
+- A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
+
+### Next steps
+
+- Confirm App post and checks permissions with a read that shows them, when one exists. Today those needs stay a warning.
+- Decide the adapter `home_cleanup` field before the janitor deletes anything in an agent home.
+
+---
+
 ## 2026-12-28: A when rule that names agents keeps their own models
 
 ### Current state
@@ -408,3 +424,9 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
 - `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
+
+## 2026-12-28: Build identity, watcher and backup review fixes
+
+- SHA-1 and SHA-256 ids are accepted in build/version/report code; container builds accept `HAIL_BUILD_COMMIT` and tracked dirty builds are marked `+changed`.
+- Watcher child deadlines, bounded stdout, alert environment allowlisting and injectable state transitions are implemented. Backup mode, libpq parameters, stale partial cleanup and completion-marker checks are implemented.
+- Verification here is limited by unavailable pnpm download, unavailable loopback networking, and no Postgres service. The requested full checks still need a working local pnpm and database environment.

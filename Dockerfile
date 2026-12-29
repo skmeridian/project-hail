@@ -21,6 +21,8 @@ RUN corepack pnpm install --frozen-lockfile --prod
 
 # --- build: compile TypeScript to dist/ -------------------------------------
 FROM deps AS build
+ARG HAIL_BUILD_COMMIT
+ENV HAIL_BUILD_COMMIT=${HAIL_BUILD_COMMIT}
 RUN corepack pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src

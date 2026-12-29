@@ -1,0 +1,9 @@
+{
+  "item": "`hail doctor`",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-28",
+  "evidence": ["test/cli/doctor.test.ts", "test/cli/doctor.dbtest.ts"],
+  "limits": "Reads only and writes nothing. One line per check, or `--json`. `--quick` includes the backup freshness check when HAIL_BACKUP_DIR is set, and does not call a code host. A failing read is a problem line. App permissions that GitHub does not show stay a warning. The delivery-log query is in a dbtest and was not run for this change. Windows secret files are not judged by Unix mode bits.",
+  "covers": ["command:doctor"]
+}
