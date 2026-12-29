@@ -1,1 +1,1 @@
-Added: Issue builder: stored split plans now create ordered child issues with durable marker recovery and dependency rows.
+Added: An issue that is too big for one pull request is split into issues of its own, which are planned one after the other. Nothing starts this yet.

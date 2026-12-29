@@ -18,6 +18,8 @@ export interface IssueNoticeInput {
   } | null;
   readonly tags: { readonly approve: string; readonly answer: string };
   readonly labelName: string;
+  /** The issue this one is a part of. */
+  readonly parentIssue: number | null;
   readonly partIssues?: readonly {
     readonly number: number;
     readonly issue: number | null;
@@ -84,8 +86,9 @@ function shortPlan(plan: PlanAnswer | null, tags: readonly string[]): string[] {
   return lines;
 }
 
-function heading(state: BuildItemState): string {
+function heading({ state, reason }: IssueNoticeInput): string {
   if (state === "question") return "## A decision is needed";
+  if (state === "done" && reason === "build-split-done") return "## All parts are done";
   if (state === "done") return "## This issue is already done";
   if (state === "stopped") return "## This build stopped";
   return "## Issue build update";
@@ -95,7 +98,7 @@ function action(input: IssueNoticeInput): string[] {
   if (input.state === "question") {
     if (input.reason === "build-split-unsupported") {
       return [
-        "Create the planned parts by hand, or write `bot:answer` followed by what should happen next.",
+        `Create the planned parts by hand, or write \`${input.tags.answer}\` followed by what should happen instead.`,
       ];
     }
     const approval =
@@ -105,11 +108,18 @@ function action(input: IssueNoticeInput): string[] {
       ? [`Write \`${approval}\` to approve this plan.`, answer]
       : [answer];
   }
+  if (input.state === "stopped" && input.parentIssue !== null) {
+    return [
+      `The parts behind it do not start. To plan the rest again, a maintainer removes the ${name(input.labelName, 100)} label from #${String(input.parentIssue)} and sets it again.`,
+    ];
+  }
   if (input.state === "stopped") {
     return [
       `A maintainer can remove the ${name(input.labelName, 100)} label and set it again to start a new round.`,
     ];
   }
+  if (input.reason === "build-split-done")
+    return ["Hail does not close this issue. Close it when nothing else is left to do."];
   if (input.state === "done") {
     const evidence = input.plan?.evidence ?? [];
     return [
@@ -133,7 +143,7 @@ function action(input: IssueNoticeInput): string[] {
 export function renderIssueNotice(input: IssueNoticeInput): string {
   const reason = explainReason(input.reason).sentence;
   const tags = [input.tags.approve, input.tags.answer];
-  const lines = [heading(input.state), "", reason];
+  const lines = [heading(input), "", reason];
   if (input.reason === "build-split-created") {
     const parts = input.partIssues ?? [];
     if (parts.length > 0) {
@@ -142,7 +152,7 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
         `Parts: ${parts.map(({ issue }) => (issue === null ? "not created" : `#${String(issue)}`)).join(", ")}.`,
       );
       if (parts.some(({ linked }) => !linked))
-        lines.push("Some parts are not linked; their rows still determine the order.");
+        lines.push("Some of them may not show as parts here. Hail keeps their order itself.");
     }
   }
   if (input.reason === "build-part-stopped" && input.ruling?.partNumber !== undefined) {

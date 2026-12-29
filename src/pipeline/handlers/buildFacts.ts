@@ -9,13 +9,12 @@ import type { DecideLookInput, LookIssue, LookRow } from "../build/decideLook.js
 import { wantsSlot } from "../build/decideLook.js";
 import type { AccountRole, Read } from "../build/facts.js";
 import { maintains } from "../build/facts.js";
-import { parseMarkers } from "../../util/markers.js";
 import { issueFacts } from "../build/issueFacts.js";
 import type { IssueFacts, ParentBuildFacts } from "../build/issueFacts.js";
 import type { BuildFacts } from "../build/mayBuild.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
 import type { BuildSettings, PlanningPorts } from "./ports.js";
-import { partMarkerFor } from "../build/partText.js";
+import { markerLine, marksPart, partMarker } from "../build/partText.js";
 
 /** The repository and the issue of one job, all of it checked. */
 export interface BuildScope {
@@ -37,6 +36,8 @@ export interface BuildReading {
   readonly repositoryReadable: Read<boolean>;
   readonly pulls: readonly PullRequest[] | null;
   readonly roleOf: (accountId: string) => Promise<Read<AccountRole>>;
+  /** Another issue, without its comments. Null: it is gone or could not be read. */
+  readonly issueOf: (number: number) => Promise<IssueView | null>;
 }
 
 const unread = { ok: false } as const;
@@ -62,6 +63,22 @@ function roleReader(scope: BuildScope): BuildReading["roleOf"] {
     const known: AccountRole = { accountId, role };
     // A source that could not be read may only raise the role.
     return maintains(known) || unreadable.length === 0 ? { ok: true, value: known } : unread;
+  };
+}
+
+/** Other issues by number, each read at most once for a reading, without their comments. */
+function issueReader({ host, repo }: BuildScope): BuildReading["issueOf"] {
+  const asked = new Map<number, Promise<IssueView | null>>();
+  return (number) => {
+    const known = asked.get(number);
+    if (known !== undefined) return known;
+    const reading = orUnread(async () =>
+      host.issueSource === undefined
+        ? null
+        : host.issueSource.read({ repo, number }, { commentLimit: 1 }),
+    ).then((found) => (found?.kind === "issue" ? found.issue : null));
+    asked.set(number, reading);
+    return reading;
   };
 }
 
@@ -102,6 +119,7 @@ export async function readBuild(scope: BuildScope): Promise<BuildReading> {
     repositoryReadable: readable === null ? unread : { ok: true, value: true },
     pulls,
     roleOf: roleReader(scope),
+    issueOf: issueReader(scope),
   };
 }
 
@@ -127,112 +145,64 @@ function openPullOf(
   return { ok: true, value: found ? { state: "open", number: found.ref.number } : "none" };
 }
 
+/** Nothing about a parent is known, so a part waits. */
+const UNREAD_PARENT: ParentBuildFacts = {
+  ...{ parentOpen: unread, parentLabelOn: unread, parentLabelBy: unread, labels: unread },
+  ...{ parentMarker: "", childCreatorId: unread, childMarker: unread },
+};
+
+/** The issue before this one in its split, and how far that is. */
+async function before(scope: BuildScope, row: BuildItem): Promise<ParentBuildFacts["waitsFor"]> {
+  if (row.waitsFor === null) return undefined;
+  const earlier = await scope.planning.items.get({ ...scope.key, issue: row.waitsFor });
+  if (earlier === null) return { number: row.waitsFor, state: unread };
+  const { state, pullState } = earlier;
+  const done = state === "done" || pullState === "merged";
+  const value = done ? "done" : state === "stopped" ? "stop" : "wait";
+  return { number: row.waitsFor, state: { ok: true, value } };
+}
+
+/** What a part is judged by: the opt-in of the issue it belongs to, and that Hail made it for that issue. */
 async function parentFacts(
   scope: BuildScope,
-  child: IssueView | null,
-  row: BuildItem | null,
-  roleOf: BuildReading["roleOf"],
-): Promise<ParentBuildFacts | null> {
-  if (row?.parentIssue == null) return null;
-  const source = scope.host.issueSource;
-  if (source === undefined)
+  child: IssueView,
+  row: BuildItem,
+  { roleOf, issueOf }: Pick<BuildReading, "roleOf" | "issueOf">,
+): Promise<ParentBuildFacts> {
+  if (row.parentIssue === null) return UNREAD_PARENT;
+  const [parent, parentRow, waitsFor] = await Promise.all([
+    issueOf(row.parentIssue),
+    scope.planning.items.get({ ...scope.key, issue: row.parentIssue }),
+    before(scope, row),
+  ]);
+  const part = parentRow?.parts.find(({ issue }) => issue === row.issue);
+  if (parentRow?.state === "stopped") {
+    // Whatever ended the parent ended the opt-in that this part stands on.
+    const nobody = { ok: true, value: { accountId: "", role: "none" } } as const;
+    const no = { ok: true, value: false } as const;
+    const known = { ok: true, value: "" } as const;
     return {
-      parentOpen: unread,
-      parentLabelOn: unread,
-      parentLabelBy: unread,
-      parentMarker: "",
-      childCreatorId: unread,
-      childMarker: unread,
+      ...{ parentOpen: { ok: true, value: true }, parentLabelOn: no, parentLabelBy: nobody },
+      ...{ labels: unread, parentMarker: "", childCreatorId: known, childMarker: known },
+      ...(waitsFor === undefined ? {} : { waitsFor }),
     };
-  let parent: IssueView | null = null;
-  try {
-    const result = await source.read(
-      { repo: scope.repo, number: row.parentIssue },
-      { commentLimit: 0 },
-    );
-    if (result.kind === "issue") parent = result.issue;
-  } catch {
-    /* unread remains unread */
   }
-  const part =
-    child === null
-      ? null
-      : {
-          number: row.part ?? 0,
-          round: 1,
-          issue: row.issue,
-          created: true,
-          linked: false,
-          done: false,
-        };
-  const parentRow = await scope.planning.items.get({ ...scope.key, issue: row.parentIssue });
-  const saved =
-    parentRow?.parts.find((item) => item.issue === row.issue && item.number === row.part) ?? part;
-  const expected = parentRow !== null && saved !== null ? partMarkerFor(parentRow, saved) : "";
-  const touch = parent?.applied.known
-    ? parent.applied.value
-        .filter((item) => item.label.toLowerCase() === scope.build.label.toLowerCase())
-        .at(-1)
-    : undefined;
-  const actor = touch?.accountId.known ? await roleOf(touch.accountId.value) : unread;
-  const raw = child?.body.known ? child.body.value : "";
-  const marker =
-    raw === ""
-      ? ""
-      : (parseMarkers(raw, "hail")
-          .map(({ fields }) => fields["part"] ?? "")
-          .find((value) => value !== "") ?? "");
-  const fallback = raw.match(/<!-- (hail\.part-[A-Za-z0-9.-]{1,64}) -->/u)?.[1] ?? "";
-  const parentPart = parentRow?.parts.find(
-    (item) => item.issue === row.issue && item.number === row.part,
-  );
-  const waitsFor =
-    parentPart === undefined
-      ? undefined
-      : (parentRow?.parts.find(
-          (item) => item.round === parentPart.round && item.number === parentPart.number - 1,
-        )?.issue ?? null);
-  const previous =
-    waitsFor === null || waitsFor === undefined
-      ? null
-      : await scope.planning.items.get({ ...scope.key, issue: waitsFor });
+  if (parent === null || parentRow === null || part === undefined) return UNREAD_PARENT;
+  const { facts, rank } = await issueFacts({
+    ...{ view: parent, row: null, roleOf, openPullRequest: unread, parent: null },
+    ...{ hailAccountIds: [], now: scope.now() },
+    settings: { enabled: scope.build.enabled, label: scope.build.label },
+  });
+  const marker = partMarker(parentRow, part);
   return {
-    parentOpen: parent === null ? unread : { ok: true, value: parent.state === "open" },
-    parentLabelOn:
-      parent === null || !parent.labels.known
-        ? unread
-        : {
-            ok: true,
-            value: parent.labels.value.some(
-              (label) => label.toLowerCase() === scope.build.label.toLowerCase(),
-            ),
-          },
-    parentLabelBy: actor,
-    parentMarker: expected,
-    childCreatorId:
-      child?.authorId?.known && child.authorId.value !== null
-        ? { ok: true, value: child.authorId.value }
-        : unread,
-    childMarker: child?.body.known ? { ok: true, value: marker || fallback } : unread,
-    ...(waitsFor === undefined || waitsFor === null
-      ? {}
-      : {
-          waitsFor: {
-            number: waitsFor,
-            state:
-              previous === null
-                ? unread
-                : {
-                    ok: true,
-                    value:
-                      previous.state === "stopped"
-                        ? "stop"
-                        : previous.state === "done" || previous.pullState === "merged"
-                          ? "done"
-                          : "wait",
-                  },
-          },
-        }),
+    ...{ parentOpen: facts.open, parentLabelOn: facts.labelOn, parentLabelBy: facts.appliedBy },
+    ...{ labels: rank.labels, parentMarker: marker },
+    // A deleted account made it, so Hail did not.
+    childCreatorId: child.authorId.known ? { ok: true, value: child.authorId.value ?? "" } : unread,
+    childMarker: child.body.known
+      ? { ok: true, value: child.body.value.includes(markerLine(marker)) ? marker : "" }
+      : unread,
+    ...(waitsFor === undefined ? {} : { waitsFor }),
   };
 }
 
@@ -240,36 +210,31 @@ export async function factsOf(
   scope: BuildScope,
   view: IssueView | null,
   row: BuildItem | null,
-  roleOf: BuildReading["roleOf"],
+  reading: Pick<BuildReading, "roleOf" | "issueOf">,
   openPullRequest: BuildFacts["openPullRequest"],
 ): Promise<IssueFacts> {
-  let parent = await parentFacts(scope, view, row, roleOf);
-  const hailIds = scope.deps.self(scope.repo.forgeId).accountIds;
-  const orphanMarker =
-    view?.authorId?.known === true &&
-    view.authorId.value !== null &&
-    hailIds.includes(view.authorId.value) &&
+  const hailAccountIds = scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
+  const label = scope.build.label;
+  const ownPart =
+    view?.authorId.known === true &&
+    hailAccountIds.includes(view.authorId.value ?? "") &&
     view.body.known &&
-    /<!-- hail\.part-[A-Za-z0-9.-]{1,64} -->/u.test(view.body.value);
-  if (row === null && orphanMarker) {
-    // E11: a Hail-created marked issue without its durable row is unresolved, never a stranger opt-in.
-    parent = {
-      parentOpen: unread,
-      parentLabelOn: unread,
-      parentLabelBy: unread,
-      parentMarker: "",
-      childCreatorId: unread,
-      childMarker: unread,
-    };
-  }
+    marksPart(view.body.value);
+  let parent: ParentBuildFacts | null = null;
+  if (row !== null && row.parentIssue !== null && view !== null)
+    parent = await parentFacts(scope, view, row, reading);
+  // Its row is written right after the issue. Until then a label on it is not taken for an opt-in.
+  if (row === null && ownPart && view.labels.known && hasLabel(view.labels.value, label))
+    parent = UNREAD_PARENT;
   return issueFacts({
-    ...{ view: view ?? { kind: "unread" as const }, row, roleOf, openPullRequest },
-    hailAccountIds: scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== ""),
-    settings: { enabled: scope.build.enabled, label: scope.build.label },
-    parent,
-    now: scope.now(),
+    ...{ view: view ?? { kind: "unread" as const }, row, openPullRequest, hailAccountIds, parent },
+    ...{ roleOf: reading.roleOf, now: scope.now() },
+    settings: { enabled: scope.build.enabled, label },
   });
 }
+
+const hasLabel = (labels: readonly string[], label: string): boolean =>
+  labels.some((item) => item.toLowerCase() === label.toLowerCase());
 
 /** What {@link decideLook} is asked, and the facts behind it. */
 export interface BuildQuestion {
@@ -289,9 +254,9 @@ export async function questionOf(
   ranked: boolean,
 ): Promise<BuildQuestion> {
   const { build, key, planning } = scope;
-  const { read, pulls, roleOf } = reading;
+  const { read, pulls } = reading;
   const view = read?.kind === "issue" ? read.issue : null;
-  const facts = await factsOf(scope, view, row, roleOf, openPullOf(scope, reading, row));
+  const facts = await factsOf(scope, view, row, reading, openPullOf(scope, reading, row));
   const rows = await planning.items.list(key);
   const now = scope.now();
   const placed: LookRow[] = [];
@@ -303,7 +268,7 @@ export async function questionOf(
     } else if (ranked && wantsSlot({ row: other }, now)) {
       const found = await readIssue(scope, other.issue);
       const issue = found?.kind === "issue" ? found.issue : null;
-      const theirs = await factsOf(scope, issue, other, roleOf, { ok: true, value: "none" });
+      const theirs = await factsOf(scope, issue, other, reading, { ok: true, value: "none" });
       placed.push({ row: other, rank: issue === null ? null : theirs.rank });
     } else {
       placed.push({ row: other, rank: null });

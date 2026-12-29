@@ -17,6 +17,8 @@ export interface ParentBuildFacts {
   readonly parentOpen: Read<boolean>;
   readonly parentLabelOn: Read<boolean>;
   readonly parentLabelBy: Read<AccountRole>;
+  /** Labels on the parent. They count for its parts too: for their place in line and the choice of the agent. */
+  readonly labels: Read<readonly AppliedLabel[]>;
   readonly parentMarker: string;
   readonly childCreatorId: Read<string>;
   readonly childMarker: Read<string>;
@@ -172,25 +174,24 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
         complete: true,
       }
     : null;
-  const optedInAt = labelTouch?.at.known === true ? read(labelTouch.at.value) : unread<string>();
+  // Without a label of its own a part stands on the one its parent was split with.
+  const inherited = input.parent === null ? null : (input.row?.optedAt ?? null);
+  const ownAt = labelTouch === undefined ? inherited : timeOf(labelTouch.at);
+  const optedInAt = ownAt === null ? unread<string>() : read(ownAt.toISOString());
   const standing = optInStands({
     body: bodyHistory,
     title: titleHistory,
-    labelAt: labelTouch === undefined ? null : timeOf(labelTouch.at),
+    labelAt: ownAt,
     stored: input.row?.textHash ?? null,
     storedAt: input.row?.textHashAt ?? null,
     now: textDigest.ok ? textDigest.value : null,
   });
   const optInHistory: BuildFacts["optInHistory"] =
-    input.parent !== null
-      ? textDigest.ok
-        ? read({ state: "stands" as const, digest: textDigest.value })
-        : unread()
-      : standing.outcome === "unknown"
-        ? unread()
-        : standing.outcome === "needs-label"
-          ? read({ state: "needs-label" })
-          : read({ state: "stands", digest: standing.digest });
+    standing.outcome === "unknown"
+      ? unread()
+      : standing.outcome === "needs-label"
+        ? read({ state: "needs-label" })
+        : read({ state: "stands", digest: standing.digest });
   const parentConsent =
     input.parent === null
       ? read(null)
@@ -219,7 +220,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
           });
   const comments = await commentsOf(view, role);
   const labels: Read<readonly string[]> = view.labels.known ? read(view.labels.value) : unread();
-  const rankedLabels: Read<readonly AppliedLabel[]> = view.applied.known
+  const ownLabels: Read<readonly AppliedLabel[]> = view.applied.known
     ? read(
         await Promise.all(
           view.applied.value.map(async (item: LabelTouch) => ({
@@ -231,6 +232,11 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
         ),
       )
     : unread();
+  const parentLabels = input.parent === null ? read([]) : input.parent.labels;
+  const rankedLabels =
+    ownLabels.ok && parentLabels.ok
+      ? read([...ownLabels.value, ...parentLabels.value])
+      : unread<readonly AppliedLabel[]>();
   return {
     facts: {
       enabled: input.settings.enabled,

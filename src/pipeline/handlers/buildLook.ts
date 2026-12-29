@@ -13,8 +13,9 @@ import {
   formatIssueThreadKey,
   parseIssueThreadKey,
 } from "../../util/threadKey.js";
-import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
+import { decideLook, finished, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
 import type { LookDecision, PlanCause } from "../build/decideLook.js";
+import { partsOfRound } from "../build/splitProgress.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
 import { maintains } from "../build/facts.js";
@@ -128,6 +129,7 @@ interface Look {
 const UNREAD: BuildReading = {
   ...{ read: null, repositoryReadable: { ok: false }, pulls: null },
   roleOf: () => Promise.resolve({ ok: false }),
+  issueOf: () => Promise.resolve(null),
 };
 
 const NOTHING_READ = { reading: UNREAD, counted: false, asked: false, question: null } as const;
@@ -177,12 +179,19 @@ async function move(
 const movedOn = ({ scope, ctx }: Look): Step =>
   done(ctx, "build-row-moved", "The issue changed meanwhile.", lookAt(scope, scope.key.issue));
 
+/** Why a part ended when its parent, or a part before it, did. That is said on the parent only. */
+const SAID_ON_PARENT: ReadonlySet<string> = new Set([
+  ...["build-parent-closed", "build-parent-gone", "build-parent-not-opted-in"],
+  "build-part-stopped",
+]);
+
 /** Says a stored reason on the issue once. The row notes it only afterwards; the effect ledger keeps a crash from repeating it. */
 async function tell(look: Look, reason: string): Promise<void> {
   const { scope, ctx } = look;
   const row = await scope.planning.items.get(scope.key);
   if (row === null) return;
   const { round, state, notices } = row;
+  if (row.parentIssue !== null && SAID_ON_PARENT.has(reason)) return;
   if (notices.some((said) => said.reason === reason && said.round === round)) return;
   await ctx.heartbeat();
   // An issue that is gone takes no comment.
@@ -291,15 +300,12 @@ async function stop(
     const patch = { reason: code, nextTryAt: null, unreadWaitAt: null };
     if (!(await move(look, row, "stopped", patch, next))) return movedOn(look);
   }
-  // Parent stop notices belong to the parent issue; children with no pull request stay silent.
-  if (!(
-    row?.parentIssue !== null &&
-    row?.parentIssue !== undefined &&
-    ["build-parent-closed", "build-parent-gone"].includes(code)
-  )) {
-    await tell(look, code);
-  }
-  return done(ctx, code, sentence, row?.state === "planning" ? null : next);
+  await tell(look, code);
+  // The parts stand on this issue's label, and nothing else tells them.
+  const parts = row === null ? [] : partsOfRound(row).filter((part) => !part.done);
+  const looks = parts.flatMap(({ issue }) => (issue === null ? [] : [lookAt(scope, issue)]));
+  const said = done(ctx, code, sentence, row?.state === "planning" ? null : next);
+  return said === null ? null : { ...said, followUps: [...(said.followUps ?? []), ...looks] };
 }
 
 /** What a row keeps of the label it was opted in with, or null when its time could not be read. */
@@ -369,7 +375,9 @@ function stopCheck({ scope }: Look, textDigest: string, digestOf: DigestOf) {
     if (read === null) return null;
     if (read.kind !== "issue" || read.issue.state === "closed") return "closed";
     const { facts, textDigest: now } = (await digestOf(reading, row)).facts;
-    if (facts.labelOn.ok && !facts.labelOn.value) return "label-gone";
+    const parent = facts.parentConsent.ok ? facts.parentConsent.value : undefined;
+    if (parent === null && facts.labelOn.ok && !facts.labelOn.value) return "label-gone";
+    if (parent && !(parent.open && parent.labelOn)) return "label-gone";
     return now.ok && now.value !== textDigest ? "text-changed" : null;
   };
 }
@@ -768,6 +776,18 @@ async function carryOut(
   }
 }
 
+/** The parts of a split are created and followed; see `splitWork`. */
+async function followSplit(look: Look): Promise<Step> {
+  const { scope, ctx } = look;
+  const { code, sentence, next } = await splitWork(scope, ctx, {
+    move: (row, to, patch) => move(look, row, to, patch),
+    tell: (reason) => tell(look, reason),
+    look: (issue) => lookAt(scope, issue),
+  });
+  ctx.log.event(EVENT, { reason: code });
+  return { kind: "done", summary: sentence, reason: code, followUps: [...next] };
+}
+
 /** Decides and carries out until the job is over. */
 async function visit(look: Look): Promise<OutcomeWithFollowUps> {
   const { scope, ctx } = look;
@@ -776,23 +796,6 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
     let question = await questionOf(scope, look.reading, row, false);
     look.question = question;
     let decision = decideLook(question.input);
-    if (row?.state === "split" && decision.kind !== "stop" && decision.kind !== "wait") {
-      if (writeModeOf(scope.host, scope.repo) !== "live") {
-        for (const part of row.parts.filter((item) => item.round === row.round)) {
-          ctx.log.event("build.shadow", {
-            would: "create-part",
-            issue: row.issue,
-            part: part.number,
-          });
-        }
-        return {
-          kind: "done",
-          summary: "shadow: split parts would be created",
-          reason: "build-split",
-        };
-      }
-      return splitWork(scope, ctx, row);
-    }
     if (decision.kind === "plan" && decision.cause !== "interrupted") {
       look.question = question = await questionOf(scope, look.reading, row, true);
       decision = decideLook(question.input);
@@ -801,15 +804,16 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       ctx.log.event("build.shadow", { would: decision.kind, reason: decision.code });
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
-    const step = await carryOut(look, question, row, decision);
+    const step =
+      row?.state === "split" && decision.kind === "keep"
+        ? await followSplit(look)
+        : await carryOut(look, question, row, decision);
     if (step !== null) {
-      if (
-        row?.parentIssue !== null &&
-        row?.parentIssue !== undefined &&
-        (row.state === "done" || row.state === "stopped")
-      ) {
-        return { ...step, followUps: [...(step.followUps ?? []), lookAt(scope, row.parentIssue)] };
-      }
+      const parent = row?.parentIssue ?? null;
+      const ended = parent === null ? null : await scope.planning.items.get(scope.key);
+      // The parent decides what comes after a part, so it hears of the end of each.
+      if (parent !== null && ended !== null && finished(ended) && row !== null && !finished(row))
+        return { ...step, followUps: [...(step.followUps ?? []), lookAt(scope, parent)] };
       return step;
     }
   }

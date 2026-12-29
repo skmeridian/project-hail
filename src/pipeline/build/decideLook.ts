@@ -93,7 +93,9 @@ const CODES: Readonly<Record<Exclude<BuildCode, "go">, string>> = {
   unread: "issue-facts-unread",
 };
 
-const finished = (row: BuildItem): boolean => row.state === "done" || row.state === "stopped";
+/** Whether nothing more happens to this row by itself. */
+export const finished = (row: Pick<BuildItem, "state">): boolean =>
+  row.state === "done" || row.state === "stopped";
 
 const keepAs = (row: BuildItem): LookDecision =>
   say("keep", `build-${row.state}`, `The issue stays ${row.state}.`);
@@ -257,7 +259,10 @@ export function decideLook(input: DecideLookInput): LookDecision {
     return gone("issue-absent", "The issue is gone, and its repository can be read.");
   }
   if (issue.state === "closed") return gone(CODES.closed, "The issue is closed.");
-  if (input.facts.labelOn.ok && !input.facts.labelOn.value)
+  const { labelOn, parentConsent } = input.facts;
+  // A part carries no label: it stands on its parent's.
+  const root = parentConsent.ok && parentConsent.value === null;
+  if (root && labelOn.ok && !labelOn.value)
     return gone(CODES["label-gone"], "The build label is no longer on the issue.");
   if (row !== null && finished(row)) return afterTheEnd(input, row);
 

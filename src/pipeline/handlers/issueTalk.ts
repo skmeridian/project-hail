@@ -117,6 +117,7 @@ export function sayOnIssue(
     // Stored by `land` from an answer that passed the schema.
     plan: row.plan as PlanAnswer | null,
     ...{ tags: scope.build.tags, labelName: scope.build.label },
+    parentIssue: row.parentIssue,
     ...(reason === "build-split-created"
       ? { partIssues: row.parts.filter((part) => part.round === row.round) }
       : {}),

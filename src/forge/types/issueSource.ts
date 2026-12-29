@@ -70,8 +70,8 @@ export interface IssueCommentView {
 }
 
 export interface IssueView extends IssueSummary {
-  /** Account id that created the issue. Optional on older adapters; absent is unread. */
-  readonly authorId?: Known<string | null>;
+  /** The account that created the issue. Known null means it was deleted. */
+  readonly authorId: Known<string | null>;
   readonly titleTouch: TextTouch;
   readonly bodyTouch: TextTouch;
   /** Every body edit on one page. Unread when that page was not read. */
@@ -112,7 +112,6 @@ export interface IssueReadOptions {
 /**
  * What the builder needs to read about an issue. Optional: present only when
  * {@link ForgeCapabilities.issueSource} is true. Part writes stay on `IssueParts`.
- * Nothing in Hail calls this yet.
  */
 export interface IssueSource {
   listOpen(repo: RepoRef, query: IssueListQuery): Promise<IssuePage>;
