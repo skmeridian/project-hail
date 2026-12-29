@@ -620,6 +620,10 @@ describe("run_as launcher", { skip: !linux }, () => {
     const file = path.join(nested, "file");
     mkdirSync(nested);
     writeFileSync(file, "x");
+    // A name is bytes, and need not be valid UTF-8.
+    const odd = Buffer.concat([Buffer.from(`${dir}/caf`), Buffer.from([0xe9])]);
+    writeFileSync(odd, "x");
+    chmodSync(odd, 0);
     chmodSync(file, 0);
     chmodSync(nested, 0);
     try {
@@ -630,6 +634,7 @@ describe("run_as launcher", { skip: !linux }, () => {
       assert.equal(await stopped(child, 10_000), 0, textOf(stderr));
       assert.notEqual(readFileSync(file, "utf8"), "");
       assert.notEqual(statSync(nested).mode & 0o777, 0);
+      assert.equal(statSync(odd).mode & 0o777, 0o660);
     } finally {
       chmodSync(nested, 0o700);
       chmodSync(file, 0o600);

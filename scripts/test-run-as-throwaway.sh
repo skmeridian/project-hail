@@ -19,9 +19,11 @@ if id "$agent_user" >/dev/null 2>&1 || id "$worker_user" >/dev/null 2>&1 || \
   echo "refusing: throwaway account or group already exists" >&2
   exit 2
 fi
-# Stage under /tmp so the new accounts can traverse the path even when this
-# checkout lives below the invoking user's private home directory.
-test_root="$(mktemp -d /tmp/hail-run-as-throwaway.XXXXXX)"
+# Stage under /opt so the new accounts can traverse the path even when this
+# checkout lives below the invoking user's private home directory. Not /tmp:
+# the service has one of its own (PrivateTmp).
+test_root="$(sudo mktemp -d /opt/hail-run-as-throwaway.XXXXXX)"
+sudo chown "$(id -u):$(id -g)" "$test_root"
 chmod 0755 "$test_root"
 cp -R dist src test node_modules "$test_root/"
 chmod -R a+rX "$test_root"
@@ -30,7 +32,7 @@ cleanup() {
   sudo systemctl stop hail-run-as-test@agent.service >/dev/null 2>&1 || true
   sudo pkill -KILL -u "$agent_user" >/dev/null 2>&1 || true
   sudo pkill -KILL -u "$worker_user" >/dev/null 2>&1 || true
-  rm -rf "$test_root"
+  sudo rm -rf "$test_root"
   sudo rm -f /etc/systemd/system/hail-run-as-test@.service
   sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/run-as.conf
   sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/override.conf

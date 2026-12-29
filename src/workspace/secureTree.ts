@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import type { PathLike } from "node:fs";
 import { chmod, lstat, open, readdir, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
@@ -9,8 +10,15 @@ export interface SecureTreeOptions {
 
 const dirFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const pathFlags = 0x200000 | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-function fdPath(fd: number, name?: string): string {
-  return name === undefined ? `/proc/self/fd/${String(fd)}` : `/proc/self/fd/${String(fd)}/${name}`;
+
+const fdPath = (fd: number): string => `/proc/self/fd/${String(fd)}`;
+
+/**
+ * An entry of a held directory. A name is bytes: one that is not valid UTF-8,
+ * as an old repository or an agent may bring, would be lost as text.
+ */
+export function entryPath(fd: number, name: string | Buffer): Buffer {
+  return Buffer.concat([Buffer.from(`${fdPath(fd)}/`), Buffer.from(name)]);
 }
 
 function codeOf(error: unknown): unknown {
@@ -19,9 +27,9 @@ function codeOf(error: unknown): unknown {
 
 async function openDirectoryAt(
   parentFd: number,
-  name: string,
+  name: string | Buffer,
 ): Promise<Awaited<ReturnType<typeof open>> | null> {
-  const target = fdPath(parentFd, name);
+  const target = entryPath(parentFd, name);
   try {
     return await open(target, dirFlags);
   } catch (error) {
@@ -50,7 +58,7 @@ async function openDirectoryAt(
 export async function walkSecureTree(
   root: string,
   visit: (entry: {
-    readonly path: string;
+    readonly path: PathLike;
     readonly directory: boolean;
     readonly link: boolean;
   }) => Promise<void>,
@@ -60,7 +68,7 @@ export async function walkSecureTree(
   const parent = await open(path.dirname(root), dirFlags);
   try {
     const name = path.basename(root);
-    const rootInfo = await lstat(fdPath(parent.fd, name)).catch(() => null);
+    const rootInfo = await lstat(entryPath(parent.fd, name)).catch(() => null);
     if (rootInfo?.isDirectory() !== true) return;
     const rootHandle = await openDirectoryAt(parent.fd, name);
     if (rootHandle === null) return;
@@ -78,7 +86,7 @@ async function walkHandle(
   directory: Awaited<ReturnType<typeof open>>,
   label: string,
   visit: (entry: {
-    readonly path: string;
+    readonly path: PathLike;
     readonly directory: boolean;
     readonly link: boolean;
   }) => Promise<void>,
@@ -86,10 +94,10 @@ async function walkHandle(
 ): Promise<void> {
   await visit({ path: `${fdPath(directory.fd)}/.`, directory: true, link: false });
   const listing = fdPath(directory.fd);
-  const names = await readdir(listing);
+  const names = await readdir(listing, { encoding: "buffer" });
   await options.afterList?.(label);
   for (const name of names) {
-    const anchored = fdPath(directory.fd, name);
+    const anchored = entryPath(directory.fd, name);
     const info = await lstat(anchored).catch(() => null);
     if (info === null) continue;
     if (info.isSymbolicLink()) {
@@ -98,7 +106,7 @@ async function walkHandle(
       const child = await openDirectoryAt(directory.fd, name);
       if (child === null) continue;
       try {
-        await walkHandle(child, path.join(label, name), visit, options);
+        await walkHandle(child, path.join(label, name.toString()), visit, options);
       } finally {
         await child.close();
       }
@@ -130,7 +138,7 @@ export async function removeSecureTreeUnder(
     for (const part of parts.slice(0, -1)) {
       const next = await openDirectoryAt(current.fd, part);
       if (next === null) {
-        if (await isGone(fdPath(current.fd, part))) return;
+        if (await isGone(entryPath(current.fd, part))) return;
         throw new Error("a folder on the way to the removed one could not be opened");
       }
       await current.close();
@@ -143,7 +151,7 @@ export async function removeSecureTreeUnder(
   }
 }
 
-const isGone = (file: string): Promise<boolean> =>
+const isGone = (file: PathLike): Promise<boolean> =>
   lstat(file).then(
     () => false,
     (error: unknown) => codeOf(error) === "ENOENT",
@@ -151,11 +159,11 @@ const isGone = (file: string): Promise<boolean> =>
 
 async function removeEntry(
   parentFd: number,
-  name: string,
+  name: string | Buffer,
   label: string,
   options: SecureTreeOptions,
 ): Promise<void> {
-  const target = fdPath(parentFd, name);
+  const target = entryPath(parentFd, name);
   const info = await lstat(target).catch(() => null);
   if (info === null) return;
   if (info.isDirectory() && !info.isSymbolicLink()) {
@@ -166,10 +174,10 @@ async function removeEntry(
     }
     try {
       await directory.chmod(0o700).catch(() => undefined);
-      const names = await readdir(fdPath(directory.fd));
+      const names = await readdir(fdPath(directory.fd), { encoding: "buffer" });
       await options.afterList?.(label);
       for (const child of names)
-        await removeEntry(directory.fd, child, path.join(label, child), options);
+        await removeEntry(directory.fd, child, path.join(label, child.toString()), options);
     } finally {
       await directory.close();
     }

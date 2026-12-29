@@ -5,8 +5,7 @@
  * second owner. Symlinks are never followed.
  */
 import { constants } from "node:fs";
-import type { Stats } from "node:fs";
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, PathLike, Stats } from "node:fs";
 import { lstat, readdir, chmod, open } from "node:fs/promises";
 import path from "node:path";
 import { walkSecureTree } from "./secureTree.js";
@@ -97,7 +96,7 @@ export async function shareAgentTree(root: string, options: SecureTreeOptions = 
 }
 
 async function chmodNoFollow(
-  file: string,
+  file: PathLike,
   mode: number,
   before: Stats,
   singleLink: boolean,
@@ -120,7 +119,7 @@ async function chmodNoFollow(
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "EPERM") {
       throw new Error(
-        `cannot share ${file}; systemd RestrictSUIDSGID may be blocking the setgid directory bit`,
+        `cannot share ${file.toString()}; systemd RestrictSUIDSGID may be blocking the setgid directory bit`,
         { cause: error },
       );
     }

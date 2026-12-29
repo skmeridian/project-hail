@@ -116,7 +116,9 @@ describe("GitWorkspaceManager", () => {
     topicSha = await origin.commit("topic", { "src/widget.txt": "v1\n" }, "add a widget");
   });
 
-  it("replaces a linked home without changing the host directory mode", async () => {
+  // Only a checkout shared with an account of the agents' own has it, and that is Linux only.
+  const linuxOnly = { skip: process.platform !== "linux" };
+  it("replaces a linked home without changing the host directory mode", linuxOnly, async () => {
     const parent = path.join(root.dir, "link-guard");
     const home = path.join(parent, "home");
     const hostTarget = path.join(root.dir, "protected-host-directory");

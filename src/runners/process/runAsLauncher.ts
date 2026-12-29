@@ -512,8 +512,17 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-async function openOwnedPath(parentFd: number, name: string, directory: boolean, mode: number) {
-  const target = `/proc/self/fd/${String(parentFd)}/${name}`;
+/** An entry of a held directory. A name is bytes, and need not be valid UTF-8. */
+const entryPath = (fd: number, name: string | Buffer): Buffer =>
+  Buffer.concat([Buffer.from(`/proc/self/fd/${String(fd)}/`), Buffer.from(name)]);
+
+async function openOwnedPath(
+  parentFd: number,
+  name: string | Buffer,
+  directory: boolean,
+  mode: number,
+) {
+  const target = entryPath(parentFd, name);
   const flags =
     constants.O_RDONLY |
     constants.O_NOFOLLOW |
@@ -531,7 +540,7 @@ async function openOwnedPath(parentFd: number, name: string, directory: boolean,
       try {
         const before = await lstat(target).catch(() => null);
         if (before === null || before.isSymbolicLink()) return null;
-        const anchored = `/proc/self/fd/${String(parent.fd)}/${path.basename(target)}`;
+        const anchored = entryPath(parent.fd, name);
         const handle = await open(anchored, flags).catch(() => null);
         if (handle !== null) {
           await handle.close();
@@ -787,8 +796,8 @@ async function openOwned(directories: readonly string[]): Promise<void> {
     }
   }
   if (gid === undefined) return;
-  const visit = async (parentFd: number, name: string): Promise<void> => {
-    const target = `/proc/self/fd/${String(parentFd)}/${name}`;
+  const visit = async (parentFd: number, name: string | Buffer): Promise<void> => {
+    const target = entryPath(parentFd, name);
     let info;
     try {
       info = await lstat(target);
@@ -828,10 +837,9 @@ async function openOwned(directories: readonly string[]): Promise<void> {
       ).catch(() => null);
       if (directory === null) return;
       try {
-        for (const entry of await readdir(`/proc/self/fd/${String(directory.fd)}`, {
-          withFileTypes: true,
-        })) {
-          if (!entry.isSymbolicLink()) await visit(directory.fd, entry.name);
+        const listed = `/proc/self/fd/${String(directory.fd)}`;
+        for (const entry of await readdir(listed, { encoding: "buffer" })) {
+          await visit(directory.fd, entry);
         }
       } finally {
         await directory.close();
