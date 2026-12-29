@@ -34,6 +34,7 @@ import type {
   AgentStepPorts,
   Checkout,
   CheckoutRequest,
+  FileAtCommit,
   NoncedRunRequest,
   ReadingRefusal,
   RoleSettings,
@@ -52,6 +53,7 @@ import type {
 import type { FixClaimObservation } from "../../../src/pipeline/protocol/claims.js";
 import { MemoryConflictTries } from "../../fakes/memoryConflictTries.js";
 import { formatResultBlock } from "../../../src/pipeline/protocol/parse.js";
+import { diffHash } from "../../../src/pipeline/handlers/reviewedBase.js";
 import type { StepKey } from "../../../src/pipeline/stepBudget.js";
 import { stepKey } from "../../../src/pipeline/stepBudget.js";
 import type {
@@ -269,10 +271,34 @@ export class SwitchBudget {
   }
 }
 
+/** Host-git reads for a fake checkout. A missing key is absent. */
+function blobReads(
+  blobs: ReadonlyMap<string, string>,
+  mergeBase: () => string,
+): Pick<Checkout, "readAt" | "blobAt" | "mergeBase"> {
+  const readAt = (commit: string, path: string): Promise<FileAtCommit> => {
+    const text = blobs.get(`${commit}\0${path}`);
+    if (text === undefined) return Promise.resolve({ kind: "absent" });
+    return Promise.resolve({ kind: "text", text });
+  };
+  return {
+    readAt,
+    blobAt: async (commit, path) => {
+      const read = await readAt(commit, path);
+      return read.kind === "text" ? diffHash(read.text) : null;
+    },
+    mergeBase: () => Promise.resolve(mergeBase()),
+  };
+}
+
 /** Checkouts that exist only as counters. */
 export class FakeCheckouts {
   readonly acquired: CheckoutRequest[] = [];
   released = 0;
+  /** File text keyed by commit and path. Unset: the path is absent at that commit. */
+  readonly blobs = new Map<string, string>();
+  /** What `mergeBase` answers until a test names a commit. */
+  mergeBaseSha = "unknown";
   /** For each release: whether a process was left in the checkout. */
   readonly left: boolean[] = [];
   failWith: Error | null = null;
@@ -300,6 +326,7 @@ export class FakeCheckouts {
         if (this.baseFailure !== null) return Promise.reject(this.baseFailure);
         return Promise.resolve(this.baseChanges);
       },
+      ...blobReads(this.blobs, () => this.mergeBaseSha),
       workspaceId: `res-${String(this.acquired.length)}`,
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -347,6 +374,7 @@ export class FakeUnpushedCheckouts {
             contains: () => Promise.resolve(false),
             baseChanges: () => Promise.resolve(this.baseChanges),
             takenNames: () => Promise.resolve([]),
+            ...blobReads(new Map(), () => "unknown"),
             ...{
               cwd: "unpushed-checkout",
               scratchDir: "unpushed-scratch",
@@ -460,6 +488,7 @@ export class FakeFixCheckouts {
       contains: (sha) => Promise.resolve(this.contained.includes(sha)),
       baseChanges: () => Promise.resolve(null),
       takenNames: () => Promise.resolve([]),
+      ...blobReads(new Map(), () => "unknown"),
       workspaceId: "res-1",
       release: ({ processLeft = false } = {}) => {
         this.released += 1;
@@ -703,6 +732,7 @@ export function createAgentFakes(now: () => Date, options: AgentFakeOptions = {}
       ...{ mergesBase: true, maxQueueRepairs: 2 },
       claimPolicy: { requireTest: false, requireFailFirst: false },
       mayResolveThread: (thread: ReviewThread) => thread.author?.login !== "external-reviewer",
+      decideFirst: { enabled: false, models: [], timeoutMs: 600_000, template: "Decide.\n" },
     },
     failingChecks: [],
     knownSecrets: new SecretValueRegistry(),

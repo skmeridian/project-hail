@@ -162,6 +162,19 @@ describe("hail config check, for a reviewer of type agent", () => {
       true,
       "each rule bars one of the two",
     );
+    assert.equal(
+      warned(
+        { agents: ["gamma"] },
+        {
+          roles: {
+            review: { agents: ["alpha"] },
+            fix: { agents: ["beta"], when: [{ labels: ["bug"], agents: ["gamma"] }] },
+          },
+        },
+      ),
+      true,
+      "gamma fixes only under a rule",
+    );
   });
 
   it("warns that prefer and off have no effect while the external review is required", () => {

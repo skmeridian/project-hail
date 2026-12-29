@@ -2,14 +2,15 @@
   "item": "Fixer handler",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-25",
+  "date": "2026-12-28",
   "evidence": [
     "test/pipeline/handlers/fix.test.ts",
+    "test/pipeline/handlers/decideFirst.test.ts",
     "test/pipeline/handlers/checkLogs.test.ts",
     "test/cli/compose/requiredChecks.test.ts",
     "test/cli/compose/agentStep.dbtest.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. End-to-end tests in live mode push a scripted fix to an invented server, review the pushed commit and merge it. A claim is checked by running the test it names when `checks.claim_tests` covers it, tested through the same composition; without that setting every claim is unproven. No model has ever produced a fix for it.",
+  "limits": "Tested through the real job runner over in-memory stores, a fake agent, a fake checkout and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. End-to-end tests in live mode push a scripted fix to an invented server, review the pushed commit and merge it. A claim is checked by running the test it names when `checks.claim_tests` covers it, tested through the same composition; without that setting every claim is unproven. When `fix.decide_first` is on, one read-only call can withhold a blocking finding before the fixer runs. An answer that cannot be read is asked once more and then stops in one notice without running the fixer; that path is tested with the same fakes. No model has ever produced a fix for it, and no model has produced a decision for it.",
   "covers": ["job:run.fixer"]
 }

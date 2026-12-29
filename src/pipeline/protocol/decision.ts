@@ -1,6 +1,6 @@
 /**
  * A read-only decision before a fix: parse one answer, then judge it against
- * the files the host read. Pure. Nothing calls this yet.
+ * the files the host read. Pure. The fix handler calls it when `fix.decide_first` is on.
  */
 import { z } from "zod";
 

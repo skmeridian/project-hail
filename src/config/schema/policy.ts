@@ -212,11 +212,11 @@ export const fix = z
     distinct_from_reviewer: independence.prefault("prefer"),
     /** Automatic retries after a failed fixer run, counted per head: a new head starts again. */
     auto_retry: count.default(1),
-    /** Whether a read-only step runs before the fixer. Nothing calls it yet. */
+    /** Whether a read-only step runs before the fixer. Off: the fixer is not preceded by that call. */
     decide_first: z.boolean().default(false),
-    /** Model names that step may run with, at most 32. Required when `decide_first` is true. Nothing calls it yet. */
+    /** Model names that step may run with, at most 32. Required when `decide_first` is true. */
     decide_first_models: z.array(text).max(32, "must name at most 32 models").default([]),
-    /** Time limit of that step, in minutes. Nothing calls it yet. */
+    /** Time limit of that step, in minutes. */
     decide_first_minutes: z
       .int()
       .min(1, "must be from 1 to 120 minutes")

@@ -771,6 +771,24 @@ describe("runJob retry budget per (thread, head, step)", () => {
     assert.equal(await budget.read(scope("aaa111", "run.fixer"), "attempt"), 3);
   });
 
+  it("records each idle-killed run's usage and bounds repeated kills with one notice", async () => {
+    let settledUsage = 0;
+    const r = rig(() => {
+      // The handler settles the killed run before it reports the transient stop.
+      settledUsage += 1;
+      return Promise.reject(new TransientError("the agent stopped producing output"));
+    }, "run.fixer");
+    const budget = new MemoryRetryBudget();
+    const results = [
+      await spendOn(r, budget, "aaa111", "run.fixer"),
+      await spendOn(r, budget, "aaa111", "run.fixer"),
+    ];
+
+    assert.deepEqual(results, ["retry", "failed"]);
+    assert.equal(settledUsage, 2);
+    assert.equal((await notices(r)).length, 1);
+  });
+
   it("bounds an agent step by its lease attempts when no ledger is configured", async () => {
     const r = rig(failing, "run.fixer");
     const claimed = await r.claim("run.fixer");

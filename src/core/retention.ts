@@ -150,6 +150,7 @@ export const ANSWERED_KINDS = [
   "base-moved", // Approvals from before a change of the base branch do not count.
   "fix-request-handed-on", // A review started the fixer: it would start it again.
   "fix-request-answered", // What a review asks was settled: it would be work again.
+  "fix-decision-cut", // A person's fix or retry ended reuse of earlier decision facts: they would withhold again.
   "still-needed", // A person said that a superseded change is still needed: Hail would ask again.
   "hold-line-gone", // Taking the line out did not lift this hold: decided once.
 ] as const;

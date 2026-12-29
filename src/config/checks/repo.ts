@@ -1,5 +1,7 @@
 import type { z } from "zod";
 import { MAINTAINER_FLOOR } from "../schema/access.js";
+import type { FailoverEntry, WhenRule } from "../schema/agents.js";
+import { failoverId } from "../seats.js";
 import { reviewStagesOf, unreviewedMergeRefused } from "../reviewStages.js";
 import { COMMENT_HOLD_WORD, DEFAULT_HOLD_WORD, holdsToo } from "../../util/holdTag.js";
 import { mentionNameProblem } from "../../util/mentions.js";
@@ -27,9 +29,12 @@ function isTimeZone(name: string): boolean {
 /** The parts of a seat that name agents: a role, or a reviewer that is an agent. */
 interface Seat {
   readonly agents: readonly string[];
-  readonly failover: readonly string[];
+  readonly failover: readonly FailoverEntry[];
   readonly pinned?: string | undefined;
+  readonly when?: readonly WhenRule[];
 }
+
+const unknownAgent = "names an agent that is not configured under agents";
 
 /** Every agent a seat names must be configured, and a pinned one must be among its own. */
 export function checkSeat(
@@ -37,13 +42,23 @@ export function checkSeat(
   agents: Root["agents"],
   report: (path: readonly PropertyKey[], message: string) => void,
 ): void {
-  for (const list of ["agents", "failover"] as const) {
-    seat[list].forEach((agentId, index) => {
-      if (!Object.hasOwn(agents, agentId)) {
-        report([list, index], "names an agent that is not configured under agents");
-      }
+  const known = (agentId: string, path: readonly PropertyKey[]): void => {
+    if (!Object.hasOwn(agents, agentId)) report(path, unknownAgent);
+  };
+  seat.agents.forEach((agentId, index) => {
+    known(agentId, ["agents", index]);
+  });
+  seat.failover.forEach((entry, index) => {
+    known(failoverId(entry), ["failover", index]);
+  });
+  (seat.when ?? []).forEach((rule, ruleIndex) => {
+    (rule.agents ?? []).forEach((agentId, index) => {
+      known(agentId, ["when", ruleIndex, "agents", index]);
     });
-  }
+    (rule.failover ?? []).forEach((entry, index) => {
+      known(failoverId(entry), ["when", ruleIndex, "failover", index]);
+    });
+  });
   if (seat.pinned !== undefined && !seat.agents.includes(seat.pinned)) {
     report(["pinned"], "must be one of the role's agents");
   }
@@ -57,7 +72,7 @@ function checkRoles(settings: Settings, config: Root, report: RepoIssueSink): vo
   if (settings.fix.enabled && roles.fix === undefined) {
     report(["roles", "fix"], "is required while fix is enabled: name the agents that fix");
   }
-  for (const name of ["review", "fix", "resolve"] as const) {
+  for (const name of ["review", "fix", "resolve", "plan", "build"] as const) {
     const role = roles[name];
     if (role === undefined) continue;
     checkSeat(role, config.agents, (path, message) => {

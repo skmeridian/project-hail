@@ -220,10 +220,14 @@ describe("settings and instructions", () => {
     const registry = new SecretValueRegistry();
     registry.register("invented-known-value");
     const reads = { failingChecks, registry };
-    const settings = toFixSettings(config, repo, "template", reads);
+    const settings = toFixSettings(config, repo, "template", "decider", reads);
     assert.equal(settings?.fix.assignment.profile, "workspace-write");
+    assert.equal(settings?.decideFirst.enabled, false);
+    assert.deepEqual(settings?.decideFirst.models, []);
+    assert.equal(settings?.decideFirst.timeoutMs, 10 * 60_000);
+    assert.equal(settings?.decideFirst.template, "decider");
     const off = { ...repo, fix: { ...repo.fix, enabled: false } };
-    assert.equal(toFixSettings(config, off, "template", reads), null);
+    assert.equal(toFixSettings(config, off, "template", "decider", reads), null);
 
     const thread = (id: string | null) =>
       settings.mayResolveThread({

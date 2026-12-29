@@ -5,6 +5,7 @@ import type { HandlerContext, Job, NewJob, Outcome } from "../../core/types.js";
 import { RunnersPausedError } from "../../core/types.js";
 import { isHostError, prRefFromThreadKey } from "../../forge/types.js";
 import type { Actor, CodeHost, PrRef, PullRequest, RepoRef } from "../../forge/types.js";
+import { noticeKey } from "../notices.js";
 import type { Notice, NoticeKind } from "../types.js";
 
 import type { AccountRole } from "./accountRole.js";
@@ -193,21 +194,30 @@ export interface NoticeRequest {
   readonly what?: string;
   /** What a person can do about it. Absent: the notice handler's advice for the kind. */
   readonly actions?: readonly string[];
+  /** Set for a no-change notice: the findings its text names, and the key of that set. */
+  readonly distinguish?: string;
+  readonly named?: Notice["named"];
+  readonly epoch?: number;
 }
 
 /**
  * The `run.notice` job for one stop.
  *
- * Invariant: the dedupe key is `(thread, kind, reason, head)`, the same
- * identity the effect ledger keys the post by: a stop that recurs at one
- * head yields one job, and the same stop at a new head is a new notice. What
- * the notice says is not part of it.
+ * Invariant: the dedupe key is the notice key: a stop that recurs at one head
+ * yields one job, and the same stop at a new head is a new notice. A
+ * no-change notice whose text names a different set of findings is a new job.
  */
 export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
+  const identity = noticeKey({
+    kind: request.kind,
+    reason: request.reason,
+    head: request.head,
+    ...(request.distinguish === undefined ? {} : { distinguish: request.distinguish }),
+  });
   return {
     kind: "run.notice",
     threadKey,
-    dedupeKey: `${threadKey}:run.notice:${request.kind}:${request.reason}:${request.head}`,
+    dedupeKey: `${threadKey}:run.notice:${identity}`,
     payload: {
       notice: request.kind,
       reason: request.reason,
@@ -215,6 +225,9 @@ export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
       detail: request.detail,
       ...(request.what === undefined ? {} : { what: request.what }),
       ...(request.actions === undefined ? {} : { actions: [...request.actions] }),
+      ...(request.distinguish === undefined ? {} : { distinguish: request.distinguish }),
+      ...(request.named === undefined ? {} : { named: request.named }),
+      ...(request.epoch === undefined ? {} : { epoch: request.epoch }),
     },
   };
 }
@@ -227,7 +240,12 @@ export function noticeJob(threadKey: string, request: NoticeRequest): NewJob {
  */
 export function stopJob(notice: Notice): NewJob {
   const { threadKey, kind, reason, head, why, what, actions } = notice;
-  return noticeJob(threadKey, { kind, reason, head, detail: why, what, actions });
+  return noticeJob(threadKey, {
+    ...{ kind, reason, head, detail: why, what, actions },
+    ...(notice.distinguish === undefined ? {} : { distinguish: notice.distinguish }),
+    ...(notice.named === undefined ? {} : { named: notice.named }),
+    ...(notice.epoch === undefined ? {} : { epoch: notice.epoch }),
+  });
 }
 
 /** The effect kind of a posted notice; the key is `noticeKey` and the row is bound to the head. */
