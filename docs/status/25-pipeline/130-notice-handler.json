@@ -2,8 +2,8 @@
   "item": "Notice handler",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-24",
+  "date": "2026-12-27",
   "evidence": ["test/pipeline/handlers/notice.test.ts", "test/e2e/shadowOnce.dbtest.ts"],
-  "limits": "Run by `hail worker` in shadow mode. It has never posted on a real code host.",
+  "limits": "Run by `hail worker`. In shadow mode a notice is logged and not posted. On 2026-12-27 a live worker posted a notice on a private repository made for that.",
   "covers": ["job:run.notice"]
 }

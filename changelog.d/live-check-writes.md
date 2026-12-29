@@ -1,2 +1,2 @@
-Changed: The documentation says what was tried on the real GitHub on 2026-12-26: the write calls of the GitHub adapter, by the developer script `scripts/live-check`, on a private repository made for that. No worker has written to a real code host.
+Changed: The documentation says what was tried on the real GitHub on 2026-12-26: the write calls of the GitHub adapter, by the developer script `scripts/live-check`, on a private repository made for that. As of that script, no worker had written to a real code host.
 Changed: `docs/try-shadow-mode.md` and `docs/runners.md` say how to run a trial with only Claude Code, only Codex or only the Grok example, with or without the fixer.

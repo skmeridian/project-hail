@@ -5,23 +5,23 @@ Hail lets AI agents review your pull requests, fix what they find, and decide wh
 This page takes you from nothing to the first result, on one machine. Allow about an hour.
 
 > [!WARNING]
-> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub, except for the GitHub pages in step 4. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host. Use a repository where a surprise does no harm.
+> **You would be among the first.** Hail is pre-alpha. The steps on this page have been followed on Linux with a simulated GitHub. Polling github.com with a GitHub App has also run in shadow mode, from 2026-12-26 to 2026-12-28. Webhooks from github.com have not been tried. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. Use a repository where a surprise does no harm.
 
 **Before you start, know this:**
 
 - **It costs real tokens.** The agents really run. [What it costs](#what-it-costs-and-what-limits-it) says what limits that.
 - **Your code goes to the companies behind your agents,** as when you use those agents yourself.
 - **Hail runs your project's install and test commands on this machine,** on the code of the pull request. Give it only pull requests from people you trust.
-- **Agents and test commands can read other files of your user.** They run as the same user as Hail. Codex has read any such file when that was tried, and your test commands can always. **Safer: run Hail as a user of its own,** or in a virtual machine, without your files, SSH keys or `gh` sign-in.
+- **Agents and test commands can read other files of your user.** They run as the same user as Hail. Codex has read any such file when that was tried, and your test commands can always. **Safer: run Hail as a user of its own,** or in a virtual machine, without your files, SSH keys or `gh` sign-in. On the install that was tried, `grok login`, `codex login` and Claude's sign-in were done by a person in a terminal as that user (`sudo -iu <user>`), with a link or code opened in a browser on another machine. Hail does not run those commands.
 - **They can read Hail's own key, too,** the one from step 4 with which Hail signs in to GitHub. **Today there is no place for the key that an agent cannot read:** no file, variable or command, and not with a user of its own for Hail either. What Hail can read, its agents can read, because they run as the same user. In this trial that does little harm, because the key can only read, and only the one repository, and Hail takes only pull requests of the people you list. So never give the app more rights or more repositories than step 4 says, and delete it after the trial.
 
 ## 1. What you need
 
-- A machine with Linux or macOS that stays on, with 4 GB of free memory and 10 GB of free disk. (Windows is meant to work too; the commands here are for a Linux or macOS shell.)
+- A machine with Linux that stays on, with 4 GB of free memory and 10 GB of free disk. The commands here are for a Linux shell. macOS and Windows have not been tried on a real host.
 - `git`, Docker, and Node.js 22.14 or newer. Check with `node --version`.
 - What your project needs to run its tests.
 - An agent command line, installed and signed in. The configuration below uses Claude Code (`claude`) and Codex (`codex`). You have only one of those, or only Grok? See [the table in step 5](#5-write-the-configuration). Grok is not a bundled adapter; [docs/runners.md](runners.md#an-example-for-a-cli-that-is-not-bundled-grok) has its file.
-- A GitHub repository that you administer. If it belongs to an organisation, an owner of the organisation has to help with [step 4](#4-give-hail-read-access-to-the-repository), unless you are one. Its commit ids must have 40 digits, as nearly all do: a repository with SHA-256 ids (64 digits) cannot be checked out yet.
+- A GitHub repository that you administer. If it belongs to an organisation, an owner of the organisation has to help with [step 4](#4-give-hail-read-access-to-the-repository), unless you are one. Its commit ids are 40 digits, as nearly all are. A repository whose ids are 64 digits (SHA-256) can be checked out on this machine. Nobody has tried that against GitHub.
 
 ## 2. Get Hail
 
@@ -382,6 +382,8 @@ If the machine crashed, or you ended Hail with `kill -9`, start it again as in s
 Hail wrote nothing else to GitHub, and it installs nothing in your system.
 
 ## Where to go next
+
+This page is the short trial: one terminal, then you can delete it. [Install Hail](setup.md) is the permanent install, for a person or an agent who leaves Hail running as a service that can go live.
 
 - [What is confirmed to work, and what is not](status.md).
 - [Recommendations](recommendations.md): sizes, rounds and budgets that work well.

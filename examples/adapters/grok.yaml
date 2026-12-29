@@ -2,9 +2,11 @@
 # Verify it on your own host before use.
 #
 # TRIED ON 2026-12-25 with version 1.0.116 on Linux, signed in with a
-# subscription: reviews worked, and so did the one fix tried with the rules
-# below. A fix FAILS as soon as the agent tries a command that is not allowed
-# here. Not tried: an API key, macOS, Windows. docs/runners.md has the details.
+# subscription: reviews worked, and so did the one fix tried that day with the
+# rules below. A fix FAILS as soon as the agent tries a command that is not
+# allowed here. On 2026-12-27 and 2026-12-28 a live worker pushed fixes with
+# Grok; the version on those two days was not recorded. Not tried: an API key,
+# macOS, Windows. docs/runners.md has the details.
 #
 # Copy this file next to your hail.config.yaml (for the trial in
 # docs/try-shadow-mode.md, ~/hail-trial/grok.yaml) and name that copy.

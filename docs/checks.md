@@ -152,7 +152,7 @@ A pull request can change a workflow and with it its own checks. A result counts
 
 ## Hail's own check
 
-Hail can publish the result of its reviews as a check on the head commit, so that a rule of the code host can require it. This is off unless `checks.publish.enabled` is `true`, and it works on GitHub with a GitHub App only: nobody else can create a check run there. It was never run against GitHub yet; the calls are tested against stubs.
+Hail can publish the result of its reviews as a check on the head commit, so that a rule of the code host can require it. This is off unless `checks.publish.enabled` is `true`, and it works on GitHub with a GitHub App only: nobody else can create a check run there. On 2026-12-27 and 2026-12-28 a live worker published its own checks on github.com, on a private repository made for that. No rule was seen to accept one. The calls are also tested against stubs.
 
 The check is named `hail/review` (`checks.publish.review`) and says one of three things about one commit:
 

@@ -2,7 +2,7 @@
   "item": "Postgres",
   "level": "integration",
   "wired": "n/a",
-  "date": "2026-12-24",
+  "date": "2026-12-28",
   "evidence": [".github/workflows/ci.yml", "test/db/connection.dbtest.ts"],
-  "limits": "Postgres 17 only (one pinned image). No other version, and no managed Postgres service, has been tried."
+  "limits": "Postgres 17 only (one pinned image). A Postgres 17 container bound to 127.0.0.1 was used for the shadow poll from 2026-12-26 to 2026-12-28. No other version, and no managed Postgres service, has been tried."
 }
