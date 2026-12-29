@@ -7,12 +7,11 @@ import type { BuildCheckout, BuildTestProof } from "./buildPorts.js";
 
 /**
  * Why the pull request is to be opened on hold. A person lifts `concern` and
- * `protected-path`. `red-base` and `known-failures` say nothing against the
- * change: they are over when the required checks of the pull request are
+ * `protected-path`. The others say nothing against the change: they are over when the required checks of the pull request are
  * green on the base as it is then. The text is for people, never for a log.
  */
 export interface BuildHold {
-  readonly kind: "concern" | "protected-path" | "red-base" | "known-failures";
+  readonly kind: "concern" | "protected-path" | "red-base" | "known-failures" | "not-proven";
   readonly text: string;
 }
 
@@ -121,6 +120,8 @@ async function proofOf(
       head: { ok: true, value: run.head },
       missingModule: { ok: true, value: missing },
     });
+    // A test that ran and did not pass is not made good by another one.
+    if (run.head !== "passed" && run.head !== "cannot-run") return ruling;
     if (index === 0 || RANK[ruling.outcome] < RANK[best.outcome]) best = ruling;
   }
   return best;
@@ -175,7 +176,10 @@ export async function checkBuild(
   const checks = await ownChecks(ports, commit);
   if (checks.kind !== "go") return checks;
   const proof = await proofOf(ports, commit, tests, changed);
-  return proof.outcome === "not proven"
-    ? { kind: "again", code: "build-not-proven", tell: proof.reason }
-    : { kind: "good", proof, holds: [...holds, ...checks.holds] };
+  if (proof.outcome === "not proven") {
+    return { kind: "again", code: "build-not-proven", tell: proof.reason };
+  }
+  const later: BuildHold[] =
+    proof.outcome === "not proven here" ? [{ kind: "not-proven", text: proof.reason }] : [];
+  return { kind: "good", proof, holds: [...holds, ...checks.holds, ...later] };
 }

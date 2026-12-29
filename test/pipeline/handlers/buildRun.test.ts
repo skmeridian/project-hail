@@ -183,6 +183,15 @@ describe("one attempt at building an issue", () => {
     assert.deepEqual([world.answer, world.kept.size], [null, 0]);
   });
 
+  it("keeps the end of an answer that is too long to be stored, where the result is", async () => {
+    const world = new World();
+    const good = text("build_nonce_0001");
+    assert.ok(good.kind === "answer");
+    const long: PlanTurn = { kind: "answer", text: "x".repeat(2_000_000) + good.text };
+    assert.equal((await worker(world, { turns: [long] }).run()).kind, "saved");
+    assert.ok((world.answer?.raw.length ?? 0) < 1_048_576);
+  });
+
   it("repairs an unreadable answer once in an attempt", async () => {
     const nonce = "build_nonce_0001";
     const bad: PlanTurn = { kind: "answer", text: "I am done!" };

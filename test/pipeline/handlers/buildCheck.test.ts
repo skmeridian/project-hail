@@ -135,6 +135,22 @@ describe("the host's checks of a built commit", () => {
     assert.equal((await ask({}, [])).result.kind, "again", "no test at all");
   });
 
+  it("lets no other test hide one that fails with the change", async () => {
+    for (const other of [
+      ["cannot-run", "cannot-run"],
+      ["assertion-failed", "passed"],
+    ] as const) {
+      const fails = ["assertion-failed", "assertion-failed"] as const;
+      const runs = { [TEST.file]: other, [OTHER.file]: fails };
+      for (const tests of [
+        [TEST, OTHER],
+        [OTHER, TEST],
+      ]) {
+        assert.equal((await ask({ runs }, tests)).result.kind, "again");
+      }
+    }
+  });
+
   it("runs no test for documentation, and leaves to CI what cannot run here", async () => {
     const words = await ask({ paths: ["docs/use.md"] }, []);
     assert.ok(words.result.kind === "good" && words.result.proof.outcome === "exempt");
@@ -142,6 +158,10 @@ describe("the host's checks of a built commit", () => {
     const later = await ask({ runs: { [TEST.file]: ["cannot-run", "cannot-run"] } });
     assert.ok(later.result.kind === "good");
     assert.equal(later.result.proof.outcome, "not proven here");
+    assert.deepEqual(
+      later.result.holds.map(({ kind }) => kind),
+      ["not-proven"],
+    );
   });
 
   it("accepts a test that does not load without a file of the change, and only then", async () => {

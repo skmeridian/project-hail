@@ -248,6 +248,47 @@ describe("build checkouts", () => {
     }
   });
 
+  it("compares a restored result with the base, not with itself", async () => {
+    rig.checks = [
+      {
+        name: "no marker",
+        run: [
+          process.execPath,
+          "-e",
+          "process.exit(require('node:fs').existsSync('src/marker.txt') ? 1 : 0)",
+        ],
+        timeoutMs: 60_000,
+      },
+    ];
+    const ports = await rig.compose();
+    const { pull } = await rig.requestFor();
+    const { signal } = new AbortController();
+    const request = {
+      ...{ repo: pull.ref.repo, threadKey: "octo-org/widgets#issue-11", signal },
+      ...{ baseSha: await rig.remoteHead("main"), defaultBranch: "main", issue: 11, round: 1 },
+      ...{ jobId: "job-build-11", planDigest: "plan-k" },
+    };
+    const built = await ports.buildCheckouts.acquire(request);
+    assert.ok(built);
+    let commit: string;
+    try {
+      await commitFiles(rig.root.git, built.cwd, { "src/marker.txt": "x\n" }, "marker");
+      commit = await built.head();
+      assert.equal((await built.judge(commit)).kind, "would-push");
+      assert.equal(await built.save(commit), "kept");
+    } finally {
+      await built.release();
+    }
+    const restored = await ports.buildCheckouts.restore({ ...request, jobId: "job-12" }, commit);
+    assert.ok(restored);
+    try {
+      assert.equal((await restored.runChecks(commit, signal)).kind, "failed");
+      assert.match(await restored.pendingDiff(), /marker/u, "the secret scan sees the change");
+    } finally {
+      await restored.release();
+    }
+  });
+
   it("refuses a committed symlink that leads outside the checkout", async () => {
     const ports = await rig.compose();
     const repoRequest = await rig.requestFor();

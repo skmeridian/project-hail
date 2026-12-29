@@ -4,7 +4,7 @@ import { parseBuild } from "../protocol/build.js";
 import type { BuildAnswer, ParsedResult, ProvingTest } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import type { BuildCheckResult, BuildHold } from "./buildCheck.js";
-import { PlanStoppedError } from "./planRun.js";
+import { keptAnswer, PlanStoppedError } from "./planRun.js";
 import type { PlanStop, PlanTurn } from "./planRun.js";
 
 type BadAnswer = Extract<ParsedResult<never>, { readonly ok: false }>;
@@ -186,7 +186,12 @@ async function ask(
     return { end: { kind: "refused", code: "build-work-too-large", rules: [] } };
   }
   const { nonce } = input;
-  const answer: StoredBuildAnswer = { raw: turn.text, nonce, ...spent, work: kept.work };
+  const answer: StoredBuildAnswer = {
+    raw: keptAnswer(turn.text),
+    nonce,
+    ...spent,
+    work: kept.work,
+  };
   await ports.storeAnswer(answer);
   return { answer, commit: clean.commit };
 }
