@@ -5,6 +5,7 @@ import path from "node:path";
 import { TransientError } from "../core/types.js";
 
 import { isInside } from "./paths.js";
+import { removeSecureTreeUnder } from "./secureTree.js";
 
 /** How hard to try when a file is briefly held by another process. */
 export interface RemoveOptions {
@@ -12,6 +13,8 @@ export interface RemoveOptions {
   readonly retries?: number;
   /** Delay before the first retry; it grows linearly. Defaults to 100 ms. */
   readonly retryDelayMs?: number;
+  /** Test seam called after a held directory has been listed. */
+  readonly afterList?: (directory: string) => Promise<void>;
 }
 
 /**
@@ -37,6 +40,19 @@ export async function removeTree(
 ): Promise<void> {
   if (!isInside(root, target)) {
     throw new Error("refusing to remove a path outside the work root");
+  }
+  if (process.platform === "linux") {
+    const { afterList, retries = 8, retryDelayMs = 100 } = options;
+    // A program that still writes there leaves a folder that is not empty, and then the next try helps.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await removeSecureTreeUnder(root, target, afterList === undefined ? {} : { afterList });
+        return;
+      } catch (error) {
+        if (attempt > retries) throw error;
+        await new Promise((resolve) => setTimeout(resolve, attempt * retryDelayMs));
+      }
+    }
   }
   const attempt = (): Promise<void> =>
     rm(target, {

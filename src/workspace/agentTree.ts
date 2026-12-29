@@ -9,6 +9,8 @@ import type { Stats } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, readdir, chmod, open } from "node:fs/promises";
 import path from "node:path";
+import { walkSecureTree } from "./secureTree.js";
+import type { SecureTreeOptions } from "./secureTree.js";
 
 const DIR_MODE = 0o2770;
 
@@ -55,7 +57,27 @@ async function walk(dir: string, each: (file: string, kind: Kind) => Promise<voi
  * The agent does not need those package-store links writable or executable;
  * their contents remain readable without changing their shared mode.
  */
-export async function shareAgentTree(root: string): Promise<void> {
+export async function shareAgentTree(root: string, options: SecureTreeOptions = {}): Promise<void> {
+  if (process.platform === "linux") {
+    await walkSecureTree(
+      root,
+      async ({ path: file, directory, link }) => {
+        if (link) return;
+        const current = await lstat(file, { bigint: false }).catch(() => null);
+        if (current === null || current.uid !== process.getuid?.()) return;
+        if (directory) {
+          await chmodNoFollow(file, DIR_MODE, current, false);
+        } else if (current.isFile() && current.nlink === 1) {
+          const executable = (current.mode & 0o0100) !== 0 ? 0o0010 : 0;
+          const desired = (current.mode & 0o7000) | 0o660 | (current.mode & 0o0100) | executable;
+          if ((current.mode & 0o7777) !== desired)
+            await chmodNoFollow(file, desired, current, true);
+        }
+      },
+      options,
+    );
+    return;
+  }
   const info = await lstat(root, { bigint: false }).catch(() => null);
   if (info?.isDirectory() !== true) return;
   await walk(root, async (file, kind) => {

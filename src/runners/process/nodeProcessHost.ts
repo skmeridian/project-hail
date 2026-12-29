@@ -9,7 +9,14 @@ import type { SpawnSpec, SpawnedProcess } from "../types.js";
 import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
 import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
-import { encodeFrame, isRunUser, shippedLauncherPath } from "./runAs.js";
+import {
+  controlGroupOf,
+  encodeFrame,
+  isRunUser,
+  parseRunAsProcess,
+  shippedLauncherPath,
+} from "./runAs.js";
+import { startTicksOfStat } from "./processControl.js";
 import { callRunAs } from "./runAsCall.js";
 import { LineSplitter } from "./lineSplitter.js";
 import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./strays.js";
@@ -141,6 +148,50 @@ function realPath(dir: string): string {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Keeps the first useful explanation when later cleanup also fails. */
+export function preserveFirstLaunchError(current: string | undefined, next: string): string {
+  return current ?? next;
+}
+
+/** Verifies launcher output against current process generations before treating it as leftover work. */
+export function currentRunAsIdentities(
+  stdout: string,
+  inspectStart: (pid: number) => string | null,
+): readonly number[] {
+  const lines = stdout.split(/\r?\n/u).filter((line) => line !== "");
+  const current: number[] = [];
+  for (const line of lines) {
+    const record = parseRunAsProcess(line);
+    const start = inspectStart(record.pid);
+    if (start === record.start) current.push(record.pid);
+  }
+  return current;
+}
+
+function workerCgroup(): string | null {
+  try {
+    return controlGroupOf(readFileSync("/proc/self/cgroup", "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether what the launcher found is gone by now. An answer that cannot be read proves nothing. */
+function nothingLeft(stdout: string): boolean {
+  const startOf = (pid: number): string | null => {
+    try {
+      return startTicksOfStat(readFileSync(`/proc/${String(pid)}/stat`, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  try {
+    return currentRunAsIdentities(stdout, startOf).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** The launch error of a child that was not started because Windows would not give it a job object. */
@@ -541,6 +592,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const cleanup = async (): Promise<void> => {
         if (killing !== null) await killing;
         if (pid === undefined) return;
+        if (
+          spec.runAs !== undefined &&
+          !runAsStarted &&
+          reason === null &&
+          launchError === undefined
+        ) {
+          launchError =
+            "workspace.run_as did not start the program; check the sudo rule with sudo -n -l as the agent user";
+        }
         const directories: readonly string[] = [spec.cwd, ...(spec.ownDirs ?? [])];
         if (spec.runAs === undefined) await killer.killGroup(pid);
         const rows = await look();
@@ -555,15 +615,25 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
           };
           const reaped = await runAsCall({
             ...target,
-            frame: { op: "reap", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
+            frame: {
+              op: "reap",
+              marker: spec.env[RUN_MARKER_ENV] ?? "",
+              directories,
+              workerCgroup: workerCgroup(),
+            },
             timeoutMs: 180_000,
           }).catch(() => null);
           const found = await runAsCall({
             ...target,
-            frame: { op: "find", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
+            frame: {
+              op: "find",
+              marker: spec.env[RUN_MARKER_ENV] ?? "",
+              directories,
+              workerCgroup: workerCgroup(),
+            },
             timeoutMs: 30_000,
           }).catch(() => null);
-          if (reaped?.code !== 0 || found?.code !== 0 || (found?.stdout.trim().length ?? 0) > 0) {
+          if (reaped?.code !== 0 || found?.code !== 0 || !nothingLeft(found.stdout)) {
             killFailed = true;
           }
           const opened = await runAsCall({
@@ -572,7 +642,10 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
             timeoutMs: 180_000,
           });
           if (opened.code !== 0) {
-            launchError = `workspace.run_as could not repair directory permissions under ${directories.join(", ")}; check systemd RestrictSUIDSGID and the run_as drop-in`;
+            launchError = preserveFirstLaunchError(
+              launchError,
+              `workspace.run_as could not repair directory permissions under ${directories.join(", ")}; check systemd RestrictSUIDSGID and the run_as drop-in`,
+            );
             killFailed = true;
           }
         } else if (rows !== null && descendants !== null) {
@@ -584,7 +657,10 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       void cleanup()
         .catch((error: unknown) => {
           if (spec.runAs !== undefined) {
-            launchError = `workspace.run_as cleanup failed for ${spec.cwd}: ${describe(error)}`;
+            launchError = preserveFirstLaunchError(
+              launchError,
+              `workspace.run_as cleanup failed for ${spec.cwd}: ${describe(error)}`,
+            );
             killFailed = true;
           }
         })

@@ -14,6 +14,7 @@ import { secretFilePath } from "../../secrets/providers/file.js";
 import { secretDeclarations } from "../../config/checks/secrets.js";
 import { callRunAs } from "../../runners/process/runAsCall.js";
 import {
+  controlGroupOf,
   accountFromPasswd,
   databaseTarget,
   homeFromPasswd,
@@ -535,6 +536,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   const frame: RunAsProbe = {
     op: "probe",
     paths,
+    workerCgroup: await readFile("/proc/self/cgroup", "utf8").then(controlGroupOf, () => null),
     installPaths: [...installPaths],
     ...(writeDir !== undefined && path.isAbsolute(path.resolve(writeDir))
       ? { writeDir: path.resolve(writeDir) }
@@ -584,6 +586,11 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   if ((report.unownedProcesses ?? 0) > 0) {
     options.warn(
       `WARNING: workspace.run_as found ${String(report.unownedProcesses)} process(es) of the agent account outside a known run; inspect them manually, Hail will not kill them.\n`,
+    );
+  }
+  if (report.unsafeProcessScope === true) {
+    options.warn(
+      "WARNING: the agents can start programs outside the control group of the worker. While a person is logged in as the agent account, cleanup may count as not proven. Hide /run/user from the worker, as the run_as drop-in does.\n",
     );
   }
 }

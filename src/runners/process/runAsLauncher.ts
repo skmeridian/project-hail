@@ -27,8 +27,13 @@ import path from "node:path";
 import {
   RUN_AS_LEADER_ENV,
   RUN_MARKER_ENV,
+  controlGroupOf,
+  formatRunAsProcess,
+  groupWithin,
+  mayBeOfRun,
   parseFrame,
   postgresStartup,
+  zombieHasLiveThreads,
   windowsMountPoints,
 } from "./runAs.js";
 import type { RunAsCommand, RunAsFrame } from "./runAs.js";
@@ -111,28 +116,33 @@ interface ProcessRow {
 /** The control group systemd keeps the process in, or null when it cannot be read. */
 async function controlGroup(pid: string): Promise<string | null> {
   const text = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "");
-  return /^(?:0:|\d+:name=systemd):(\/.*)$/mu.exec(text)?.[1] ?? null;
+  return controlGroupOf(text);
 }
 
 /**
- * Whether a process nobody can look into may belong to a run. A service's
- * process cannot leave the control group of the service, so one in another
- * group is a person's login under this account, or a container.
+ * Whether the agents may start programs outside the control group of the
+ * worker: sudo opened a session of its own, or their user manager can be
+ * reached. The run_as drop-in hides `/run/user` for that reason.
  */
-async function mayBeOfRun(pid: string, own: string | null): Promise<boolean> {
-  const group = own === null ? null : await controlGroup(pid);
-  if (own === null || group === null) return true;
-  return group === own || group.startsWith(own.endsWith("/") ? own : `${own}/`);
+async function isOpenScope(own: string | null, worker: string | null): Promise<boolean> {
+  if (own === null || worker === null || !groupWithin(own, worker)) return true;
+  return access(`/run/user/${String(process.getuid?.())}`).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function scan(
   marker: string,
   directories: readonly string[] = [],
-): Promise<{ rows: ProcessRow[]; unreadable: number }> {
+  workerCgroup: string | null = null,
+  since: string | null = null,
+): Promise<{ rows: ProcessRow[]; unreadable: string[] }> {
   const found: ProcessRow[] = [];
-  let unreadable = 0;
+  const unreadable: string[] = [];
   const ownGroup = await controlGroup("self");
   const uid = process.getuid?.();
+  const openScope = await isOpenScope(ownGroup, workerCgroup);
   for (const name of await readdir("/proc")) {
     if (!/^\d+$/u.test(name)) continue;
     const pid = Number(name);
@@ -146,7 +156,13 @@ async function scan(
       .slice(stat.lastIndexOf(")") + 1)
       .trim()
       .split(/\s+/u);
-    if (statFields[0] === "Z" || statFields[0] === "X") continue;
+    const state = statFields[0] ?? "";
+    const threads = Number(/^Threads:\s+(\d+)/mu.exec(status)?.[1]);
+    if (
+      (state === "Z" && !zombieHasLiveThreads(state, Number.isInteger(threads) ? threads : null)) ||
+      state === "X"
+    )
+      continue;
     const foundMarker =
       environ === null
         ? undefined
@@ -158,11 +174,16 @@ async function scan(
     const carriesMarker = foundMarker === marker;
     const cwd = await readlink(`/proc/${name}/cwd`).catch(() => null);
     const inFolder = cwd !== null && insideFolders(cwd, directories);
-    if (environ === null && cwd === null && (await mayBeOfRun(name, ownGroup))) unreadable += 1;
+    const start = startTimeOf(stat);
+    if (environ === null && cwd === null) {
+      const group = await controlGroup(name);
+      if (mayBeOfRun({ group, start, ownGroup, uid, openScope, since }))
+        unreadable.push(`${name} ${state}`);
+    }
     const otherRun = foundMarker !== undefined && foundMarker !== "" && !carriesMarker;
-    const pgrp = stat === null ? null : pgrpOf(stat);
-    const start = stat === null ? null : startTimeOf(stat);
-    const ppid = Number(/^PPid:\s+(\d+)/mu.exec(status)?.[1]);
+    const pgrp = pgrpOf(stat);
+    // From the same reading as the group and the start time.
+    const ppid = Number(statFields[1]);
     if (pgrp !== null && start !== null && Number.isInteger(ppid))
       found.push({
         pid,
@@ -177,8 +198,26 @@ async function scan(
   return { rows: found, unreadable };
 }
 
-async function marked(marker: string, directories: readonly string[] = []): Promise<ProcessRow[]> {
-  return (await scan(marker, directories)).rows.filter((row) => row.inScope);
+/** Looks in a row that meet a process nobody can inspect, before that is the answer. */
+const BLOCKED_SCANS = 5;
+
+const notProven = (unreadable: readonly string[]): Error =>
+  new Error(
+    `cleanup not proven: agent processes could not be inspected (pid and state: ${unreadable.slice(0, 5).join(", ")})`,
+  );
+
+async function marked(
+  marker: string,
+  directories: readonly string[] = [],
+  workerCgroup: string | null = null,
+): Promise<ProcessRow[]> {
+  let result = await scan(marker, directories, workerCgroup);
+  for (let again = 0; again < BLOCKED_SCANS && result.unreadable.length > 0; again += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    result = await scan(marker, directories, workerCgroup);
+  }
+  if (result.unreadable.length > 0) throw notProven(result.unreadable);
+  return result.rows.filter((row) => row.inScope);
 }
 
 async function ancestors(pid: number): Promise<Set<number>> {
@@ -198,6 +237,7 @@ async function ancestors(pid: number): Promise<Set<number>> {
 async function reap(
   marker: string,
   directories: readonly string[] = [],
+  workerCgroup: string | null = null,
   includeLeaderTree = false,
 ): Promise<void> {
   const protectedPids = await ancestors(process.pid);
@@ -205,15 +245,18 @@ async function reap(
     ? await readFile(`/proc/${String(process.pid)}/stat`, "utf8")
     : "";
   const group = includeLeaderTree ? pgrpOf(ownStat) : null;
+  // What ran before the leader is not of this run.
+  const since = includeLeaderTree ? startTimeOf(ownStat) : null;
   // Only the group this launcher leads itself: any other holds programs of someone else.
   const ownGroup = group === process.pid ? group : null;
   // By process id and start time, so that a reused id is not taken for a descendant.
   const descendants = new Map<number, string>();
   const isDescendant = (row: ProcessRow): boolean => descendants.get(row.pid) === row.start;
   let emptyScans = 0;
-  let unreadable = 0;
+  let blockedScans = 0;
+  let unreadable: readonly string[] = [];
   for (let scanNumber = 0; scanNumber < 40 && emptyScans < 2; scanNumber += 1) {
-    const result = await scan(marker, directories);
+    const result = await scan(marker, directories, workerCgroup, since);
     const all = result.rows;
     if (includeLeaderTree) {
       const byPid = new Map(all.map((row) => [row.pid, row]));
@@ -237,7 +280,10 @@ async function reap(
           (includeLeaderTree && (row.pgrp === ownGroup || isDescendant(row)))),
     );
     if (rows.length === 0) {
-      emptyScans += 1;
+      // A process that is ending cannot be inspected for a moment: that look proves nothing yet.
+      emptyScans = unreadable.length === 0 ? emptyScans + 1 : 0;
+      blockedScans = unreadable.length === 0 ? 0 : blockedScans + 1;
+      if (blockedScans >= BLOCKED_SCANS) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
       continue;
     }
@@ -268,9 +314,9 @@ async function reap(
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  // Said only after everything that could be found is ended.
+  if (unreadable.length > 0) throw notProven(unreadable);
   if (emptyScans < 2) throw new Error("marked processes remained after repeated reap scans");
-  // Only after everything that could be found is ended.
-  if (unreadable > 0) throw new Error("cleanup not proven: agent processes could not be inspected");
 }
 
 function hasOtherMarker(environ: Buffer, marker: string): boolean {
@@ -314,7 +360,7 @@ function lead(spec: RunAsCommand): void {
     ended = true;
     void (async (): Promise<void> => {
       try {
-        await reap(spec.marker, spec.directories, true);
+        await reap(spec.marker, spec.directories, await controlGroup("self"), true);
       } catch (error) {
         const message = error instanceof Error ? error.message : "the reap failed";
         process.stderr.write(`hail launcher:${spec.nonce}: ${message}\n`);
@@ -466,7 +512,8 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-async function openOwnedPath(target: string, directory: boolean, mode: number) {
+async function openOwnedPath(parentFd: number, name: string, directory: boolean, mode: number) {
+  const target = `/proc/self/fd/${String(parentFd)}/${name}`;
   const flags =
     constants.O_RDONLY |
     constants.O_NOFOLLOW |
@@ -477,8 +524,8 @@ async function openOwnedPath(target: string, directory: boolean, mode: number) {
   } catch (error) {
     if (errorCode(error) === "EACCES") {
       const parent = await open(
-        path.dirname(target),
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+        `/proc/self/fd/${String(parentFd)}`,
+        constants.O_RDONLY | constants.O_DIRECTORY,
       ).catch(() => null);
       if (parent === null) return null;
       try {
@@ -490,8 +537,18 @@ async function openOwnedPath(target: string, directory: boolean, mode: number) {
           await handle.close();
           return open(anchored, flags);
         }
-        // The parent fd prevents a planted parent link from redirecting chmod.
-        await chmod(anchored, mode);
+        const pinned = await open(
+          anchored,
+          0x200000 | constants.O_NOFOLLOW | (directory ? constants.O_DIRECTORY : 0),
+        ).catch(() => null);
+        if (pinned === null) return null;
+        try {
+          const pinnedInfo = await pinned.stat();
+          if (pinnedInfo.isSymbolicLink()) return null;
+          await chmod(`/proc/self/fd/${String(pinned.fd)}`, mode);
+        } finally {
+          await pinned.close();
+        }
         const after = await lstat(anchored).catch(() => null);
         if (
           after === null ||
@@ -558,6 +615,8 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
   const writable = frame.writeDir === undefined ? "skipped" : await canWrite(frame.writeDir);
   const protectedHardlinks =
     (await readFile("/proc/sys/fs/protected_hardlinks", "utf8").catch(() => "0")).trim() === "1";
+  const launcherGroup = await controlGroup("self");
+  const unsafeProcessScope = await isOpenScope(launcherGroup, frame.workerCgroup ?? null);
   let release: string;
   try {
     release = await readFile("/proc/sys/kernel/osrelease", "utf8");
@@ -696,6 +755,7 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
         writable,
         protectedHardlinks,
         unownedProcesses,
+        unsafeProcessScope,
         dangerousGroups,
         groupsKnown,
         writableSockets,
@@ -727,7 +787,8 @@ async function openOwned(directories: readonly string[]): Promise<void> {
     }
   }
   if (gid === undefined) return;
-  const visit = async (target: string): Promise<void> => {
+  const visit = async (parentFd: number, name: string): Promise<void> => {
+    const target = `/proc/self/fd/${String(parentFd)}/${name}`;
     let info;
     try {
       info = await lstat(target);
@@ -744,7 +805,7 @@ async function openOwned(directories: readonly string[]): Promise<void> {
     }
     if (info.isDirectory()) {
       if (info.uid === uid) {
-        const handle = await openOwnedPath(target, true, 0o700);
+        const handle = await openOwnedPath(parentFd, name, true, 0o700);
         if (handle === null) return;
         try {
           const current = await handle.stat();
@@ -761,13 +822,24 @@ async function openOwned(directories: readonly string[]): Promise<void> {
           await handle.close();
         }
       }
-      for (const entry of await readdir(target, { withFileTypes: true })) {
-        if (!entry.isSymbolicLink()) await visit(path.join(target, entry.name));
+      const directory = await open(
+        target,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      ).catch(() => null);
+      if (directory === null) return;
+      try {
+        for (const entry of await readdir(`/proc/self/fd/${String(directory.fd)}`, {
+          withFileTypes: true,
+        })) {
+          if (!entry.isSymbolicLink()) await visit(directory.fd, entry.name);
+        }
+      } finally {
+        await directory.close();
       }
     } else if (info.uid === uid && info.isFile() && info.nlink === 1) {
       // The request may name any absolute directory; only this agent's own files are opened.
       const desired = 0o660 | ((info.mode & 0o0100) !== 0 ? 0o0100 | 0o0010 : 0);
-      const handle = await openOwnedPath(target, false, desired);
+      const handle = await openOwnedPath(parentFd, name, false, desired);
       if (handle === null) return;
       try {
         const current = await handle.stat();
@@ -785,7 +857,18 @@ async function openOwned(directories: readonly string[]): Promise<void> {
       }
     }
   };
-  for (const directory of directories) await visit(directory);
+  for (const directory of directories) {
+    const parent = await open(
+      path.dirname(directory),
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    ).catch(() => null);
+    if (parent === null) continue;
+    try {
+      await visit(parent.fd, path.basename(directory));
+    } finally {
+      await parent.close();
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -799,12 +882,12 @@ async function main(): Promise<void> {
     return;
   }
   if (frame.op === "reap") {
-    await reap(frame.marker, frame.directories);
+    await reap(frame.marker, frame.directories, frame.workerCgroup);
     return;
   }
   if (frame.op === "find") {
-    const rows = await marked(frame.marker, frame.directories);
-    process.stdout.write(rows.map((row) => `${String(row.pid)}:${row.start}`).join("\n"));
+    const rows = await marked(frame.marker, frame.directories, frame.workerCgroup);
+    process.stdout.write(rows.map((row) => formatRunAsProcess(row.pid, row.start)).join("\n"));
     return;
   }
   if (frame.op === "open") {

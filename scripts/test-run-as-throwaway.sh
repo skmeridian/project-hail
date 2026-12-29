@@ -80,6 +80,7 @@ Type=oneshot
 Restart=no
 User=$worker_user
 Group=hailwork
+EnvironmentFile=
 EnvironmentFile=$test_root/worker.env
 ExecStart=
 ExecStart=$node_path --import tsx --test --test-reporter=tap $test_root/test/runners/process/runAs.integration.test.ts

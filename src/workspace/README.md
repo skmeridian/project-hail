@@ -25,7 +25,7 @@
 - **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
 - **An approval is carried across a base merge only when that is provable** (`decideCarry`): every commit between the approved commit and the head is a two-parent merge with exactly one parent on the base, its tree equals a clean merge of its parents, the base's files and the pull request's files are disjoint, the chain is bounded, and it starts at a commit an external review approved, never at an internally approved or a carried one. The facts are read in the host's git directory with no working tree, so attributes in the pull request cannot run a merge driver or forge a clean merge.
 - **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
-- **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
+- **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits. On Linux, sharing and removal reach entries through held directory descriptors so a swapped parent link cannot redirect the operation.
 
 | File                  | What it provides                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -41,6 +41,7 @@
 | `preflight.ts`        | `checkRootIsolation`: startup check that agents cannot write the host root                                                            |
 | `refs.ts`             | Validation of branch names, refs and commit ids                                                                                       |
 | `remove.ts`           | `removeTree`, `withScratch`, stale git lock cleanup                                                                                   |
+| `secureTree.ts`       | Linux descriptor-anchored directory walking and removal, without following links                                                      |
 | `agentRepo.ts`        | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                 |
 | `quarantine.ts`       | `importAgentCommit`: copies the objects of an agent's commit and takes over only what the agent made                                  |
 | `plainFile.ts`        | Reads files below a directory an agent can write, without following a link                                                            |

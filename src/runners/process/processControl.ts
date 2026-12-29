@@ -6,6 +6,7 @@ import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
 import { nodeExec } from "./tree.js";
 import type { Exec, TreeKiller } from "./tree.js";
 import { launcherMarkerToken } from "./windowsJob.js";
+import { controlGroupOf, parseRunAsProcess } from "./runAs.js";
 
 /** The file reads process inspection needs on Linux. Injected so the parsing is testable anywhere. */
 export interface ProcFs {
@@ -63,6 +64,7 @@ export interface ProcessControlOptions {
       op: "find" | "reap",
       marker: string,
       directories?: readonly string[],
+      workerCgroup?: string | null,
     ) => Promise<{ readonly code: number | null; readonly stdout: string }>;
   };
 }
@@ -216,13 +218,23 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       );
       return identities.filter((identity): identity is ProcessIdentity => identity !== null);
     }
-    const result = await runAs.call("find", marker, directories);
+    const workerCgroup = await readFile("/proc/self/cgroup", "utf8").then(
+      controlGroupOf,
+      () => null,
+    );
+    const result = await runAs.call("find", marker, directories, workerCgroup);
     if (result.code !== 0) throw new Error("the processes of this host could not be listed");
-    const pids = result.stdout
-      .split(/\r?\n/u)
-      .map((line) => Number(line.trim()))
-      .filter((pid) => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
-    const identities = await Promise.all(pids.map(inspect));
+    const records = result.stdout.split(/\r?\n/u).filter((line) => line !== "");
+    const parsed = records.map(parseRunAsProcess);
+    const identities = await Promise.all(
+      parsed
+        .filter(({ pid }) => pid !== process.pid)
+        .map(async ({ pid, start }) => {
+          const identity = await inspect(pid);
+          if (identity === null || identity.generation !== `ticks:${start}`) return null;
+          return identity;
+        }),
+    );
     return identities.filter((identity): identity is ProcessIdentity => identity !== null);
   };
 
@@ -237,7 +249,11 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
       : {
           reapMarker: async (marker: string, directories = []): Promise<void> => {
             if (!isRunMarker(marker)) return;
-            const result = await runAs.call("reap", marker, directories);
+            const workerCgroup = await readFile("/proc/self/cgroup", "utf8").then(
+              controlGroupOf,
+              () => null,
+            );
+            const result = await runAs.call("reap", marker, directories, workerCgroup);
             if (result.code !== 0) throw new Error("a left-over process could not be ended");
           },
         }),

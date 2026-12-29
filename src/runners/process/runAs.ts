@@ -19,6 +19,61 @@ export const RUN_AS_LEADER_ENV = "HAIL_RUN_AS_LEADER";
 /** The most bytes one frame may carry. A larger one is refused, not truncated. */
 export const MAX_FRAME_BYTES = 4_000_000;
 
+/** Formats the launcher's pid and Linux start ticks as one strict line. */
+export function formatRunAsProcess(pid: number, start: string): string {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !/^\d+$/u.test(start)) {
+    throw new Error("invalid run-as process identity");
+  }
+  return `${String(pid)}:${start}`;
+}
+
+/** Parses exactly one launcher process identity line. */
+export function parseRunAsProcess(line: string): { readonly pid: number; readonly start: string } {
+  const match = /^(\d+):(\d+)$/u.exec(line);
+  const pid = match?.[1] === undefined ? NaN : Number(match[1]);
+  if (match === null || !Number.isSafeInteger(pid) || pid <= 1) {
+    throw new Error("the processes of this host could not be listed");
+  }
+  return { pid, start: match[2] ?? "" };
+}
+
+/** The control group systemd keeps a process in, from the text of its `cgroup` file. */
+export function controlGroupOf(text: string): string | null {
+  return /^(?:0:|\d+:name=systemd):(\/.*)$/mu.exec(text)?.[1] ?? null;
+}
+
+export function groupWithin(group: string, parent: string): boolean {
+  return group === parent || group.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+}
+
+/**
+ * Whether a process of the agent account that nobody can look into may belong
+ * to a run. A service's process stays in the control group of the service, so
+ * one elsewhere is a person's login or a container. That holds only while the
+ * agents cannot reach a user manager, which would start programs for them in
+ * the login's groups. A process older than the run is never one of the run.
+ */
+export function mayBeOfRun(process: {
+  readonly group: string | null;
+  readonly start: string | null;
+  readonly ownGroup: string | null;
+  readonly uid: number;
+  /** The agents may start programs outside the group of the worker. */
+  readonly openScope: boolean;
+  /** The start time of the run, where the caller knows it. */
+  readonly since: string | null;
+}): boolean {
+  const { group, start, ownGroup, since } = process;
+  if (since !== null && start !== null && BigInt(start) < BigInt(since)) return false;
+  if (group === null || ownGroup === null || groupWithin(group, ownGroup)) return true;
+  return process.openScope && groupWithin(group, `/user.slice/user-${String(process.uid)}.slice`);
+}
+
+/** A Z leader still needs cleanup when other threads remain in the process. */
+export function zombieHasLiveThreads(state: string, threads: number | null): boolean {
+  return state === "Z" && threads !== null && Number.isSafeInteger(threads) && threads > 1;
+}
+
 export function isRunUser(user: string): boolean {
   return USER_NAME.test(user);
 }
@@ -79,6 +134,8 @@ export interface RunAsMarker {
   readonly op: "reap" | "find";
   readonly marker: string;
   readonly directories?: readonly string[];
+  /** The control group of the worker. Absent or null: not known, so nothing is taken for safe. */
+  readonly workerCgroup?: string | null;
 }
 
 export interface RunAsProbe {
@@ -86,6 +143,8 @@ export interface RunAsProbe {
   readonly paths: readonly string[];
   readonly writeDir?: string;
   readonly installPaths?: readonly string[];
+  /** The control group of the worker. Absent or null: not known, so nothing is taken for safe. */
+  readonly workerCgroup?: string | null;
   readonly db?: {
     readonly host: string;
     readonly port: number;
@@ -109,6 +168,7 @@ export interface ProbeReport {
   readonly writable: boolean | "skipped";
   readonly protectedHardlinks: boolean;
   readonly unownedProcesses?: number;
+  readonly unsafeProcessScope?: boolean;
   readonly dangerousGroups?: readonly string[];
   readonly groupsKnown?: boolean;
   readonly writableSockets?: readonly string[];
@@ -183,11 +243,12 @@ function parseRun(value: Record<string, unknown>): RunAsCommand | null {
 }
 
 function parseProbe(value: Record<string, unknown>): RunAsProbe | null {
-  const { paths, writeDir, installPaths, db } = value;
+  const { paths, writeDir, installPaths, db, workerCgroup } = value;
   if (!Array.isArray(paths) || !paths.every((one) => isPlain(one) && path.isAbsolute(one))) {
     return null;
   }
   if (writeDir !== undefined && !(isPlain(writeDir) && path.isAbsolute(writeDir))) return null;
+  if ((workerCgroup ?? null) !== null && typeof workerCgroup !== "string") return null;
   if (
     installPaths !== undefined &&
     (!Array.isArray(installPaths) ||
@@ -208,6 +269,7 @@ function parseProbe(value: Record<string, unknown>): RunAsProbe | null {
     paths,
     ...(writeDir === undefined ? {} : { writeDir }),
     ...(installPaths === undefined ? {} : { installPaths }),
+    workerCgroup: typeof workerCgroup === "string" ? workerCgroup : null,
     ...(target === undefined ? {} : { db: target }),
   };
 }
@@ -224,12 +286,19 @@ export function parseFrame(text: string): RunAsFrame | null {
   if (value["op"] === "reap" || value["op"] === "find") {
     const marker = value["marker"];
     const directories = value["directories"];
+    const workerCgroup = value["workerCgroup"];
     return isPlain(marker) &&
+      (typeof workerCgroup === "string" || (workerCgroup ?? null) === null) &&
       isRunMarker(marker) &&
       (directories === undefined ||
         (Array.isArray(directories) &&
           directories.every((one) => isPlain(one) && path.isAbsolute(one))))
-      ? { op: value["op"], marker, ...(directories === undefined ? {} : { directories }) }
+      ? {
+          op: value["op"],
+          marker,
+          workerCgroup: typeof workerCgroup === "string" ? workerCgroup : null,
+          ...(directories === undefined ? {} : { directories }),
+        }
       : null;
   }
   if (value["op"] === "probe") return parseProbe(value);
@@ -307,6 +376,8 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
   if (writable !== true && writable !== false && writable !== "skipped") return null;
   if (typeof value["protectedHardlinks"] !== "boolean") return null;
   const unownedProcesses = value["unownedProcesses"];
+  const unsafeProcessScope = value["unsafeProcessScope"];
+  if (unsafeProcessScope !== undefined && typeof unsafeProcessScope !== "boolean") return null;
   if (
     unownedProcesses !== undefined &&
     (typeof unownedProcesses !== "number" ||
@@ -365,6 +436,7 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
     writable,
     protectedHardlinks: value["protectedHardlinks"],
     ...(typeof unownedProcesses === "number" ? { unownedProcesses } : {}),
+    ...(typeof unsafeProcessScope === "boolean" ? { unsafeProcessScope } : {}),
     ...(Array.isArray(dangerousGroups) ? { dangerousGroups } : {}),
     ...(typeof groupsKnown === "boolean" ? { groupsKnown } : {}),
     ...(Array.isArray(writableSockets) ? { writableSockets } : {}),

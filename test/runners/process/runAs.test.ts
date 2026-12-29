@@ -21,17 +21,22 @@ import { RUN_MARKER_ENV } from "../../../src/runners/process/marker.js";
 import { callRunAs } from "../../../src/runners/process/runAsCall.js";
 import {
   accountFromPasswd,
+  controlGroupOf,
   databaseTarget,
   encodeFrame,
+  formatRunAsProcess,
   homeFromPasswd,
   isRunUser,
+  mayBeOfRun,
   noNewPrivilegesSentence,
   parseFrame,
   parseProbeReport,
+  parseRunAsProcess,
   postgresStartup,
   runAsRefusal,
   sudoArgv,
   sudoersRule,
+  zombieHasLiveThreads,
   windowsMountPoints,
 } from "../../../src/runners/process/runAs.js";
 import type { RunAsFrame } from "../../../src/runners/process/runAs.js";
@@ -40,7 +45,59 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const launcher = path.join(root, "src/runners/process/runAsLauncher.ts");
 const linux = process.platform === "linux";
 
+function testCgroup(): string | null {
+  return controlGroupOf(readFileSync("/proc/self/cgroup", "utf8"));
+}
+
+/**
+ * This account may have programs that nobody can inspect, as a CI runner has.
+ * The launcher then says so after it ended everything it could find.
+ */
+function assertReaped(code: number | null, stderr: readonly Buffer[]): void {
+  if (code === 1) assert.match(textOf(stderr), /cleanup not proven/u);
+  else assert.equal(code, 0, textOf(stderr));
+}
+
 describe("run_as rules", () => {
+  it("round trips the launcher's pid and start-time line and rejects malformed lines", () => {
+    const line = formatRunAsProcess(4242, "987654");
+    assert.equal(line, "4242:987654");
+    assert.deepEqual(parseRunAsProcess(line), { pid: 4242, start: "987654" });
+    for (const bad of ["4242", "4242:abc", "4242:1 extra", "1:3", ""]) {
+      assert.throws(() => parseRunAsProcess(bad));
+    }
+  });
+
+  it("counts a process nobody can inspect unless it cannot be of the run", () => {
+    const service = "/system.slice/system-hail.slice/hail-worker@agent.service";
+    const login = "/user.slice/user-1500.slice";
+    const of = (group: string | null, over: object = {}) =>
+      mayBeOfRun({
+        ...{ group, start: "500", ownGroup: service, uid: 1500, openScope: false, since: null },
+        ...over,
+      });
+    assert.equal(of(service), true);
+    assert.equal(of(`${service}/child`), true);
+    assert.equal(of(`${service}-other`), false);
+    assert.equal(of(null), true);
+    assert.equal(of(login, { ownGroup: null }), true);
+    const manager = `${login}/user@1500.service/init.scope`;
+    for (const group of [manager, `${login}/session-4.scope`]) {
+      assert.equal(of(group), false, "a person is logged in");
+      assert.equal(of(group, { openScope: true }), true);
+    }
+    assert.equal(of("/system.slice/docker-1.scope", { openScope: true }), false);
+    // Older than the run, so not of the run. Compared as numbers, not as text.
+    assert.equal(of(service, { since: "1000" }), false);
+    assert.equal(of(service, { since: "500" }), true);
+  });
+
+  it("keeps a zombie with live threads eligible for cleanup", () => {
+    assert.equal(zombieHasLiveThreads("Z", 2), true);
+    assert.equal(zombieHasLiveThreads("Z", 1), false);
+    assert.equal(zombieHasLiveThreads("S", 2), false);
+    assert.equal(zombieHasLiveThreads("Z", null), false);
+  });
   it("selects Windows mounts and ignores only the read-only WSL driver share", () => {
     const mounts = [
       "drivers /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers;fmask=222 0 0",
@@ -81,7 +138,7 @@ describe("run_as rules", () => {
           nodePath: "/usr/bin/node",
           launcherPath: "/opt/hail/launcher.js",
           timeoutMs: 25,
-          frame: { op: "find", marker: "run-as-test" },
+          frame: { op: "find", marker: "run-as-test", workerCgroup: testCgroup() },
         });
         assert.equal(result.code, null);
         assert.equal(result.timedOut, true);
@@ -449,8 +506,8 @@ describe("run_as launcher", { skip: !linux }, () => {
       const child = startLauncher();
       const stderr: Buffer[] = [];
       child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-      child.stdin?.end(encodeFrame({ op: "reap", marker: drop }));
-      assert.equal(await stopped(child, 30_000), 0, textOf(stderr));
+      child.stdin?.end(encodeFrame({ op: "reap", marker: drop, workerCgroup: testCgroup() }));
+      assertReaped(await stopped(child, 30_000), stderr);
       assert.equal(await alive(dropped.pid), false);
       assert.equal(await alive(kept.pid), true);
     } finally {
@@ -494,8 +551,12 @@ describe("run_as launcher", { skip: !linux }, () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const child = startLauncher();
-      child.stdin?.end(encodeFrame({ op: "reap", marker, directories: [dir] }));
-      assert.equal(await stopped(child, 10_000), 0);
+      const stderr: Buffer[] = [];
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.stdin?.end(
+        encodeFrame({ op: "reap", marker, directories: [dir], workerCgroup: testCgroup() }),
+      );
+      assertReaped(await stopped(child, 10_000), stderr);
       assert.equal(await waitForGone(inside.pid), true);
       assert.equal(await alive(outside.pid), true);
       assert.equal(await alive(otherRun.pid), true);
@@ -528,6 +589,7 @@ describe("run_as launcher", { skip: !linux }, () => {
           op: "probe",
           paths: [present, path.join(dir, "missing")],
           writeDir: dir,
+          workerCgroup: testCgroup(),
         }),
       );
       const exit = await stopped(child, 30_000);

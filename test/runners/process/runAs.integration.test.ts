@@ -75,8 +75,10 @@ function startLongRun(marker: string): ChildProcessWithoutNullStreams {
 }
 
 async function waitForMarker(marker: string, present: boolean): Promise<number | undefined> {
+  let last = "";
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const result = invoke({ op: "find", marker });
+    last = `${String(result.code)} ${result.stderr}`;
     const first = result.stdout.trim().split("\n")[0];
     if (result.stdout.trim().length > 0 === present) {
       const pid = first?.split(":")[0];
@@ -84,7 +86,7 @@ async function waitForMarker(marker: string, present: boolean): Promise<number |
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.fail(`marker ${present ? "did not appear" : "did not disappear"}`);
+  assert.fail(`marker ${present ? "did not appear" : "did not disappear"}: ${last}`);
 }
 
 function isRunning(pid: number): boolean {
