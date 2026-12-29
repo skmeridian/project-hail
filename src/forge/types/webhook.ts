@@ -51,6 +51,8 @@ export const HINT_FIELDS = ["author", "authorId", "body"] as const;
  */
 export interface NormalisedPayload {
   readonly pr?: number;
+  /** Issue number, when the event is about an issue rather than a pull request. */
+  readonly issue?: number;
   readonly headSha?: string;
   readonly headBranch?: string;
   readonly baseBranch?: string;

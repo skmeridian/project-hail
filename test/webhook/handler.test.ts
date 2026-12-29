@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { deliveryOf, jobOf } from "../../src/forge/types.js";
+import { MissingIssueRepositoryId } from "../../src/forge/issueLook.js";
 import { createWebhookHandler, forgeIdOf } from "../../src/webhook/handler.js";
 import type { DeliveryResult, HandleWebhook, WebhookDeps } from "../../src/webhook/types.js";
 import { FakeClock } from "../fakes/clock.js";
@@ -72,6 +73,16 @@ describe("createWebhookHandler", () => {
     assert.equal(again.status, 200);
     assert.deepEqual(bodyOf(again), { status: "duplicate" });
     assert.equal(store.recorded.size, 1);
+  });
+
+  it("logs a missing immutable issue repository id without exposing issue text", async () => {
+    const { handle, source, log, store } = rig();
+    source("github").parseThrows = new MissingIssueRepositoryId();
+    const response = await handle(signedRequest("github", '{"issue":{"title":"private text"}}'));
+    assert.equal(response.status, 200);
+    assert.deepEqual(log.names(), ["webhook.received", "issue.repository_id.missing"]);
+    assert.ok(!JSON.stringify(log.events).includes("private text"));
+    assert.deepEqual(store.calls, []);
   });
 
   it("reports what became of each delivery to a configured forge, and nothing about other requests", async () => {

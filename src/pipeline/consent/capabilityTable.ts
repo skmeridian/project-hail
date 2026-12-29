@@ -33,6 +33,8 @@ const FALLBACKS: Fallbacks = {
   editHistory: missing("body trust falls back to the author"),
   reviewerRequest: missing("consent by label, command or branch"),
   branchSync: missing("the host merges the base locally and pushes"),
+  issueSource: missing("issues are not read; the builder cannot be turned on"),
+  issueParts: missing("parts of an issue are not created"),
 };
 
 function show(value: boolean | string): string {
@@ -69,6 +71,8 @@ export function capabilityRows(
     row("branchSync"),
     row("editHistory"),
     row("webhookAuth"),
+    row("issueSource"),
+    row("issueParts"),
   ];
 }
 
