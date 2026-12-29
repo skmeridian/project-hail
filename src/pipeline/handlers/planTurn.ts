@@ -33,11 +33,8 @@ export interface BaseCheckoutPort {
   }): Promise<BaseCheckout | null>;
 }
 
-/** The planner's questions, and whose turn they used. */
-export interface PlanTurns extends Pick<PlanRunPorts, "ask" | "close"> {
-  /** Null while no agent was chosen. */
-  readonly turnOf: () => string | null;
-}
+/** The planner's questions. */
+export type PlanTurns = Pick<PlanRunPorts, "ask" | "close">;
 
 type TurnPorts = Parameters<typeof runTurn>[0];
 
@@ -56,6 +53,8 @@ export interface PlanTurnOptions {
   readonly turns: readonly string[];
   readonly nonce: string;
   readonly checkStop: () => Promise<PlanStop | null>;
+  /** Told whose turn it is before the agent starts, so that a crash does not forget it. */
+  readonly onTurn: (turnOf: string) => Promise<void>;
 }
 
 /**
@@ -115,7 +114,6 @@ export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
   const look = deps.readingLook();
   let checkout: BaseCheckout | null = null;
   let processLeft = false;
-  let turnOf: string | null = null;
 
   const ask = async (prompt: string): Promise<PlanTurn> => {
     const turn: TurnInput = {
@@ -137,12 +135,12 @@ export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return { kind: "refused", refusal: ticket };
-    turnOf = ticket.turnOf;
     const giveBack = async (): Promise<void> => {
       await deps.budget.release(ticket.reservationId);
       await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
     };
     try {
+      await options.onTurn(ticket.turnOf);
       checkout ??= await options.checkouts.acquire({
         ...{ repo, threadKey: job.threadKey, jobId: job.id },
         ...{ branch: options.branch, commit: baseCommit, signal: ctx.signal },
@@ -189,7 +187,6 @@ export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
 
   return {
     ask,
-    turnOf: () => turnOf,
     close: async () => {
       const made = checkout;
       checkout = null;

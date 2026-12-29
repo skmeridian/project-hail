@@ -18,8 +18,8 @@ export function planRunId(input: {
   readonly base: string;
   readonly textDigest: string;
   readonly answerId: string | null;
-  /** The answer before was paid for and could not be used: names that failure, so the next attempt asks again. */
-  readonly after?: string;
+  /** Answers of this round that could not be used. Each one makes the next question a new one. */
+  readonly badAnswers?: number;
 }): string {
   if (
     !Number.isSafeInteger(input.issue) ||
@@ -39,7 +39,7 @@ export function planRunId(input: {
         input.base,
         input.textDigest,
         input.answerId,
-        ...(input.after === undefined ? [] : [input.after]),
+        ...((input.badAnswers ?? 0) === 0 ? [] : [input.badAnswers]),
       ]),
       "utf8",
     )
