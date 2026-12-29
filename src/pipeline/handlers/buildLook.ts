@@ -29,7 +29,7 @@ import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { buildStep, NEW_BUILD, NO_BUILD } from "./buildStep.js";
-import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
+import { answerReply, commentDigest, readReplies, sayChanged, sayOnIssue } from "./issueTalk.js";
 import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
@@ -998,7 +998,20 @@ async function carryOut(
 
 const followSteps = (look: Look): FollowSteps => ({
   move: (row, to, patch) => move(look, row, to, patch),
+  goOn: async (row, patch, next) => {
+    await look.ctx.heartbeat();
+    const { key, planning } = look.scope;
+    const { id, attempts } = look.ctx.job;
+    return planning.leaveSlot({
+      ...{ key, revision: row.revision, from: "stopped", to: "open", patch, next },
+      enqueueId: `${id}:${String(attempts)}:${String(row.revision)}`,
+    });
+  },
   tell: (reason) => tell(look, reason),
+  changed: async (pull) => {
+    await look.ctx.heartbeat();
+    await sayChanged(look.scope, look.ctx, pull);
+  },
 });
 
 const followed = (look: Look, end: Awaited<ReturnType<typeof followPull>>): Step =>

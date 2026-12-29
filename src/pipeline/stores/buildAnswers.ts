@@ -56,8 +56,8 @@ export function buildAnswerStore(
       return rest === null ? null : { raw: row.raw, nonce: row.nonce, ...rest };
     },
     storeAnswer: async (answer: StoredBuildAnswer) => {
-      const { raw, nonce, work, corrections, repairs } = answer;
-      const final: JsonObject = { work, corrections, repairs };
+      const { raw, nonce, work, corrections, repairs, runners } = answer;
+      const final: JsonObject = { work, corrections, repairs, runners: [...runners] };
       const repaired = repairs > 0;
       await answers.store({ ...of, runId, raw, nonce, repaired, final, replacesEnding: true });
     },
@@ -74,5 +74,6 @@ const REST = z.strictObject({
   work: z.string().min(1).nullable(),
   corrections: z.int().min(0),
   repairs: z.int().min(0),
+  runners: z.array(z.string()).default([]),
 });
 const restOf = (final: unknown): z.infer<typeof REST> | null => REST.safeParse(final).data ?? null;

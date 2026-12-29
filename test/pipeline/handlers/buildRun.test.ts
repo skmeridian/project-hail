@@ -203,6 +203,21 @@ describe("one attempt at building an issue", () => {
     assert.ok((world.answer?.raw.length ?? 0) < 1_048_576);
   });
 
+  it("remembers every agent that worked on it, also over corrections and a restart", async () => {
+    const world = new World();
+    const nonce = "build_nonce_0001";
+    const by = (...runners: string[]): PlanTurn => {
+      const turn = text(nonce);
+      return turn.kind === "answer" ? { ...turn, runners } : turn;
+    };
+    const unread: BuildCheckResult = { kind: "unread", code: "build-checks-unread" };
+    const turns = [by("agent-a", "agent-b"), by("agent-b", "agent-c")];
+    assert.equal((await worker(world, { turns, checks: [AGAIN, unread] }).run()).kind, "unchecked");
+    const end = await worker(world, { checks: [GOOD] }).run();
+    assert.ok(end.kind === "saved");
+    assert.deepEqual(end.runners, ["agent-a", "agent-b", "agent-c"]);
+  });
+
   it("repairs an unreadable answer once in an attempt", async () => {
     const nonce = "build_nonce_0001";
     const bad: PlanTurn = { kind: "answer", text: "I am done!" };

@@ -10,6 +10,8 @@ import type { PushRecord, Vouched } from "./botPush.js";
 import { commandIn, countsFrom, deriveCommandConsent, unsureText } from "./command.js";
 import type { CommandPolicy, UnsureText } from "./command.js";
 import { evaluateConsent } from "./evaluate.js";
+import { isBuiltAs, judgeOwnHistory, ownOptIn, seenHeads } from "./ownBuild.js";
+import type { OwnBuild, OwnOptIn } from "./ownBuild.js";
 import { isOutlived } from "./stops.js";
 import type { OffStop } from "./stops.js";
 import type { CommandConsentRecord, CommandConsentStore } from "./types.js";
@@ -19,6 +21,7 @@ import {
   identified,
   isSelfAccount,
   isTrustedAccount,
+  mayOptIn,
   selfIds,
   withOptInByRole,
 } from "./types.js";
@@ -62,6 +65,11 @@ export interface ConsentReaderDeps extends ConsentContext {
    * A throw means the record cannot be read, and consent is unreadable.
    */
   ownPushes?(threadKey: string): Promise<readonly PushRecord[]>;
+  /**
+   * The build behind an open pull request of Hail's own account; null: there
+   * is none. Asked only for that author. Throws when it cannot be read.
+   */
+  ownBuildOf?(pull: PullRequest): Promise<OwnBuild | null>;
   /** The stops by `off` in force on the pull request, in every mode. Throws when they cannot be read. */
   stopsOf(pr: PrRef): Promise<readonly OffStop[]>;
   /** See {@link OptInByRole}. Without it only the installation's own list may opt in. */
@@ -137,6 +145,10 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
     }
     const pullRead = readable(pull);
     const author = identified(pull.author);
+    if (author !== null && isSelfAccount(deps, author) && deps.ownBuildOf !== undefined) {
+      const own = await readOwnConsent(deps, pr, pull);
+      if (own !== null) return own;
+    }
     const authorTrusted = isTrustedAccount(deps, pull.author);
     const listed =
       author !== null &&
@@ -189,6 +201,132 @@ export function createConsentReader(deps: ConsentReaderDeps): ConsentReader {
     const decision = after(evaluateConsent(policy, facts, role.ctx), failed);
     return withListedDetail(await unlessStopped(deps, pr, decision, record?.at ?? null), commits);
   };
+}
+
+const MOVED: Omit<Failure, "read"> = { passing: true };
+
+/**
+ * Consent on a pull request of Hail's own account, or null when Hail has no
+ * open build behind it: then it is a pull request like any other, by an author
+ * who is not trusted.
+ *
+ * Invariants: read anew on every call. The opt-in is the one of the person
+ * who labelled the issue, or of the person who set the label or said `on`
+ * here; that person's role is read now. Hail's own label never counts as one.
+ */
+async function readOwnConsent(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  pull: PullRequest,
+): Promise<ConsentDecision | null> {
+  const { mode } = deps.policy;
+  const decided = (
+    reason: ConsentDecision["reason"],
+    detail?: string,
+    more: Omit<Failure, "read"> = {},
+  ): ConsentDecision =>
+    after(
+      {
+        ...{ mode, granted: reason === "granted", authorTrusted: true, ownBuild: true, reason },
+        ...(detail === undefined ? {} : { detail }),
+      },
+      more,
+    );
+  const failed = (err: unknown, what: string): ConsentDecision => {
+    const { read, ...more } = failureOf(err, what);
+    const limited = !read.ok && read.why === "rate-limited";
+    return decided(limited ? "rate-limited" : "unreadable", `${what} could not be read`, more);
+  };
+
+  let build: OwnBuild | null;
+  try {
+    build = (await deps.ownBuildOf?.(pull)) ?? null;
+  } catch (err) {
+    return failed(err, "the build behind the pull request");
+  }
+  if (build === null || !isBuiltAs(build, pull)) return null;
+
+  let optIn: OwnOptIn | null;
+  try {
+    const signal = await ownSignal(deps, pr, pull);
+    if (signal === "not-opted-in" || signal === "opted-out") return decided(signal);
+    optIn = ownOptIn(build, signal, (actor) => isSelfAccount(deps, actor));
+  } catch (err) {
+    return failed(err, "the opt-in");
+  }
+  if (optIn === null) {
+    // The build has ended, and nobody has opted the pull request itself in.
+    if (build.issue === null) return decided("not-opted-in");
+    return decided("granter-untrusted", "the code host did not say who opted it in");
+  }
+
+  const allowed = async (actor: Actor): Promise<boolean> =>
+    mayOptIn(await withOptInByRole<ConsentContext>(deps, deps.optInByRole, pr.repo, actor), actor);
+  const { at } = optIn;
+  const granted = (): Promise<ConsentDecision> => unlessStopped(deps, pr, decided("granted"), at);
+  // A stop says more than a foreign push: a person asked for it.
+  const foreign = async (detail: string): Promise<ConsentDecision> => {
+    const decision = await granted();
+    return decision.granted ? decided("foreign-commit", detail) : decision;
+  };
+  try {
+    if (!(await allowed(optIn.actor))) {
+      return decided("granter-untrusted", "the account that opted in may not do so");
+    }
+    const commits = await ownCommits(deps, pull);
+    if (commits === null) return decided("unreadable", RECORD_UNREADABLE);
+    if (deps.branchChanges === undefined) return decided("unreadable", NO_HOST, { lasting: true });
+    const history = await deps.branchChanges(pull);
+    if ((await deps.getPr(pull.ref)).headSha !== pull.headSha) {
+      return decided("unreadable", HEAD_MOVED, MOVED);
+    }
+    const seen = seenHeads(build, optIn);
+    const verdict = judgeOwnHistory(history, pull.headSha, selfIds(deps), commits, seen);
+    if (verdict.kind === "late") {
+      return decided("unreadable", "the changes of the branch do not reach its head yet", MOVED);
+    }
+    if (verdict.kind === "foreign") return await foreign(verdict.detail);
+    for (const id of verdict.kind === "ask" ? verdict.accounts : []) {
+      if (!(await allowed({ login: "", id }))) {
+        return await foreign("an account that may not opt in changed the branch");
+      }
+    }
+  } catch (err) {
+    return failed(err, "who opted in or changed the branch");
+  }
+  return granted();
+}
+
+/** Who gave the signal on the pull request itself; "none" where the mode has none or nobody gave it. */
+async function ownSignal(
+  deps: ConsentReaderDeps,
+  pr: PrRef,
+  pull: PullRequest,
+): Promise<ConsentGrant | null | "none" | "not-opted-in" | "opted-out"> {
+  const { policy } = deps;
+  if (policy.mode === "label") {
+    if (policy.label === "" || !pull.labels.includes(policy.label)) return "not-opted-in";
+    if (deps.labelAppliedBy === undefined) throw new Error("the code host names no label setter");
+    return deps.labelAppliedBy({ kind: "pr", ...pr }, policy.label);
+  }
+  if (policy.mode !== "command") return "none";
+  const command = await readCommandState(deps.commandStore, deps.threadKeyOf(pr));
+  if (!command.ok) throw new Error("the command state could not be read");
+  const record = command.value;
+  if (record === null) return "none";
+  if (record.state !== "on") return "opted-out";
+  return { actor: { login: record.by, id: record.byId }, at: record.at };
+}
+
+/** The commits Hail recorded before it pushed them; null when a record cannot be understood. */
+async function ownCommits(
+  deps: ConsentReaderDeps,
+  pull: PullRequest,
+): Promise<ReadonlySet<string> | null> {
+  const threadKey = deps.threadKeyOf(pull.ref);
+  const records = (await deps.ownPushes?.(threadKey)) ?? [];
+  const { shas, unreadable: bad } = vouch(records, threadKey);
+  return bad ? null : shas;
 }
 
 /** The extra facts a listed-bot read produced, or nothing when that read was not made. */

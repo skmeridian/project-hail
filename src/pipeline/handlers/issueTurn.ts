@@ -136,7 +136,7 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
     if (ran.kind !== "ran") return { kind: "refused", refusal: ran };
     if (processLeft) return { kind: "failed", reason: "process-left", transient: true };
     const { result } = ran;
-    if (result.ok) return { kind: "answer", text: result.finalMessage };
+    if (result.ok) return { kind: "answer", text: result.finalMessage, runners: ran.started };
     if (result.timedOut) return { kind: "failed", reason: "timeout", transient: false };
     if (result.idleKilled) return { kind: "failed", reason: "idle", transient: true };
     return { kind: "failed", reason: result.failure.class, transient: false };

@@ -474,7 +474,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "not-configured": "The configuration leaves conflicts to a person.",
   "not-opted-in": "The pull request is not opted in.",
   "foreign-commit":
-    "The pull request is by a listed bot, and a commit or a branch change is not one the opt-in allows.",
+    "A commit or a change of the branch is not one that the opt-in allows, so a person has to look.",
   "foreign-pull": "A pull request for this issue lacks Hail's marker, so Hail stops.",
   "not-text": "A file in conflict is not text, so a person has to choose.",
   "only-minor-findings": "Only small findings are left, and Hail stopped.",

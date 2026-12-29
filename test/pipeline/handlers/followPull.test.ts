@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 
 import type { BuildItemInsert, BuildItemPatch } from "../../../src/core/buildItems.js";
 import type { JobKind } from "../../../src/core/types.js";
+import type { ConsentReason } from "../../../src/pipeline/consent/types.js";
+import { toldChanges } from "../../../src/pipeline/handlers/issueTalk.js";
 import type { BuildSettings } from "../../../src/pipeline/handlers/ports.js";
 import { formatIssueThreadKey } from "../../../src/util/threadKey.js";
 import { BASE, MINUTE, setup } from "./buildLookFixture.js";
@@ -262,6 +264,11 @@ describe("following the pull request of a build", () => {
       await t.s.look();
       const row = await t.s.row(12);
       assert.deepEqual([row.state, row.reason, row.pullState], ["open", "build-open", "open"]);
+      // The event found no consent yet, so the work is started with the row.
+      assert.deepEqual(
+        t.s.next.map(({ kind, threadKey }) => [kind, threadKey]),
+        [["pr.labeled", `octo-org/widgets#${String(NUMBER)}`]],
+      );
       assert.ok(row.nextTryAt !== null);
       t.host.editPr(t.ref, { state: "merged" });
       await t.goesOn(1);
@@ -341,6 +348,48 @@ describe("following the pull request of a build", () => {
         }
       }
     }
+  });
+
+  it("says once per head on the pull request that somebody else changed its branch", async () => {
+    const run = async (dieAt: number, after: boolean) => {
+      const t = await opened();
+      let reason: ConsentReason = "foreign-commit";
+      Object.assign(t.s.w.deps, {
+        readConsent: () =>
+          Promise.resolve({
+            ...{ mode: "label", granted: false, authorTrusted: true, ownBuild: true, reason },
+          }),
+      });
+      Object.assign(t.life, { dieAt, after });
+      t.s.w.clock.advance(31 * MINUTE);
+      await t.s.look();
+      const { writes } = t.life;
+      await t.goesOn();
+      const told = (): string[] =>
+        t.host.peekComments({ kind: "pr", ...t.ref }).map(({ body }) => body);
+      const at = `write ${String(dieAt)}, ${String(after)}`;
+      assert.equal(told().length, 1, at);
+      assert.match(told()[0] ?? "", /take the label `bot` off and set it again/u);
+      assert.deepEqual([t.said(), (await t.s.row(12)).state], [[], "open"], at);
+      const [comment] = t.host.peekComments({ kind: "pr", ...t.ref });
+      assert.deepEqual(
+        await toldChanges(t.s.w.deps.effects, `octo-org/widgets#${String(NUMBER)}`),
+        [{ head: COMMIT, at: comment?.createdAt }],
+        at,
+      );
+      t.host.pushHead(t.ref, "e".repeat(40));
+      await t.goesOn();
+      assert.equal(told().length, 2, at);
+      reason = "opted-out";
+      t.host.pushHead(t.ref, "f".repeat(40));
+      await t.goesOn();
+      assert.equal(told().length, 2, `${at}: nothing where a person said off`);
+      return writes;
+    };
+    const writes = await run(0, true);
+    assert.ok(writes > 1);
+    for (let dieAt = 1; dieAt <= writes; dieAt += 1)
+      for (const after of [true, false]) await run(dieAt, after);
   });
 
   it("does not bring back a split that ended because of the closing", async () => {

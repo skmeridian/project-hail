@@ -6,7 +6,7 @@ import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { holdWords } from "../../util/holdTag.js";
 import type { PushRecord } from "../../pipeline/consent/botPush.js";
-import { createConsentReader } from "../../pipeline/consent/index.js";
+import { createConsentReader, ownBuildOf } from "../../pipeline/consent/index.js";
 import { DEFAULT_COMMAND_TAG_SET } from "../../pipeline/handlers/deps.js";
 import {
   FIX_AUTHOR_EFFECT,
@@ -15,6 +15,7 @@ import {
 } from "../../pipeline/handlers/fixAuthor.js";
 import type { HandlerDeps, OwnershipGrant, RepoSettings } from "../../pipeline/handlers/deps.js";
 import { parseDuration } from "../../util/duration.js";
+import { toldChanges } from "../../pipeline/handlers/issueTalk.js";
 import { activeStops } from "../../pipeline/handlers/stops.js";
 import {
   externalReviewerIds,
@@ -271,6 +272,8 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       const reviewRequestedBy = host.editHistory?.reviewRequestedBy?.bind(host.editHistory);
       const commitsOf = host.prs.commits?.bind(host.prs);
       const branchChanges = host.prs.branchChanges?.bind(host.prs);
+      const stableId = host.repo.stableId?.bind(host.repo);
+      const items = input.agentStep.planning?.items;
       return createConsentReader({
         ...settings.consentContext,
         ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
@@ -284,6 +287,18 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(commitsOf === undefined ? {} : { commitsOf }),
         ...(branchChanges === undefined ? {} : { branchChanges }),
         ownPushes: (threadKey) => readOwnPushes(stores.effects, threadKey),
+        ...(stableId === undefined || items === undefined
+          ? {}
+          : {
+              ownBuildOf: (pull) =>
+                ownBuildOf(
+                  {
+                    ...{ items, stableId },
+                    toldOf: ({ ref }) => toldChanges(stores.effects, threadKeyOf(ref)),
+                  },
+                  pull,
+                ),
+            }),
       })(pr);
     },
     mayAct: (repo) => grantOf(input, repo),

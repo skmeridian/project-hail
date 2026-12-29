@@ -72,8 +72,9 @@ describe("a question to the planner", () => {
     const { w, turns, made, left } = planner();
     w.agents.script(() => ({ finalMessage: "one" }));
     w.agents.script(() => ({ finalMessage: "two" }));
-    assert.deepEqual(await turns.ask("first"), { kind: "answer", text: "one" });
-    assert.deepEqual(await turns.ask("second"), { kind: "answer", text: "two" });
+    const runners = ["alpha"];
+    assert.deepEqual(await turns.ask("first"), { kind: "answer", text: "one", runners });
+    assert.deepEqual(await turns.ask("second"), { kind: "answer", text: "two", runners });
     await turns.close();
     await turns.close();
     assert.deepEqual(made, [`main@${BASE} for ${KEY}`]);

@@ -144,6 +144,18 @@ This is the weakest policy: the opt-in is a naming convention, and on an open pu
 
 The commits, and then the branch changes, are read when consent is read, and only when the author is a listed bot and an opt-in signal is present. That is one request for the commits and one or more for the branch changes, and only then. A pull request with 250 commits or more is refused, because GitHub does not list more. None of this opens live mode: a worker still does not start while a repository in live mode lists a bot.
 
+## Pull requests that Hail built
+
+A pull request that Hail opened for an issue stands on the opt-in of the person who opted the issue in, as long as that person may still do so. The label that Hail sets on it counts as nobody's word, but it has to be there: take it off, or write `bot:off`, and Hail stops. A person who sets it again opts the pull request in themselves.
+
+- The branch may be changed by Hail, and by people who may opt pull requests in. "Update branch" on the code host counts as a change by the person who pressed it.
+- When anybody else changes the branch, Hail stops there and says so in one comment, which names the commit. To accept the change, look at it, then take the label off and set it again (in `command` mode, write `bot:on`). That covers the branch up to the commit in the comment. What was pushed after that commit needs a look of its own.
+- Closing the issue or taking its label off does not stop the pull request.
+- When the build has ended, for example because the pull request was closed, the opt-in of the issue ends with it. Hail goes on when the pull request is opened again within 14 days. After that, or when it was part of a split that has ended, a person has to set the label on the pull request.
+- When a split ended because one of its parts was closed, and that part is opened again and merged, the part is done and the split stays ended. Set the label on the parent issue again to go on with the rest.
+
+The configuration in the checkout is not used for such a pull request, and Hail's account has no role on it. See [ADR 0021](decisions/0021-consent-on-a-pull-request-hail-built.md).
+
 ## Reading consent
 
 - **Fresh, every time.** Consent is read from the code host (and, for `command`, from Hail's store) immediately before each side effect. It is never taken from a webhook payload and never cached between side effects. A label removed a moment ago stops the next comment, push or merge.
@@ -155,16 +167,16 @@ The commits, and then the branch changes, are read when consent is read, and onl
 
 A decision carries a reason code:
 
-| Reason             | Meaning                                                                                                         |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `granted`          | The opt-in was observed and Hail may work for this author                                                       |
-| `author-untrusted` | The author is not on the allowlist                                                                              |
-| `not-opted-in`     | The policy's signal is absent                                                                                   |
-| `foreign-commit`   | A listed bot's pull request has an opt-in, and a commit or a change of the branch is not one that opt-in allows |
-| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                       |
-| `unreadable`       | A needed fact could not be read                                                                                 |
-| `rate-limited`     | A needed fact could not be read because of a rate limit                                                         |
-| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                         |
+| Reason             | Meaning                                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `granted`          | The opt-in was observed and Hail may work for this author                                                                                    |
+| `author-untrusted` | The author is not on the allowlist                                                                                                           |
+| `not-opted-in`     | The policy's signal is absent                                                                                                                |
+| `foreign-commit`   | The pull request is by a listed bot or built by Hail and has an opt-in, and a commit or a change of the branch is not one that opt-in allows |
+| `opted-out`        | A comment says `bot:off`, and no later opt-in answered it                                                                                    |
+| `unreadable`       | A needed fact could not be read                                                                                                              |
+| `rate-limited`     | A needed fact could not be read because of a rate limit                                                                                      |
+| `policy-invalid`   | The policy cannot be evaluated (empty label, bad pattern, unknown mode)                                                                      |
 
 Only `granted` permits a side effect.
 

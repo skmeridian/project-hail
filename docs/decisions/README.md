@@ -40,6 +40,7 @@ Write an ADR when a choice is expensive to reverse, constrains many later choice
 | [0018](0018-a-failed-merge-test-holds-the-check-back.md) | A failed merge test holds the check for another merger back | Accepted |
 | [0019](0019-a-read-only-decision-before-a-fix.md) | A read-only decision before a fix | Accepted |
 | [0020](0020-publish-saved-issue-builds.md) | Publish saved issue builds against the current base | Accepted |
+| [0021](0021-consent-on-a-pull-request-hail-built.md) | Consent on a pull request that Hail built | Accepted |
 
 ## Template
 

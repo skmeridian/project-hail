@@ -49,6 +49,8 @@ export interface ConsentDecision {
   readonly authorTrusted: boolean;
   /** The author is a listed bot. Set on every decision about that pull request. */
   readonly listedBot?: true;
+  /** Hail built the pull request from an issue. Set on every decision about it. */
+  readonly ownBuild?: true;
   readonly reason: ConsentReason;
   /** Host-written detail for logs. Never contains untrusted text. */
   readonly detail?: string;
@@ -299,20 +301,23 @@ export function consentFactsFrom(
 }
 
 /**
- * Whether a checkout's own configuration may be trusted. A listed bot's
- * pull request never qualifies, and neither does a fork.
+ * Whether a checkout's own configuration may be trusted. The pull request of a
+ * listed bot or of Hail itself never qualifies, and neither does a fork.
  */
 export function repoContentTrusted(
-  consent: { readonly authorTrusted: boolean; readonly listedBot?: true },
+  consent: Pick<ConsentDecision, "authorTrusted" | "listedBot" | "ownBuild">,
   headIsFork = false,
 ): boolean {
-  return consent.authorTrusted && consent.listedBot !== true && !headIsFork;
+  const byMachine = consent.listedBot === true || consent.ownBuild === true;
+  return consent.authorTrusted && !byMachine && !headIsFork;
 }
 
-/** The snapshot form of a decision. A listed bot's refusal keeps its sentence. */
+/** The snapshot form of a decision. The refusal of a listed bot's or an own pull request keeps its sentence. */
 export function toConsentState(decision: ConsentDecision): ConsentState {
   const note =
-    decision.listedBot === true && !decision.granted && decision.detail !== undefined
+    (decision.listedBot === true || decision.ownBuild === true) &&
+    !decision.granted &&
+    decision.detail !== undefined
       ? decision.detail
       : undefined;
   return {
