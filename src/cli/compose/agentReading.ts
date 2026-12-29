@@ -291,10 +291,17 @@ export function createReadingLook(
   return () => {
     const versionOf = once((id) => versionNow(registry, id));
     const visible = new Map<string, Promise<boolean>>();
-    return async ({ threadKey, role, profile, runner }) => {
+    return async ({ threadKey, repository, role, profile, runner }) => {
       const thread = parseThreadKey(threadKey);
-      if (thread === null) return "not-accepted";
-      const repo: RepoRef = { forgeId: thread.forgeId ?? forges.defaultForgeId, slug: thread.repo };
+      const repo =
+        repository ??
+        (thread === null
+          ? null
+          : {
+              forgeId: thread.forgeId ?? forges.defaultForgeId,
+              slug: thread.repo,
+            });
+      if (repo === null) return "not-accepted";
       const host = forges.get(repo.forgeId);
       if (writeModeOf(host, repo) === "shadow") return null;
       const { reads } = await readsOutsideHere(registry.get(runner), profile, platform, () =>

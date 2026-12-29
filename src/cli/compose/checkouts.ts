@@ -11,6 +11,7 @@ import type {
   FixCheckoutPort,
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
+import type { BaseCheckoutPort } from "../../pipeline/handlers/planTurn.js";
 import type { LoneRunPort } from "../../pipeline/handlers/loneRun.js";
 import type {
   Checkout,
@@ -131,6 +132,7 @@ export interface CheckoutPortOptions {
 /** The checkout members of the handlers' agent-step ports. */
 export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
+  readonly baseCheckouts: BaseCheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
   /** Checkouts for a merge of the base branch. An agent works in one only on a conflict the host laid out. */
   readonly syncCheckouts: Pick<ResolvePorts, "acquire">;
@@ -615,6 +617,32 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             ...{ acquire, forges, runsOf, log },
             hostGitFor: (repo) => options.hostGitFor(repo),
           }),
+    baseCheckouts: {
+      acquire: async ({ repo, threadKey, jobId, branch, commit, signal }) => {
+        const host = forges.get(repo.forgeId);
+        const credentials = await host.identity.gitCredentials(repo);
+        let lease: WorkspaceLease;
+        try {
+          lease = await workspaces.acquire({
+            ...{ repo, threadKey, branch, signal },
+            ...{ headSha: commit, headRef: null },
+            owner: { kind: "job", id: jobId },
+            remoteUrl: host.repo.cloneUrl(repo),
+            ...(credentials === null ? {} : { credentials }),
+          });
+        } catch (error) {
+          if (error instanceof HeadMovedError) return null;
+          throw error;
+        }
+        const { workspace } = lease;
+        return {
+          cwd: workspace.path,
+          scratchDir: workspace.tempDir,
+          workspaceId: workspace.resourceId,
+          release: (given) => lease.release(given),
+        };
+      },
+    },
     checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     syncCheckouts: {
       acquire: async (request) => {

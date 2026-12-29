@@ -34,6 +34,8 @@ import type { RepoInstructions } from "./repoInstructions.js";
 import type { IgnoredSpecLines, Severity } from "../types.js";
 import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
+import type { PlanRunPorts } from "./planRun.js";
+import type { BaseCheckoutPort } from "./planTurn.js";
 import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
 import type { ResolvePorts, SyncStepPorts } from "./syncPorts.js";
 
@@ -116,6 +118,8 @@ export type ReadingRefusal = "public" | "not-accepted" | "sign-ins";
  */
 export type ReadingLook = (run: {
   readonly threadKey: string;
+  /** For work on an issue, whose thread key does not name the repository. */
+  readonly repository?: RepoRef;
   readonly role: string;
   readonly profile: CapabilityProfile;
   readonly runner: string;
@@ -297,6 +301,28 @@ export interface TrustedInstructions {
   readonly repoFile?: RepoInstructions;
 }
 
+/** Which issue a stored planner answer belongs to: it goes when the issue's row goes. */
+export interface PlanAnswerOf {
+  readonly forge: string;
+  readonly repoId: string;
+  readonly issue: number;
+}
+
+/** The stored answers of one issue, as `runPlan` asks for them. */
+export type PlanAnswerStore = (
+  of: PlanAnswerOf,
+) => Pick<PlanRunPorts, "stored" | "storeRaw" | "storeFinal">;
+
+/** What planning an issue needs. Nothing here posts or decides. */
+export interface PlanningPorts {
+  /** The planner's role in a repository, or null where building is off. Its label rules are still open. */
+  settingsFor(repo: RepoRef): RoleSettings | null;
+  /** Checkouts of the base branch. */
+  readonly checkouts: BaseCheckoutPort;
+  /** The paid answers, by {@link planRunId}. */
+  readonly answers: PlanAnswerStore;
+}
+
 /**
  * The agent-step dependencies of the handler bundle: what the review and fix
  * handlers need beyond the kit (`HandlerDeps`), which carries them as its
@@ -344,6 +370,8 @@ export interface AgentStepPorts {
     event: ExhaustionEvent,
     subject: {
       readonly threadKey: string;
+      /** For work on an issue, whose thread key does not name the repository. */
+      readonly repository?: RepoRef;
       readonly role: string;
       /** The runner that ran out, or was about to run. */
       readonly runner: string;
@@ -354,6 +382,8 @@ export interface AgentStepPorts {
   readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
   readonly agents: AgentPort;
   readonly checkouts: CheckoutPort;
+  /** What planning an issue needs. Absent: this process plans none. */
+  readonly planning?: PlanningPorts;
   /** Checkouts of the commits shadow mode keeps. */
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */

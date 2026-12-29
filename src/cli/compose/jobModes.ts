@@ -4,13 +4,14 @@ import type { HailConfig } from "../../config/types.js";
 import { RunnersPausedError } from "../../core/types.js";
 import type { Handler, Logger } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey, repoKeyFor } from "../../forge/types.js";
+import { repoKeyFor, repoRefFromKey } from "../../forge/types.js";
 import type { WriteMode } from "../../forge/writeGuard.js";
 import { withFurtherSendCheck } from "../../util/sendCheck.js";
 import type { ConfigNow } from "./configNow.js";
 import { NONE_ENDING } from "./endingRepos.js";
 import type { EndingRepos } from "./endingRepos.js";
 import { listedRepo, writeModeFor } from "./forges.js";
+import { repoOfJob } from "./jobRepo.js";
 import type { LastLook } from "./lastLooks.js";
 
 const STRICTNESS: Readonly<Record<WriteMode, number>> = { live: 0, shadow: 1, off: 2 };
@@ -136,8 +137,12 @@ export class JobModes {
       };
       const start = async () => {
         await this.current.reread();
-        const repo = prRefFromThreadKey(ctx.job.threadKey, this.first.default_forge)?.repo;
-        if (repo !== undefined) {
+        // A job about a whole repository is pinned by its first question instead.
+        const repo =
+          repoRefFromKey(ctx.job.threadKey, this.first.default_forge) === null
+            ? repoOfJob(ctx.job, this.first.default_forge)
+            : null;
+        if (repo !== null) {
           if (this.gaveUp(repo) && (await isLastLook(ctx.job))) {
             const live = this.ending.includes(repo) ? "live" : this.started(repo);
             const mode = ctx.job.kind === "run.notice" ? live : "shadow";

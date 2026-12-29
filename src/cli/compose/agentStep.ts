@@ -9,6 +9,7 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { fullerDisk } from "../../core/diskGate.js";
+import { PgPlanAnswers } from "../../core/planAnswers.js";
 import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
@@ -24,6 +25,7 @@ import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
 import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
+import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
@@ -48,6 +50,7 @@ import {
   smallestRunOf,
   toAgentRepoSettings,
   toFixSettings,
+  toPlanSettings,
   toResolverSettings,
 } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -279,6 +282,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const fixer = await readPrompt(PROMPT_FILES.fixer);
   const decider = await readPrompt(PROMPT_FILES.decider);
   const resolver = await readPrompt(PROMPT_FILES.resolver);
+  const planner = await readPrompt(PROMPT_FILES.planner);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -334,6 +338,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       review,
       fix,
       resolverOf(repo)?.role ?? null,
+      toPlanSettings(config, repo, planner),
       ...externalAgentsOf(config, repo, reviewer),
     ].flatMap((settings) => (settings === null ? [] : [{ repo: slug, settings }]));
   });
@@ -345,6 +350,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       toAgentRepoSettings(config, found, reviewer).review,
       fixSettingsOf(found)?.fix ?? null,
       resolverOf(found)?.role ?? null,
+      toPlanSettings(config, found, planner),
       ...externalAgentsOf(config, found, reviewer),
     ]
       .flatMap((settings) => settings?.assignment ?? [])
@@ -353,18 +359,22 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
 
   const candidates = async (subject: {
     readonly threadKey: string;
+    readonly repository?: RepoRef;
     readonly role: string;
     readonly runner: string;
     readonly assignment?: RoleAssignment;
   }): Promise<readonly RunnerAvailability[]> => {
-    const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
+    const at =
+      subject.repository ??
+      prRefFromThreadKey(subject.threadKey, forges.defaultForgeId)?.repo ??
+      null;
     const configured =
       subject.assignment === undefined
-        ? pr === null
+        ? at === null
           ? []
-          : assignmentsOf(pr.repo, subject.role, subject.runner)
+          : assignmentsOf(at, subject.role, subject.runner)
         : [subject.assignment];
-    if (pr === null || configured.length === 0) return [];
+    if (at === null || configured.length === 0) return [];
     const assignments: readonly RoleAssignment[] =
       subject.assignment === undefined
         ? await Promise.all(
@@ -379,7 +389,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const active = assignments;
     if (active.length === 0) return [];
     const { threadKey } = subject;
-    const repo = pr.repo.slug;
+    const repo = at.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
     return Promise.all(
       [...new Set(active.flatMap(runnersOf))].map(async (id) => {
@@ -503,6 +513,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
     },
     checkouts: composed.checkouts,
+    planning: {
+      settingsFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toPlanSettings(config, found, planner);
+      },
+      checkouts: composed.baseCheckouts,
+      answers: planAnswerStore(new PgPlanAnswers(db)),
+    },
     unpushedCheckouts: {
       acquire: async (request) => {
         refuseUnpushed(request.pull.ref.repo);

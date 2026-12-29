@@ -22,6 +22,7 @@ import type {
   RunResult,
   Runner,
 } from "../../runners/types.js";
+import type { RepoRef } from "../../forge/types.js";
 import type { AgentStepDeps, ReadingLook, ReadingRefusal, RoleSettings } from "./ports.js";
 import type { RunWatch, Watched } from "./runWatch.js";
 
@@ -31,6 +32,8 @@ export interface TurnInput {
   readonly threadKey: string;
   /** Repository slug, for budgets and breakers. */
   readonly repo: string;
+  /** The repository itself, for work on an issue: its thread key does not name one. */
+  readonly repository?: RepoRef;
   readonly role: string;
   readonly profile: CapabilityProfile;
   readonly settings: RoleSettings;
@@ -175,6 +178,7 @@ export async function openTicket(
   input: TurnInput,
 ): Promise<Ticket | TicketRefusal> {
   const { role, threadKey, repo, look = deps.readingLook() } = input;
+  const at = input.repository === undefined ? {} : { repository: input.repository };
   const left = await deps.leftCheckouts(threadKey);
   if (left >= MAX_LEFT_CHECKOUTS) {
     input.log.event("assignment.checkouts-left", { role, count: left });
@@ -198,7 +202,7 @@ export async function openTicket(
       };
     }
     const { profile } = input;
-    const refusal = await look({ threadKey, role, profile, runner: runner.id });
+    const refusal = await look({ threadKey, ...at, role, profile, runner: runner.id });
     if (refusal !== null) {
       input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
       return { kind: "reads-outside", refusal };
@@ -229,7 +233,7 @@ export async function openTicket(
     if (!reserved.ok) {
       await deps.runs.finish(row.id, { state: "exited", exitCode: null, failure: "budget" });
       const { status } = reserved;
-      const subject = { threadKey, role, runner: runner.id, assignment };
+      const subject = { threadKey, ...at, role, runner: runner.id, assignment };
       if (!(await deps.onExhaustion({ kind: "budget", status }, subject))) {
         return { kind: "budget", status };
       }
@@ -429,6 +433,7 @@ export async function runTurn(
       const { threadKey, role } = input;
       await deps.onExhaustion(event, {
         threadKey,
+        ...(input.repository === undefined ? {} : { repository: input.repository }),
         role,
         runner: ticket.runner.id,
         assignment: ticket.assignment,
