@@ -4,8 +4,10 @@ import { after, before, describe, it } from "node:test";
 import type { SqlParam } from "../../src/core/db.js";
 import type { Queryable } from "../../src/core/resourcesPg.js";
 import { createPgBuildItemStore } from "../../src/core/buildItemsPg.js";
+import { leavePlanning } from "../../src/core/buildSlot.js";
 import { runBuildItemContract } from "./buildItems.contract.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
+import { formatIssueThreadKey } from "../../src/util/threadKey.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -67,5 +69,58 @@ describe("postgres build items", () => {
     const second = await runRetention(queryable, rules, { now: () => new Date() });
     assert.equal(second.find((result) => result.table === "build_item")?.rows, 1);
     await db.db.query("DELETE FROM build_item WHERE repo_id = 'retention-repo'");
+  });
+
+  it("frees the planning slot and queues the next look together, or does neither", async () => {
+    const store = createPgBuildItemStore(db.db);
+    const row = (issue: number) => ({
+      forge: "github",
+      repoId: "slot-repo",
+      repo: "octo-org/widgets",
+      issue,
+    });
+    const look = (
+      issue: number,
+      threadKey = formatIssueThreadKey("github", "slot-repo", issue),
+    ) => ({
+      kind: "run.build-look" as const,
+      dedupeKey: `slot-look-${String(issue)}`,
+      threadKey,
+      payload: { repo: "octo-org/widgets", number: issue },
+    });
+    const queued = async () =>
+      (
+        await db.db.query<{ readonly key: string }>(
+          "SELECT dedupe_key AS key FROM job WHERE dedupe_key LIKE 'slot-look-%' ORDER BY 1",
+        )
+      ).rows.map((job) => job.key);
+    for (const issue of [1, 2]) await store.insert({ ...row(issue), state: "waiting" });
+    assert.equal(await store.compareAndSet(row(1), "waiting", 0, "planning"), true);
+
+    // The job cannot be queued: the row stays where it was.
+    await assert.rejects(
+      leavePlanning(db.db, {
+        key: row(1),
+        revision: 1,
+        to: "ready",
+        next: look(2, ""),
+        enqueueId: "slot-a",
+      }),
+    );
+    assert.equal((await store.get(row(1)))?.state, "planning");
+    assert.deepEqual(await queued(), []);
+
+    // A late answer: nothing moves and nothing is queued.
+    const late = { key: row(1), to: "ready" as const, next: look(2), enqueueId: "slot-b" };
+    assert.equal(await leavePlanning(db.db, { ...late, revision: 0 }), false);
+    assert.deepEqual(await queued(), []);
+
+    assert.equal(await store.compareAndSet(row(2), "waiting", 0, "planning"), false);
+    assert.equal(await leavePlanning(db.db, { ...late, revision: 1 }), true);
+    assert.deepEqual(await queued(), ["slot-look-2"]);
+    assert.equal(await store.compareAndSet(row(2), "waiting", 0, "planning"), true);
+    // Said twice: the row has moved on, and there is still one job.
+    assert.equal(await leavePlanning(db.db, { ...late, revision: 1 }), false);
+    assert.deepEqual(await queued(), ["slot-look-2"]);
   });
 });

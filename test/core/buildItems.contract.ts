@@ -63,12 +63,39 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.ok(moved.state === "planning" || moved.state === "building");
   assert.equal(moved.revision, 1);
 
+  // Planning is exclusive per immutable repository id, not across repositories.
+  const second = { ...key, repoId: "repo-44", issue: 70 };
+  const third = { ...key, repoId: "repo-44", issue: 71 };
+  const independent = { ...key, repoId: "repo-43", issue: 7 };
+  assert.deepEqual(await store.insert({ ...second, state: "waiting" }), { outcome: "inserted" });
+  assert.deepEqual(await store.insert({ ...third, state: "waiting" }), { outcome: "inserted" });
+  assert.deepEqual(await store.insert({ ...independent, state: "waiting" }), {
+    outcome: "inserted",
+  });
+  const contenders = await Promise.all([
+    store.compareAndSet(second, "waiting", 0, "planning"),
+    store.compareAndSet(third, "waiting", 0, "planning"),
+  ]);
+  assert.equal(Number(contenders[0]) + Number(contenders[1]), 1);
+  assert.equal(await store.compareAndSet(independent, "waiting", 0, "planning"), true);
+  assert.equal(
+    await store.compareAndSet(key, "waiting", 0, "ready", { plan: { late: true } }),
+    false,
+  );
+
   assert.deepEqual(
     await store.compareAndSet(key, moved.state, moved.revision, "opening", {
       branch: "hail/issue-7",
       marker: "<!-- hail-build:7 -->",
       reason: null,
       plan: { note: "widgets" },
+      planNumber: 2,
+      planDigest,
+      planBase: base,
+      ruling: { outcome: "build" },
+      acceptedCommentId: "124",
+      acceptedTextDigest: renewed,
+      parts: [{ number: 1, issue: null, created: false, linked: false, done: false }],
       pullNumber: 9,
     }),
     true,
@@ -80,6 +107,15 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(opening?.optedBy, "alice");
   assert.equal(opening?.pullNumber, 9);
   assert.deepEqual(opening?.plan, { note: "widgets" });
+  assert.equal(opening?.planNumber, 2);
+  assert.equal(opening?.planDigest, planDigest);
+  assert.equal(opening?.planBase, base);
+  assert.deepEqual(opening?.ruling, { outcome: "build" });
+  assert.equal(opening?.acceptedCommentId, "124");
+  assert.equal(opening?.acceptedTextDigest, renewed);
+  assert.deepEqual(opening?.parts, [
+    { number: 1, issue: null, created: false, linked: false, done: false },
+  ]);
 
   await assert.rejects(
     store.compareAndSet(key, "opening", opening?.revision ?? 0, "opening", { branch: null }),
@@ -216,7 +252,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   await assert.rejects(store.insert({ ...other, state: "waiting", parentIssue: 7 }), TypeError);
   assert.equal(await store.get(other), null);
 
-  const remembered = { forge: "github", repoId: "repo-42", repo: "octo-org/gadgets", issue: 30 };
+  const remembered = { forge: "github", repoId: "repo-55", repo: "octo-org/gadgets", issue: 30 };
   assert.deepEqual(await store.insert({ ...remembered, state: "waiting" }), {
     outcome: "inserted",
   });

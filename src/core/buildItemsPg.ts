@@ -32,6 +32,7 @@ import {
  */
 
 const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opted_at, text_hash, text_hash_at, plan,
+            plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
             pull_number, branch, marker, attempts, parent_issue, part, waits_for,
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
             completion, pull_state, result, result_at, place_wait_at, round, pull_history,
@@ -51,6 +52,14 @@ interface Row {
   readonly text_hash: string | null;
   readonly text_hash_at: Date | string | null;
   readonly plan: JsonValue | null;
+  readonly plan_number: number;
+  readonly plan_digest: string | null;
+  readonly plan_base: string | null;
+  readonly ruling: JsonValue | null;
+  readonly accepted_comment_id: string | null;
+  readonly accepted_text_digest: string | null;
+  readonly parts: unknown;
+  readonly unread_wait_at: Date | string | null;
   readonly pull_number: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -181,6 +190,14 @@ function asRow(row: Row): BuildItem {
     textHash: row.text_hash,
     textHashAt: optionalDate(row.text_hash_at),
     plan: row.plan,
+    planNumber: row.plan_number,
+    planDigest: row.plan_digest,
+    planBase: row.plan_base,
+    ruling: row.ruling,
+    acceptedCommentId: row.accepted_comment_id,
+    acceptedTextDigest: row.accepted_text_digest,
+    parts: parseParts(row.parts),
+    unreadWaitAt: optionalDate(row.unread_wait_at),
     pullNumber: row.pull_number,
     branch: row.branch,
     marker: row.marker,
@@ -208,6 +225,30 @@ function asRow(row: Row): BuildItem {
     createdAt: asDate(row.created_at),
     updatedAt: asDate(row.updated_at),
   };
+}
+
+function parseParts(value: unknown): BuildItem["parts"] {
+  const parsed = typeof value === "string" ? parseJson(value) : value;
+  if (!Array.isArray(parsed)) throw new TypeError("build item: stored parts are not an array");
+  return parsed.map((part) => {
+    if (
+      !isRecord(part) ||
+      typeof part["number"] !== "number" ||
+      typeof part["created"] !== "boolean" ||
+      typeof part["linked"] !== "boolean" ||
+      typeof part["done"] !== "boolean" ||
+      (part["issue"] !== null && typeof part["issue"] !== "number")
+    ) {
+      throw new TypeError("build item: stored part progress is invalid");
+    }
+    return {
+      number: part["number"],
+      issue: part["issue"],
+      created: part["created"],
+      linked: part["linked"],
+      done: part["done"],
+    };
+  });
 }
 
 function parseNotices(
@@ -249,6 +290,16 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
   if (patch.textHash !== undefined) add(params, sets, "text_hash", write.textHash);
   if (patch.textHashAt !== undefined) add(params, sets, "text_hash_at", write.textHashAt);
   if (patch.plan !== undefined) add(params, sets, "plan", jsonParam(write.plan), "::jsonb");
+  if (patch.planNumber !== undefined) add(params, sets, "plan_number", write.planNumber);
+  if (patch.planDigest !== undefined) add(params, sets, "plan_digest", write.planDigest);
+  if (patch.planBase !== undefined) add(params, sets, "plan_base", write.planBase);
+  if (patch.ruling !== undefined) add(params, sets, "ruling", jsonParam(write.ruling), "::jsonb");
+  if (patch.acceptedCommentId !== undefined)
+    add(params, sets, "accepted_comment_id", write.acceptedCommentId);
+  if (patch.acceptedTextDigest !== undefined)
+    add(params, sets, "accepted_text_digest", write.acceptedTextDigest);
+  if (patch.parts !== undefined) add(params, sets, "parts", JSON.stringify(write.parts), "::jsonb");
+  if (patch.unreadWaitAt !== undefined) add(params, sets, "unread_wait_at", write.unreadWaitAt);
   if (patch.pullNumber !== undefined) add(params, sets, "pull_number", write.pullNumber);
   if (patch.branch !== undefined) add(params, sets, "branch", write.branch);
   if (patch.marker !== undefined) add(params, sets, "marker", write.marker);
@@ -312,13 +363,15 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
            order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
            completion, pull_state, result, result_at, place_wait_at,
            text_hash_at, round, pull_history, question_comment_id, question_at,
-           notices, next_try_at, issue_state, issue_read_at
+           notices, next_try_at, issue_state, issue_read_at,
+           plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
            $11, $12, $13, $14, $15, $16, $17,
            $18, $19, $20, $21, $22, $23, $24,
            $25, $26, $27::jsonb, $28, $29,
-           $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38
+           $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38,
+           $39, $40, $41, $42::jsonb, $43, $44, $45::jsonb, $46
          )
          ON CONFLICT DO NOTHING
          RETURNING issue`,
@@ -361,6 +414,14 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
           write.nextTryAt,
           write.issueState,
           write.issueReadAt,
+          write.planNumber,
+          write.planDigest,
+          write.planBase,
+          jsonParam(write.ruling),
+          write.acceptedCommentId,
+          write.acceptedTextDigest,
+          JSON.stringify(write.parts),
+          write.unreadWaitAt,
         ],
       );
       if (result.rows.length === 1) return { outcome: "inserted" };
@@ -398,12 +459,19 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
       const write = normaliseTransition(current, to, patch);
       const params: SqlParam[] = [key.forge, key.repoId, key.issue, to, from, revision, key.repo];
       const set = assignments(write, patch, params);
-      const result = await db.query(
-        `UPDATE build_item SET ${set}
-         WHERE forge = $1 AND repo_id = $2 AND issue = $3 AND state = $5 AND revision = $6`,
-        params,
-      );
-      return result.rowCount === 1;
+      try {
+        const result = await db.query(
+          `UPDATE build_item SET ${set}
+           WHERE forge = $1 AND repo_id = $2 AND issue = $3 AND state = $5 AND revision = $6`,
+          params,
+        );
+        return result.rowCount === 1;
+      } catch (error) {
+        // Inside a transaction the refusal also ends it, so a move into planning
+        // is never combined with other writes. Leaving goes through buildSlot.ts.
+        if (isPlanningSlotConflict(error)) return false;
+        throw error;
+      }
     },
 
     async parts(repo: BuildRepo, parent: number): Promise<readonly BuildItem[]> {
@@ -424,4 +492,10 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
       return result.rows.map(asRow);
     },
   };
+}
+
+function isPlanningSlotConflict(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error) || !("constraint" in error))
+    return false;
+  return error.code === "23505" && error.constraint === "build_item_planning_slot";
 }
