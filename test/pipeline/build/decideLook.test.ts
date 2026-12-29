@@ -67,6 +67,7 @@ const row = (state: BuildItem["state"] = "waiting", over: Partial<BuildItem> = {
   buildTurn: null,
   buildBase: null,
   uncheckedSince: null,
+  uncheckedTries: 0,
   round: 1,
   pullHistory: [],
   questionCommentId: null,
@@ -389,6 +390,10 @@ describe("decideLook", () => {
     assert.equal(look(ready, [other({ state: "ready" })]).kind, "look at another");
     assert.equal(look(ready, [other({ state: "building" })]).kind, "wait");
     assert.equal(look({ ...ready, openCount: yes(1) }).kind, "wait");
+    // Two that are ready do not lock each other out.
+    const behind = other({ state: "ready" }, place(9));
+    assert.equal(look({ ...ready, maxOpenPrs: 1 }, [behind]).kind, "plan");
+    assert.equal(look({ row: row("waiting"), maxOpenPrs: 1 }, [behind]).code, "build-no-room");
   });
 
   it("does not plan a changed issue that has an open pull request", () => {

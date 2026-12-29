@@ -34,7 +34,7 @@ import {
 
 const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opted_at, text_hash, text_hash_at, plan,
             plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
-            bad_answers, plan_turn, plan_turn_at, turns_begun, runs_lost, replans, build_turn, build_base, unchecked_since,
+            bad_answers, plan_turn, plan_turn_at, turns_begun, runs_lost, replans, build_turn, build_base, unchecked_since, unchecked_tries,
             pull_number, branch, marker, attempts, parent_issue, part, waits_for,
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
             completion, pull_state, result, result_at, result_facts, place_wait_at, round, pull_history,
@@ -90,6 +90,7 @@ interface Row {
   readonly build_turn: unknown;
   readonly build_base: string | null;
   readonly unchecked_since: Date | string | null;
+  readonly unchecked_tries: number;
   readonly result_facts: unknown;
   readonly round: number;
   readonly pull_history: number[];
@@ -290,6 +291,7 @@ function asRow(row: Row): BuildItem {
     buildTurn: buildTurnOf(row.build_turn),
     buildBase: row.build_base,
     uncheckedSince: optionalDate(row.unchecked_since),
+    uncheckedTries: row.unchecked_tries,
     round: row.round,
     pullHistory: row.pull_history,
     questionCommentId: row.question_comment_id,
@@ -387,6 +389,8 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
   if (patch.turnsBegun !== undefined) add(params, sets, "turns_begun", write.turnsBegun);
   if (patch.runsLost !== undefined) add(params, sets, "runs_lost", write.runsLost);
   if (patch.replans !== undefined) add(params, sets, "replans", write.replans);
+  if (patch.uncheckedTries !== undefined)
+    add(params, sets, "unchecked_tries", write.uncheckedTries);
   if (patch.buildTurn !== undefined) {
     add(
       params,

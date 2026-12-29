@@ -48,11 +48,11 @@ export interface DueIssue {
 /**
  * The issues of the given repositories that nothing else would look at again:
  *
- * 1. one left in `planning` without a job, because its worker and its job are gone;
+ * 1. one left in `planning`, or in `building` without a result, without a job, because its worker and its job are gone;
  * 2. one whose next try has come, whatever it waits for. A finished one has a
  *    next try only while a new label waits for the parts of its split, or for a fact;
- * 3. one per repository that could be planned while the slot is free and the
- *    cap leaves room. That look finds out which issue is first. The one whose
+ * 3. one per repository that could be planned or built while the slot is free
+ *    and the cap leaves room. One that is ready has its place in the cap already. That look finds out which issue is first. The one whose
  *    last look is longest ago is asked for, so that an issue that cannot
  *    start does not keep the others waiting.
  *
@@ -66,7 +66,9 @@ export async function dueIssues(
   const { rows } = await db.query<{ served: number; repo_id: string; issue: number }>(
     `WITH item AS (
        SELECT served.n AS served, served.most, i.forge, i.repo_id, i.issue, i.state, i.next_try_at,
-              i.held, i.accepted_comment_id, seen.last_look, COALESCE(seen.active, false) AS active
+              i.held, i.accepted_comment_id,
+              i.state = 'planning' OR (i.state = 'building' AND i.result IS NULL) AS left_over,
+              seen.last_look, COALESCE(seen.active, false) AS active
          FROM unnest($1::text[], $2::text[], $3::int[]) WITH ORDINALITY AS served (forge, repo_id, most, n)
          JOIN build_item i ON i.forge = served.forge AND i.repo_id = served.repo_id
         CROSS JOIN LATERAL (
@@ -76,28 +78,32 @@ export async function dueIssues(
                WHERE j.kind = 'run.build-look'
                  AND j.thread_key = 'issue:' || i.forge || '@' || i.repo_id || '#' || i.issue::text) seen
         WHERE i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL
+     ), room AS (
+       SELECT forge, repo_id,
+              min(most) - count(*) FILTER (WHERE state IN ('opening', 'open')) AS places,
+              count(*) FILTER (WHERE state = 'ready') AS ready
+         FROM item
+        GROUP BY forge, repo_id
+       HAVING NOT bool_or(state IN ('planning', 'building'))
+          AND NOT bool_or(active)
      ), candidate AS (
        SELECT item.*, row_number() OVER (
                 PARTITION BY forge, repo_id ORDER BY last_look NULLS FIRST, issue) AS place
-         FROM item
-        WHERE (state = 'waiting' OR (state = 'question' AND accepted_comment_id IS NOT NULL))
-          AND held IS NULL AND next_try_at IS NULL
-     ), room AS (
-       SELECT forge, repo_id FROM item
-        GROUP BY forge, repo_id
-       HAVING NOT bool_or(state = 'planning')
-          AND NOT bool_or(active)
-          AND count(*) FILTER (WHERE state IN ('ready', 'building', 'opening', 'open')) < min(most)
+         FROM item JOIN room USING (forge, repo_id)
+        WHERE held IS NULL AND next_try_at IS NULL
+          AND CASE WHEN state = 'ready' THEN places > 0
+                   WHEN state = 'waiting' OR (state = 'question' AND accepted_comment_id IS NOT NULL)
+                     THEN places - ready > 0
+                   ELSE false END
      )
      SELECT served::int AS served, repo_id, issue FROM (
        SELECT served, repo_id, issue, last_look, 0 AS class FROM item
-        WHERE NOT active AND state = 'planning'
+        WHERE NOT active AND left_over
         UNION ALL
        SELECT served, repo_id, issue, last_look, 1 FROM item
-        WHERE NOT active AND state <> 'planning' AND next_try_at <= now()
+        WHERE NOT active AND NOT left_over AND next_try_at <= now()
         UNION ALL
        SELECT c.served, c.repo_id, c.issue, c.last_look, 2 FROM candidate c
-         JOIN room USING (forge, repo_id)
         WHERE c.place = 1
      ) due
      ORDER BY class, last_look NULLS FIRST, served, repo_id, issue

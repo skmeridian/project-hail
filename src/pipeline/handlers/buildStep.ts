@@ -7,6 +7,7 @@ import type {
 } from "../../core/buildItems.js";
 import { MAX_RESULT_FACTS_BYTES } from "../../core/buildItems.js";
 import type { HandlerContext } from "../../core/types.js";
+import { redact } from "../../util/redact.js";
 import { formatIssueThreadKey } from "../../util/threadKey.js";
 import { changedPlanFiles } from "../build/baseMove.js";
 import type { PlanApproval } from "../build/concerns.js";
@@ -33,9 +34,22 @@ const REFUSED_MS = 6 * RETRY_MS;
 
 const after = (at: Date, ms: number): Date => new Date(at.getTime() + ms);
 
+/** After this many tries a person is asked, also when the time was restarted again and again. */
+const MOST_UNCHECKED = 20;
+
+/** Whether the host has tried for too long to find out about a build. `row` is before this try. */
+export function triedEnough(
+  { uncheckedSince, uncheckedTries }: BuildItem,
+  now: Date,
+  waitMs: number,
+): boolean {
+  const since = uncheckedSince ?? now;
+  return now.getTime() - since.getTime() >= waitMs || uncheckedTries + 1 >= MOST_UNCHECKED;
+}
+
 /** A new plan begins its build from nothing. */
 export const NEW_BUILD = {
-  ...{ buildTurn: null, buildBase: null, uncheckedSince: null },
+  ...{ buildTurn: null, buildBase: null, uncheckedSince: null, uncheckedTries: 0 },
   ...{ result: null, resultFacts: null },
 } as const;
 /** What a real end leaves of a build: the limits count again from 0. */
@@ -143,7 +157,7 @@ export async function buildStep(
     }
   }
   if (row.state !== "building") {
-    // Only time in which it was tried counts, not a night without a worker.
+    // Only time in which it was tried counts, not a night without a worker. The tries stay counted.
     const due = row.nextTryAt?.getTime() ?? 0;
     const late = scope.now().getTime() - due > RETRY_MS;
     const patch = {
@@ -201,7 +215,8 @@ export async function buildStep(
       ...{ ...answers, ask, commit, secrets, keep, resume, close, checkStop },
       began: () =>
         note((held) => ({
-          ...{ turnsBegun: held.turnsBegun + 1, buildBase: base0, uncheckedSince: null },
+          ...{ turnsBegun: held.turnsBegun + 1, buildBase: base0 },
+          ...{ uncheckedSince: null, uncheckedTries: 0 },
         })),
       notBegun: () => note((held) => ({ turnsBegun: Math.max(0, held.turnsBegun - 1) })),
       check: async (built, tests) =>
@@ -323,7 +338,9 @@ function afterBuild(
       const gone = end.kind === "base-gone";
       const patch = gone ? { buildBase: null, uncheckedSince: null } : {};
       const reason = gone ? "build-base-moved" : "build-ready";
-      return leave("ready", reason, "It is decided again.", { ...patch, nextTryAt: null });
+      // The code host may name a tip that git does not hand out yet, so that one is not asked at once.
+      const nextTryAt = gone ? later(RETRY_MS) : null;
+      return leave("ready", reason, "It is decided again.", { ...patch, nextTryAt });
     }
     case "no-agent": {
       const reason = end.refusal.kind === "budget" ? "build-no-budget" : "build-no-agent";
@@ -336,11 +353,12 @@ function afterBuild(
     }
     case "unchecked": {
       const since = row.uncheckedSince ?? now();
-      if (now().getTime() - since.getTime() >= build.unreadWaitMs) {
+      if (triedEnough(row, now(), build.unreadWaitMs)) {
         const patch = { ...NO_BUILD, nextTryAt: null };
         return leave("question", end.code, "The checks cannot be carried out.", patch, true);
       }
-      const patch = { uncheckedSince: since, nextTryAt: later(RETRY_MS) };
+      const tries = { uncheckedSince: since, uncheckedTries: row.uncheckedTries + 1 };
+      const patch = { ...tries, nextTryAt: later(RETRY_MS) };
       return leave("ready", end.code, "The checks could not be read.", patch);
     }
   }
@@ -364,10 +382,10 @@ function factsOf(
   more: Partial<Pick<BuildResultFacts, "proof" | "holds">> = {},
 ): BuildResultFacts {
   const facts = (chars: number): BuildResultFacts => {
-    const short = (text: string): string => cut([text], 1, chars).join("");
+    const short = (text: string): string => cut([redact(text)], 1, chars).join("");
     const { proof = null, holds = [] } = more;
     return {
-      ...{ summary: short(summary), leftOut: cut(leftOut, 20, chars), rules: [] },
+      ...{ summary: short(summary), leftOut: leftOut.slice(0, 20).map(short), rules: [] },
       tests: tests.slice(0, 20).map(({ file, name }) => ({ file: short(file), name: short(name) })),
       proof: proof === null ? null : { outcome: proof.outcome, reason: short(proof.reason) },
       holds: fewer(holds).map(({ kind, text }) => ({ kind, text: short(text) })),

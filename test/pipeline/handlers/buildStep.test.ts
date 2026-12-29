@@ -349,6 +349,31 @@ describe("the build of an issue", () => {
     }
   });
 
+  it("asks a person after 20 tries when every look comes late", async () => {
+    const t = await ready();
+    t.builds(BUILT);
+    t.host.checks = [{ kind: "unknown", name: "test", why: "not-started" }];
+    for (let tries = 1; tries < 20; tries += 1) {
+      await t.s.look();
+      const row = await t.s.row(12);
+      assert.deepEqual([row.state, row.uncheckedTries], ["ready", tries]);
+      t.s.w.clock.advance(25 * MINUTE);
+    }
+    await t.s.look();
+    const row = await t.s.row(12);
+    assert.deepEqual([row.state, row.uncheckedTries, t.s.runs()], ["question", 0, 1]);
+  });
+
+  it("stores the words of the builder without a secret", async () => {
+    const t = await ready();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    t.builds({ ...BUILT, summary: `It uses ${token}.` });
+    await t.s.look();
+    const { resultFacts } = await t.s.row(12);
+    assert.match(resultFacts?.summary ?? "", /^It uses /u);
+    assert.ok(!JSON.stringify(resultFacts).includes(token));
+  });
+
   it("decides again on the tip when the base is gone, and comes to an end", async () => {
     const t = await ready({ buildBase: "e".repeat(40) });
     t.builds(BUILT);
@@ -356,7 +381,8 @@ describe("the build of an issue", () => {
     await t.s.look();
     const row = await t.s.row(12);
     assert.deepEqual([row.state, row.attempts, row.buildBase, t.s.runs()], ["ready", 0, null, 0]);
-    assert.ok(t.host.acquired.length <= 6);
+    assert.equal(t.host.acquired.length, 1, "not asked again at once");
+    assert.ok(row.nextTryAt !== null);
     t.host.gone = false;
     t.s.w.clock.advance(20 * MINUTE);
     assert.equal((await t.s.look()).reason, "build-saved");

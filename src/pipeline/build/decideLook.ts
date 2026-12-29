@@ -239,8 +239,11 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
       ...say("look at another", "build-not-next", "Another issue is first in line."),
       issue: first.number,
     };
+  // One that is ready has its place already, so the others that are ready do not take it away.
+  const placed = input.row?.state === "ready";
   const coming = input.rows.filter(
-    ({ row }) => row.issue !== issue && (row.state === "ready" || row.state === "building"),
+    ({ row }) =>
+      row.issue !== issue && (row.state === "building" || (row.state === "ready" && !placed)),
   ).length;
   const room = mayStartNext({
     maxOpenPrs: input.maxOpenPrs,

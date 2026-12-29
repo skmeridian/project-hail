@@ -28,7 +28,7 @@ import { questionOf, readBuild } from "./buildFacts.js";
 import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { buildStep, NEW_BUILD, NO_BUILD } from "./buildStep.js";
+import { buildStep, NEW_BUILD, NO_BUILD, triedEnough } from "./buildStep.js";
 import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
 import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
@@ -587,8 +587,7 @@ async function setAside(look: Look, error: unknown): Promise<void> {
   const next = look.question === null ? null : another(look, look.question);
   // The answer of a build stays usable, so an error is no attempt. One that never ends is.
   const since = row.uncheckedSince ?? now;
-  const lasts =
-    row.state === "building" && now.getTime() - since.getTime() >= scope.build.unreadWaitMs;
+  const lasts = row.state === "building" && triedEnough(row, now, scope.build.unreadWaitMs);
   if (own && (retryClass === "fatal" || lasts)) {
     const reason = "build-look-failed";
     const run = row.failure?.reason === reason ? row.failure.run + 1 : 1;
@@ -606,7 +605,10 @@ async function setAside(look: Look, error: unknown): Promise<void> {
       look,
       row,
       "ready",
-      { reason: "build-paused", uncheckedSince: since, nextTryAt },
+      {
+        ...{ reason: "build-paused", nextTryAt },
+        ...{ uncheckedSince: since, uncheckedTries: row.uncheckedTries + 1 },
+      },
       next,
     );
     return;
