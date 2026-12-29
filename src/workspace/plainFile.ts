@@ -36,13 +36,15 @@ export async function openPlain(
   if (!(await areDirectories(root, parts.slice(0, -1)))) return null;
   const file = path.join(root, ...parts);
   const seen = await look(file);
-  if (seen?.isFile() !== true) return null;
+  // A second name can be a file the agent must not make the host open, such as a key.
+  if (seen?.isFile() !== true || seen.nlink > 1n) return null;
   const handle = await open(file, READ_PLAIN).catch(() => null);
   if (handle === null) return null;
   try {
     // What was opened must be what was looked at, and must still be reached the same way.
     const opened = await handle.stat({ bigint: true });
-    const same = opened.isFile() && opened.dev === seen.dev && opened.ino === seen.ino;
+    const same =
+      opened.isFile() && opened.nlink <= 1n && opened.dev === seen.dev && opened.ino === seen.ino;
     if (same && (await areDirectories(root, parts.slice(0, -1)))) {
       return { handle, size: Number(opened.size) };
     }
@@ -51,6 +53,33 @@ export async function openPlain(
   }
   await handle.close();
   return null;
+}
+
+/**
+ * The text of one regular file that is not a link and has no second name.
+ * `file` is a path the host chose. Null when it is missing or not that kind of file.
+ */
+export async function readRegular(file: string, maxBytes: number): Promise<string | null> {
+  const seen = await look(file);
+  if (seen?.isFile() !== true || seen.nlink > 1n) return null;
+  const handle = await open(file, READ_PLAIN).catch(() => null);
+  if (handle === null) return null;
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (
+      !opened.isFile() ||
+      opened.nlink > 1n ||
+      opened.dev !== seen.dev ||
+      opened.ino !== seen.ino
+    ) {
+      return null;
+    }
+    return opened.size > BigInt(maxBytes) ? null : await handle.readFile("utf8");
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
 }
 
 /** The text of a regular file of at most `maxBytes` below `root`; null as in {@link openPlain}. */

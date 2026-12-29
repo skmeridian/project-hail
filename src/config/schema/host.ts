@@ -22,6 +22,21 @@ export const workspace = z
      * turning it on is an explicit acceptance of that weaker guarantee.
      */
     accept_detection_only: z.boolean().default(false),
+    /** Accept that run_as processes may read mounted Windows files or start Windows programs under WSL. */
+    accept_windows_access: z.boolean().default(false),
+    /**
+     * Run agent processes, and every command that runs a pull request's code,
+     * as this Linux user through `sudo -n -u`. Absent: they run as the worker,
+     * as before. The user is an account name, never a uid, so it cannot be read
+     * as a flag. Windows and macOS ignore nothing: a worker there refuses to
+     * start while this is set.
+     */
+    run_as: z
+      .strictObject({
+        user: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/u, "must be a Linux account name"),
+        via: z.literal("sudo"),
+      })
+      .optional(),
     /** `ephemeral`: one checkout per job, removed when the job ends. `per-thread`: kept per pull request for `ttl`. */
     mode: z.enum(["ephemeral", "per-thread"]).default("ephemeral"),
     ttl: duration.default("24h"),
@@ -36,6 +51,14 @@ export const workspace = z
         max_size: size.default("5GB"),
       })
       .prefault({}),
+  })
+  .prefault({});
+
+/** Installation-wide worker availability. */
+export const worker = z
+  .strictObject({
+    /** Set only when a service or scheduler intentionally starts workers intermittently. */
+    scheduled: z.boolean().default(false),
   })
   .prefault({});
 

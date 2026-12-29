@@ -11,6 +11,7 @@ import type {
   FixCheckoutPort,
   FixPushOutcome,
 } from "../../pipeline/handlers/fixPorts.js";
+import type { BaseCheckoutPort } from "../../pipeline/handlers/planTurn.js";
 import type { LoneRunPort } from "../../pipeline/handlers/loneRun.js";
 import type {
   Checkout,
@@ -43,6 +44,7 @@ import { GitWorkspaceManager } from "../../workspace/manager.js";
 import { resolveWorkRoot } from "../../workspace/paths.js";
 import { changeAgainst, placeCommit } from "../../workspace/unpushedCheckout.js";
 import { HeadMovedError, PushOutcomeUnknownError } from "../../workspace/types.js";
+import { isCommitId } from "../../util/commitId.js";
 import type {
   CachePolicy,
   CommitIdentity,
@@ -130,6 +132,7 @@ export interface CheckoutPortOptions {
 /** The checkout members of the handlers' agent-step ports. */
 export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
+  readonly baseCheckouts: BaseCheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
   /** Checkouts for a merge of the base branch. An agent works in one only on a conflict the host laid out. */
   readonly syncCheckouts: Pick<ResolvePorts, "acquire">;
@@ -240,6 +243,22 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       options
         .hostGitFor(request.pull.ref.repo)
         .contains(workspace, workspace.headSha, sha, request.signal),
+    // The host's git directory, never the directory an agent is given.
+    readAt: (commit, path) =>
+      options.hostGitFor(request.pull.ref.repo).readFile(workspace, commit, path, request.signal),
+    blobAt: (commit, path) =>
+      options.hostGitFor(request.pull.ref.repo).blobOf(workspace, commit, path, request.signal),
+    mergeBase: async () => {
+      const tip = await baseTipOf(request, workspace);
+      const read = await git.run(["merge-base", tip, workspace.headSha], {
+        cwd: workspace.hostDir,
+        gitDir: workspace.gitDir,
+        signal: request.signal,
+        okExitCodes: [0, 1],
+      });
+      const sha = read.stdout.trim();
+      return read.exitCode === 0 && isCommitId(sha) ? sha : "unknown";
+    },
     workspaceId: lease.workspace.resourceId,
     release: (options?: ReleaseOptions) => lease.release(options),
   });
@@ -598,6 +617,32 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
             ...{ acquire, forges, runsOf, log },
             hostGitFor: (repo) => options.hostGitFor(repo),
           }),
+    baseCheckouts: {
+      acquire: async ({ repo, threadKey, jobId, branch, commit, signal }) => {
+        const host = forges.get(repo.forgeId);
+        const credentials = await host.identity.gitCredentials(repo);
+        let lease: WorkspaceLease;
+        try {
+          lease = await workspaces.acquire({
+            ...{ repo, threadKey, branch, signal },
+            ...{ headSha: commit, headRef: null },
+            owner: { kind: "job", id: jobId },
+            remoteUrl: host.repo.cloneUrl(repo),
+            ...(credentials === null ? {} : { credentials }),
+          });
+        } catch (error) {
+          if (error instanceof HeadMovedError) return null;
+          throw error;
+        }
+        const { workspace } = lease;
+        return {
+          cwd: workspace.path,
+          scratchDir: workspace.tempDir,
+          workspaceId: workspace.resourceId,
+          release: (given) => lease.release(given),
+        };
+      },
+    },
     checkouts: { acquire: async (request) => directories(request, await acquire(request)) },
     syncCheckouts: {
       acquire: async (request) => {
@@ -680,7 +725,7 @@ export interface ComposeCheckoutsInput {
    */
   readonly claimTests?: Pick<
     ClaimTestOptions,
-    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor" | "runAs"
   >;
   /**
    * Runs the operator's checks before a push, and the commands that rebuild
@@ -689,12 +734,15 @@ export interface ComposeCheckoutsInput {
    */
   readonly fixChecks?: Pick<
     FixCheckOptions,
-    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor" | "runAs"
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
+  /** Checkouts are group-writable for `workspace.run_as`. Absent: the host alone. */
+  readonly shareAgentTree?: boolean;
+  readonly openAgentTree?: (directory: string) => Promise<void>;
 }
 
 /**
@@ -739,6 +787,8 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     workspaces: new GitWorkspaceManager({
       ...{ ...parts, cache },
       policy: shared?.policy ?? { mode: "ephemeral" },
+      ...(input.shareAgentTree === true ? { shareWithAgent: true } : {}),
+      ...(input.openAgentTree === undefined ? {} : { openAgentTree: input.openAgentTree }),
     }),
     hostGitFor: (repo) =>
       new GitHost({

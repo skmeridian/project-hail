@@ -1,7 +1,8 @@
 import type { HailConfig } from "../../config/types.js";
 import type { Job, JobKind, Logger } from "../../core/types.js";
-import { RateLimited, prRefFromThreadKey } from "../../forge/types.js";
+import { RateLimited } from "../../forge/types.js";
 import type { ForgeRegistry, RateBudget, RepoRef } from "../../forge/types.js";
+import { repoOfJob } from "./jobRepo.js";
 
 /**
  * The jobs that start something new and expensive. All others finish what was
@@ -15,6 +16,7 @@ const STARTS_WORK: ReadonlySet<JobKind> = new Set<JobKind>([
   "run.external-review",
   "run.external-agent",
   "run.fixer",
+  "run.build-look",
 ]);
 
 /** Part of the limit that is kept where the configured number is smaller. */
@@ -30,7 +32,7 @@ export function reserveOf(limit: number, minRemaining: number): number {
 /** Holds new work back while few requests are left. */
 export interface RequestReserve {
   /** @throws {RateLimited} until the reset, when the job starts new work and the reserve is reached. */
-  readonly beforeJob: (job: Pick<Job, "kind" | "threadKey">) => Promise<void>;
+  readonly beforeJob: (job: Pick<Job, "kind" | "threadKey" | "payload">) => Promise<void>;
   /** The same for a poll of one repository. @throws {RateLimited} */
   readonly beforePoll: (repo: RepoRef) => Promise<void>;
 }
@@ -87,10 +89,10 @@ export function requestReserve(
   };
   return {
     beforePoll: hold,
-    beforeJob: async ({ kind, threadKey }) => {
-      if (!STARTS_WORK.has(kind)) return;
-      const pr = prRefFromThreadKey(threadKey, forges.defaultForgeId);
-      if (pr !== null) await hold(pr.repo);
+    beforeJob: async (job) => {
+      if (!STARTS_WORK.has(job.kind)) return;
+      const repo = repoOfJob(job, forges.defaultForgeId);
+      if (repo !== null) await hold(repo);
     },
   };
 }

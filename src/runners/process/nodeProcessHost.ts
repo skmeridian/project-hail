@@ -8,6 +8,16 @@ import type { KillReason, ProcessExit, ProcessHost, ProcessNote } from "../types
 import type { SpawnSpec, SpawnedProcess } from "../types.js";
 import { resolveCommand } from "./command.js";
 import type { CommandFs } from "./command.js";
+import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
+import {
+  controlGroupOf,
+  encodeFrame,
+  isRunUser,
+  parseRunAsProcess,
+  shippedLauncherPath,
+} from "./runAs.js";
+import { startTicksOfStat } from "./processControl.js";
+import { callRunAs } from "./runAsCall.js";
 import { LineSplitter } from "./lineSplitter.js";
 import { DescendantLog, createCwdReader, isInsideDir, sweepCandidates } from "./strays.js";
 import { START_SLACK_MS, WINDOWS_START_SLACK_MS } from "./strays.js";
@@ -76,6 +86,8 @@ export interface NodeProcessHostOptions {
   readonly killConfirmMs?: number;
   /** The host's own environment, for locating Windows itself. Default: `process.env`. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+  /** Replaces run-as control calls for failure-path tests. */
+  readonly runAsCall?: typeof callRunAs;
 }
 
 /** A {@link ProcessHost} that can also account for what it still has running. */
@@ -136,6 +148,50 @@ function realPath(dir: string): string {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Keeps the first useful explanation when later cleanup also fails. */
+export function preserveFirstLaunchError(current: string | undefined, next: string): string {
+  return current ?? next;
+}
+
+/** Verifies launcher output against current process generations before treating it as leftover work. */
+export function currentRunAsIdentities(
+  stdout: string,
+  inspectStart: (pid: number) => string | null,
+): readonly number[] {
+  const lines = stdout.split(/\r?\n/u).filter((line) => line !== "");
+  const current: number[] = [];
+  for (const line of lines) {
+    const record = parseRunAsProcess(line);
+    const start = inspectStart(record.pid);
+    if (start === record.start) current.push(record.pid);
+  }
+  return current;
+}
+
+function workerCgroup(): string | null {
+  try {
+    return controlGroupOf(readFileSync("/proc/self/cgroup", "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether what the launcher found is gone by now. An answer that cannot be read proves nothing. */
+function nothingLeft(stdout: string): boolean {
+  const startOf = (pid: number): string | null => {
+    try {
+      return startTicksOfStat(readFileSync(`/proc/${String(pid)}/stat`, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  try {
+    return currentRunAsIdentities(stdout, startOf).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** The launch error of a child that was not started because Windows would not give it a job object. */
@@ -199,6 +255,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const lookBeforeKillMs = options.lookBeforeKillMs ?? (platform === "win32" ? 0 : 2_000);
   const killConfirmMs = options.killConfirmMs ?? 10_000;
   const hostEnv = options.hostEnv ?? process.env;
+  const runAsCall = options.runAsCall ?? callRunAs;
 
   /** Processes started during the run whose working directory is still inside one of the job's own. */
   async function cwdStrays(
@@ -249,16 +306,61 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const startedAt = clock.now().getTime();
     let child: ChildProcess;
+    let runAsNonce: string | undefined;
+    // Under another user the control pipe, not a signal, ends the tree: sudo is not signalable.
+    let heldStdin = false;
     try {
-      child = nodeSpawn(start.file, [...start.args], {
-        cwd: spec.cwd,
-        env: { ...start.env },
-        stdio: ["pipe", "pipe", "pipe"],
-        // POSIX: the child leads its own process group, which is what a tree kill signals.
-        detached: platform !== "win32",
-        windowsHide: true,
-        windowsVerbatimArguments: start.verbatim,
-      });
+      if (spec.runAs !== undefined) {
+        if (platform !== "linux") {
+          return neverStarted({ launchError: "workspace.run_as works on Linux only" });
+        }
+        if (!isRunUser(spec.runAs.user)) {
+          return neverStarted({
+            launchError: "workspace.run_as.user is not a usable account name",
+          });
+        }
+        const marker = spec.env[RUN_MARKER_ENV] ?? "";
+        if (!isRunMarker(marker)) return neverStarted({ launchError: "the run has no marker" });
+        const nodePath = spec.runAs.node ?? process.execPath;
+        const launcher = spec.runAs.launcher ?? shippedLauncherPath();
+        runAsNonce = randomUUID();
+        child = nodeSpawn(
+          spec.runAs.sudo ?? "sudo",
+          ["-n", "-u", spec.runAs.user, "--", nodePath, launcher],
+          {
+            cwd: "/",
+            env: { PATH: "/usr/bin:/bin", LANG: "C" },
+            stdio: ["pipe", "pipe", "pipe"],
+            detached: false,
+            windowsHide: true,
+          },
+        );
+        heldStdin = true;
+        child.stdin?.on("error", () => undefined);
+        child.stdin?.write(
+          encodeFrame({
+            op: "run",
+            command: start.file,
+            args: [...start.args],
+            cwd: spec.cwd,
+            directories: [spec.cwd, ...(spec.ownDirs ?? [])],
+            env: Object.entries(start.env),
+            ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
+            marker,
+            nonce: runAsNonce,
+          }),
+        );
+      } else {
+        child = nodeSpawn(start.file, [...start.args], {
+          cwd: spec.cwd,
+          env: { ...start.env },
+          stdio: ["pipe", "pipe", "pipe"],
+          // POSIX: the child leads its own process group, which is what a tree kill signals.
+          detached: platform !== "win32",
+          windowsHide: true,
+          windowsVerbatimArguments: start.verbatim,
+        });
+      }
     } catch (error) {
       return neverStarted({ launchError: describe(error) });
     }
@@ -299,6 +401,21 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       // The launcher's own notice is the host's business, not the child's output. It carries
       // this run's nonce, which the child never sees, so a child cannot fake it.
       if (!useJob || line !== jobNotice) {
+        if (spec.runAs !== undefined && runAsNonce !== undefined) {
+          if (line === `hail launcher:${runAsNonce}: started`) {
+            runAsStarted = true;
+            return;
+          }
+          if (line.startsWith(`hail launcher:${runAsNonce}: could not start `)) {
+            launchError = line.slice(`hail launcher:${runAsNonce}: `.length);
+            return;
+          }
+          if (line.startsWith(`hail launcher:${runAsNonce}: `)) {
+            // Anything else it says is for the log, without the nonce.
+            deliver(stderrListeners, line.replace(`:${runAsNonce}`, ""));
+            return;
+          }
+        }
         deliver(stderrListeners, line);
         return;
       }
@@ -312,6 +429,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let settled = false;
     let exitCode: number | null = null;
     let launchError: string | undefined;
+    let runAsStarted = spec.runAs === undefined;
     let stdoutBytes = 0;
     let stdoutTruncated = false;
     let stderrBytes = 0;
@@ -359,6 +477,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const pid = child.pid;
       if (exitSeen || settled || pid === undefined) return;
       reason ??= why;
+      if (heldStdin) child.stdin?.end();
       // A look first helps: once the tree is signalled, a detached descendant has no parent left
       // to betray it. But the kill never waits for it beyond the bound, and not at all at zero.
       const looked =
@@ -389,7 +508,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
           settle();
           return;
         }
-        child.kill("SIGKILL");
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // A child running as root (sudo) cannot be signalled. The control pipe is what ends it.
+        }
         confirmKill(attempts + 1);
       }, killConfirmMs);
     };
@@ -413,6 +536,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const settle = (): void => {
       if (settled) return;
+      if (
+        spec.runAs !== undefined &&
+        !runAsStarted &&
+        reason === null &&
+        launchError === undefined
+      ) {
+        launchError =
+          "workspace.run_as did not start the program; check the sudo rule with sudo -n -l as the agent user";
+      }
       settled = true;
       for (const handle of timers) handle.cancel();
       timers.clear();
@@ -424,7 +556,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       if (child.pid !== undefined && !killFailed) active.delete(child.pid);
       resolveExited({
         // A refused launch ran nothing; the launcher's own exit code is not the command's.
-        exitCode: launchError === JOB_REFUSED_ERROR ? null : exitCode,
+        exitCode: launchError === undefined ? exitCode : null,
         durationMs: clock.now().getTime() - startedAt,
         timedOut: reason === "timeout",
         idleKilled: reason === "idle",
@@ -450,6 +582,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let cleaned = false;
     let closed = false;
     child.on("exit", (code) => {
+      if (heldStdin) child.stdin?.end();
       exitSeen = true;
       endedAt = clock.now().getTime();
       exitCode = normaliseExitCode(code);
@@ -459,15 +592,78 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const cleanup = async (): Promise<void> => {
         if (killing !== null) await killing;
         if (pid === undefined) return;
-        await killer.killGroup(pid);
+        if (
+          spec.runAs !== undefined &&
+          !runAsStarted &&
+          reason === null &&
+          launchError === undefined
+        ) {
+          launchError =
+            "workspace.run_as did not start the program; check the sudo rule with sudo -n -l as the agent user";
+        }
+        const directories: readonly string[] = [spec.cwd, ...(spec.ownDirs ?? [])];
+        if (spec.runAs === undefined) await killer.killGroup(pid);
         const rows = await look();
-        if (rows === null || descendants === null) return;
-        const strays = new Set(descendants.survivors(rows));
-        for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
-        await killer.killPids([...strays]);
+        if (spec.runAs !== undefined) {
+          // The same launcher that started the run: the sudo rule names exactly that one.
+          const { user, node, launcher, sudo } = spec.runAs;
+          const target = {
+            user,
+            ...(node === undefined ? {} : { nodePath: node }),
+            ...(launcher === undefined ? {} : { launcherPath: launcher }),
+            ...(sudo === undefined ? {} : { sudo }),
+          };
+          const reaped = await runAsCall({
+            ...target,
+            frame: {
+              op: "reap",
+              marker: spec.env[RUN_MARKER_ENV] ?? "",
+              directories,
+              workerCgroup: workerCgroup(),
+            },
+            timeoutMs: 180_000,
+          }).catch(() => null);
+          const found = await runAsCall({
+            ...target,
+            frame: {
+              op: "find",
+              marker: spec.env[RUN_MARKER_ENV] ?? "",
+              directories,
+              workerCgroup: workerCgroup(),
+            },
+            timeoutMs: 30_000,
+          }).catch(() => null);
+          if (reaped?.code !== 0 || found?.code !== 0 || !nothingLeft(found.stdout)) {
+            killFailed = true;
+          }
+          const opened = await runAsCall({
+            ...target,
+            frame: { op: "open", directories },
+            timeoutMs: 180_000,
+          });
+          if (opened.code !== 0) {
+            launchError = preserveFirstLaunchError(
+              launchError,
+              `workspace.run_as could not repair directory permissions under ${directories.join(", ")}; check systemd RestrictSUIDSGID and the run_as drop-in`,
+            );
+            killFailed = true;
+          }
+        } else if (rows !== null && descendants !== null) {
+          const strays = new Set(descendants.survivors(rows));
+          for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
+          await killer.killPids([...strays]);
+        }
       };
       void cleanup()
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          if (spec.runAs !== undefined) {
+            launchError = preserveFirstLaunchError(
+              launchError,
+              `workspace.run_as cleanup failed for ${spec.cwd}: ${describe(error)}`,
+            );
+            killFailed = true;
+          }
+        })
         .then(() => {
           cleaned = true;
           // A stray that survived everything can hold the pipes open; it must not block the run.
@@ -510,8 +706,11 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     });
 
     // A child that exits without reading its input must not crash the host with a broken pipe.
-    child.stdin?.on("error", () => undefined);
-    child.stdin?.end(spec.stdin ?? "");
+    // A run_as child keeps the pipe open: its close is the request to end the tree.
+    if (!heldStdin) {
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(spec.stdin ?? "");
+    }
 
     if (child.pid !== undefined) {
       if (limits.wallClockMs !== undefined) later(() => stop("timeout"), limits.wallClockMs);

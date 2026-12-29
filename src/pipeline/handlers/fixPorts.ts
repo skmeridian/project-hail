@@ -346,4 +346,15 @@ export interface FixSettings {
   readonly maxQueueRepairs: number;
   /** False for a thread the host must not resolve, such as one an external reviewer opened. */
   mayResolveThread(thread: ReviewThread): boolean;
+  /**
+   * The read-only decision before a fix (`fix.decide_first`). Off: the fixer
+   * is not preceded by that call. `models` are the only ones it may run with.
+   * `timeoutMs` is its own time limit. `template` is the decider prompt.
+   */
+  readonly decideFirst: {
+    readonly enabled: boolean;
+    readonly models: readonly string[];
+    readonly timeoutMs: number;
+    readonly template: string;
+  };
 }

@@ -8,7 +8,8 @@ import type { ConfigIssue } from "../../config/errors.js";
 import { configFor, routeRepo } from "../../config/resolve.js";
 import type { AGENT_ROLES } from "../../config/schema/agents.js";
 import { agentReviewersOf } from "../../config/reviewStages.js";
-import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import { seatAgentIds } from "../../config/seats.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { isHostError } from "../../forge/types.js";
 import type { CodeHost, ForgeRegistry, RepoRef } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
@@ -40,15 +41,15 @@ export function agentSeats(
   const seat = (
     role: AgentSeat["role"],
     profile: CapabilityProfile,
-    from: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
+    from: Parameters<typeof seatAgentIds>[0] | undefined,
   ): AgentSeat[] => {
     if (from === undefined) return [];
-    const pinned = from.pinned === undefined ? [] : [from.pinned];
-    const agents = [...new Set([...from.agents, ...pinned, ...from.failover])];
-    return [{ role, profile, agents }];
+    return [{ role, profile, agents: seatAgentIds(from) }];
   };
   return [
     ...seat("review", "read-only", roles.review),
+    // Only where building is on: nobody has to accept a role that never runs.
+    ...seat("plan", "read-only", repo.build.enabled ? (roles.plan ?? roles.review) : undefined),
     ...seat("fix", "workspace-write", roles.fix),
     ...seat("resolve", "workspace-write", conflictRole(repo) ?? undefined),
     // Every reviewer of the external review that is an agent.
@@ -290,10 +291,17 @@ export function createReadingLook(
   return () => {
     const versionOf = once((id) => versionNow(registry, id));
     const visible = new Map<string, Promise<boolean>>();
-    return async ({ threadKey, role, profile, runner }) => {
+    return async ({ threadKey, repository, role, profile, runner }) => {
       const thread = parseThreadKey(threadKey);
-      if (thread === null) return "not-accepted";
-      const repo: RepoRef = { forgeId: thread.forgeId ?? forges.defaultForgeId, slug: thread.repo };
+      const repo =
+        repository ??
+        (thread === null
+          ? null
+          : {
+              forgeId: thread.forgeId ?? forges.defaultForgeId,
+              slug: thread.repo,
+            });
+      if (repo === null) return "not-accepted";
       const host = forges.get(repo.forgeId);
       if (writeModeOf(host, repo) === "shadow") return null;
       const { reads } = await readsOutsideHere(registry.get(runner), profile, platform, () =>

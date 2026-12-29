@@ -143,11 +143,11 @@ Code hosts sit behind a provider interface, and any runner can be configured per
 
 ## Roadmap
 
-| Version  | Scope                                                                                                          |
-| -------- | -------------------------------------------------------------------------------------------------------------- |
-| **v0.1** | The loop on existing pull requests: review, fix, optional external review, merge gate.                         |
-| **v0.2** | Issue to pull request: a builder role that turns an opted-in issue into a pull request, which enters the loop. |
-| **v0.3** | Orchestrator: queue ranking and a work-in-progress floor and ceiling.                                          |
+| Version  | Scope                                                                                                                                                                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **v0.1** | The loop on existing pull requests: review, fix, optional external review, merge gate.                                                                                                                                                                                                |
+| **v0.2** | Issue to pull request: a builder role that turns an opted-in issue into a pull request, which enters the loop. Split children inherit parent consent and provenance; closing or withdrawing the parent stops children without pull requests, while open child pull requests continue. |
+| **v0.3** | Orchestrator: queue ranking and a work-in-progress floor and ceiling.                                                                                                                                                                                                                 |
 
 There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap.md), and the working log in [docs/memory/NOTES.md](docs/memory/NOTES.md) shows the current state.
 

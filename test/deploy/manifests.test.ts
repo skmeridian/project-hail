@@ -15,6 +15,25 @@ const DEPLOY = fileURLToPath(new URL("../../deploy", import.meta.url));
 
 const read = (...parts: string[]): string => readFileSync(path.join(DEPLOY, ...parts), "utf8");
 
+function serviceSettings(text: string): Map<string, string[]> {
+  const settings = new Map<string, string[]>();
+  let section = "";
+  for (const line of text.split(/\r?\n/u)) {
+    const header = /^\[([^\]]+)\]$/u.exec(line);
+    if (header !== null) {
+      section = header[1] ?? "";
+      continue;
+    }
+    if (section !== "Service") continue;
+    const match = /^([^#=]+)=(.*)$/u.exec(line);
+    if (match !== null) {
+      const key = match[1] ?? "";
+      settings.set(key, [...(settings.get(key) ?? []), match[2] ?? ""]);
+    }
+  }
+  return settings;
+}
+
 /** Every list of words under `key`, at any depth. */
 function wordLists(value: unknown, key: string): string[][] {
   if (typeof value !== "object" || value === null) return [];
@@ -50,17 +69,23 @@ function refusal(argv: readonly string[]): string | null {
 describe("the files under deploy/", () => {
   const files = (dir: string, ending: string): string[] =>
     readdirSync(path.join(DEPLOY, dir)).filter((name) => name.endsWith(ending));
-  const shapes: readonly (readonly [string, readonly string[][]])[] = [
-    ["compose", fromYaml(read("compose", "docker-compose.yml"), "command")],
+  const shapes: readonly (readonly [string, readonly string[][], string])[] = [
+    ["compose", fromYaml(read("compose", "docker-compose.yml"), "command"), ""],
     ...files("kubernetes", ".yaml").map(
-      (name) => [name, fromYaml(read("kubernetes", name), "args")] as const,
+      (name) => [name, fromYaml(read("kubernetes", name), "args"), ""] as const,
     ),
-    ...files("systemd", ".service").map((name) => [name, fromUnit(read("systemd", name))] as const),
+    ...files("systemd", ".service").map((name) => {
+      const text = read("systemd", name);
+      return [name, fromUnit(text), text] as const;
+    }),
   ];
 
-  for (const [name, commands] of shapes) {
+  for (const [name, commands, text] of shapes) {
     it(`${name} starts only commands the program accepts`, () => {
-      assert.ok(commands.length > 0, "no command was found, so nothing was checked");
+      if (commands.length === 0) {
+        assert.match(text, /Linux only/u, "a unit with no hail command must say it is Linux only");
+        return;
+      }
       const refused = commands.map((argv) => [argv.join(" "), refusal(argv)] as const);
       assert.deepEqual(
         refused.filter(([, why]) => why !== null),
@@ -68,6 +93,52 @@ describe("the files under deploy/", () => {
       );
     });
   }
+
+  it("the backup and the watcher are Linux-only helpers around hail doctor --quick", () => {
+    const watch = read("systemd", "watch.mjs");
+    const backup = read("systemd", "backup.mjs");
+    assert.match(watch, /doctor/u);
+    assert.match(watch, /--quick/u);
+    assert.equal(refusal(["doctor", "--quick"]), null);
+    assert.match(backup, /HAIL_BACKUP_KEEP/u);
+    assert.match(backup, /0o600/u);
+    assert.match(backup, /rename/u);
+    assert.match(read("systemd", "hail-backup.service"), /UMask=0077/u);
+    assert.match(read("systemd", "hail-backup.service"), /Nice=10/u);
+    assert.match(read("systemd", "hail-backup.service"), /IOSchedulingClass=idle/u);
+    for (const name of [
+      "hail-backup.service",
+      "hail-backup.timer",
+      "hail-watch.service",
+      "hail-watch.timer",
+      "hail-watch-test.service",
+    ]) {
+      assert.match(read("systemd", name), /Linux only/u, name);
+    }
+    assert.match(read("systemd", "hail-watch-test.service"), /--test/u);
+  });
+
+  it("passes the build commit into the image without copying git metadata", () => {
+    const dockerfile = readFileSync(path.join(DEPLOY, "..", "Dockerfile"), "utf8");
+    assert.match(dockerfile, /ARG HAIL_BUILD_COMMIT/u);
+    const buildStage =
+      dockerfile.split("FROM deps AS build")[1]?.split("FROM ${NODE_IMAGE} AS runtime")[0] ?? "";
+    const buildCommand = buildStage.match(/RUN corepack pnpm build/u)?.[0] ?? "";
+    assert.notEqual(buildCommand, "");
+    const packageJson = JSON.parse(
+      readFileSync(path.join(DEPLOY, "..", "package.json"), "utf8"),
+    ) as {
+      scripts: { build: string };
+    };
+    for (const script of packageJson.scripts.build.matchAll(/scripts\/([A-Za-z0-9._-]+\.mjs)/gu)) {
+      assert.match(
+        buildStage,
+        new RegExp(`COPY scripts/${script[1]} `, "u"),
+        `${script[1]} is copied before build`,
+      );
+    }
+    assert.match(read("compose", "docker-compose.yml"), /HAIL_BUILD_COMMIT/u);
+  });
 
   it("notices a flag that no command has", () => {
     assert.notEqual(refusal(["worker", "--loop"]), null);
@@ -79,5 +150,27 @@ describe("the files under deploy/", () => {
     for (const text of [read("compose", ".env.example"), read("systemd", "hail.env.example")]) {
       assert.ok(text.split(/\r?\n/u).includes(`${ENV_DATABASE_URL}=`));
     }
+  });
+
+  it("the run_as systemd drop-in resets every base setting named in its comment", () => {
+    const base = read("systemd", "hail-worker@.service");
+    const dropin = read("systemd", "hail-worker-run-as.conf");
+    const baseSettings = serviceSettings(base);
+    const dropinSettings = serviceSettings(dropin);
+    assert.equal(baseSettings.get("StateDirectory")?.[0], "hail");
+    assert.equal(dropinSettings.get("NoNewPrivileges")?.[0], "no");
+    for (const setting of [
+      "NoNewPrivileges",
+      "PrivateDevices",
+      "ProtectKernelTunables",
+      "RestrictSUIDSGID",
+      "LockPersonality",
+    ]) {
+      assert.equal(baseSettings.get(setting)?.[0], "yes");
+      assert.equal(dropinSettings.get(setting)?.[0], "no");
+    }
+    assert.deepEqual(dropinSettings.get("ReadWritePaths"), [
+      "/home/hail-agent /var/lib/hail /var/lib/hail/work",
+    ]);
   });
 });

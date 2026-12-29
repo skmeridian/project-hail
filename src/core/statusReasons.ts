@@ -16,6 +16,39 @@ export interface Explained {
 
 /** What waits for a machine, or tells how a step ended. */
 const NOBODY: Readonly<Record<string, string>> = {
+  "build-attempts-used": "Every attempt for this issue is used up.",
+  "build-building": "The issue is being built.",
+  "build-disabled": "Building is off for this repository.",
+  "build-done": "The build of this issue is done.",
+  "build-failure-repeated": "The same failure happened twice in a row.",
+  "build-has-pull-request": "The issue already has an open pull request.",
+  "build-held": "The issue is on hold.",
+  "build-label-gone": "The build label is no longer on the issue.",
+  "build-new-round": "A new label starts a new round.",
+  "build-no-room": "A build is running, or the limit of open pull requests is reached.",
+  "build-not-a-part": "Hail did not create this part of a split.",
+  "build-not-next": "Another issue is first in line.",
+  "build-not-opted-in": "A maintainer has to set the build label.",
+  "build-not-startable": "The issue cannot start yet.",
+  "build-open": "The pull request is open.",
+  "build-opening": "The pull request is being opened.",
+  "build-opted-in": "A maintainer asked Hail to build this issue.",
+  "build-parent-gone": "The build label of the parent issue was removed.",
+  "build-parts-at-work": "The new label waits until the parts of the earlier split are finished.",
+  "build-plan": "It is this issue's turn to be planned.",
+  "build-question": "The issue waits for the answer of a person.",
+  "build-rank-unread": "The place of the issue could not be read.",
+  "build-ready": "The plan is ready to be built.",
+  "build-retry-later": "The next attempt is not due yet.",
+  "build-split": "The parts of the issue are being built.",
+  "build-stopped": "The build of this issue was stopped.",
+  "build-text-changed": "The issue text changed after the label, so a new label is needed.",
+  "issue-absent": "The issue is gone.",
+  "issue-closed": "The issue is closed.",
+  "issue-facts-unread": "Something about the issue could not be read, so Hail looks again.",
+  "issue-is-pull": "This number is a pull request, not an issue.",
+  "issue-repository-unknown": "The job of an issue does not name its repository.",
+  "issue-unreadable": "The issue could not be read, so Hail looks again.",
   "account-busy": "Hail waits for a free place in the account of the AI agent.",
   "all-carried": "Hail looked at every open pull request, and none had lost its work.",
   already: "The notice about this stop had been posted before.",
@@ -27,6 +60,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "base-drift-unknown": "Hail does not know yet whether the branch has the newest base commit.",
   "behind-base": "The branch lacks commits from its base. Hail updates it.",
   "branch-updated": "Hail merged the base branch into the branch.",
+  "branch-head-differs":
+    "The existing build branch does not match the saved result commit. Hail stopped for a person to inspect it.",
   "checks-green": "The required checks passed.",
   "checks-not-reported": "A required check has not reported yet.",
   "checks-pending": "Required checks are still running.",
@@ -97,6 +132,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "no-change": "The fixer pushed nothing, and findings of this commit stay open.",
   "no-check": "Hail published no check at this commit.",
   "no-checks-allowed": "No checks are required, and the settings allow that.",
+  "no-answer": "The planner returned no usable answer for this issue.",
   "no-comment": "There was no comment to read.",
   "no-conflict": "The conflict is gone.",
   "no-hold": "The step named no hold, so nobody was reminded.",
@@ -261,6 +297,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "claims-untestable": "The fixes cannot be proved by a test, so Hail stopped.",
   "commit-not-recorded": "The fix could not be stored, so Hail stopped.",
   "consent-off": "Hail was switched off for this pull request.",
+  "decision-unanswered":
+    "The read-only look before a fix got no answer it could read, so nothing was judged.",
   denied: "A command was not accepted.",
   "drift-require-human": "The branch is behind its base branch, and a person has to update it.",
   "eligibility-unverified": "The merge was asked for before the conditions were checked.",
@@ -337,6 +375,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "not-opted-in": "The pull request is not opted in.",
   "foreign-commit":
     "The pull request is by a listed bot, and a commit or a branch change is not one the opt-in allows.",
+  "foreign-pull": "A pull request for this issue lacks Hail's marker, so Hail stops.",
   "not-text": "A file in conflict is not text, so a person has to choose.",
   "only-minor-findings": "Only small findings are left, and Hail stopped.",
   "opted-out": "Hail was switched off for this pull request.",
@@ -345,6 +384,11 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "outside-conflict": "The AI agent changed files that were not in conflict.",
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
+  "pull-closed": "The pull request Hail opened for this issue is closed.",
+  "timeline-too-large":
+    "The issue has more label and title changes than Hail reads. A person has to decide about it.",
+  "pull-number-differs":
+    "The pull request Hail finds and the one it recorded have different numbers.",
   "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",
   "push-refused": "The fix was not pushed, because it broke a rule for pushes.",
   "queue-check-pending": "Something stands in the way of the merge while it is in the merge queue.",
@@ -360,6 +404,9 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "The merge queue removed the pull request, and Hail could not tell whether this change failed the check.",
   "queue-stuck": "It has been in the merge queue for too long.",
   refused: "Hail did not repeat a fix that had failed.",
+  "recorded-pull-missing":
+    "The code host no longer shows the pull request Hail recorded for this issue.",
+  "result-missing": "Hail has no saved build result to push for this issue.",
   "repeated-finding": "The same finding came back after it was fixed.",
   "requeue-limit": "A step was put off too many times, and Hail gave up.",
   "retries-exhausted": "A step failed after every retry.",
@@ -576,6 +623,14 @@ export function safeCode(code: string): string | null {
 export function explainReason(code: string): Explained {
   const own = SENTENCES.get(code);
   if (own !== undefined) return own;
+  const duplicatePart = /^duplicate-part-([1-9][0-9]{0,9})$/u.exec(code);
+  if (duplicatePart?.[1] !== undefined) {
+    return {
+      who: "maintainer",
+      sentence: `Hail found another issue for this part, issue ${duplicatePart[1]}. It kept the lower-numbered issue.`,
+      known: true,
+    };
+  }
   const isCode = safeCode(code) !== null;
   for (const [shape, explain] of isCode ? FAMILIES : []) {
     const name = shape.exec(code)?.[1];

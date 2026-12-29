@@ -86,6 +86,8 @@ export interface JanitorDeps {
    * root-confined remover.
    */
   readonly removers?: Removers;
+  /** Opens agent-owned entries for host cleanup after the process marker is reaped. */
+  readonly openPath?: (directory: string) => Promise<void>;
   /**
    * True when the worker that started the process of a row still runs. Such a
    * worker ends the process itself, also after its claim ran out, so the
@@ -283,6 +285,12 @@ async function perform(
     return { status: forgotten ? "done" : "skipped", bytes: 0 };
   }
   if (action.type === "remove-path") return removeUntracked(deps, action, scannedMtimeMs);
+  if (deps.openPath !== undefined) {
+    const resource = await deps.store.get(action.resourceId);
+    if (resource !== null && PATH_KINDS.has(resource.kind) && resource.locator !== "") {
+      await deps.openPath(resource.locator);
+    }
+  }
   const result = await releaseResource(
     { store: deps.store, removers, ...(deps.log === undefined ? {} : { log: deps.log }) },
     action.resourceId,

@@ -56,6 +56,32 @@ export interface ThreadRef {
   readonly forgeId?: string;
 }
 
+/** An issue key is namespaced separately and follows the immutable repo id. */
+export interface IssueThreadRef {
+  readonly forgeId: string;
+  readonly repoId: string;
+  readonly number: number;
+}
+
+/** Format the sole issue key representation used by webhook and poll intake. */
+export function formatIssueThreadKey(forgeId: string, repoId: string, number: number): string {
+  if (!isValidForgeId(forgeId) || repoId.trim() === "" || /[\s#:@]/u.test(repoId)) {
+    throw new TypeError("invalid immutable repository id for issue key");
+  }
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new TypeError("invalid issue number");
+  }
+  return `issue:${forgeId}@${repoId}#${String(number)}`;
+}
+
+/** Parse an issue key created by {@link formatIssueThreadKey}. */
+export function parseIssueThreadKey(key: string): IssueThreadRef | null {
+  const match = /^issue:([A-Za-z0-9][A-Za-z0-9._-]*)@([^\s#:@]+)#([1-9][0-9]*)$/u.exec(key);
+  if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) return null;
+  const number = Number(match[3]);
+  return Number.isSafeInteger(number) ? { forgeId: match[1], repoId: match[2], number } : null;
+}
+
 // Two or more non-empty segments joined by single slashes. A segment may hold
 // anything except whitespace, `/`, `#`, `:` and `@`: those characters delimit
 // thread keys and dedupe keys.
@@ -145,7 +171,7 @@ export function parseThreadKey(key: string): ThreadRef | null {
  * key or kind contains `:`.
  */
 export function formatDedupeKey(threadKey: string, kind: string, discriminator?: string): string {
-  if (threadKey === "" || /[\s:]/u.test(threadKey)) {
+  if (threadKey === "" || (/[\s:]/u.test(threadKey) && parseIssueThreadKey(threadKey) === null)) {
     throw new TypeError(`invalid thread key ${JSON.stringify(threadKey)} for a dedupe key`);
   }
   if (kind === "" || /[\s:]/u.test(kind)) {

@@ -14,7 +14,7 @@ import type {
   NewAgentRun,
 } from "./types.js";
 
-const COLUMNS = `id, job_id, thread_key, role, runner, model, host, pid, state, started_at,
+const COLUMNS = `id, job_id, thread_key, role, runner, model, effort, host, pid, state, started_at,
   heartbeat_at, last_activity_at, finished_at, result_path, transcript_path, exit_code, failure,
   tool, tool_since, idle_limit_ms, ended`;
 
@@ -25,6 +25,7 @@ interface AgentRunRow {
   readonly role: string;
   readonly runner: string;
   readonly model: string | null;
+  readonly effort: string | null;
   readonly host: string;
   /** The driver returns `bigint` as text. */
   readonly pid: string | null;
@@ -51,6 +52,7 @@ function toRecord(row: AgentRunRow): AgentRunRecord {
     role: row.role,
     runner: row.runner,
     model: row.model,
+    effort: row.effort,
     pid: row.pid === null ? null : Number(row.pid),
     host: row.host,
     state: row.state,
@@ -165,9 +167,9 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker, OpenRunRea
       async (tx, shadow) => {
         if (place !== null && !(await hasRoom(tx, place, run.host, id))) return null;
         return tx.query<AgentRunRow>(
-          `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, model, host, state,
-                                  result_path, transcript_path, account)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'starting', $9, $10, $11)
+          `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, model, effort, host,
+                                  state, result_path, transcript_path, account)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'starting', $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
            RETURNING ${COLUMNS}`,
           [
@@ -178,6 +180,7 @@ export class PgAgentRunStore implements AgentRunStore, LostRunMarker, OpenRunRea
             run.role,
             run.runner,
             run.model,
+            run.effort,
             run.host,
             run.resultPath,
             run.transcriptPath,

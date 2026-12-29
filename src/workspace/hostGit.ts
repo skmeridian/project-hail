@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstat, readFile, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { isLeaseNotHeld } from "../core/types.js";
@@ -35,11 +35,13 @@ import type { OpenMerge } from "./openMerge.js";
 import { readConflicts, readSettlement } from "./openMerge.js";
 import { importAgentCommit } from "./quarantine.js";
 import { assertFullSha, assertSafeBranchName } from "./refs.js";
+import { readRegular } from "./plainFile.js";
 import { withScratch } from "./remove.js";
 import { restoreTree } from "./restoreTree.js";
 import { countNewlyIgnored, stageTree } from "./stage.js";
 import { mergeTrees, moveTree, putBlob, takeFiles } from "./treeMerge.js";
 import type {
+  CommitFile,
   ConcludeOutcome,
   HostGit,
   LockfileRegeneration,
@@ -172,8 +174,7 @@ export class GitHost implements HostGit {
     signal?: AbortSignal,
   ): Promise<string> {
     const headFile = path.join(workspace.gitDir, "HEAD");
-    const info = await lstat(headFile).catch(() => null);
-    const text = info?.isFile() === true ? await readFile(headFile, "utf8") : "";
+    const text = (await readRegular(headFile, 64 * 1024)) ?? "";
     if (text.trim() !== `ref: refs/heads/${workspace.branch}`) throw new WorkspaceTamperedError();
     const read = await this.options.git.run(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${workspace.branch}^{commit}`],
@@ -767,6 +768,80 @@ export class GitHost implements HostGit {
     return listedFileMode(listed.stdout, file);
   }
 
+  async readFile(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<CommitFile> {
+    if (!isTreePath(file) || !isCommitId(sha)) return { kind: "unreadable" };
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const where = at(workspace, signal);
+    // Exit 1 is a missing commit. Exit 128 and every other failure throw.
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...where, okExitCodes: [0, 1] },
+    );
+    if (read.exitCode !== 0) return { kind: "unreadable" };
+    const commit = read.stdout.trim();
+    if (!isCommitId(commit)) return { kind: "unreadable" };
+    const listed = await this.options.git.run(
+      ["ls-tree", "-z", "--full-tree", commit, "--", file],
+      { ...where, env: { GIT_LITERAL_PATHSPECS: "1" } },
+    );
+    const entry = listedBlob(listed.stdout, file);
+    if (entry === null) return { kind: "absent" };
+    if (!isRegularMode(entry.mode)) return { kind: "unreadable" };
+    const size = Number(await this.options.git.text(["cat-file", "-s", entry.blob], where));
+    if (!Number.isFinite(size) || size > BLOB_TEXT_LIMIT) return { kind: "unreadable" };
+    const body = await this.options.git.run(["cat-file", "blob", entry.blob], where);
+    if (body.stdoutBytes.includes(0)) return { kind: "unreadable" };
+    if (Buffer.byteLength(body.stdout) !== body.stdoutBytes.length) return { kind: "unreadable" };
+    return { kind: "text", text: body.stdout };
+  }
+
+  async blobOf(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const entry = await this.treeEntry(workspace, sha, file, signal);
+    if (entry === null || !isRegularMode(entry.mode)) return null;
+    return entry.blob;
+  }
+
+  /**
+   * One tree entry of `file` in `sha`. Null when the path is unsafe, `sha`
+   * names no commit, or the path is absent. The mode is the entry's own.
+   * A failure of git itself throws.
+   */
+  private async treeEntry(
+    workspace: Workspace,
+    sha: string,
+    file: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly mode: string; readonly blob: string } | null> {
+    if (!isTreePath(file) || !isCommitId(sha)) return null;
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const where = at(workspace, signal);
+    const read = await this.options.git.run(
+      ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`],
+      { ...where, okExitCodes: [0, 1] },
+    );
+    if (read.exitCode !== 0) return null;
+    const commit = read.stdout.trim();
+    if (!isCommitId(commit)) return null;
+    const listed = await this.options.git.run(
+      ["ls-tree", "-z", "--full-tree", commit, "--", file],
+      {
+        ...where,
+        env: { GIT_LITERAL_PATHSPECS: "1" },
+      },
+    );
+    return listedBlob(listed.stdout, file);
+  }
+
   async resolveCommit(
     workspace: Workspace,
     sha: string,
@@ -1062,15 +1137,33 @@ function isTreePath(text: string): boolean {
   return text.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
+/** A file larger than this is not read as text. The same cap as a base-change blob. */
+const BLOB_TEXT_LIMIT = 1024 * 1024;
+
+function isRegularMode(mode: string): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
 /**
  * The mode git prints for `file` in `ls-tree -z` output, or null when that
  * path is absent. The mode is the entry's own, so a symlink stays `120000`
  * and is not followed.
  */
 export function listedFileMode(stdout: string, file: string): string | null {
+  return listedBlob(stdout, file)?.mode ?? null;
+}
+
+/** The mode and blob `ls-tree -z` prints for `file`, or null when that path is absent. */
+function listedBlob(
+  stdout: string,
+  file: string,
+): { readonly mode: string; readonly blob: string } | null {
   for (const entry of splitOutput(stdout, "nul")) {
-    const match = /^(\d{6}) (?:blob|tree|commit) [0-9a-f]+\t(.*)$/su.exec(entry);
-    if (match?.[2] === file) return match[1] ?? null;
+    const match = /^(\d{6}) (?:blob|tree|commit) ([0-9a-f]+)\t(.*)$/su.exec(entry);
+    const mode = match?.[1];
+    const blob = match?.[2];
+    if (mode === undefined || blob === undefined || match?.[3] !== file) continue;
+    return { mode, blob };
   }
   return null;
 }

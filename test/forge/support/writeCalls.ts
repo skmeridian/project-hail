@@ -16,6 +16,7 @@ export interface World {
   readonly head: string;
   readonly threadId: string;
   readonly issue: PrRef;
+  readonly part: number;
 }
 
 /** Fails loudly when the fake lacks an optional member a test needs. */
@@ -60,6 +61,15 @@ export const CALLS: Record<WriteOp, (host: CodeHost, world: World) => Promise<un
   "ciReruns.rerun": (host, w) => need(host.ciReruns).rerun(w.repo, "run-1"),
   "mergeQueue.enqueue": (host, w) => need(host.mergeQueue).enqueue(w.pr, w.head),
   "mergeQueue.dequeue": (host, w) => need(host.mergeQueue).dequeue(w.pr),
+  "issueParts.create": (host, w) =>
+    need(host.issueParts).create(w.repo, {
+      title: "Part",
+      body: "Text",
+      marker: "hail-part.7",
+      since: new Date(0),
+    }),
+  "issueParts.link": (host, w) => need(host.issueParts).link(w.repo, w.issue.number, w.part),
+  "issueParts.close": (host, w) => need(host.issueParts).close(w.repo, w.part),
 };
 export const OPS = Object.keys(CALLS) as WriteOp[];
 
@@ -75,6 +85,7 @@ export function setup(mode: WriteMode | (() => WriteMode)): {
   const pr = fake.addPr();
   const thread = fake.addThread(pr.ref);
   const issue = fake.addIssue();
+  const part = fake.addIssue();
   fake.setBranch(repo, "feature/old", "b".repeat(40));
   fake.setBranch(repo, "main", "c".repeat(40));
   fake.enableMergeQueue(repo, pr.baseBranch);
@@ -95,6 +106,13 @@ export function setup(mode: WriteMode | (() => WriteMode)): {
     effects: { would: (effect) => void sunk.push(effect) },
     clock: { now: () => new Date("2026-03-01T00:00:00Z") },
   });
-  const world = { repo, pr: pr.ref, head: pr.headSha, threadId: thread.id, issue: issue.ref };
+  const world = {
+    repo,
+    pr: pr.ref,
+    head: pr.headSha,
+    threadId: thread.id,
+    issue: issue.ref,
+    part: part.ref.number,
+  };
   return { fake, host, log, sunk, world };
 }

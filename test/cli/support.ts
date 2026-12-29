@@ -73,6 +73,8 @@ export function testContext(overrides: Partial<CliContext> = {}): {
     hostname: "host-a",
     pid: 1,
     platform: process.platform,
+    arch: "x64",
+    node: "22.14.0",
     onStop: () => () => undefined,
     version: "0.0.0",
     ...overrides,

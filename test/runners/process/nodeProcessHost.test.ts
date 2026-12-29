@@ -9,6 +9,8 @@ import {
   JOB_REFUSED_ERROR,
   KILL_ATTEMPTS,
   createNodeProcessHost,
+  currentRunAsIdentities,
+  preserveFirstLaunchError,
 } from "../../../src/runners/process/nodeProcessHost.js";
 import { createCwdReader } from "../../../src/runners/process/strays.js";
 import { withTrackedProcess } from "../../../src/runners/process/tracked.js";
@@ -74,6 +76,30 @@ after(async () => {
 });
 
 describe("node process host", () => {
+  it("preserves a start or sudo error when cleanup also fails", () => {
+    assert.equal(
+      preserveFirstLaunchError(
+        "the sudo rule was refused",
+        "could not repair directory permissions",
+      ),
+      "the sudo rule was refused",
+    );
+    assert.equal(
+      preserveFirstLaunchError(
+        "could not start the command",
+        "could not repair directory permissions",
+      ),
+      "could not start the command",
+    );
+    assert.equal(preserveFirstLaunchError(undefined, "cleanup failed"), "cleanup failed");
+  });
+
+  it("drops run-as find entries whose pid generation changed", () => {
+    assert.deepEqual(
+      currentRunAsIdentities("4242:1000\r\n4243:9\r\n", (pid) => (pid === 4242 ? "1000" : "10")),
+      [4242],
+    );
+  });
   it("passes arguments as an array, delivers stdin and then closes it", async () => {
     const tricky = ["two words", 'quo"te', "$(id) `id` ; rm -rf x", "&& echo no", "%PATH%"];
     const out = await echo(process.execPath, [CHILD_SCRIPT, "echo", ...tricky], {

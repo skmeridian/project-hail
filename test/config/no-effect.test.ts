@@ -79,11 +79,16 @@ function settings(): ReadonlySet<string> {
 const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
+  // The pull request opt-in label, and words the build settings share with other code.
+  ...["label", "order", "attempts", "oversized"],
   ...["jobs", "effects", "audit", "usage", "deliveries", "max_age", "agent_runs"],
   // `sync` has it as well; the word that is read belongs to `jobs`.
   "max_attempts",
   // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
   "max_file_size",
+  // The new roles, and an adapter mode of the same words. Nothing runs the roles.
+  "plan",
+  "build",
 ]);
 
 /**

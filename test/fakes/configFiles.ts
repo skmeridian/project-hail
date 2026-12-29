@@ -21,4 +21,8 @@ export class FakeConfigFiles implements ConfigFiles {
     }
     return Promise.resolve(content);
   }
+
+  listFiles(): Promise<readonly { readonly name: string; readonly modifiedAt: Date }[]> {
+    return Promise.resolve([]);
+  }
 }

@@ -10,6 +10,177 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
 
+## 2026-12-28: The agents under a user of their own
+
+### Current state
+
+- `workspace.run_as` runs the agents, and every command that runs code of a pull request, as a second Linux account through one `sudo` rule for the launcher. At start Hail proves as that account that it cannot read the App key, the configuration, secret files, Hail's environment or other people's sign-ins, that it is in no privileged group and has no sudo rule, and that the database asks for a password. CI tries it with two real accounts and with the shipped systemd drop-in under a test name. Concurrent runs still share one account, so use `jobs.concurrency: 1` for untrusted pull requests.
+- After a run the files of the agents are opened to the shared group, so the host can read and remove them. Files with several hard links are left alone.
+- `scripts/test-run-as-throwaway.sh` tries it with two real accounts, only on a machine that is thrown away. It passed in a Debian container; the CI job `test-run-as` runs it on Ubuntu.
+
+### Next steps
+
+- Try it on a permanent installation with systemd, and refuse Windows drives inside WSL before the first agent runs.
+
+### Follow-up
+
+- WSL checks share one `/proc/mounts` selector and ignore only the read-only 9p graphics-driver mount. Run-as startup notices use a per-run nonce hidden from the program; a missing start notice is a launch failure. Files opened for checkout sharing are rechecked by owner, link count, device and inode before chmod. Account-dependent lifecycle coverage remains for a host with `HAIL_TEST_RUN_AS` configured.
+
+## 2026-12-28: The planner can run, and nothing starts it
+
+### Current state
+
+- A plan is one accounted read-only agent run plus at most one repair, in a checkout of the base commit without a pull request. The paid answer is stored (`plan_answer`, migration 253) under an id made of the issue, the round, the base commit, the text digest and the answered question, so a repeated job never pays twice.
+- Only an answer is stored. A refusal, a crash, a time-out and a passing failure are not, so the next attempt is a real one. A pause goes back to the queue.
+- Jobs of an issue are now held to the ownership check, the write mode and the request reserve of their repository. Its name comes from the job's payload (`repoOfJob`), because the key of an issue has only the repository's id.
+- The files a plan names are read from the code host at the commit, never from the agent's checkout.
+
+### Next steps
+
+- The handler of `run.build-look`: carry out `decideLook`, run the planner, store the plan.
+
+---
+
+## 2026-12-28: Installation health
+
+### Current state
+
+- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). Pre-release versions use the same accepted format in `hail status`, `hail doctor` and `hail report`. No migration.
+- `hail doctor` checks an installation and writes nothing. Quick checks include worker capability, stalled due work, disk, memory and operator pauses. A clean worker stop is expected only with `worker.scheduled: true`; below-floor disk or memory warns unless due work is stalled. `--quick` says nothing about events: no time of a successful quiet poll is stored. `hail doctor` without it looks at the last events.
+- `deploy/systemd` has a nightly custom-format backup and a watcher outside the worker. Both are Linux only, and neither has been installed. The backup verifies the partial with `pg_restore --list`, reserves room before dumping and syncs across rename. The watcher alerts by problem id, reports a doctor that does not finish as a problem of its own, confirms noncritical problems twice, repeats daily, and can run an optional sign-of-life command. Start one backup by hand before enabling it. The watcher cannot report a whole-machine outage; configure an outside service to consume its sign of life if needed.
+- The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
+- A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
+
+### Next steps
+
+- Confirm App post and checks permissions with a read that shows them, when one exists. Today those needs stay a warning.
+- Decide the adapter `home_cleanup` field before the janitor deletes anything in an agent home.
+
+---
+
+## 2026-12-28: Issues can be read, and nothing uses it yet
+
+### Current state
+
+- `issueSource` reads GitHub issues with who set each label, every edit and the comments. `issueParts` creates, finds, links and closes the issues of a split. Labels and renames come from the GraphQL timeline, so many comments do not hide them; that query was tried once on a public issue. The intake is off and nothing calls any of it. The routes come from GitHub's documentation and were not run on GitHub.
+
+### Next steps
+
+- A handler for `run.build-look`, then turn the intake on.
+
+### Open questions
+
+- Whether a GitHub Enterprise Server answers 404 for sub-issues as the public documentation describes.
+
+---
+
+## 2026-12-28: Issues that may be built are remembered
+
+### Current state
+
+- `build_item` has one row per issue, keyed by the code host and its immutable repository id, so a rename keeps the row and another repository taking the old name does not inherit it. Nothing calls it yet.
+- Each new opt-in after a finished or stopped build is a new round: fresh attempts, its own branch and marker, the earlier pull request number kept.
+- A finished row goes after 180 days only when its issue is known to be closed. A part waits for its parent to be finished, and its row goes before the parent's.
+- `decidePullStart` in `src/core/buildOpen.ts` decides what to do after a crash. It gets every candidate, leaves out strangers' pull requests, and never pushes without a saved result commit.
+
+### Next steps
+
+- The handler that plans an issue, and with it the callers of these rows.
+
+---
+
+## 2026-12-28: The rules for building from an issue
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted, and its pure rules are in `src/pipeline/build`: who may start, the order, the plan and its approval, a split and its parts, the checks before a push, the proof, and closing. Nothing calls them, and every `build` setting still has no effect.
+- The pure decisions now cover parent consent and child closure, bounded replanning, unread fact waits, exact-digest approval checks, full concern storage with shortened display, and terminal part result states. `build.max_replans` and `build.unread_wait` are in configuration and generated schema.
+- Split dependency waits use the same exhaustive states as part rulings. Comment instructions require both a maintainer author and maintainer last editor. Saved blocked or too-large work uses `retention.preserved_work` and remains until a new round, issue closure or expiry.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
+## 2026-12-28: An unreadable decision stops
+
+### Current state
+
+- An answer the read-only decision cannot read is asked once more in the same checkout, inside its own time limit, and that second question is stored before it is asked ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Still unreadable, or out of time, one `decision-unanswered` notice is posted, nothing is pushed, and the fixer does not run. No decision fact is stored and the finding is not counted as told. A person's fix or retry command is the way past that notice. No capacity, a pause, or a refused ticket waits and is tried again. A readable "leave it" the host cannot prove is still "fix it".
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
+## 2026-12-28: The read-only decision runs before a fix
+
+### Current state
+
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines, whether the pull request added or changed the file, and when a finding could not be read. An answer carries when the finding, the Spec hash and the files match. The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A person's `bot:fix` or `bot:retry` skips that round and a decision stored before it is not used again; a later round may ask. When the step will ask, carry or stop, the pull request leaves the merge queue first.
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
+## 2026-12-28: A when rule that names agents keeps their own models
+
+### Current state
+
+- A `when` rule that names `agents` and no `model` does not keep the role's model, and it has no pin. Effort stays, and so does a failover the rule does not name. Agents that appear only in a rule rotate and are kept apart by `distinct_from_*`. `hail config check` counts them for families, the same tool and a round with only one agent.
+- `agent_run.effort` stores the effort of a run. An older row is null. `hail runs` and `hail decisions show` do not print the model, so they do not print the effort.
+- The assignment log carries the plain-words reason (`assignment.chosen`, and `reason` on the failover, pause and halt events). Label spelling is the operator's.
+
+### Next
+
+- Nothing further on this choice. `plan` and `build` still do not run.
+
+## 2026-12-28: Plan and build results agree with the prompts
+
+### Current state
+
+- For `blocked`, `too-large` and `no-change` the builder makes no further commit and leaves earlier ones. The host decides by the outcome and does not publish those commits.
+- `defuseReferences` rewrites every issue, pull request, merge request and work item reference to plain words. A number is rewritten also inside a code span. Nothing calls it yet.
+- The accepted plan and saved work are JSON. A plan or saved work that would be cut is refused. `noTest` on Run is `documentation` or `unknown`.
+- `partly-done` needs evidence. A missing test needs `noTest`. `already-done` is exactly `nothing to change`, with empty files and parts, estimate 0, and no test. `parseBuild` refuses a completion that contradicts the outcome or `leftOut`. Nothing calls the planner or the builder yet.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
+## 2026-12-28: A plan names a premise; a build names how far it got
+
+### Current state
+
+- A plan's `premise` is `still-true`, `partly-done` or `already-done`. `already-done` needs evidence the host can compare with the base commit. `partly-done` plans only what is missing. Concerns are `money`, `art`, `legal`, `security` or `approval`; the planner can only add a question.
+- A build's `completion` is `full` or `partial`. `no-change` is a valid outcome. Each proving test says whether it needs a module the build adds. `cleanClosingWords` defuses closing keywords. A continue prompt lists saved work. Nothing calls any of this yet.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
+---
+
+## 2026-12-28: Planner and builder prompts, not wired
+
+### Current state
+
+- The two model calls of a builder are pure and tested: a read-only plan of one issue (`prompts/planner.md`) and a build of the accepted plan (`prompts/builder.md`). The parsers are `parsePlan` and `parseBuild`. Nothing calls them.
+
+### Next steps
+
+- Call them only from the builder's own rules, which are not part of this change.
+
 ---
 
 ## 2026-12-28: What has been tried on a real host
@@ -372,3 +543,14 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
 - `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
+
+## 2026-12-28: Issue build push decisions
+
+- `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
+- Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
+- Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.
+
+## 2026-12-28: Issue planner run helpers
+
+- Added an isolated planner prompt and one-run recovery shell, strict pinned-base evidence/path validation, and the `plan` seat in the live read-only reading lock.
+- Nothing calls the planner; it makes no issue or code-host writes. Focused tests cover prompt provenance, validation, one repair, same-run recovery, cancellation and checkout release.

@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { CHECKOUT_OF } from "../../src/core/types.js";
 import { MirrorCache } from "../../src/workspace/cache.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
-import { GitWorkspaceManager } from "../../src/workspace/manager.js";
+import { ensureAgentDirectory, GitWorkspaceManager } from "../../src/workspace/manager.js";
 import { isInside, resolveWorkRoot } from "../../src/workspace/paths.js";
 import { pathExists } from "../../src/workspace/remove.js";
 import type { WorkspacePolicy, WorkspaceRequest } from "../../src/workspace/types.js";
@@ -37,6 +47,7 @@ async function makeRig(
   name: string,
   policy: WorkspacePolicy,
   cacheEnabled: boolean,
+  openAgentTree?: (directory: string) => Promise<void>,
 ): Promise<Rig> {
   const workRoot = path.join(root.dir, name);
   const hostRoot = path.join(root.dir, `${name}-host`);
@@ -51,7 +62,12 @@ async function makeRig(
     ...shared,
     policy: { enabled: cacheEnabled, maxAgeMs: 0, ttlMs: 3_600_000 },
   });
-  const manager = new GitWorkspaceManager({ ...shared, cache, policy });
+  const manager = new GitWorkspaceManager({
+    ...shared,
+    cache,
+    policy,
+    ...(openAgentTree === undefined ? {} : { openAgentTree }),
+  });
   return { manager, cache, tracker, log, workRoot, hostRoot };
 }
 
@@ -98,6 +114,23 @@ describe("GitWorkspaceManager", () => {
     mainSha = await root.git.text(["rev-parse", "main"], { cwd: origin.seed });
     await origin.branch("topic", "main");
     topicSha = await origin.commit("topic", { "src/widget.txt": "v1\n" }, "add a widget");
+  });
+
+  it("replaces a linked home without changing the host directory mode", async () => {
+    const parent = path.join(root.dir, "link-guard");
+    const home = path.join(parent, "home");
+    const hostTarget = path.join(root.dir, "protected-host-directory");
+    await mkdir(parent, { recursive: true });
+    await mkdir(hostTarget, { recursive: true });
+    await chmod(hostTarget, 0o0711);
+    await symlink(hostTarget, home);
+    await ensureAgentDirectory(home, parent);
+    assert.equal((await lstat(home)).isDirectory(), true);
+    assert.equal((await lstat(home)).isSymbolicLink(), false);
+    assert.equal((await lstat(home)).mode & 0o7777, 0o2770);
+    assert.equal((await lstat(hostTarget)).mode & 0o7777, 0o0711);
+    await rm(parent, { recursive: true, force: true });
+    await rm(hostTarget, { recursive: true, force: true });
   });
   after(async () => {
     await root.dispose();
@@ -417,6 +450,48 @@ describe("GitWorkspaceManager", () => {
     assert.notEqual(second.workspace.resourceId, row.id);
     assert.equal(second.workspace.reused, false);
     await second.release();
+  });
+
+  it("opens a kept tree before refresh and again before replacing a failed refresh", async () => {
+    const opened: { directory: string; existed: boolean }[] = [];
+    const rig = await makeRig(
+      root,
+      "kept-open-reuse-failed",
+      { mode: "per-thread", ttlMs: 60_000 },
+      false,
+      async (directory) => {
+        opened.push({ directory, existed: await pathExists(directory) });
+      },
+    );
+    const first = await rig.manager.acquire(request());
+    const oldPath = first.workspace.path;
+    await first.release();
+    opened.length = 0;
+    const originalRun = root.git.run.bind(root.git);
+    let failedRefresh = false;
+    root.git.run = async (args, options) => {
+      if (!failedRefresh && args[0] === "fetch") {
+        failedRefresh = true;
+        throw new Error("invented fetch failure");
+      }
+      return originalRun(args, options);
+    };
+    try {
+      const second = await rig.manager.acquire(request({ owner: { kind: "job", id: "job-2" } }));
+      try {
+        assert.equal(second.workspace.reused, false);
+        assert.equal(second.workspace.path, oldPath);
+        assert.deepEqual(opened, [
+          { directory: first.workspace.agentDir, existed: true },
+          { directory: first.workspace.agentDir, existed: true },
+          { directory: first.workspace.agentDir, existed: true },
+        ]);
+      } finally {
+        await second.release();
+      }
+    } finally {
+      root.git.run = originalRun;
+    }
   });
 
   it("trusts nothing left in a kept checkout's git directory between jobs", async () => {

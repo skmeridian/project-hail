@@ -10,6 +10,8 @@ import type {
 } from "../../core/types.js";
 import type { MetricName } from "../../observability/catalogue.js";
 import type { Metrics } from "../../observability/types.js";
+import type { RepoRef } from "../../forge/types.js";
+import type { RoleAssignment } from "../../runners/types.js";
 import { decideExhaustion, scopeOf } from "../../pipeline/exhaustion.js";
 import type {
   ExhaustionConfig,
@@ -70,8 +72,10 @@ export interface OnExhaustionOptions {
   /** The runners of the role in the order they would be tried, with fresh facts about each. */
   candidates(subject: {
     readonly threadKey: string;
+    readonly repository?: RepoRef;
     readonly role: string;
     readonly runner: string;
+    readonly assignment?: RoleAssignment;
   }): Promise<readonly RunnerAvailability[]>;
   /** What the smallest configured run that counts against a budget adds to it; null when there is none. */
   smallestRun(limit: BudgetLimit): number | null;
@@ -93,11 +97,15 @@ export interface OnExhaustionOptions {
  *   names nothing that would keep the next assignment from being refused, or
  *   where a smaller run still fits into the budget.
  */
-export function createOnExhaustion(
-  options: OnExhaustionOptions,
-): (
+export function createOnExhaustion(options: OnExhaustionOptions): (
   event: ExhaustionEvent,
-  subject: { readonly threadKey: string; readonly role: string; readonly runner: string },
+  subject: {
+    readonly threadKey: string;
+    readonly repository?: RepoRef;
+    readonly role: string;
+    readonly runner: string;
+    readonly assignment?: RoleAssignment;
+  },
 ) => Promise<boolean> {
   const { breakers, log, metrics } = options;
   return async (event, subject) => {

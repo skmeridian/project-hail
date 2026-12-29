@@ -73,6 +73,7 @@ import { composeScans } from "./scans.js";
 import {
   assertGitVersion,
   assertRootIsolation,
+  assertRunAs,
   liveSentence,
   liveWrites,
   servedRepos,
@@ -209,6 +210,14 @@ export async function composeWorker(
   warnSameTool(config, options);
   await assertGitVersion(runtime.env, options);
   await assertRootIsolation(config, options);
+  await assertRunAs(config, {
+    capabilities: options.capabilities,
+    warn: options.warn,
+    platform: runtime.platform,
+    pid: runtime.pid,
+    env: runtime.env,
+    ...(options.configOrigin === undefined ? {} : { configOrigin: options.configOrigin }),
+  });
 
   const { configOrigin: origin, warn } = options;
   const base = await composeBase(

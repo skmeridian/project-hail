@@ -4,6 +4,7 @@ import { formatPath } from "../../config/errors.js";
 import type { ConfigIssue } from "../../config/errors.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import { agentReviewersOf } from "../../config/reviewStages.js";
+import { seatAgentIds } from "../../config/seats.js";
 import type { HailConfig } from "../../config/types.js";
 import { resolveCommand } from "../../runners/process/command.js";
 import type { CommandFs } from "../../runners/process/command.js";
@@ -96,17 +97,18 @@ function missingLockfilePrograms(config: HailConfig, runtime: MachineRuntime): C
 }
 
 /** The agents that a role or an external reviewer of a served repository names. */
-function agentsInUse(config: HailConfig): Set<string> {
+export function agentsInUse(config: HailConfig): Set<string> {
   const used = new Set<string>();
   for (const slug of servedRepos(config)) {
     const repo = config.repos[slug];
     if (repo === undefined) continue;
-    const reviewers = agentReviewersOf(config, repo).flatMap((id) => {
+    for (const seat of [repo.roles.review, repo.roles.fix, repo.roles.resolve]) {
+      if (seat !== undefined) for (const id of seatAgentIds(seat)) used.add(id);
+    }
+    for (const id of agentReviewersOf(config, repo)) {
       const reviewer = config.reviewers[id];
-      return reviewer?.type === "agent" ? [reviewer] : [];
-    });
-    for (const role of [...Object.values(repo.roles), ...reviewers]) {
-      for (const id of [...(role?.agents ?? []), ...(role?.failover ?? [])]) used.add(id);
+      if (reviewer?.type === "agent")
+        for (const agentId of seatAgentIds(reviewer)) used.add(agentId);
     }
   }
   return used;

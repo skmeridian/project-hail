@@ -7,6 +7,7 @@ import {
   toAgentRepoSettings,
   toCheckLogSettings,
   toFixSettings,
+  toPlanSettings,
 } from "../../../src/cli/compose/agentSettings.js";
 import {
   commitIdentity,
@@ -202,6 +203,26 @@ describe("settings and instructions", () => {
     assert.equal(prefer.distinctFromFixer, "prefer");
   });
 
+  it("maps the planner's role only where building is on, and falls back to the reviewer's agents", () => {
+    const config = parseConfig(minimal());
+    const repo = widgets(minimal());
+    const planner = (over: Partial<typeof repo>) =>
+      toPlanSettings(config, { ...repo, ...over }, "template")?.assignment;
+    assert.equal(planner({}), undefined, "building is off unless switched on");
+    const build = { ...repo.build, enabled: true };
+    const { review } = repo.roles;
+    assert.ok(review);
+    const fallback = planner({ build });
+    assert.deepEqual(
+      [fallback?.role, fallback?.profile, fallback?.runners],
+      ["plan", "read-only", review.agents],
+    );
+    const when = [{ labels: ["P0"], model: "strong", effort: "high" as const }];
+    const own = planner({ build, roles: { plan: { ...review, model: "small", when } } });
+    assert.deepEqual([own?.model, own?.when], ["small", when]);
+    assert.equal(planner({ build, roles: {} }), undefined);
+  });
+
   it("hands a check's log on within the configured limit, without the known credentials", () => {
     const registry = new SecretValueRegistry();
     registry.register("an invented value");
@@ -220,10 +241,14 @@ describe("settings and instructions", () => {
     const registry = new SecretValueRegistry();
     registry.register("invented-known-value");
     const reads = { failingChecks, registry };
-    const settings = toFixSettings(config, repo, "template", reads);
+    const settings = toFixSettings(config, repo, "template", "decider", reads);
     assert.equal(settings?.fix.assignment.profile, "workspace-write");
+    assert.equal(settings?.decideFirst.enabled, false);
+    assert.deepEqual(settings?.decideFirst.models, []);
+    assert.equal(settings?.decideFirst.timeoutMs, 10 * 60_000);
+    assert.equal(settings?.decideFirst.template, "decider");
     const off = { ...repo, fix: { ...repo.fix, enabled: false } };
-    assert.equal(toFixSettings(config, off, "template", reads), null);
+    assert.equal(toFixSettings(config, off, "template", "decider", reads), null);
 
     const thread = (id: string | null) =>
       settings.mayResolveThread({

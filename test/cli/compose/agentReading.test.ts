@@ -39,8 +39,13 @@ function configOf(
   fix = "codex",
   more: Raw = {},
   reviewers: Raw = {},
+  plan?: Raw,
 ) {
-  const roles = { review: { agents: [review], ...more }, fix: { agents: [fix] } };
+  const roles = {
+    review: { agents: [review], ...more },
+    fix: { agents: [fix] },
+    ...(plan === undefined ? {} : { plan }),
+  };
   return parseConfig(
     minimal({
       agents: { claude: cli("claude-code"), codex: cli("codex"), gemini: cli("gemini") },
@@ -247,6 +252,57 @@ describe("the look before each run", () => {
     assert.equal(await ask(yes), "public");
     assert.equal(await ask(yes, { mode: "shadow" }), null);
     assert.equal(await ask(yes, { runner: "claude" }), null, "it stays inside its checkout");
+  });
+
+  it("uses the immutable repository supplied for an issue key and refuses outside reading on a public repository", async () => {
+    const fake = new FakeCodeHost({ forgeId: "main" });
+    fake.addRepo("octo-org/widgets");
+    const host = guardWrites(
+      { ...fake, repo: { ...fake.repo, isPublic: () => Promise.resolve(true) } },
+      () => "live",
+      { log: new MemoryLogger() },
+    );
+    const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const job = createReadingLook({
+      config: configOf(BOTH),
+      registry: registryWith(TRIED),
+      platform: "linux",
+      forges,
+      signIns: () => Promise.resolve([]),
+    })();
+    assert.equal(
+      await job({
+        threadKey: "issue:repo-77#7",
+        repository: { forgeId: "main", slug: "octo-org/widgets" },
+        role: "plan",
+        profile: "read-only",
+        runner: "codex",
+      }),
+      "public",
+    );
+  });
+
+  it("applies the read-only lock to the configured planner role", async () => {
+    const planner = (enabled: boolean) =>
+      configOf(
+        { accept_agents_read_worker_files: ["fix", "resolve", "plan"], build: { enabled } },
+        "claude",
+        "claude",
+        {},
+        {},
+        { agents: ["codex"] },
+      );
+    const config = planner(true);
+    const off = await look(planner(false), {
+      forges: forgesWith(() => Promise.resolve(true)),
+    });
+    assert.doesNotMatch(text(off.problems), /roles\.plan/u, "building is off, so it never runs");
+    const publicResult = await look(config, { forges: forgesWith(() => Promise.resolve(true)) });
+    assert.match(text(publicResult.problems), /roles\.plan:.*public/u);
+    const unreadable = await look(config, { forges: forgesWith() });
+    assert.match(text(unreadable.problems), /roles\.plan:.*public/u);
+    const privateResult = await look(config, { forges: PRIVATE });
+    assert.deepEqual(privateResult.problems, []);
   });
 
   it("asks the code host once for a job, and again for the next one", async () => {

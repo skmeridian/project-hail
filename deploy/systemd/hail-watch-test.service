@@ -1,0 +1,21 @@
+# Linux only. systemd on Linux. Never installed by this repository.
+# Sends one test alert and does not read or write the state file.
+# STATUS: never installed on a host.
+[Unit]
+Description=Project Hail watch test alert
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+
+[Service]
+Type=oneshot
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/hail.env
+ExecStart=/usr/bin/node /usr/local/lib/hail/watch.mjs --test
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

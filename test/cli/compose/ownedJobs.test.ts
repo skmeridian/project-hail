@@ -8,6 +8,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import { createHandlerRegistry } from "../../../src/core/handlers.js";
 import { runJob } from "../../../src/core/jobRunner.js";
 import { minimal } from "../../config/fixtures.js";
+import { claimedJob } from "../../core/support.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryJobStore } from "../../fakes/memoryJobStore.js";
@@ -81,6 +82,21 @@ async function setup() {
     agents: () => agents,
   };
 }
+
+it("a job of an issue whose repository cannot be told is refused, and nobody is asked about it", async () => {
+  const log = new MemoryLogger();
+  const check = ownedOrNotNow({
+    ...{ defaultForgeId: "main", log, now: () => new Date(), retryAt: () => new Date() },
+    decide: () => assert.fail("not asked"),
+  });
+  const claimed = claimedJob("1", "run.build-look");
+  for (const payload of [{}, { repoKey: "octo-org/widgets@other" }, { repoKey: "no slug" }]) {
+    const job = { ...claimed.job, threadKey: "issue:main@4711#12", payload };
+    const ended = await check({ ...claimed, job });
+    assert.deepEqual([ended?.kind, ended?.reason], ["ignored", "issue-repository-unknown"]);
+  }
+  assert.equal(log.events.length, 3);
+});
 
 describe("the jobs of a repository that the configuration file drops", () => {
   for (const [name, text] of [

@@ -9,5 +9,6 @@
 !src/
 !migrations/
 !prompts/
+!scripts/write-build-commit.mjs
 !LICENSE
 !COMMERCIAL-LICENSE.md

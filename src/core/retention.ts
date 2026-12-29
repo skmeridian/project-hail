@@ -10,6 +10,7 @@
  */
 import type { CleanupLog } from "./resourceTracking.js";
 import type { Queryable } from "./resourcesPg.js";
+import { BUILD_ITEM_DELETABLE } from "./buildItems.js";
 import { SHADOW_COMMIT_NEEDED } from "./shadowCommits.js";
 
 /** How one table is pruned. Identifiers and `where` are code constants, never user input. */
@@ -76,6 +77,11 @@ export interface RetentionDays {
   readonly preservedWork: number | null;
   /** What Hail knows about a pull request, counted from its closing. */
   readonly closedPullRequest: number | null;
+  /**
+   * A finished issue Hail may build (`done` or `stopped`). Not configurable
+   * yet: there is no setting, and the default is kept. `opening` is never deleted.
+   */
+  readonly buildItem: number | null;
 }
 
 /** Defaults: long enough to debug last month's pull request, short enough to stay small. */
@@ -93,6 +99,7 @@ export const DEFAULT_RETENTION_DAYS: RetentionDays = {
   usage: 400,
   preservedWork: 30,
   closedPullRequest: 180,
+  buildItem: 180,
 };
 
 /** The `kind` of a row of `work_log` that stands for many. */
@@ -150,6 +157,7 @@ export const ANSWERED_KINDS = [
   "base-moved", // Approvals from before a change of the base branch do not count.
   "fix-request-handed-on", // A review started the fixer: it would start it again.
   "fix-request-answered", // What a review asks was settled: it would be work again.
+  "fix-decision-cut", // A person's fix or retry ended reuse of earlier decision facts: they would withhold again.
   "still-needed", // A person said that a superseded change is still needed: Hail would ask again.
   "hold-line-gone", // Taking the line out did not lift this hold: decided once.
 ] as const;
@@ -227,6 +235,8 @@ function sooner(a: number | null, b: number | null): number | null {
   if (a === null || b === null) return a ?? b;
   return Math.min(a, b);
 }
+
+const FINISHED = BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ");
 
 /**
  * The per-table rules. Agent runs come before jobs so that a run row never
@@ -365,6 +375,12 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       timeColumn: "released_at",
       where: "state = 'released'",
       keepDays: days.resource,
+    },
+    {
+      table: "build_item",
+      timeColumn: "updated_at",
+      where: `state IN (${FINISHED}) AND issue_state = 'closed' AND NOT EXISTS (SELECT 1 FROM build_item other WHERE other.forge = build_item.forge AND other.repo_id = build_item.repo_id AND (other.parent_issue = build_item.issue OR (other.issue = build_item.parent_issue AND (other.state NOT IN (${FINISHED}) OR other.issue_state IS DISTINCT FROM 'closed'))))`,
+      keepDays: days.buildItem,
     },
   ];
 }

@@ -1,4 +1,6 @@
-import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import type { FailoverEntry } from "../../config/schema/agents.js";
+import { failoverIds, failoverSpecsOf, seatAgentIds } from "../../config/seats.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
 import type { BudgetLimit } from "../../core/types.js";
 import { estimateTokensFromChars } from "../../core/usage.js";
 import { estimateInUnit } from "../../pipeline/budget.js";
@@ -6,7 +8,12 @@ import { estimateOf } from "../../pipeline/budgetLedger.js";
 import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
 import type { ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
-import type { CapabilityProfile, RoleAssignment } from "../../runners/types.js";
+import type {
+  CapabilityProfile,
+  Enforcement,
+  LabelRule,
+  RoleAssignment,
+} from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
 import { parseDuration } from "../../util/duration.js";
 import { pathMatcher } from "../../workspace/glob.js";
@@ -18,22 +25,69 @@ import { scanPushFor } from "./scans.js";
 /** Output tokens held for a run before it starts, on top of the largest prompt it may get. */
 export const ESTIMATED_OUTPUT_TOKENS = 8_000;
 
+/** One `when` rule. Arrays stay readonly so a frozen configuration can be passed. */
+interface StaffedRule {
+  readonly labels: readonly string[];
+  readonly agents?: readonly string[] | undefined;
+  readonly model?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly failover?: readonly FailoverEntry[] | undefined;
+}
+
+/** A role or an agent reviewer. `when` belongs to a role; a reviewer has none. */
+interface Staffed {
+  readonly agents: readonly string[];
+  readonly rotate_every_rounds: number;
+  readonly pinned?: string | undefined;
+  readonly failover: readonly FailoverEntry[];
+  readonly min_enforcement?: Enforcement | undefined;
+  readonly model?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly when?: readonly StaffedRule[] | undefined;
+}
+
+function toLabelRule(rule: StaffedRule): LabelRule {
+  const specs = rule.failover === undefined ? undefined : failoverSpecsOf(rule.failover);
+  return {
+    labels: rule.labels,
+    ...(rule.agents === undefined ? {} : { agents: rule.agents }),
+    ...(rule.model === undefined ? {} : { model: rule.model }),
+    ...(rule.effort === undefined ? {} : { effort: rule.effort }),
+    ...(rule.failover === undefined ? {} : { failover: failoverIds(rule.failover) }),
+    ...(specs === undefined || Object.keys(specs).length === 0 ? {} : { failoverSpecs: specs }),
+  };
+}
+
+/** Every agent a mapped assignment may run, including a rule's own list. */
+function assignmentAgentIds(assignment: RoleAssignment): readonly string[] {
+  return seatAgentIds({
+    agents: assignment.runners,
+    pinned: assignment.pinned,
+    failover: assignment.failover,
+    when: assignment.when,
+  });
+}
+
 /** Maps one configured role onto a runner assignment. The profile is the role's fixed one. */
 export function toRoleAssignment(
   role: string,
   profile: CapabilityProfile,
-  settings: RoleConfig,
+  settings: Staffed,
 ): RoleAssignment {
+  const specs = failoverSpecsOf(settings.failover);
+  const when = (settings.when ?? []).map(toLabelRule);
   return {
     role,
     profile,
     runners: settings.agents,
     rotateEveryRounds: settings.rotate_every_rounds,
-    failover: settings.failover,
+    failover: failoverIds(settings.failover),
     ...(settings.pinned === undefined ? {} : { pinned: settings.pinned }),
     ...(settings.min_enforcement === undefined ? {} : { minEnforcement: settings.min_enforcement }),
     ...(settings.model === undefined ? {} : { model: settings.model }),
     ...(settings.effort === undefined ? {} : { effort: settings.effort }),
+    ...(Object.keys(specs).length === 0 ? {} : { failoverSpecs: specs }),
+    ...(when.length === 0 ? {} : { when }),
   };
 }
 
@@ -51,9 +105,7 @@ export function toRoleSettings(
   instructions: RepoConfig["instructions"],
 ): RoleSettings {
   const rules = instructions.file === undefined ? 0 : bytes(instructions.max_size);
-  const agents = [...assignment.runners, ...assignment.failover].flatMap(
-    (id) => config.agents[id] ?? [],
-  );
+  const agents = assignmentAgentIds(assignment).flatMap((id) => config.agents[id] ?? []);
   return {
     assignment,
     template,
@@ -88,8 +140,7 @@ export function smallestRunOf(
   const counted = roles.filter(({ repo, settings: { assignment } }) => {
     if (scopeId === undefined) return true;
     if (scope === "repo") return repo.toLowerCase() === scopeId.toLowerCase();
-    if (scope === "runner")
-      return [...assignment.runners, ...assignment.failover].includes(scopeId);
+    if (scope === "runner") return assignmentAgentIds(assignment).includes(scopeId);
     return true;
   });
   const sizes = counted.map(({ settings }) =>
@@ -193,6 +244,7 @@ export function toFixSettings(
   config: HailConfig,
   repo: RepoConfig,
   fixerTemplate: string,
+  deciderTemplate: string,
   ports: FixReads,
 ): FixSettings | null {
   const role = repo.roles.fix;
@@ -216,5 +268,28 @@ export function toFixSettings(
     mergesBase: repo.sync.policy === "merge-base",
     maxQueueRepairs: repo.fix.max_queue_repairs,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
+    decideFirst: {
+      enabled: repo.fix.decide_first,
+      models: repo.fix.decide_first_models,
+      timeoutMs: repo.fix.decide_first_minutes * 60_000,
+      template: deciderTemplate,
+    },
   };
+}
+
+/**
+ * The planner's role in a repository, or null where building is off. Without
+ * `roles.plan` the agents of `roles.review` plan, as the settings say. One
+ * prompt holds as much of an issue as a review holds of a change.
+ */
+export function toPlanSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  plannerTemplate: string,
+): RoleSettings | null {
+  const role = repo.roles.plan ?? repo.roles.review;
+  if (!repo.build.enabled || role === undefined) return null;
+  const assignment = toRoleAssignment("plan", "read-only", role);
+  const maxDataChars = bytes(repo.review.max_diff_size);
+  return toRoleSettings(config, assignment, plannerTemplate, maxDataChars, repo.instructions);
 }

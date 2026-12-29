@@ -9,6 +9,7 @@ import { createArtifactStore, DEFAULT_MAX_PATCH_BYTES } from "../../core/artifac
 import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { fullerDisk } from "../../core/diskGate.js";
+import { PgPlanAnswers } from "../../core/planAnswers.js";
 import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
@@ -24,6 +25,7 @@ import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
 import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
+import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
@@ -31,9 +33,12 @@ import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
 import type { HostRunRequest } from "../../runners/process/executorTypes.js";
 import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
+import { homeFromPasswd } from "../../runners/process/runAs.js";
+import { callRunAs } from "../../runners/process/runAsCall.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
+import { assignmentForLabels, wantedLabels } from "../../runners/choice.js";
 import { satisfiesEnforcement } from "../../runners/types.js";
 import type { RoleAssignment } from "../../runners/types.js";
 import type { SecretValueRegistry } from "../../secrets/index.js";
@@ -47,6 +52,7 @@ import {
   smallestRunOf,
   toAgentRepoSettings,
   toFixSettings,
+  toPlanSettings,
   toResolverSettings,
 } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -54,6 +60,7 @@ import { trustOfBody } from "./bodyTrust.js";
 import { composeCheckouts } from "./checkouts.js";
 import { claimSettingsFor } from "./claimTests.js";
 import { externalAgentsOf } from "./externalAgents.js";
+import { createTrustedLabels } from "./trustedLabels.js";
 import { fixChecksFor } from "./fixChecks.js";
 import type { MeasuringInput } from "./governor.js";
 import { createOnExhaustion } from "./exhaustion.js";
@@ -189,10 +196,21 @@ export function instructionsOf(
   return { specLines, ...(ignoredSpecLines === undefined ? {} : { ignoredSpecLines }) };
 }
 
-/** Every agent an assignment may use, in the order they are tried. */
-const runnersOf = ({ runners, failover }: RoleAssignment): readonly string[] => [
-  ...runners,
-  ...failover,
+/** Every agent any label rule could select; used only to find role assignments. */
+const allRunnersOf = (assignment: RoleAssignment): readonly string[] => [
+  ...new Set([
+    ...assignment.runners,
+    ...assignment.failover,
+    ...(assignment.when ?? []).flatMap((rule) => [
+      ...(rule.agents ?? []),
+      ...(rule.failover ?? []),
+    ]),
+  ]),
+];
+
+/** Agents the already-selected assignment may actually use. */
+const runnersOf = (assignment: RoleAssignment): readonly string[] => [
+  ...new Set([...assignment.runners, ...assignment.failover]),
 ];
 
 /** The budget ledger. A reservation asks the ownership fence in its own transaction. */
@@ -264,7 +282,9 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const decider = await readPrompt(PROMPT_FILES.decider);
   const resolver = await readPrompt(PROMPT_FILES.resolver);
+  const planner = await readPrompt(PROMPT_FILES.planner);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -280,6 +300,15 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     const found = configFor(config, repo.slug);
     return found?.forge === repo.forgeId ? found : null;
   };
+  const trustedLabels = createTrustedLabels(config, forges);
+  const trustedLabelsForCandidates = async (
+    threadKey: string,
+    role: string,
+    assignment: RoleAssignment,
+  ): Promise<readonly string[] | null> => {
+    const wanted = wantedLabels(assignment);
+    return wanted.length === 0 ? [] : trustedLabels(threadKey, role, wanted);
+  };
   const settingsFor: AgentStepPorts["settingsFor"] = (repo) => {
     const found = repoOf(repo);
     return found === null ? null : toAgentRepoSettings(config, found, reviewer);
@@ -293,7 +322,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     }
   };
   const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
-    toFixSettings(config, repo, fixer, {
+    toFixSettings(config, repo, fixer, decider, {
       failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
       registry: input.registry,
     });
@@ -311,6 +340,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       review,
       fix,
       resolverOf(repo)?.role ?? null,
+      toPlanSettings(config, repo, planner),
       ...externalAgentsOf(config, repo, reviewer),
     ].flatMap((settings) => (settings === null ? [] : [{ repo: slug, settings }]));
   });
@@ -322,31 +352,55 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       toAgentRepoSettings(config, found, reviewer).review,
       fixSettingsOf(found)?.fix ?? null,
       resolverOf(found)?.role ?? null,
+      toPlanSettings(config, found, planner),
       ...externalAgentsOf(config, found, reviewer),
     ]
       .flatMap((settings) => settings?.assignment ?? [])
-      .filter((one) => one.role === role && runnersOf(one).includes(runner));
+      .filter((one) => one.role === role && allRunnersOf(one).includes(runner));
   };
 
   const candidates = async (subject: {
     readonly threadKey: string;
+    readonly repository?: RepoRef;
     readonly role: string;
     readonly runner: string;
+    readonly assignment?: RoleAssignment;
   }): Promise<readonly RunnerAvailability[]> => {
-    const pr = prRefFromThreadKey(subject.threadKey, forges.defaultForgeId);
-    const assignments = pr === null ? [] : assignmentsOf(pr.repo, subject.role, subject.runner);
-    if (pr === null || assignments.length === 0) return [];
+    const at =
+      subject.repository ??
+      prRefFromThreadKey(subject.threadKey, forges.defaultForgeId)?.repo ??
+      null;
+    const configured =
+      subject.assignment === undefined
+        ? at === null
+          ? []
+          : assignmentsOf(at, subject.role, subject.runner)
+        : [subject.assignment];
+    if (at === null || configured.length === 0) return [];
+    const assignments: readonly RoleAssignment[] =
+      subject.assignment === undefined
+        ? await Promise.all(
+            configured.map(async (one) =>
+              assignmentForLabels(
+                one,
+                await trustedLabelsForCandidates(subject.threadKey, subject.role, one),
+              ),
+            ),
+          )
+        : configured;
+    const active = assignments;
+    if (active.length === 0) return [];
     const { threadKey } = subject;
-    const repo = pr.repo.slug;
+    const repo = at.slug;
     const open = await readBreakers(breakers, { threadKey, repo }, clock.now());
     return Promise.all(
-      [...new Set(assignments.flatMap(runnersOf))].map(async (id) => {
+      [...new Set(active.flatMap(runnersOf))].map(async (id) => {
         const profiles = runners.registry.get(id)?.profiles;
         const lines = await budget.status({ threadKey, repo, runner: id });
         return {
           id,
           paused: pauseFor(open, id) !== undefined,
-          meetsMinEnforcement: assignments.some((one) => {
+          meetsMinEnforcement: active.some((one) => {
             const offered = profiles?.[one.profile];
             return (
               runnersOf(one).includes(id) &&
@@ -362,6 +416,16 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     );
   };
 
+  const runAsUser = config.workspace.run_as?.user;
+  let signInHome: string | undefined;
+  if (runAsUser !== undefined && input.platform === "linux") {
+    const passwd = await readFile("/etc/passwd", "utf8").catch(() => "");
+    signInHome = homeFromPasswd(passwd, runAsUser) ?? undefined;
+  }
+  const runAs =
+    runAsUser === undefined
+      ? undefined
+      : { user: runAsUser, ...(signInHome === undefined ? {} : { home: signInHome }) };
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
@@ -374,11 +438,13 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       memory: systemMemoryProbe().sample().availableBytes,
     }),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
+    ...(runAs === undefined ? {} : { runAs }),
   });
   /** How the operator's commands are run, for the checks and for claims. */
   const commands = {
     ...{ processHost: host, tracker, platform: input.platform },
     inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
+    ...(runAs === undefined ? {} : { runAs: { user: runAs.user } }),
   };
   // Found once, before any pull request is checked out, and never inside a checkout.
   const programs = new Map<string, string>();
@@ -412,12 +478,27 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
       return toLoopLimits(found).size;
     },
+    ...(runAs === undefined ? {} : { shareAgentTree: true }),
+    ...(runAs === undefined
+      ? {}
+      : {
+          openAgentTree: async (directory: string) => {
+            const result = await callRunAs({
+              user: runAs.user,
+              frame: { op: "open", directories: [directory] },
+              timeoutMs: 180_000,
+            });
+            if (result.code !== 0)
+              throw new Error("the agent-owned workspace could not be opened for cleanup");
+          },
+        }),
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });
   return {
     settingsFor,
     fixSettingsFor,
+    trustedLabels,
     instructionsFor: async (pull) => {
       const repo = repoOf(pull.ref.repo);
       if (repo === null) return { specLines: [] };
@@ -460,6 +541,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
     },
     checkouts: composed.checkouts,
+    planning: {
+      settingsFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toPlanSettings(config, found, planner);
+      },
+      checkouts: composed.baseCheckouts,
+      answers: planAnswerStore(new PgPlanAnswers(db)),
+    },
     unpushedCheckouts: {
       acquire: async (request) => {
         refuseUnpushed(request.pull.ref.repo);

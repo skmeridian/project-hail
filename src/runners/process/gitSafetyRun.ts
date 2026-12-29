@@ -92,6 +92,10 @@ export async function prepareGitSafety(
 
   try {
     deps.fs.remove(hostRunDir);
+    if (deps.runAs !== undefined && deps.hostScratchRoot !== undefined) {
+      deps.fs.mkdir(deps.hostScratchRoot);
+      deps.fs.seal?.(deps.hostScratchRoot);
+    }
     deps.fs.mkdir(files.hooksDir);
     deps.fs.writeFile(files.globalConfig, "", root);
     deps.fs.makeReadOnly(files.globalConfig);

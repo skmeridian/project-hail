@@ -66,6 +66,7 @@ describe("trustedRepoConfigTable", () => {
       runnerId: "open-key",
       turnOf: "open-key",
       failoverFrom: "open-sub",
+      source: "failover",
     });
     assert.deepEqual(assign({ ...input, repoConfigTrusted: true }), {
       kind: "run",

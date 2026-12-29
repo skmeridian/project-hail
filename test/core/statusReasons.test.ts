@@ -14,8 +14,8 @@ import { reasonCodesIn } from "./support/reasonCodes.js";
 
 /** Files whose reasons go to a log, an audit row or a caller, never into a job, a wait, an effect or a decision. */
 const NOT_STORED = [
-  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/claims|poll\/\w+|handlers\/(checkLogs|clearCheck|fixAfter|queueEviction|runWatch))\.ts$/u,
-  /^pipeline\/types\/snapshot\.ts$/u,
+  /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/(claims|build)|poll\/\w+|handlers\/(checkLogs|clearCheck|fixAfter|planTurn|queueEviction|runWatch))\.ts$/u,
+  /^pipeline\/types\/(snapshot|results)\.ts$/u,
   /^core\/(janitor\w*|artifacts|selfEvents|ownership|memoryGate|tick|workerLoop)\.ts$/u,
   /^authz\/\w+\.ts$/u,
   /^security\/(vuln\/\w+|fromConfig|allowList)\.ts$/u,
@@ -80,6 +80,8 @@ describe("explainReason", () => {
     const samples =
       "external-pending-expired secrets-clean-pending secrets-clean-failed vulns-within-policy-unreadable consent-rate-limited kill-switch-transient rule-linked-issue-unreadable limit-fix-max-rounds-per-pr no-progress-oscillation budget-per-pr-tokens budget-cost_usd provider-auth rate-limited-too-long no-worker-for-fixer drift-leave external-agent-declined secrets-clean-failed-again vulns-within-policy-pending-expired-again";
     for (const code of samples.split(" ")) assert.ok(explainReason(code).known, code);
+    assert.equal(explainReason("duplicate-part-19").known, true);
+    assert.match(explainReason("duplicate-part-19").sentence, /issue 19/u);
     assert.equal(
       explainReason("external-pending-expired").sentence,
       "Hail stopped waiting for this: Hail waits for the external review of this commit.",

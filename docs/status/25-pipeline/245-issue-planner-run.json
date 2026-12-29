@@ -1,0 +1,26 @@
+{
+  "item": "Issue planner run",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "src/pipeline/handlers/planPrompt.ts",
+    "src/pipeline/handlers/planRun.ts",
+    "src/pipeline/build/validatePlan.ts",
+    "src/pipeline/protocol/build.ts",
+    "src/cli/compose/agentReading.ts",
+    "test/pipeline/handlers/planPrompt.test.ts",
+    "test/pipeline/handlers/planRun.test.ts",
+    "test/pipeline/build/validatePlan.test.ts",
+    "src/pipeline/handlers/planTurn.ts",
+    "src/pipeline/stores/planAnswers.ts",
+    "src/pipeline/build/planFiles.ts",
+    "src/core/planAnswers.ts",
+    "test/pipeline/handlers/planTurn.test.ts",
+    "test/pipeline/stores/planAnswers.test.ts",
+    "test/pipeline/build/planFiles.test.ts",
+    "test/core/planAnswers.dbtest.ts",
+    "test/cli/compose/checkouts.test.ts"
+  ],
+  "limits": "Unit tests cover the question, the one repair, repeated run ids, stops during a run, the accounting on every way out, and what a failure says about the issue. The checkout of the base commit is tested with a real git repository, and the stored answers with Postgres. No agent was started for a plan, and no handler or worker calls the planner. No issue write occurs."
+}

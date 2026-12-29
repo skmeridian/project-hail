@@ -36,6 +36,8 @@ export function minimalCodeHost(): CodeHost {
     editHistory: false,
     reviewerRequest: true,
     branchSync: false,
+    issueSource: false,
+    issueParts: false,
   };
   const pull: PullRequest = {
     ref: pr,

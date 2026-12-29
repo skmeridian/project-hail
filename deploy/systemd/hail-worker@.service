@@ -2,9 +2,9 @@
 #   systemctl enable --now hail-worker@short
 #   systemctl enable --now hail-worker@agent
 # One instance is enough: `agent` takes short jobs as well. A worker also polls
-# and cleans the database by itself, so there is no timer unit.
-# STATUS: never installed on a host. docs/setup.md is the install that matches
-# this file. Nothing in the repository has booted it.
+# and cleans the database by itself, so this unit has no timer. The backup
+# and the doctor watcher are separate units.
+# STATUS: never installed on a host.
 #
 # The agent worker needs git, node and the agent CLIs on PATH. Sign-in
 # directories are under /var/lib/hail so ProtectSystem=strict still allows

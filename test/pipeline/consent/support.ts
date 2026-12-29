@@ -85,6 +85,8 @@ export function capabilities(patch: Partial<ForgeCapabilities> = {}): ForgeCapab
     editHistory: true,
     reviewerRequest: true,
     branchSync: true,
+    issueSource: true,
+    issueParts: true,
     ...patch,
   };
 }

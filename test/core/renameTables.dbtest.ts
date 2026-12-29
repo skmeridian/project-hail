@@ -20,6 +20,8 @@ const NOW = new Date("2031-03-04T12:00:00Z");
 const LEFT_ALONE: Readonly<Record<string, string>> = {
   audit: "append-only history: it says what was true when it was written",
   breaker_audit: "append-only history: it says what was true when it was written",
+  build_item: "keyed by the immutable repository id",
+  plan_answer: "keyed by the immutable repository id and deleted with its build item",
   claim_turn: "only says whose turn it is; a repository without a row is served first, once",
   delivery: "a record of what was received, found by delivery id",
   processed_event:

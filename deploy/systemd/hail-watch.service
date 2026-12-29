@@ -1,0 +1,31 @@
+# Linux only. systemd on Linux. Never installed by this repository.
+# This timer is outside the worker. It runs `hail doctor --quick --json` and
+# reports confirmed problems by check id through HAIL_ALERT_COMMAND.
+# That file is a JSON array of arguments, owned by root, and not writable
+# by group or others (mode 644 is the usual one; mode 600 is not readable
+# by the hail user). Copy deploy/systemd/watch.mjs to
+# /usr/local/lib/hail/watch.mjs. The state file is /var/lib/hail/doctor.state
+# unless HAIL_WATCH_STATE says otherwise; another path needs a drop-in
+# ReadWritePaths. Node 22 or newer.
+# STATUS: never installed on a host.
+[Unit]
+Description=Project Hail installation watch
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/hail.env
+StateDirectory=hail
+ExecStart=/usr/bin/node /usr/local/lib/hail/watch.mjs
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

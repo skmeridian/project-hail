@@ -10,6 +10,8 @@ export * from "./types/domain.js";
 export * from "./types/errors.js";
 export * from "./types/capabilities.js";
 export * from "./types/services.js";
+export * from "./types/issueSource.js";
+export * from "./types/issueParts.js";
 export * from "./types/optional.js";
 export * from "./types/webhook.js";
 export * from "./types/transport.js";

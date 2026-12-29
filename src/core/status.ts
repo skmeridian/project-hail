@@ -161,6 +161,7 @@ export const SILENT_WORKER_MS = 120_000;
 export const OVERDUE_MS = 300_000;
 
 const STEPS: Readonly<Record<string, string>> = {
+  "run.build-look": "looking at an issue",
   "run.internal-review": "the review",
   "run.external-review": "the external review",
   "run.external-agent": "the external review by an agent",
