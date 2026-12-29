@@ -32,7 +32,14 @@ const FACTS: StatusFacts = {
 };
 
 const ISSUE: IssueFacts = {
-  ...{ repo: "octo-org/widgets", issue: 12, state: "waiting", reason: null, optedAt: NOW },
+  ...{
+    forge: "main",
+    repo: "octo-org/widgets",
+    issue: 12,
+    state: "waiting",
+    reason: null,
+    optedAt: NOW,
+  },
   ...{ updatedAt: NOW, nextTryAt: null, questionAt: null, planNumber: 0, pullNumber: null },
   ...{ parentIssue: null, part: null, parts: [], waitsFor: null, attempts: 0, round: 1 },
   ...{ held: false, job: null, agent: null },

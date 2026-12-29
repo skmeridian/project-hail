@@ -1,3 +1,4 @@
+import { parseThreadKey } from "../../util/threadKey.js";
 import { plainVersion } from "../buildVersion.js";
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
@@ -20,7 +21,7 @@ import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { plain, short, time } from "./decisions.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
-import { ACTS, issueJsonOf, issuesListText, issueTextOf, spanOf } from "./statusIssues.js";
+import { ACTS, issueJsonOf, issuesListText, issueTextsOf, spanOf } from "./statusIssues.js";
 
 /** The connection string of an account that can read answers and nothing else (`deploy/postgres/reader.sql`). */
 export const ENV_READ_DATABASE_URL = "HAIL_READ_DATABASE_URL";
@@ -184,7 +185,7 @@ export function listOf(list: StatusList, offAfter: number | null): string {
 /** The thread key that the arguments name, null for the list, or undefined for one that names nothing. Pure. */
 export function threadKeyOf(pr: string | undefined, repo: unknown): string | null | undefined {
   if (pr === undefined) return null;
-  if (/^[^\s#/]+\/[^\s#]+#[1-9]\d{0,9}$/u.test(pr)) return pr;
+  if (parseThreadKey(pr) !== null) return pr;
   const number = /^#?([1-9]\d{0,9})$/u.exec(pr)?.[1];
   return number === undefined || typeof repo !== "string" ? undefined : `${repo}#${number}`;
 }
@@ -277,9 +278,14 @@ export const statusCommand: Command = {
     );
     const url = context.env[ENV_READ_DATABASE_URL]?.trim() ?? "";
     const reader = url === "" ? undefined : { connectionString: url, schema: READER_SCHEMA };
-    const [, slug, number] = /^(.+)#(\d+)$/u.exec(threadKey ?? "") ?? [];
+    const named = threadKey === null ? null : parseThreadKey(threadKey);
     const issue =
-      slug === undefined || number === undefined ? null : { repo: slug, number: Number(number) };
+      named === null
+        ? null
+        : {
+            ...{ repo: named.repo, number: named.number },
+            ...(named.forgeId === undefined ? {} : { forge: named.forgeId }),
+          };
     const work = async (db: Db): Promise<number> => {
       if (reader === undefined) context.stderr(`hail: ${FULL_ACCESS}\n`);
       const list = await readStatus(
@@ -330,7 +336,7 @@ export const statusCommand: Command = {
       // One number is a pull request, an issue, or on some code hosts both.
       const found = [
         ...entries.slice(0, 1).map((one) => textOf(one, readAt)),
-        ...list.issues.map((one) => issueTextOf(one, readAt)),
+        ...issueTextsOf(list.issues, readAt),
       ];
       context.stdout(
         found.length > 0

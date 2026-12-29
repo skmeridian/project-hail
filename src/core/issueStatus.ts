@@ -23,6 +23,8 @@ export type IssueStatusState = (typeof ISSUE_STATUS_STATES)[number];
 
 /** What the database holds about one issue, read in one snapshot. Codes, numbers and times only. */
 export interface IssueFacts {
+  /** The code host by its name in the configuration. */
+  readonly forge: string;
   readonly repo: string;
   readonly issue: number;
   readonly state: BuildItemState;
@@ -100,6 +102,15 @@ const IN_LINE: ReadonlySet<string> = new Set([
   "build-planned",
   "build-ready",
 ]);
+/** Reasons to wait that do not end by themselves, and who ends them. */
+const WAITS_FOR: ReadonlyMap<string, WhoActs> = new Map([
+  ["build-disabled", "operator"],
+  ["build-no-agent", "operator"],
+  ["build-not-opted-in", "maintainer"],
+  ["build-parent-not-opted-in", "maintainer"],
+  ["build-unsupported", "operator"],
+  ["issue-repository-moved", "operator"],
+]);
 /** What a state says when the row names no reason. */
 const PLAIN: Readonly<Record<BuildItemState, string>> = {
   waiting: "build-opted-in",
@@ -164,7 +175,7 @@ function answerOf(facts: IssueFacts, code: string, words: IssueCommandWords): An
     case "waiting":
     case "ready":
       // A look that runs now changes nothing about what the issue waits for.
-      if (!IN_LINE.has(code)) return { state: "waiting", who: "nobody" };
+      if (!IN_LINE.has(code)) return { state: "waiting", who: WAITS_FOR.get(code) ?? "nobody" };
       return { state: "queued", who: "nobody", since: facts.optedAt ?? facts.updatedAt };
   }
 }

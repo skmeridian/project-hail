@@ -19,14 +19,18 @@ export function spanOf(from: Date, to: Date): string {
 }
 
 const MAX_NAME = 200;
-const nameOf = ({ facts }: IssueStatusEntry): string =>
-  `${plain(facts.repo.slice(0, MAX_NAME))}#${String(facts.issue)}`;
+/** As a thread key names it; with the code host only where the answer has issues of several. */
+const nameOf = ({ facts }: IssueStatusEntry, withHost = false): string =>
+  `${plain(facts.repo.slice(0, MAX_NAME))}#${String(facts.issue)}${withHost ? `@${plain(facts.forge.slice(0, MAX_NAME))}` : ""}`;
+const severalHosts = (entries: readonly IssueStatusEntry[]): boolean =>
+  new Set(entries.map(({ facts }) => facts.forge)).size > 1;
 
 /** One issue for `--json`. The shape is a contract with scripts and assistants. */
 export function issueJsonOf(entry: IssueStatusEntry): Record<string, unknown> {
   const { facts, status } = entry;
   return {
     issue: nameOf(entry),
+    forge: facts.forge,
     state: status.state,
     whoActs: status.who,
     cause: status.cause,
@@ -55,13 +59,19 @@ function headline(entry: IssueStatusEntry): string {
   return `${ACTS[status.who]}. ${looks}${status.cause}${front}`;
 }
 
+/** Issues for people, one text each. */
+export function issueTextsOf(entries: readonly IssueStatusEntry[], now: Date): string[] {
+  const withHost = severalHosts(entries);
+  return entries.map((entry) => issueTextOf(entry, now, withHost));
+}
+
 /** One issue for people. The first two lines are the answer. */
-export function issueTextOf(entry: IssueStatusEntry, now: Date): string {
+export function issueTextOf(entry: IssueStatusEntry, now: Date, withHost = false): string {
   const { facts, status } = entry;
   const age =
     status.since === null ? "" : `Since ${time(status.since)} (${spanOf(status.since, now)}). `;
   const move = status.command === null ? "" : `To move it, write ${status.command} on the issue.`;
-  const lines = [`Issue ${nameOf(entry)}: ${headline(entry)}`, `${age}${move}`.trim()];
+  const lines = [`Issue ${nameOf(entry, withHost)}: ${headline(entry)}`, `${age}${move}`.trim()];
   if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
   if (status.nextLookAt !== null) lines.push(`Hail looks again: ${time(status.nextLookAt)}`);
   if (facts.pullNumber !== null) lines.push(`Pull request: #${String(facts.pullNumber)}`);
@@ -91,11 +101,12 @@ export function issuesListText(
   most: number,
 ): string {
   if (total === 0) return "";
+  const withHost = severalHosts(entries);
   const rows = entries.slice(0, most).map((entry) => {
     const { state, since, command } = entry.status;
     const age = since === null ? "" : `, for ${spanOf(since, readAt)}`;
     const move = command === null ? "" : ` Write ${command} on the issue.`;
-    return `${nameOf(entry)}  ${state}${age}: ${headline(entry)}${move}\n`;
+    return `${nameOf(entry, withHost)}  ${state}${age}: ${headline(entry)}${move}\n`;
   });
   const states = [...counts].map(([state, count]) => `${String(count)} ${state}`).join(", ");
   const rest = total - rows.length;

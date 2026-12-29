@@ -13,6 +13,8 @@ export interface IssueReadFilter {
   readonly repo?: string;
   /** One issue, whatever its state. Omitted: the unfinished ones and those that stopped lately. */
   readonly number?: number;
+  /** Only this code host. Omitted: every one, as a name can be used on several. */
+  readonly forge?: string;
 }
 
 /** The most issues one answer reads. */
@@ -20,14 +22,14 @@ export const MAX_ISSUE_READ = 1_000;
 
 /**
  * One row per issue. `$1` repositories, `$2` one repository, `$3` one number,
- * `$4` most rows. It runs over the tables and over the reader's views, so it
+ * `$4` most rows, `$5` one code host. It runs over the tables and over the reader's views, so it
  * may name only columns that both have. The thread key is that of
  * `formatIssueThreadKey`. The names in the JSON are those of
  * {@link IssueFacts}; its times are told by {@link DATES}.
  */
 const READ_ISSUES = `
 SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
-    'repo', b.repo, 'issue', b.issue, 'state', b.state, 'reason', b.reason,
+    'forge', b.forge, 'repo', b.repo, 'issue', b.issue, 'state', b.state, 'reason', b.reason,
     'optedAt', b.opted_at, 'updatedAt', b.updated_at, 'nextTryAt', b.next_try_at,
     'questionAt', b.question_at, 'planNumber', b.plan_number, 'pullNumber', b.pull_number,
     'parentIssue', b.parent_issue, 'part', b.part, 'waitsFor', b.waits_for,
@@ -51,6 +53,7 @@ FROM build_item b
 CROSS JOIN LATERAL (SELECT 'issue:' || b.forge || '@' || b.repo_id || '#' || b.issue AS key) k
 WHERE ($1::text[] IS NULL OR lower(b.repo) = ANY ($1))
   AND ($2::text IS NULL OR lower(b.repo) = lower($2))
+  AND ($5::text IS NULL OR b.forge = $5)
   AND CASE WHEN $3::integer IS NOT NULL THEN b.issue = $3
            ELSE b.state <> 'done' AND (b.state <> 'stopped' OR b.updated_at >= now() - interval '7 days') END
 ORDER BY b.held IS NULL AND b.state NOT IN ('question', 'stopped'), b.updated_at DESC, b.repo, b.issue
@@ -76,7 +79,7 @@ export async function readIssueStatuses(
 ): Promise<{ readonly entries: readonly IssueStatusEntry[]; readonly total: number }> {
   const { rows } = await tx.query<{ total: number; facts: string }>(READ_ISSUES, [
     ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.repo ?? null],
-    ...[filter.number ?? null, MAX_ISSUE_READ],
+    ...[filter.number ?? null, MAX_ISSUE_READ, filter.forge ?? null],
   ]);
   const entries = rows.map((row): IssueStatusEntry => {
     // The shape is that of the statement above, which names every key.

@@ -34,7 +34,7 @@ export interface StatusFilter {
   /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in or switched off. */
   readonly threadKey?: string;
   /** One issue by its repository and number, whatever its state. Omitted: the unfinished ones and those that stopped lately. */
-  readonly issue?: { readonly repo: string; readonly number: number };
+  readonly issue?: { readonly repo: string; readonly number: number; readonly forge?: string };
 }
 
 /** One pull request with its facts. */

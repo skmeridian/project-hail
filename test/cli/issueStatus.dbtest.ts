@@ -78,6 +78,7 @@ describe("issue status reader", () => {
     await add(15, "stopped", { reason: "build-stopped", updated_at: "2026-01-01T00:00:00Z" });
     await add(16, "done", { reason: "build-done" });
     await add(12, "waiting", { repo_id: "99", repo: "octo-org/gadgets" });
+    await add(16, "done", { forge: "other", repo_id: "5", reason: "build-done" });
     const key = formatIssueThreadKey("main", "4711", 13);
     const { rows } = await owner.db.query<{ id: string }>(
       `INSERT INTO job (kind, dedupe_key, thread_key, state, claimed_by, claimed_at, heartbeat_at)
@@ -131,9 +132,11 @@ describe("issue status reader", () => {
     assert.equal((await both({ repos: [] })).issueTotal, 0);
     const one = { repo: "Octo-Org/Widgets", number: 16 };
     const done = await both({ repos: null, threadKey: "octo-org/widgets#16", issue: one });
+    assert.equal(done.issues.length, 2, "the same name on two code hosts");
+    const there = await both({ repos: null, issue: { ...one, forge: "other" } });
     assert.deepEqual(
-      done.issues.map(({ status }) => status.state),
-      ["done"],
+      there.issues.map(({ facts }) => facts.forge),
+      ["other"],
     );
     assert.equal((await both({ repos: ["octo-org/gadgets"], issue: one })).issueTotal, 0);
   });
@@ -142,7 +145,7 @@ describe("issue status reader", () => {
     const { rows } = await reader.query<{ all: string }>(
       "SELECT to_jsonb(b)::text AS all FROM build_item b",
     );
-    assert.equal(rows.length, 7);
+    assert.equal(rows.length, 8);
     assert.ok(rows.every((row) => !row.all.includes(SECRET)));
     for (const column of [
       "plan",

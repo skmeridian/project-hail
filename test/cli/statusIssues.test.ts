@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { issueJsonOf, issuesListText, issueTextOf } from "../../src/cli/commands/statusIssues.js";
+import { threadKeyOf } from "../../src/cli/commands/status.js";
+
+import {
+  issueJsonOf,
+  issuesListText,
+  issueTextOf,
+  issueTextsOf,
+} from "../../src/cli/commands/statusIssues.js";
 import { safeJson } from "../../src/cli/untrustedText.js";
 import { issueStatusOf } from "../../src/core/issueStatus.js";
 import type { IssueFacts } from "../../src/core/issueStatus.js";
@@ -9,7 +16,13 @@ import type { IssueFacts } from "../../src/core/issueStatus.js";
 const NOW = new Date("2026-12-29T12:00:00.000Z");
 const entry = (over: Partial<IssueFacts>) => {
   const facts: IssueFacts = {
-    ...{ repo: "octo-org/widgets", issue: 12, state: "question", reason: "build-plan-approval" },
+    ...{
+      forge: "main",
+      repo: "octo-org/widgets",
+      issue: 12,
+      state: "question",
+      reason: "build-plan-approval",
+    },
     ...{ optedAt: null, updatedAt: new Date("2026-12-29T10:00:00Z"), nextTryAt: null },
     ...{ questionAt: new Date("2026-12-29T11:30:00Z"), planNumber: 2, pullNumber: null },
     ...{ parentIssue: null, part: null, parts: [], waitsFor: null, attempts: 1, round: 1 },
@@ -51,6 +64,14 @@ describe("issues in the answer of hail status", () => {
     assert.equal(issuesListText([], 0, new Map(), NOW, 50), "");
   });
 
+  it("names the code host only when the issues are on several", () => {
+    const pair = [entry({}), entry({ forge: "other" })];
+    assert.match(issueTextsOf(pair, NOW).join(""), /#12@main: [^]*#12@other: /u);
+    assert.match(issuesListText(pair, 2, new Map(), NOW, 50), /#12@main {2}[^]*#12@other {2}/u);
+    assert.doesNotMatch(issueTextsOf(pair.slice(1), NOW).join(""), /@other/u);
+    assert.equal(pair.map(issueJsonOf)[1]?.["forge"], "other");
+  });
+
   it("lets no stored text steer a terminal or fill it", () => {
     const hostile = entry({ repo: `octo\u001b[2J${"x".repeat(9_000)}`, reason: "do\u001b this" });
     const text = issueTextOf(hostile, NOW) + issuesListText([hostile], 1, new Map(), NOW, 50);
@@ -59,5 +80,13 @@ describe("issues in the answer of hail status", () => {
       assert.ok(!out.includes("do this"));
       assert.ok(out.length < 3_000);
     }
+  });
+});
+
+describe("the name of a pull request or an issue", () => {
+  it("takes the code host behind the number, as Hail writes it", () => {
+    assert.equal(threadKeyOf("octo-org/widgets#12@other", undefined), "octo-org/widgets#12@other");
+    assert.equal(threadKeyOf("#12", "octo-org/widgets"), "octo-org/widgets#12");
+    assert.equal(threadKeyOf("octo-org/widgets@other#12", undefined), undefined);
   });
 });

@@ -11,7 +11,7 @@ const LABELLED = ago(300);
 const CHANGED = ago(20);
 
 export const factsOf = (over: Partial<IssueFacts> = {}): IssueFacts => ({
-  ...{ repo: "octo-org/widgets", issue: 12, state: "waiting", reason: null },
+  ...{ forge: "main", repo: "octo-org/widgets", issue: 12, state: "waiting", reason: null },
   ...{ optedAt: LABELLED, updatedAt: CHANGED, nextTryAt: null, questionAt: null },
   ...{ planNumber: 0, pullNumber: null, parentIssue: null, part: null, parts: [] },
   ...{ waitsFor: null, attempts: 0, round: 1, held: false, job: null, agent: null },
@@ -118,6 +118,12 @@ describe("how an issue stands", () => {
     assert.match(doing ?? "", /other/u);
     assert.doesNotMatch(doing ?? "", /evil/u);
     assert.equal(say({ state: "ready", job: CLAIMED, agent }).doing, null);
+  });
+
+  it("names who ends a wait that does not end by itself", () => {
+    assert.equal(say({ reason: "build-no-agent", nextTryAt: ago(-60) }).who, "operator");
+    assert.equal(say({ reason: "build-not-opted-in" }).who, "maintainer");
+    assert.equal(say({ reason: "build-no-budget", nextTryAt: ago(-60) }).who, "nobody");
   });
 
   it("says what it does not know, and repeats no text that is no code", () => {
