@@ -214,13 +214,28 @@ export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
   );
 }
 
+/**
+ * Whether a row stands in front of the ready ones. One that waits does only
+ * while a place is left after all that are ready: it could not start, and
+ * both would wait for each other.
+ */
+function mayGoFirst({ row }: LookRow, input: DecideLookInput): boolean {
+  if (row.state === "ready" || !input.openCount.ok) return true;
+  const ready = input.rows.filter((item) => item.row.state === "ready").length;
+  return input.maxOpenPrs - input.openCount.value - ready > 0;
+}
+
 /** Whether it is this issue's turn. An issue that waits for something does not hold up the rest. */
 function turn(input: DecideLookInput, issue: number): LookDecision | null {
   if ((input.rows.find(({ row }) => row.issue === issue)?.rank ?? null) === null)
     return unreadWait(input, "build-rank-unread", "The place of the issue could not be read.");
+  // One that is ready has its place already, so the others that are ready do not take it away.
+  const placed = input.row?.state === "ready";
   const ranked = rankBuilds(
     input.rows.flatMap((item) =>
-      item.rank !== null && (item.row.issue === issue || wantsSlot(item, input.now))
+      item.rank !== null &&
+      (item.row.issue === issue ||
+        (wantsSlot(item, input.now) && (!placed || mayGoFirst(item, input))))
         ? [item.rank]
         : [],
     ),
@@ -239,8 +254,6 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
       ...say("look at another", "build-not-next", "Another issue is first in line."),
       issue: first.number,
     };
-  // One that is ready has its place already, so the others that are ready do not take it away.
-  const placed = input.row?.state === "ready";
   const coming = input.rows.filter(
     ({ row }) =>
       row.issue !== issue && (row.state === "building" || (row.state === "ready" && !placed)),

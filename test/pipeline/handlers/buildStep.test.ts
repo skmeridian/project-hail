@@ -254,6 +254,20 @@ describe("the build of an issue", () => {
     assert.equal((await t.s.look(13)).reason, "build-planned");
   });
 
+  it("hands the slot to a ready issue before one that waits", async () => {
+    const t = await ready({ runsLost: 2 });
+    t.s.issue(11);
+    await t.s.stands(11);
+    t.s.issue(13);
+    await t.s.stands(13, { state: "ready", reason: "build-planned" });
+    await t.dies();
+    assert.equal((await t.s.look()).reason, "build-runs-lost");
+    assert.deepEqual(
+      t.s.next.map(({ payload }) => (payload as { issue: number }).issue),
+      [13],
+    );
+  });
+
   it("keeps the count of lost workers over a new plan for a base that moved", async () => {
     const t = await ready({ runsLost: 2, turnsBegun: 1 });
     t.moves(false);

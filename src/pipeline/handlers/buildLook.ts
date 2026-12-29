@@ -28,7 +28,7 @@ import { questionOf, readBuild } from "./buildFacts.js";
 import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { buildStep, NEW_BUILD, NO_BUILD, triedEnough } from "./buildStep.js";
+import { buildStep, NEW_BUILD, NO_BUILD } from "./buildStep.js";
 import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
 import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
@@ -154,11 +154,15 @@ function done(ctx: HandlerContext, code: string, sentence: string, next?: NewJob
 const lookAt = ({ deps, repo, key }: BuildScope, issue: number): NewJob =>
   buildLookJob(repo, key.repoId, issue, deps.forges.defaultForgeId);
 
-/** A look for an issue that wants the slot now. That look finds the first one in line. */
+/**
+ * A look for an issue that wants the slot now. That look finds the first one
+ * in line. One that is ready comes before one that waits, which may find no place.
+ */
 function another({ scope }: Look, { input }: BuildQuestion): NewJob | null {
-  const found = input.rows.find(
+  const wanting = input.rows.filter(
     (item) => item.row.issue !== scope.key.issue && wantsSlot(item, input.now),
   );
+  const found = wanting.find(({ row }) => row.state === "ready") ?? wanting[0];
   return found === undefined ? null : lookAt(scope, found.row.issue);
 }
 
@@ -587,7 +591,8 @@ async function setAside(look: Look, error: unknown): Promise<void> {
   const next = look.question === null ? null : another(look, look.question);
   // The answer of a build stays usable, so an error is no attempt. One that never ends is.
   const since = row.uncheckedSince ?? now;
-  const lasts = row.state === "building" && triedEnough(row, now, scope.build.unreadWaitMs);
+  const lasts =
+    row.state === "building" && now.getTime() - since.getTime() >= scope.build.unreadWaitMs;
   if (own && (retryClass === "fatal" || lasts)) {
     const reason = "build-look-failed";
     const run = row.failure?.reason === reason ? row.failure.run + 1 : 1;
@@ -605,10 +610,7 @@ async function setAside(look: Look, error: unknown): Promise<void> {
       look,
       row,
       "ready",
-      {
-        ...{ reason: "build-paused", nextTryAt },
-        ...{ uncheckedSince: since, uncheckedTries: row.uncheckedTries + 1 },
-      },
+      { reason: "build-paused", uncheckedSince: since, nextTryAt },
       next,
     );
     return;

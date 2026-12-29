@@ -38,7 +38,7 @@ const after = (at: Date, ms: number): Date => new Date(at.getTime() + ms);
 const MOST_UNCHECKED = 20;
 
 /** Whether the host has tried for too long to find out about a build. `row` is before this try. */
-export function triedEnough(
+function triedEnough(
   { uncheckedSince, uncheckedTries }: BuildItem,
   now: Date,
   waitMs: number,
