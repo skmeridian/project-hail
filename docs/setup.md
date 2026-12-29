@@ -403,7 +403,8 @@ Install the backup script and units. Its dump contains database state, but not t
 - A down notice delivered from outside the machine is not built.
 
 ```sh
-sudo install -d -o hail -g hail -m 0700 /var/backups/hail /usr/local/lib/hail
+sudo install -d -o hail -g hail -m 0700 /var/backups/hail
+sudo install -d -o root -g root -m 0755 /usr/local/lib/hail
 sudo install -m 0755 /opt/hail/deploy/systemd/backup.mjs /usr/local/lib/hail/backup.mjs
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-backup.service /etc/systemd/system/hail-backup.service
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-backup.timer /etc/systemd/system/hail-backup.timer
