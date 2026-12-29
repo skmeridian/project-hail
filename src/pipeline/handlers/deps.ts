@@ -1,3 +1,4 @@
+import type { BuildItemStore } from "../../core/buildItems.js";
 import type { ShadowDecisionStore } from "../../core/shadowDecisions.js";
 import { COMMENT_HOLD_WORD } from "../../util/holdTag.js";
 import type { AuditStore } from "../../authz/audit.js";
@@ -362,6 +363,12 @@ export interface HandlerDeps {
   readonly audit: AuditStore;
   /** What shadow mode would have decided, for the operator. No handler reads it. */
   readonly shadowDecisions: ShadowDecisionStore;
+  /**
+   * What Hail remembers of the issues it builds, for jobs about a pull
+   * request. It needs only Postgres, so every worker has it: one without
+   * agents must know a pull request that Hail built as well.
+   */
+  readonly builds: Pick<BuildItemStore, "begun" | "byPullNumber">;
   readonly commandSpend: CommandSpendStore;
   readonly commandConsent: CommandConsentStore;
   /** The live permission lookup of a forge, or undefined where the adapter has none (grants nothing). */

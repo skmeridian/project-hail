@@ -144,6 +144,7 @@ export async function setup(
     },
   };
   Object.assign(w.deps.agentStep, { planning });
+  w.builds = items;
   const show = (issue: IssueView): void => {
     views.set(issue.number, issue);
     source.put({ repo, number: issue.number }, { kind: "issue", issue });

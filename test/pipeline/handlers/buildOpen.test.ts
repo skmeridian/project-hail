@@ -39,7 +39,7 @@ function scene(
     return found as never;
   };
   const begun = () => Promise.resolve([]);
-  Object.assign(h.deps.agentStep, { planning: { items: { byPullNumber, begun } } });
+  Object.assign(h.stage, { builds: { byPullNumber, begun } });
   // The consent of such a pull request has tests of its own.
   Object.assign(h.stage, {
     readConsent: () =>

@@ -46,6 +46,7 @@ export type HandlerStores = Pick<
   | "commandSpend"
   | "commandConsent"
   | "shadowDecisions"
+  | "builds"
 >;
 
 /** What {@link composeHandlerDeps} needs besides the stores. */
@@ -273,7 +274,6 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
       const commitsOf = host.prs.commits?.bind(host.prs);
       const branchChanges = host.prs.branchChanges?.bind(host.prs);
       const stableId = host.repo.stableId?.bind(host.repo);
-      const items = input.agentStep.planning?.items;
       return createConsentReader({
         ...settings.consentContext,
         ...(settings.optInByRole === undefined ? {} : { optInByRole: settings.optInByRole }),
@@ -287,13 +287,13 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         ...(commitsOf === undefined ? {} : { commitsOf }),
         ...(branchChanges === undefined ? {} : { branchChanges }),
         ownPushes: (threadKey) => readOwnPushes(stores.effects, threadKey),
-        ...(stableId === undefined || items === undefined
+        ...(stableId === undefined
           ? {}
           : {
               ownBuildOf: (pull) =>
                 ownBuildOf(
                   {
-                    ...{ items, stableId },
+                    ...{ items: stores.builds, stableId },
                     toldOf: ({ ref }) => toldChanges(stores.effects, threadKeyOf(ref)),
                   },
                   pull,

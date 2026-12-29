@@ -68,6 +68,18 @@ describe("the longest a job may take", () => {
     assert.equal(fixer({}, { commands: [] }), prepared - 7, "nothing to run again");
   });
 
+  it("counts a build with every correction of its own, and nothing where building is off", () => {
+    const checks = {
+      ...{ setup: [command("install", "5m")], commands: [command("test", "4m")] },
+      recheck_timeout: "8m",
+    };
+    const look = (build: Raw) => bound("run.build-look", { checks, build });
+    const once = 100 + 5 + 4 + 2 * 8;
+    assert.equal(look({ enabled: true, corrections: 0 }), 5 + once);
+    assert.equal(look({ enabled: true, corrections: 2 }), 5 + 3 * once);
+    assert.equal(look({}), 0);
+  });
+
   it("counts the agent that settles a conflict and the checks of the merge", () => {
     const checks = {
       setup: [command("install", "5m")],

@@ -1,4 +1,5 @@
 import { DEFAULT_PERMISSION_MATRIX } from "../../../src/authz/matrix.js";
+import { MemoryBuildItemStore } from "../../fakes/memoryBuildItems.js";
 import { MemoryShadowDecisions } from "../../fakes/memoryShadowDecisions.js";
 import { MemoryMergeLine } from "../../fakes/memoryMergeLine.js";
 import { DEFAULT_COMMAND_RATE_LIMITS } from "../../../src/authz/rateLimit.js";
@@ -113,6 +114,8 @@ export interface Harness {
   readonly optIns: MemoryOptInStore;
   readonly limitGrants: MemoryLimitGrantStore;
   readonly shadowDecisions: MemoryShadowDecisions;
+  /** What Hail remembers of its builds. A test may put another store here. */
+  builds: HandlerDeps["builds"];
   readonly audit: MemoryAuditStore;
   readonly commandConsent: MemoryCommandConsentStore;
   readonly permissions: FakePermissionLookup;
@@ -174,6 +177,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     optIns: new MemoryOptInStore(),
     limitGrants: new MemoryLimitGrantStore(),
     shadowDecisions: new MemoryShadowDecisions(),
+    builds: new MemoryBuildItemStore(),
     audit: new MemoryAuditStore(now),
     commandConsent,
     permissions,
@@ -272,6 +276,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       },
       get shadowDecisions() {
         return harness.shadowDecisions;
+      },
+      get builds() {
+        return harness.builds;
       },
       get audit() {
         return harness.audit;
