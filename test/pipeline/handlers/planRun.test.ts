@@ -16,7 +16,13 @@ function ports(overrides: Partial<PlanRunPorts> = {}) {
   const overrideTurn = overrides.agentTurn;
   const rows = new Map<
     string,
-    { raw: string | null; nonce: string; failure?: string; final?: PlanRunResult }
+    {
+      raw: string | null;
+      nonce: string;
+      repaired: boolean;
+      failure?: string;
+      final?: PlanRunResult;
+    }
   >();
   const value: PlanRunPorts = {
     ...overrides,
@@ -130,6 +136,50 @@ test("keeps the repaired answer, not the one that could not be read", async () =
   });
   const result = await runPlan("repaired", setup.value);
   assert.equal(result.kind === "plan" && result.raw, raw());
+});
+
+test("asks again when the repair of an answer never ran, and not when it did", async () => {
+  let reads = 0;
+  let answer = "no";
+  const setup = ports({
+    checkStop: () => {
+      reads += 1;
+      return Promise.resolve(reads === 3 ? "hold" : null);
+    },
+    agentTurn: () => Promise.resolve({ kind: "answer", text: answer, session: { id: "s" } }),
+    repair: () => Promise.resolve("still no"),
+  });
+  assert.equal((await runPlan("cut", setup.value)).kind, "stopped");
+  answer = raw();
+  assert.equal((await runPlan("cut", setup.value)).kind, "plan");
+
+  let calls = 0;
+  const used = ports({
+    agentTurn: () => {
+      calls += 1;
+      return Promise.resolve({ kind: "answer", text: "no", session: { id: "s" } });
+    },
+    repair: () => Promise.resolve("still no"),
+  });
+  assert.equal((await runPlan("used", used.value)).kind, "no-usable-answer");
+  assert.equal((await runPlan("used", used.value)).kind, "no-usable-answer");
+  assert.equal(calls, 1);
+});
+
+test("does not end the plan for a failure that says nothing about the issue", async () => {
+  let transient = true;
+  let calls = 0;
+  const setup = ports({
+    agentTurn: () => {
+      calls += 1;
+      return Promise.resolve({ kind: "failed", reason: "rate-limited", transient });
+    },
+  });
+  assert.equal((await runPlan("limited", setup.value)).kind, "interrupted");
+  transient = false;
+  assert.equal((await runPlan("limited", setup.value)).kind, "no-usable-answer");
+  assert.equal((await runPlan("limited", setup.value)).kind, "no-usable-answer");
+  assert.equal(calls, 2);
 });
 
 test("asks again under the same run id once there is budget", async () => {

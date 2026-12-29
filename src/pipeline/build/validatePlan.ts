@@ -36,6 +36,8 @@ export interface ValidatedPlan {
    * here: `judgePlan` decides them, and a plan that is too big is split.
    */
   readonly refusalReasons: readonly string[];
+  /** Quoted files that could not be read, so nothing is known about their quotes. Read them again. */
+  readonly unread: readonly string[];
 }
 
 const normalise = (text: string): string => text.replace(/\r\n?/gu, "\n");
@@ -56,15 +58,17 @@ function hasLines(lines: readonly string[], quote: string): boolean {
   return lines.some((_, start) => wanted.every((line, n) => lines[start + n] === line));
 }
 
-/** The files the plan would change. */
+const partPaths = (part: PlanAnswer["parts"][number]): string[] => [
+  ...part.files,
+  ...(part.test === undefined ? [] : [part.test.file]),
+];
+
+/** The files the plan would change, its tests included. */
 function changedPaths(plan: PlanAnswer): string[] {
   return [
     ...plan.files,
     ...(plan.test === undefined ? [] : [plan.test.file]),
-    ...plan.parts.flatMap((part) => [
-      ...part.files,
-      ...(part.test === undefined ? [] : [part.test.file]),
-    ]),
+    ...plan.parts.flatMap(partPaths),
   ];
 }
 
@@ -94,16 +98,19 @@ export function validatePlan(plan: PlanAnswer, host: PlanHostFacts): ValidatedPl
     if (file === undefined) refusalReasons.push(`path was not checked: ${path}`);
     else if (!file.confined) refusalReasons.push(`path leaves checkout: ${path}`);
   }
+  const unread = new Set<string>();
   let holds = true;
-  let evidenceRead = true;
   for (const item of plan.evidence) {
     const file = byPath.get(item.file);
-    if (file === undefined || file.kind === "unreadable") evidenceRead = false;
+    if (file === undefined || file.kind === "unreadable") unread.add(item.file);
     else if (linesOf(file)?.[item.line - 1] !== item.quote.trim()) holds = false;
   }
+  const evidenceRead = unread.size === 0;
   if (plan.rule !== undefined) {
-    const lines = linesOf(byPath.get(plan.rule.file));
-    if (lines === null || !hasLines(lines, plan.rule.quote)) {
+    const file = byPath.get(plan.rule.file);
+    const lines = linesOf(file);
+    if (file === undefined || file.kind === "unreadable") unread.add(plan.rule.file);
+    else if (lines === null || !hasLines(lines, plan.rule.quote)) {
       refusalReasons.push(`rule quote does not match ${plan.rule.file}`);
     }
   }
@@ -113,8 +120,7 @@ export function validatePlan(plan: PlanAnswer, host: PlanHostFacts): ValidatedPl
   );
   const top = new Set(plan.files);
   for (const [index, part] of plan.parts.entries()) {
-    const partPaths = [...part.files, ...(part.test === undefined ? [] : [part.test.file])];
-    if (partPaths.some((path) => !top.has(path))) {
+    if (part.files.some((path) => !top.has(path))) {
       refusalReasons.push(`part ${String(index + 1)} names a path outside the plan`);
     }
   }
@@ -135,17 +141,17 @@ export function validatePlan(plan: PlanAnswer, host: PlanHostFacts): ValidatedPl
     question: { ok: true, value: plan.question !== undefined },
     protectedPath: { ok: true, value: protectedPath },
     lines: { ok: true, value: plan.estimatedLines },
-    files: { ok: true, value: plan.files.length },
+    files: { ok: true, value: new Set(changedPaths(plan)).size },
     parts: {
       ok: true,
-      value: plan.parts.map(({ estimatedLines, files }) => ({
-        lines: estimatedLines,
-        files: files.length,
+      value: plan.parts.map((part) => ({
+        lines: part.estimatedLines,
+        files: new Set(partPaths(part)).size,
       })),
     },
     approvalLabels: { ok: false },
     approval: { ok: true, value: null },
     digest: { ok: false },
   };
-  return { facts, refusalReasons };
+  return { facts, refusalReasons, unread: [...unread] };
 }
