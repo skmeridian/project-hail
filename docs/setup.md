@@ -1,6 +1,6 @@
 # Install Hail
 
-This guide installs one Hail worker on Ubuntu 24.04, directly or in WSL2, with GitHub polling and shadow mode. Follow it in order. Hail is pre-alpha and source-available under the PolyForm Small Business License. See [status](status.md) for what has been tried. The systemd units in `deploy/systemd` have not been tried on a real host.
+This guide installs one Hail worker on Ubuntu 24.04, directly or in WSL2, with GitHub polling and shadow mode. Follow it in order. Hail is pre-alpha and source-available under the PolyForm Small Business License. See [status](status.md) for what has been tried. Steps 2 to 12 and the removal were followed in an empty Ubuntu 24.04 container with systemd, with an invented App and no agent signed in. Not tried yet: this guide on a real machine, with a real App, with signed-in agents, or in WSL2.
 
 Examples use invented names such as `octo-org/widgets`, `alice` and `bob`. Replace them with your own values. Never put a password, token or private key on a command line. Type secrets into the named files with an editor. Keep those files out of shell history and terminal output.
 
@@ -8,17 +8,19 @@ Examples use invented names such as `octo-org/widgets`, `alice` and `bob`. Repla
 
 Collect these items in one sitting. The GitHub steps need a person with permission to create and install a GitHub App. Keep a practice repository for the first live step.
 
-| Item             | Have ready                                                                                                                                                        |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host             | Ubuntu 24.04 with systemd, directly or as a WSL2 distribution. In WSL, the distribution name used below is exactly `Ubuntu`.                                      |
-| GitHub           | An account that owns the repositories or manages its GitHub Apps; repository names; numeric IDs and logins of trusted maintainers; one empty practice repository. |
-| Agents           | The CLI programs to use and their subscription or API-key sign-in method. A person must complete browser-based sign-in as `hail-agent`.                           |
-| Postgres         | Docker on this host. This guide runs the pinned Postgres 17 image locally.                                                                                        |
-| GitHub settings  | The branch protection/check policy and the opt-in label name. The example uses label `hail`.                                                                      |
-| App              | The App's exact permissions, event subscriptions, private key, and install selection listed in step 7.                                                            |
-| Repository setup | Create the opt-in label and require pull requests and checks on the default branch.                                                                               |
-| SSH              | A public key for the person who will complete agent sign-in, and a way to reach the host over SSH.                                                                |
-| Capacity         | Free disk for Hail's workspace and cache. If the machine has 10 GB of memory or less, set `jobs.concurrency: 1`.                                                  |
+| Item             | Have ready                                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host             | Ubuntu 24.04 with systemd, directly or as a WSL2 distribution. In WSL, the distribution name used below is exactly `Ubuntu`.                            |
+| GitHub           | An account that owns the repositories or manages its GitHub Apps; repository names; logins of trusted maintainers; one practice repository (see below). |
+| Agents           | The CLI programs to use and their subscription or API-key sign-in method. A person must complete browser-based sign-in as `hail-agent`.                 |
+| Postgres         | Docker on this host. This guide runs the pinned Postgres 17 image locally.                                                                              |
+| GitHub settings  | The branch protection/check policy and the opt-in label name. The example uses label `hail`.                                                            |
+| App              | The App's exact permissions, event subscriptions, private key, and install selection listed in step 7.                                                  |
+| Repository setup | Create the opt-in label and require pull requests and checks on the default branch.                                                                     |
+| SSH              | Only when the sign-in is done from another machine: a public key for that person, and a way to reach the host over SSH.                                 |
+| Capacity         | Free disk for Hail's workspace and cache. If the machine has 10 GB of memory or less, set `jobs.concurrency: 1`.                                        |
+
+The **practice repository** is where Hail works first. It needs a small project whose tests run with one command, a CI workflow that runs them on pull requests, and one open pull request of a trusted maintainer with a small change. Nothing in it may matter to anybody.
 
 Hail refuses to start in WSL while it can reach Windows drives or programs. In WSL2, write this to `/etc/wsl.conf` inside Ubuntu (all settings are described in [Microsoft's documentation](https://learn.microsoft.com/windows/wsl/wsl-config)):
 
@@ -87,7 +89,7 @@ sudo install -d -o hail-agent -g hailwork -m 0700 /var/lib/hail-signin/claude /v
 
 The agent account can walk through the work folder and not write in it: Hail opens only the folders that a job needs.
 
-Set up public-key-only SSH access to `hail-agent`. Put the person's public key in a file on the host, then install it and set the SSH rule:
+**In WSL, or when you always work on the machine itself, skip the rest of this step** and use `sudo -iu hail-agent` in step 6. Otherwise set up public-key-only SSH access to `hail-agent`. Put the person's public key in a file on the host, then install it and set the SSH rule:
 
 ```sh
 sudo install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
@@ -163,25 +165,28 @@ Install the agent CLIs that you will use for all users of the machine. With npm,
 sudo npm install -g @anthropic-ai/claude-code @openai/codex
 ```
 
-Sign in over SSH as `hail-agent`. Hail's SSH account is only for the person doing vendor authentication. Agent processes run as `hail-agent` and cannot read the App key under `/etc/hail`.
+Open a shell as `hail-agent`: `sudo -iu hail-agent` on the machine itself and in WSL, or `ssh hail-agent@HOST` from another machine, where `HOST` is the address of this one. The sign-in belongs to this account. It cannot read the App key under `/etc/hail`.
 
-```sh
-ssh hail-agent@HOST
-```
-
-Set the matching directory and run only the sign-in command for the selected CLI. Do not run commands for CLIs you will not configure. The commands below are for the bundled Claude and Codex adapters; use [runners](runners.md) before configuring another adapter.
+No browser is needed on this machine. Each command below shows a link. Open it in a browser anywhere, sign in there, and type the code that is asked for: Claude's into the terminal, the one that Codex shows into the browser. Run only the lines of the agents that you use. For another agent see [runners](runners.md#bundled-adapters) and its maker's documentation.
 
 ```sh
 export CLAUDE_CONFIG_DIR=/var/lib/hail-signin/claude
 export CODEX_HOME=/var/lib/hail-signin/codex
 claude auth login
-codex login
+codex login --device-auth
+```
+
+Then, in the same shell, ask each one whether it is signed in:
+
+```sh
+claude auth status
+codex login status
 exit
 ```
 
-The command names and environment variables for bundled adapters are in [runners.md](runners.md#bundled-adapters). If the CLI or sign-in method is not specified there, see the vendor's documentation. For API-key authentication, type the key into `/etc/hail/hail.env` later; do not put it in a command or a sign-in file. Replace `HOST` with the host's address. Run only the sign-in command for the CLI you selected.
+With an API key instead of a subscription, skip the sign-in and type the key into `/etc/hail/hail.env` in step 7. Do not put it in a command.
 
-**It worked when** the CLI's sign-in flow reports success and the files remain under `/var/lib/hail-signin` owned by `hail-agent`.
+**It worked when** each status command says that it is signed in, with the account you expect. `hail doctor` checks that the programs are there; it does not check the sign-in, so do not skip these two commands.
 
 ## 7. GitHub App
 
@@ -199,25 +204,37 @@ Give the App these repository permissions; every other permission is **No access
 | Commit statuses | Read-only                      |
 | Actions         | Read-only                      |
 
-Subscribe to these events: `issue_comment`, `issues`, `pull_request`, `pull_request_review`, `push`, `check_suite`, `workflow_run`. Hail polling is the path used here; webhook delivery is not configured.
+Subscribe to no events: this install asks GitHub every two minutes and receives nothing. The events for webhooks are in [GitHub](forges/github.md#webhooks).
 
-Download the private key and save it in a protected editor buffer. Prepare the destination, edit it, then set the ownership and mode. Create the environment file from this checkout's template:
+Generate a private key on the App's page. GitHub downloads a file. The second command below opens an editor: paste the whole text of that file, save, and then delete the download. The last two make the settings file of the service, with the address of the database in it:
 
 ```sh
 sudo install -o hail -g hail -m 0600 /dev/null /etc/hail/app-key.pem
 sudoedit /etc/hail/app-key.pem
-sudo install -o root -g root -m 0600 /opt/hail/deploy/systemd/hail.env.example /etc/hail/hail.env
-sudo sh -c 'sed -i "s#^HAIL_DATABASE_URL=.*#HAIL_DATABASE_URL=postgres://hail:$(cat /etc/hail/db-password)@127.0.0.1:5432/hail#" /etc/hail/hail.env'
+sudo sh -c 'umask 077; { grep -v "^HAIL_DATABASE_URL=" /opt/hail/deploy/systemd/hail.env.example; printf "HAIL_DATABASE_URL=postgres://hail:%s@127.0.0.1:5432/hail\n" "$(cat /etc/hail/db-password)"; } > /etc/hail/hail.env'
 sudoedit /etc/hail/hail.env
 ```
 
-The second command fills in the address of the database. In the editor keep `HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml` and add the lines for the agents that you signed in: `CLAUDE_CONFIG_DIR=/var/lib/hail-signin/claude` and `CODEX_HOME=/var/lib/hail-signin/codex`. Type any API key there with the needed variable name. Never display either file.
+In the last editor keep `HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml` and add the lines for the agents that you signed in: `CLAUDE_CONFIG_DIR=/var/lib/hail-signin/claude` and `CODEX_HOME=/var/lib/hail-signin/codex`. Type any API key there with the needed variable name. Never display either file.
 
 **It worked when** the App installation shows only the selected repositories and its permissions match the table, and `sudo stat -c '%a %U:%G' /etc/hail/app-key.pem /etc/hail/hail.env` reports `600 hail:hail` and `600 root:root`. Exact operation-to-permission mapping and event intake details are in [GitHub](forges/github.md).
 
 ## 8. Configuration
 
-Save this configuration as `/etc/hail/hail.config.yaml`, then replace every `CHANGE` value. It is a complete shadow configuration for one GitHub repository.
+Save the configuration below as `/etc/hail/hail.config.yaml`, then replace every `CHANGE` value. It is a complete shadow configuration for one GitHub repository. Begin with the practice repository.
+
+Hail knows accounts by number. These commands print the numbers; run them where the [GitHub command line](https://cli.github.com) is signed in, which need not be this machine:
+
+```sh
+gh api users/LOGIN --jq .id
+gh api 'users/APP-NAME[bot]' --jq .id
+gh api repos/OWNER/REPO/commits/COMMIT/check-runs --jq '.check_runs[] | {name, app: .app.id}'
+```
+
+- **A maintainer's `id`** is what the first one prints for that person's login.
+- **`bot_id`** is what the second one prints. `APP-NAME` is the App's name in small letters with `-` for each space. It is not the App ID, and never your own number: Hail would take you for itself.
+- **`app_id`** is the App ID on the App's page.
+- **`required`** needs the name and the app of the check, from the third one. `COMMIT` is a commit on which the check has run. For GitHub Actions the source is `app:<that number>:workflow:<path of the workflow file>`.
 
 ```sh
 sudo install -o root -g hail -m 0640 /dev/null /etc/hail/hail.config.yaml
@@ -314,7 +331,7 @@ sudo chmod 0640 /etc/hail/hail.config.yaml
 
 The App key is named only by a `file:` secret reference; agents run as `hail-agent`, which cannot read `/etc/hail/app-key.pem`. No secret goes in YAML.
 
-**It worked when** the YAML names one repository, the configured GitHub App, the `hail-agent` run_as user, and shadow mode. Full key meanings are in [configuration](configuration.md).
+**It worked when** `sudo hail-admin config check` says `configuration is valid`. Full key meanings are in [configuration](configuration.md).
 
 ## 9. Sudo rule and systemd drop-in
 
@@ -329,7 +346,13 @@ sudo install -d -o root -g root -m 0755 /etc/systemd/system/hail-worker@agent.se
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-worker-run-as.conf /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
 ```
 
-Edit `run-as.conf` so that its `ReadWritePaths` line is `ReadWritePaths=/home/hail-agent /var/lib/hail /var/lib/hail-signin`. The service does not start when a folder named there is missing. Keep `InaccessiblePaths=-/run/user`. Apply this drop-in only to `hail-worker@agent`, never to a short worker. Its other hardening exceptions are required for the launcher; see [runners: running as another user](runners.md#running-as-another-user).
+Add the folder with the sign-ins to the ones that the service may write to:
+
+```sh
+sudo sed -i 's#^ReadWritePaths=.*#ReadWritePaths=/home/hail-agent /var/lib/hail /var/lib/hail-signin#' /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
+```
+
+The service does not start when a folder named there is missing. Keep `InaccessiblePaths=-/run/user`. Apply this drop-in only to `hail-worker@agent`, never to a short worker. Its other hardening exceptions are required for the launcher; see [runners: running as another user](runners.md#running-as-another-user).
 
 **It worked when** `sudo visudo -cf /etc/sudoers.d/hail-agent` reports the file parsed OK.
 
@@ -342,9 +365,9 @@ sudo hail-admin migrate
 sudo hail-admin doctor
 ```
 
-`hail doctor` checks the database, config, repository access, agent programs and sign-ins, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips forge access, CLI version and sign-in probes, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker. In shadow mode some run_as isolation problems are warnings; do not treat those as a successful safe setup.
+`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips forge access, CLI version and sign-in probes, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
 
-**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. Warnings about events, the janitor and the backup go away after steps 11 and 12.
+**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; they go away after steps 11 and 12. **At any other warning stop** and settle it first.
 
 ## 11. Services
 
@@ -355,9 +378,20 @@ sudo install -m 0644 /opt/hail/deploy/systemd/hail-worker@.service /etc/systemd/
 sudo systemctl daemon-reload
 sudo systemctl enable --now hail-worker@agent
 sudo systemctl status hail-worker@agent --no-pager
+systemctl show hail-worker@agent -p ReadWritePaths -p NoNewPrivileges
+sudo journalctl -u hail-worker@agent -n 100 --no-pager | grep -i -E 'warn|refus'
 ```
 
-**It worked when** systemd reports `active (running)` and `sudo journalctl -u hail-worker@agent -n 30 --no-pager` shows a worker start without a configuration or isolation refusal. After three minutes `sudo hail-admin doctor` has no problem lines.
+**It worked when** systemd reports `active (running)`, the paths are the three of step 9 with `NoNewPrivileges=no`, and the last command prints nothing about `run_as`, the workspace or a readable file. In shadow mode the worker only warns when the agents are not kept apart from Hail's files, and goes on. **Do not go on:** in live mode it would refuse. After three minutes `sudo hail-admin doctor` has no problem lines.
+
+**A change of the configuration needs a restart of the worker,** except the ones that stop something (step 14). `hail doctor` reads the file anew each time, so it can be content while the worker still works with the old one:
+
+```sh
+sudo hail-admin config check
+sudo systemctl restart hail-worker@agent
+```
+
+The restart waits for the running job, up to 130 minutes.
 
 ## 12. Backup and watcher
 
@@ -394,7 +428,29 @@ sudo install -m 0644 /opt/hail/deploy/systemd/hail-watch-test.service /etc/syste
 sudoedit /etc/hail/hail.env
 ```
 
-Add `HAIL_ALERT_COMMAND=/etc/hail/alert-command.json` and create that file as a root-owned JSON string array, for example the executable and arguments of your local alert command. Run the test unit before enabling the timer.
+Add `HAIL_ALERT_COMMAND=/etc/hail/alert-command.json`. This example sends an e-mail through a mail service that takes a form over HTTPS, as Mailgun does. The key is in a file of its own that only root and `hail` can read, and not in the arguments:
+
+```sh
+sudo install -o root -g root -m 0644 /dev/stdin /etc/hail/alert-command.json <<'EOF'
+["/usr/bin/curl", "--config", "/etc/hail/alert-curl.conf"]
+EOF
+sudo install -o root -g hail -m 0640 /dev/null /etc/hail/alert-curl.conf
+sudoedit /etc/hail/alert-curl.conf
+```
+
+```text
+fail
+silent
+max-time = 20
+url = "https://MAIL-SERVICE/v3/YOUR-DOMAIN/messages"
+user = "api:YOUR-KEY"
+form-string = "from=SENDER"
+form-string = "to=RECEIVER"
+form-string = "subject=Hail needs a look"
+form = "text=<-"
+```
+
+The last line sends the message that the watcher writes to the command. Run the test unit before enabling the timer.
 
 ```sh
 sudo systemctl daemon-reload
@@ -405,7 +461,9 @@ sudo systemctl list-timers hail-backup.timer hail-watch.timer
 
 The optional sign-of-life command is configured separately as `HAIL_SIGN_OF_LIFE_COMMAND`, another root-owned JSON argument array. `hail-watch` runs `hail doctor --quick --json` every five minutes and reports confirmed problems by check id.
 
-**It worked when** a `.dump` file is non-empty, the second command prints `readable`, the test unit runs, and both timers appear in `list-timers`.
+**It worked when** a `.dump` file is non-empty, `readable` was printed, **the test message has arrived at the person who is to get it**, and both timers appear in `list-timers`.
+
+Then restart the machine once (`sudo reboot`; in WSL `wsl --terminate Ubuntu` in Windows, then open Ubuntu again). **It worked when** `sudo docker ps` shows `hail-db`, `systemctl is-active hail-worker@agent hail-backup.timer hail-watch.timer` says `active` three times, and the doctor has no problem lines after three minutes, all without your help.
 
 Test a restore in an empty database of the same Postgres major version. Create the empty database, copy a finished dump into the container, and restore it:
 
@@ -438,8 +496,8 @@ SELECT name FROM schema_migration ORDER BY name;
 ```
 
 ```sh
-sudo docker exec -i hail-db psql -v ON_ERROR_STOP=1 -U postgres -d hail -f - < /etc/hail/restore-counts.sql
-sudo docker exec -i hail-db psql -v ON_ERROR_STOP=1 -U postgres -d hail_restore -f - < /etc/hail/restore-counts.sql
+sudo cat /etc/hail/restore-counts.sql | sudo docker exec -i hail-db psql -v ON_ERROR_STOP=1 -U postgres -d hail -f -
+sudo cat /etc/hail/restore-counts.sql | sudo docker exec -i hail-db psql -v ON_ERROR_STOP=1 -U postgres -d hail_restore -f -
 sudo docker exec hail-db psql -U postgres -d postgres -c 'DROP DATABASE hail_restore;'
 ```
 
@@ -458,7 +516,14 @@ sudo hail-admin status 'octo-org/widgets#1'
 
 ## 14. Going live one step at a time
 
-Live mode has only been exercised by a worker for some writes; real-host merging has not been tried. Start with the empty practice repository. Before each step, make only the listed permission change in GitHub and the matching configuration change. Review `hail doctor` and worker logs after every change. The permissions for configured write operations are `Pull requests: write` for pull request operations, `Issues: write` for comments and labels where used, `Contents: write` for branch pushes and merges, and `Checks: write` only when `checks.publish.enabled` is on. `Actions: write` is optional and only needed to rerun failed jobs.
+Live mode has only been exercised by a worker for some writes; real-host merging has not been tried. Start with the practice repository. For each step:
+
+1. Make only the listed permission change on the App's page. **Then the owner of the installation has to accept it,** on GitHub under the account's settings, **GitHub Apps** (for an organisation **Third-party Access > GitHub Apps**), beside the App. Until then nothing changes.
+2. Change the configuration, and run `sudo hail-admin config check`.
+3. `sudo systemctl restart hail-worker@agent`. Without it the worker goes on as before.
+4. Read `sudo hail-admin doctor` and the worker's log.
+
+The permissions for configured write operations are `Pull requests: write` for pull request operations, `Issues: write` for comments and labels where used, `Contents: write` for branch pushes and merges, and `Checks: write` only when `checks.publish.enabled` is on. `Actions: write` is optional and only needed to rerun failed jobs.
 
 1. Allow the needed write permissions for comments/labels, and set that practice repository to `live`. Confirm only the expected posts occur.
 2. Enable and configure the fix role and the required Contents write permission. Confirm the test and diff policy on the practice pull request.
@@ -466,7 +531,24 @@ Live mode has only been exercised by a worker for some writes; real-host merging
 4. Enable merging only after reviewing all gate, branch-protection and queue requirements. Real-host merging is untested.
 5. Repeat on one real repository at a time after practice succeeds.
 
-Use `mode: shadow` to stop writes at the next check, or `mode: off` to stop serving a repository. Use the operation mapping in [GitHub](forges/github.md); do not grant permissions not required by the configured operation.
+Each repository can have its own mode and commands. What it does not name comes from `defaults`:
+
+```yaml
+repos:
+  octo-org/practice: { forge: main, mode: live }
+  octo-org/widgets:
+    forge: main
+    mode: shadow
+    checks:
+      setup:
+        - { name: install, run: [pip, install, -r, requirements.txt] }
+      commands:
+        - { name: test, run: [pytest] }
+      required:
+        - { name: test, source: "app:9001:workflow:.github/workflows/test.yml" }
+```
+
+**To stop Hail at once,** set the repository to `mode: shadow` (no more writes) or `mode: off` (no more work) and save the file. No restart is needed: the worker reads the file before every job and every write, and ends a running agent within about 10 seconds. The file has to stay valid. `sudo systemctl stop hail-worker@agent` is not the fast way, because it waits for the running job. Use the operation mapping in [GitHub](forges/github.md); do not grant permissions not required by the configured operation.
 
 ## 15. Daily use
 
@@ -479,16 +561,38 @@ Run `hail doctor` after changes and inspect the service and timer states. Review
 Stopping waits for the running job, which can take as long as a run of an agent. Start the worker again only when the doctor has no problem line other than `worker`, which is stopped at that moment.
 
 ```sh
+sudo git -C /opt/hail rev-parse HEAD | sudo tee /etc/hail/previous-version
 sudo systemctl start hail-backup.service
-sudo systemctl stop hail-worker@agent
+sudo systemctl stop hail-watch.timer hail-worker@agent
 sudo git -C /opt/hail pull --ff-only
 sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js'
 sudo hail-admin migrate
 sudo hail-admin doctor
-sudo systemctl start hail-worker@agent
+```
+
+The scripts and units are copies, so install them again. This also sets the paths of step 9; if you changed a unit yourself, do that again:
+
+```sh
+cd /opt/hail/deploy/systemd
+sudo install -m 0755 backup.mjs watch.mjs /usr/local/lib/hail/
+sudo install -m 0644 hail-worker@.service hail-backup.service hail-backup.timer hail-watch.service hail-watch.timer hail-watch-test.service /etc/systemd/system/
+sudo install -m 0644 hail-worker-run-as.conf /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
+sudo sed -i 's#^ReadWritePaths=.*#ReadWritePaths=/home/hail-agent /var/lib/hail /var/lib/hail-signin#' /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
+sudo systemctl daemon-reload
+sudo systemctl start hail-worker@agent hail-watch.timer
 ```
 
 **It worked when** `hail --version` names the new commit, the worker is active and `sudo hail-admin doctor` has no problem lines after three minutes. See [deployment upgrades](deployment.md#upgrades) for multi-worker and rolling updates.
+
+**When the pull, the build or the migration fails,** leave the worker stopped and go back to the version that worked:
+
+```sh
+sudo git -C /opt/hail switch --detach "$(cat /etc/hail/previous-version)"
+sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js'
+sudo hail-admin doctor
+```
+
+Then install the scripts and units as above, from the old version, and start them. Each migration file is applied whole or not at all. When some were applied and the old version has a problem with the database, keep the worker stopped and [ask for help](https://github.com/skmeridian/project-hail/discussions). Restore the dump only as the last way: Hail would do again what the dump does not know of. `sudo git -C /opt/hail switch main` goes forward again.
 
 ## 17. Trouble
 
