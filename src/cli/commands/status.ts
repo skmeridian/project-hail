@@ -7,7 +7,7 @@ import { SILENT_WORKER_MS } from "../../core/status.js";
 import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
 import type { StatusEntry, StatusList } from "../../core/statusRead.js";
-import type { WhoActs } from "../../core/statusReasons.js";
+import type { IssueCommandWords } from "../../core/issueStatus.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
@@ -20,6 +20,7 @@ import { safeJson } from "../untrustedText.js";
 import { SCHEMA, withDb } from "./breaker.js";
 import { plain, short, time } from "./decisions.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
+import { ACTS, issueJsonOf, issuesListText, issueTextOf, spanOf } from "./statusIssues.js";
 
 /** The connection string of an account that can read answers and nothing else (`deploy/postgres/reader.sql`). */
 export const ENV_READ_DATABASE_URL = "HAIL_READ_DATABASE_URL";
@@ -27,12 +28,6 @@ export const ENV_READ_DATABASE_URL = "HAIL_READ_DATABASE_URL";
 const READER_SCHEMA = "hail_read";
 const FULL_ACCESS = `this used ${ENV_DATABASE_URL}, which can change everything. For an AI assistant set ${ENV_READ_DATABASE_URL} instead (deploy/postgres/reader.sql)`;
 
-const ACTS: Readonly<Record<WhoActs, string>> = {
-  nobody: "nobody has to act",
-  author: "the author must act",
-  maintainer: "a maintainer must act",
-  operator: "the operator of Hail must act",
-};
 /** The most lines of a list, so that an answer stays readable. */
 const MAX_LINES = 50;
 const COMMAND_NOTE = "default command words; the repository's settings may name others";
@@ -41,14 +36,6 @@ const NO_CONFIG =
 
 /** The verdicts and names that Hail itself gives, else a mark: nothing else may pass. */
 const word = (text: string): string => (/^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(text) ? text : "?");
-
-/** A span in words, such as `2 d 3 h` or `14 min`. Pure. */
-export function spanOf(from: Date, to: Date): string {
-  const minutes = Math.max(0, Math.floor((to.getTime() - from.getTime()) / 60_000));
-  const [days, hours] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24];
-  if (days > 0) return `${String(days)} d ${String(hours)} h`;
-  return hours > 0 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(minutes)} min`;
-}
 
 /** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. Pure. */
 export function workerOf({ entries, readAt, workers }: StatusList) {
@@ -206,11 +193,12 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
 interface Told {
   /** The command words of a repository; null when nobody can say. */
   readonly words: (repo: string) => CommandWords | null;
+  readonly issueWords: (repo: string) => IssueCommandWords | null;
   /** After how many milliseconds an `off` counts as standing for long; null: never. */
   readonly offAfter: number | null;
 }
 /** The default of `notices.stop_reminder`. */
-const NOTHING_TOLD: Told = { words: () => null, offAfter: 3 * 86_400_000 };
+const NOTHING_TOLD: Told = { words: () => null, issueWords: () => null, offAfter: 3 * 86_400_000 };
 
 /**
  * The command words of each repository and `notices.stop_reminder`, from the
@@ -229,7 +217,13 @@ async function toldBy({ env, files, stderr }: CliContext, path: string | undefin
       const { retry, extend, unhold, clear_review: clearReview } = own.commands;
       return { retry, extend, unhold, clearReview, on: own.consent.on };
     };
-    return { words, offAfter: stopReminderMs(config) };
+    const issueWords = (repo: string): IssueCommandWords | null => {
+      const own = configFor(config, repo);
+      return own === undefined || own === null
+        ? null
+        : { answer: own.commands.answer, approve: own.commands.approve };
+    };
+    return { words, issueWords, offAfter: stopReminderMs(config) };
   } catch {
     // Without a word when nobody named a configuration: there need not be one.
     const named = [path, env[ENV_FILE], env[ENV_INLINE]].some((one) => (one ?? "") !== "");
@@ -239,7 +233,7 @@ async function toldBy({ env, files, stderr }: CliContext, path: string | undefin
 }
 
 /**
- * `hail status [<pr>]`: how the pull requests stand, for people and for
+ * `hail status [<pr>]`: how pull requests and issues stand, for people and for
  * their assistants (`skills/hail-status`).
  *
  * Exit codes: 0 whatever the answer is, 1 when the database could not be
@@ -277,12 +271,15 @@ export const statusCommand: Command = {
       context.stderr("hail: name the pull request as <owner>/<name>#<number>, or add --repo\n");
       return EXIT_USAGE;
     }
-    const { words, offAfter } = await toldBy(
+    const { words, issueWords, offAfter } = await toldBy(
       context,
       typeof config === "string" ? config : undefined,
     );
     const url = context.env[ENV_READ_DATABASE_URL]?.trim() ?? "";
     const reader = url === "" ? undefined : { connectionString: url, schema: READER_SCHEMA };
+    const [, slug, number] = /^(.+)#(\d+)$/u.exec(threadKey ?? "") ?? [];
+    const issue =
+      slug === undefined || number === undefined ? null : { repo: slug, number: Number(number) };
     const work = async (db: Db): Promise<number> => {
       if (reader === undefined) context.stderr(`hail: ${FULL_ACCESS}\n`);
       const list = await readStatus(
@@ -291,6 +288,7 @@ export const statusCommand: Command = {
           repos: null,
           ...(threadKey === null ? {} : { threadKey }),
           ...(typeof repo === "string" ? { repo } : {}),
+          ...(issue === null ? {} : { issue }),
         },
         {
           ...{ terminal: TERMINAL_NOTICE_EFFECT, merge: MERGE_EFFECT, fixPush: FIX_PUSH_EFFECT },
@@ -298,6 +296,7 @@ export const statusCommand: Command = {
           line: MERGE_LINE_EFFECT,
         },
         words,
+        issueWords,
       );
       const { entries, readAt, total } = list;
       if (args.flags["json"] === true) {
@@ -308,20 +307,36 @@ export const statusCommand: Command = {
           ...(threadKey === null
             ? {
                 counts: Object.fromEntries(list.counts),
+                issueTotal: list.issueTotal,
+                /** Of the issues that were read, how many in each state. */
+                issueCounts: Object.fromEntries(list.issueCounts),
                 /** Of those that are `off`, how many for longer than `notices.stop_reminder`. */
                 offForLong: offAfter === null ? null : longOff(list, offAfter),
               }
-            : { asked: threadKey, found: shown.length > 0 }),
+            : { asked: threadKey, found: shown.length > 0 || list.issues.length > 0 }),
           worker: workerOf(list),
           pullRequests: shown.map(jsonOf),
+          issues: list.issues.slice(0, MAX_LINES).map(issueJsonOf),
         };
         context.stdout(`${safeJson(answer)}\n`);
         return EXIT_OK;
       }
-      const [one] = entries;
-      if (threadKey === null) context.stdout(safeLines(listOf(list, offAfter)));
-      else if (one !== undefined) context.stdout(safeLines(textOf(one, readAt)));
-      else context.stdout(`Hail has no record of ${plain(threadKey)}.\n`);
+      if (threadKey === null) {
+        const { issues, issueTotal, issueCounts } = list;
+        const more = issuesListText(issues, issueTotal, issueCounts, readAt, MAX_LINES);
+        context.stdout(safeLines(`${listOf(list, offAfter)}${more}`));
+        return EXIT_OK;
+      }
+      // One number is a pull request, an issue, or on some code hosts both.
+      const found = [
+        ...entries.slice(0, 1).map((one) => textOf(one, readAt)),
+        ...list.issues.map((one) => issueTextOf(one, readAt)),
+      ];
+      context.stdout(
+        found.length > 0
+          ? safeLines(found.join("\n"))
+          : `Hail has no record of ${plain(threadKey)}.\n`,
+      );
       return EXIT_OK;
     };
     return withDb(context, args, "status", work, reader);

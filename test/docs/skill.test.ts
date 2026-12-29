@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 
 import { jsonOf, workerOf } from "../../src/cli/commands/status.js";
+import { issueJsonOf } from "../../src/cli/commands/statusIssues.js";
+import { issueStatusOf } from "../../src/core/issueStatus.js";
+import type { IssueFacts } from "../../src/core/issueStatus.js";
 import { STATUS_STATES, statusOf } from "../../src/core/status.js";
 import type { StatusFacts } from "../../src/core/status.js";
 
@@ -26,6 +29,13 @@ const FACTS: StatusFacts = {
     workerRunning: false,
   },
   reviews: [{ source: "internal", verdict: "pass", head: HEAD, at: NOW }],
+};
+
+const ISSUE: IssueFacts = {
+  ...{ repo: "octo-org/widgets", issue: 12, state: "waiting", reason: null, optedAt: NOW },
+  ...{ updatedAt: NOW, nextTryAt: null, questionAt: null, planNumber: 0, pullNumber: null },
+  ...{ parentIssue: null, part: null, parts: [], waitsFor: null, attempts: 0, round: 1 },
+  ...{ held: false, job: null, agent: null },
 };
 
 describe("skills/hail-status", () => {
@@ -57,17 +67,36 @@ describe("skills/hail-status", () => {
       "full",
       "nobody",
       "offForLong",
+      "issues",
+      "issueTotal",
+      "issueCounts",
     ];
     const worker = workerOf({
-      ...{ readAt: NOW, entries: [], total: 0, counts: new Map() },
+      ...{
+        readAt: NOW,
+        entries: [],
+        total: 0,
+        counts: new Map(),
+        issues: [],
+        issueTotal: 0,
+        issueCounts: new Map(),
+      },
       workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true, versions: [] },
     });
+    const issue = issueJsonOf({ facts: ISSUE, status: issueStatusOf(ISSUE, NOW) });
     const values = [...Object.keys(worker), worker.state, "assumption", "shadow", "false", "null"];
     const known = [...answer.matchAll(/"(\w+)":/gu)].map(([, key = ""]) => key);
     const named = [...text.matchAll(/`([a-zA-Z-]+)(?:: ([a-z]+))?`/gu)].flatMap(([, a = "", b]) =>
       b === undefined ? [a] : [a, b],
     );
-    const all = new Set<string>([...known, ...list, ...values, ...STATUS_STATES, "hail"]);
+    const all = new Set<string>([
+      ...known,
+      ...Object.keys(issue),
+      ...list,
+      ...values,
+      ...STATUS_STATES,
+      "hail",
+    ]);
     assert.deepEqual(
       named.filter((name) => !all.has(name)),
       [],

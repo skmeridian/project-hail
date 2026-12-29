@@ -1,0 +1,1 @@
+Added: `hail status` also says how the issues stand that Hail plans and builds: what each one waits for, who has to act, the word that moves it, its parts and its pull request. After the update run `deploy/postgres/reader.sql` again when you use a reader account.

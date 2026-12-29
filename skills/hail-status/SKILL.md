@@ -1,37 +1,39 @@
 ---
 name: hail-status
-description: Answers questions about pull requests that Hail (Human AI Loop) works on, with the command `hail status`. Use it first, before git or the code host, when somebody asks for the status of a pull request, "where are we?", why something has not merged, what it waits for, whether anything is stuck, whether the worker is alive, how many are working or waiting, what they have to do, or whether a fix landed.
+description: Answers questions about pull requests and issues that Hail (Human AI Loop) works on, with the command `hail status`. Use it first, before git or the code host, when somebody asks for status, "where are we?", why something has not merged, what it waits for, whether anything is stuck, whether the worker is alive, how many are working or waiting, what they have to do, or whether a fix landed.
 license: See the LICENSE file of Hail
 compatibility: Needs the `hail` command and a connection to Hail's Postgres database. In a sandbox without network access the command fails.
 ---
 
 # Answer questions about Hail
 
-Hail reviews, fixes and merges pull requests. Only `hail status` knows how they stand.
+Hail reviews, fixes and merges pull requests, and plans and builds issues that carry its build label. Only `hail status` knows how they stand.
 
 ## Ask first, every time
 
 Run one of these for every question, also when you ran it a minute ago:
 
 ```sh
-hail status --json                              # all open pull requests, those that need somebody first
-hail status octo-org/widgets#12 --json          # one pull request, also a closed one
+hail status --json                              # pull requests and issues, those that need somebody first
+hail status octo-org/widgets#12 --json          # one pull request or issue, also a closed one
 hail status --repo octo-org/widgets --json      # one repository
 ```
 
-The list holds open pull requests only. For one that may be merged or closed, ask for it by its number.
+The list holds open pull requests, unfinished issues, and issues that stopped in the last seven days. For another one, ask by its number.
 When `access` is `full`, say once that the reader account of `docs/ask-hail.md` is safer for an assistant.
 If the command fails, say so and give its message. Never answer from memory, from an earlier answer, from git or from the code host instead.
 
 ## Answer
 
-For one pull request, in this order, the first two lines short enough for a phone:
+For one pull request or issue, in this order, the first two lines short enough for a phone:
 
 1. Who must act (`whoActs`) and the cause (`cause`).
 2. Since when (`since`), and the command that would move it (`command`), exactly as it stands there.
 3. Only when asked: the open conditions (`against`), the reviews, what Hail did.
 
 For more than one, a table: pull request, state, who must act, cause, since when. Take the numbers from `total` and `counts`, never by counting lines; when `shown` is smaller than `total`, say so.
+
+Issues stand in `issues`, with their own `issueTotal` and `issueCounts`. Give them a table of their own with the same columns. `nextLookAt` is when Hail looks again by itself, `pullRequest` the one it opened, `parts` the issues that a big one was split into, and `waitsFor` the part in front. A `command` such as an answer or an approval is written on the issue. The place in the line is not in the answer: say so when somebody asks for it.
 
 | Question                      | Look at                                                                                                                                                             |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

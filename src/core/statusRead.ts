@@ -2,6 +2,9 @@ import type { Db } from "./db.js";
 import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
 import type { CommandWords, Status, StatusFacts, StatusState } from "./status.js";
 import { PRESENCE_ALIVE_MS } from "./workerPresence.js";
+import { readIssueStatuses } from "./issueStatusRead.js";
+import type { IssueStatusEntry } from "./issueStatusRead.js";
+import type { IssueCommandWords, IssueStatusState } from "./issueStatus.js";
 
 /** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
 export interface StatusEffects {
@@ -30,6 +33,8 @@ export interface StatusFilter {
   readonly repo?: string;
   /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in or switched off. */
   readonly threadKey?: string;
+  /** One issue by its repository and number, whatever its state. Omitted: the unfinished ones and those that stopped lately. */
+  readonly issue?: { readonly repo: string; readonly number: number };
 }
 
 /** One pull request with its facts. */
@@ -63,6 +68,11 @@ export interface StatusList {
   /** How many are in each state; a state with none is absent. */
   readonly counts: ReadonlyMap<StatusState, number>;
   readonly workers: WorkersSeen;
+  /** The issues that Hail plans and builds, from the same moment; those that need somebody first. */
+  readonly issues: readonly IssueStatusEntry[];
+  /** All that match, also those over `MAX_ISSUE_READ`. */
+  readonly issueTotal: number;
+  readonly issueCounts: ReadonlyMap<IssueStatusState, number>;
 }
 
 /** The most pull requests one answer reads. */
@@ -236,8 +246,10 @@ export async function readStatus(
   effects: StatusEffects,
   /** The command words of a repository by its name; null when nobody can say. */
   wordsOf: (repo: string) => CommandWords | null = () => null,
+  /** Issue reply tags for the repository, or the documented defaults. */
+  issueWordsOf: (repo: string) => IssueCommandWords | null = () => null,
 ): Promise<StatusList> {
-  const { rows, readAt, workers } = await db.transaction(async (tx) => {
+  const { rows, readAt, workers, issues, issueTotal } = await db.transaction(async (tx) => {
     // The first statement of the transaction, as Postgres asks for.
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
@@ -251,7 +263,13 @@ export async function readStatus(
     ]);
     const [at, all] = [clock.rows[0]?.at, seen.rows[0]];
     if (at === undefined || all === undefined) throw new Error("status: the database gave no time");
-    return { rows: read.rows, readAt: at, workers: { ...all, versions: versionsOf(all.versions) } };
+    const { repos, repo, issue } = filter;
+    const which = issue ?? (repo === undefined ? {} : { repo });
+    const built = await readIssueStatuses(tx, { repos, ...which }, at, issueWordsOf);
+    return {
+      ...{ rows: read.rows, readAt: at, issues: built.entries, issueTotal: built.total },
+      workers: { ...all, versions: versionsOf(all.versions) },
+    };
   });
   const workerRunning = workers.lastSign === null ? null : workers.running > 0;
   const entries = rows.map((row): StatusEntry => {
@@ -265,5 +283,9 @@ export async function readStatus(
   entries.sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
   const counts = new Map<StatusState, number>();
   for (const { status } of entries) counts.set(status.state, (counts.get(status.state) ?? 0) + 1);
-  return { readAt, entries, total: rows[0]?.total ?? 0, counts, workers };
+  const issueCounts = new Map<IssueStatusState, number>();
+  for (const { status } of issues)
+    issueCounts.set(status.state, (issueCounts.get(status.state) ?? 0) + 1);
+  const total = rows[0]?.total ?? 0;
+  return { readAt, entries, total, counts, workers, issues, issueTotal, issueCounts };
 }

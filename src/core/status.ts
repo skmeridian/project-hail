@@ -160,6 +160,18 @@ export const SILENT_WORKER_MS = 120_000;
 /** A step or a wait that is due this long and not taken up is worth a word. */
 export const OVERDUE_MS = 300_000;
 
+/** Shared liveness rule for claimed work and due jobs, including issue builds. */
+export function jobLooksStuck(input: {
+  readonly claimed: boolean;
+  readonly lastSign: Date;
+  readonly dueAt: Date;
+  readonly readAt: Date;
+}): boolean {
+  return input.claimed
+    ? input.readAt.getTime() - input.lastSign.getTime() > SILENT_WORKER_MS
+    : input.readAt.getTime() - input.dueAt.getTime() > OVERDUE_MS;
+}
+
 const STEPS: Readonly<Record<string, string>> = {
   "run.build-look": "looking at an issue",
   "run.internal-review": "the review",
@@ -266,7 +278,7 @@ const nobody = (state: StatusState, cause: string, since: Date | null): Answer =
 });
 
 /** The words for a run at work. A tool's name is one word, or it is not a name. */
-function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): string {
+export function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): string {
   const { startedAt, lastOutputAt, tool, idleLimitMs } = agent;
   const named = tool === null || /^\w{1,40}$/u.test(tool.name) ? tool : { ...tool, name: "other" };
   return describeRun({
@@ -279,7 +291,7 @@ function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): string 
 function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const step = stepName(job.kind);
   const sign = job.lastSign ?? job.since;
-  if (now - sign.getTime() > SILENT_WORKER_MS) {
+  if (jobLooksStuck({ claimed: true, lastSign: sign, dueAt: job.dueAt, readAt: new Date(now) })) {
     return {
       ...{ state: "stuck", who: "operator", since: sign, certainty: "assumption" },
       cause: `The worker that does ${step} gives no sign of life. Another one takes over, if one runs.`,
@@ -312,7 +324,14 @@ function queued(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: n
     return { ...paused, next, command: commandFor("runners-paused") };
   }
   const due = job.dueAt.getTime();
-  if (now - due > OVERDUE_MS) {
+  if (
+    jobLooksStuck({
+      claimed: false,
+      lastSign: job.lastSign ?? job.since,
+      dueAt: job.dueAt,
+      readAt: new Date(now),
+    })
+  ) {
     const { workerRunning: runs } = facts;
     const why = NOT_TAKEN_UP[runs === null ? "unknown" : runs ? "running" : "none"];
     return {
