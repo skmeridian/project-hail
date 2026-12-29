@@ -342,6 +342,48 @@ describe("a part of a split", () => {
     assert.equal(s.written().length, 2);
   });
 
+  it("waits until the default branch shows the merge before it, and says so when that lasts", async () => {
+    const s = await split(2);
+    await s.look();
+    const [first, second] = [issueOf(s, 1), issueOf(s, 2)];
+    const { ref } = s.w.host.addPr({ slug: "octo-org/widgets", number: 90, state: "merged" });
+    s.w.host.editPr(ref, { mergeCommit: "" });
+    const row = await s.row(first);
+    await s.items.compareAndSet(s.key(first), row.state, row.revision, "done", {
+      ...{ reason: "build-merged", pullNumber: 90, pullState: "merged", completion: "full" },
+    });
+    assert.deepEqual(asked(await s.look()), [second]);
+    assert.equal((await s.look(second)).reason, "build-merge-unread");
+    assert.equal(s.runs(), 0);
+    const next = (await s.row(second)).nextTryAt?.getTime() ?? 0;
+    const wait = next - s.w.clock.now().getTime();
+    assert.ok(wait > 0 && wait <= 10 * MINUTE, "it looks again soon");
+    const said = () => s.written(second).filter(({ body }) => /does not show that yet/u.test(body));
+    for (let count = 0; count < 20; count += 1) {
+      if (count === 3) assert.equal(said().length, 0, "not at once");
+      s.w.clock.advance(11 * MINUTE);
+      assert.equal((await s.look(second)).reason, "build-merge-unread");
+    }
+    assert.equal(said().length, 1);
+    s.w.host.editPr(ref, { mergeCommit: "f".repeat(40) });
+    s.answers(PLAN);
+    s.w.clock.advance(11 * MINUTE);
+    await s.look(second);
+    assert.equal(s.runs(), 1);
+  });
+
+  it("does not start behind a part that was merged into another branch", async () => {
+    const s = await split(2);
+    await s.look();
+    const first = issueOf(s, 1);
+    const row = await s.row(first);
+    await s.items.compareAndSet(s.key(first), row.state, row.revision, "stopped", {
+      ...{ reason: "build-merged-elsewhere", pullNumber: 90, pullState: "merged" },
+    });
+    assert.equal((await s.look()).reason, "build-part-stopped");
+    assert.equal((await s.row(issueOf(s, 2))).state, "stopped");
+  });
+
   it("that stops ends the parts behind it, with one notice on the parent", async () => {
     const s = await split(3);
     await s.look();

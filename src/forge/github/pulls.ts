@@ -2,7 +2,7 @@ import { isFullCommitId } from "../../util/commitId.js";
 import { HostError, isHostError } from "../types.js";
 import type { ChangedFile, PrFilter, PrRef, PrSize } from "../types.js";
 import type { PullRequests, RepoRef, Sha } from "../types.js";
-import { ownerAndName, repoPath } from "./api.js";
+import { encodeRefPath, ownerAndName, repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { at, isRecord, optString, reqBool, reqInt, reqSha, reqString } from "./json.js";
 import type { JsonRecord } from "./json.js";
@@ -19,7 +19,7 @@ const CLOSING_ISSUES_PAGES = 10;
 /** The pull request read operations, with GitHub's richer return types. */
 export interface GitHubPullRequestReads extends Pick<
   PullRequests,
-  "list" | "size" | "files" | "diff" | "mergedWith" | "closes"
+  "list" | "size" | "files" | "diff" | "mergedWith" | "closes" | "mergedInto"
 > {
   get(pr: PrRef): Promise<GitHubPullRequest>;
   list(repo: RepoRef, filter?: PrFilter): Promise<GitHubPullRequest[]>;
@@ -67,6 +67,12 @@ const CLOSING_ISSUES_QUERY = `query($owner: String!, $name: String!, $number: In
         pageInfo { hasNextPage endCursor }
       }
     }
+  }
+}`;
+
+const MERGE_COMMIT_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { mergeCommit { oid } }
   }
 }`;
 
@@ -188,6 +194,23 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
     async mergeability(pr: PrRef): Promise<GitHubMergeability> {
       const data = await api.graphql(MERGEABILITY_QUERY, pullVariables(pr), { repo: pr.repo });
       return mapMergeability(pullNode(data));
+    },
+
+    async mergedInto(pr: PrRef, branch: string): Promise<boolean> {
+      const data = await api.graphql(MERGE_COMMIT_QUERY, pullVariables(pr), { repo: pr.repo });
+      const commit = at(pullNode(data), "mergeCommit");
+      if (commit === null) return false;
+      const made = reqSha(commit, "oid", WHAT);
+      const raw = await api.json({
+        method: "GET",
+        path: `${repoPath(pr.repo)}/compare/${made}...${encodeRefPath(branch)}`,
+        repo: pr.repo,
+        // Only the relation is wanted: the first page would carry the changed files too.
+        query: { per_page: "1", page: "2" },
+      });
+      // Seen from the merge, a branch that contains it is the same commit or ahead of it.
+      const status = at(raw, "status");
+      return status === "ahead" || status === "identical";
     },
 
     async closes(

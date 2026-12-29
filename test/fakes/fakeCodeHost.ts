@@ -467,6 +467,7 @@ export class FakeCodeHost implements CodeHost {
         | "baseBranch"
         | "requestedReviewers"
         | "autoMerge"
+        | "mergeCommit"
       >
     >,
     editor?: string | Actor,

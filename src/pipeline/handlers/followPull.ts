@@ -1,0 +1,175 @@
+/** Follows the pull request of a build until it is merged or closed. */
+import type { BuildItem, BuildItemPatch, BuildItemState } from "../../core/buildItems.js";
+import { TransientError } from "../../core/types.js";
+import { isHostError } from "../../forge/types.js";
+import type { PullRequest } from "../../forge/types.js";
+import type { BuildScope } from "./buildFacts.js";
+
+/** An open pull request is looked at this often, also when no event says that it changed. */
+export const FOLLOW_MS = 30 * 60_000;
+/**
+ * A merge closes the issue itself, and that can be seen before the pull
+ * request reads as merged. Only an issue that is still closed after this long,
+ * with the pull request still open, was closed by a person.
+ */
+export const GOES_ON_MS = 5 * 60_000;
+const GOES_ON = "build-pull-goes-on";
+
+/** What the look at the issue lends to this work. */
+export interface FollowSteps {
+  /** Writes the row from the revision that was read. False: it has moved on. */
+  move(row: BuildItem, to: BuildItemState, patch: BuildItemPatch): Promise<boolean>;
+  /** Says a stored reason on the issue, once a round. */
+  tell(reason: string): Promise<void>;
+}
+
+/** Null: the row has moved on. */
+type Followed = { readonly code: string; readonly sentence: string } | null;
+
+const later = ({ now }: BuildScope, ms: number): Date => new Date(now().getTime() + ms);
+
+/** Null: the pull request is gone, and its repository can be read. */
+async function readPull({ host, repo }: BuildScope, number: number): Promise<PullRequest | null> {
+  try {
+    return await host.prs.get({ repo, number });
+  } catch (error) {
+    if (!isHostError(error, "not_found")) throw error;
+  }
+  try {
+    await host.repo.defaultBranch(repo);
+  } catch (error) {
+    if (!isHostError(error, "not_found")) throw error;
+    // The access is lost, which says nothing about the pull request.
+    throw new TransientError("the repository could not be read");
+  }
+  return null;
+}
+
+/**
+ * One look at a row in state `open`.
+ *
+ * Invariants:
+ * - The pull request is read before the issue, and only the pull request ends
+ *   the row. What cannot be read ends nothing: the error goes to the queue.
+ * - The row is written first and the word follows. A job that dies between the
+ *   two runs again and says it then; the effect ledger keeps it from repeating.
+ * - Hail closes no issue and deletes no branch here.
+ */
+export async function followPull(
+  scope: BuildScope,
+  steps: FollowSteps,
+  row: BuildItem,
+): Promise<Followed> {
+  if (row.pullNumber === null) throw new TypeError("an open build has no pull request");
+  const finish = async (
+    to: "done" | "stopped",
+    code: string,
+    sentence: string,
+    patch: BuildItemPatch = {},
+  ): Promise<Followed> => {
+    const all = { reason: code, nextTryAt: null, unreadWaitAt: null, placeWaitAt: null, ...patch };
+    if (!(await steps.move(row, to, all))) return null;
+    await steps.tell(code);
+    return { code, sentence };
+  };
+  const pull = await readPull(scope, row.pullNumber);
+  if (pull === null)
+    return finish("stopped", "build-pull-gone", "The pull request is not there any more.");
+  if (pull.state === "closed")
+    return finish("stopped", "build-pull-closed", "A person closed it.", { pullState: "closed" });
+  if (pull.state === "merged") {
+    const merged = { pullState: "merged" as const };
+    if (pull.baseBranch !== (await scope.host.repo.defaultBranch(scope.repo)))
+      return finish("stopped", "build-merged-elsewhere", "It was merged elsewhere.", merged);
+    return finish("done", "build-merged", "The pull request was merged.", {
+      ...merged,
+      completion: row.resultFacts?.leftOut.length === 0 ? "full" : "partial",
+    });
+  }
+  return goesOn(scope, steps, row);
+}
+
+/** The pull request is open. When the issue does not ask for it any more, a person hears once how to stop it. */
+async function goesOn(scope: BuildScope, steps: FollowSteps, row: BuildItem): Promise<Followed> {
+  const open = { code: "build-open", sentence: "The pull request is open." };
+  const wait = async (from: BuildItem, at: Date, since: Date | null): Promise<Followed> =>
+    (await steps.move(from, "open", { nextTryAt: at, unreadWaitAt: null, placeWaitAt: since }))
+      ? open
+      : null;
+  const usual = later(scope, FOLLOW_MS);
+  if (!(await withdrawn(scope, row))) return wait(row, usual, null);
+  // `place_wait_at` is free here: nothing waits for a place once the pull request is open.
+  const since = row.placeWaitAt ?? scope.now();
+  const known = since.getTime() + GOES_ON_MS;
+  if (scope.now().getTime() < known) return wait(row, new Date(known), since);
+  await steps.tell(GOES_ON);
+  const now = await scope.planning.items.get(scope.key);
+  return now?.state === "open" ? wait(now, usual, since) : null;
+}
+
+/** Whether the issue is closed or lost its label. A part has none of its own. Unread is no. */
+async function withdrawn({ host, repo, key, build }: BuildScope, row: BuildItem): Promise<boolean> {
+  if (row.notices.some(({ reason, round }) => reason === GOES_ON && round === row.round))
+    return false;
+  let view;
+  try {
+    view = await host.issueSource?.read({ repo, number: key.issue }, { commentLimit: 1 });
+  } catch (error) {
+    if (isHostError(error)) return false;
+    throw error;
+  }
+  if (view?.kind !== "issue") return false;
+  const { state, labels } = view.issue;
+  if (state === "closed") return true;
+  const label = build.label.toLowerCase();
+  return (
+    row.parentIssue === null &&
+    labels.known &&
+    !labels.value.some((name) => name.toLowerCase() === label)
+  );
+}
+
+/** Whether a row ended only because a person closed its pull request. */
+export const endedByClosing = (row: BuildItem): boolean =>
+  row.state === "stopped" && row.reason === "build-pull-closed" && row.pullNumber !== null;
+
+/**
+ * A look at a row that {@link endedByClosing}: a person may have opened the
+ * pull request again. That is a clear act, so no new label is needed. A split
+ * that ended because of it does not come back: its other parts were stopped.
+ * @returns "no" when the row stays as it is and there is nothing to say.
+ */
+export async function reopenPull(
+  scope: BuildScope,
+  steps: FollowSteps,
+  row: BuildItem,
+): Promise<Followed | "no"> {
+  if (row.pullNumber === null) return "no";
+  const pull = await readPull(scope, row.pullNumber);
+  if (pull?.state !== "open") return "no";
+  if (await splitEnded(scope, row)) {
+    await steps.tell("build-pull-reopened");
+    return {
+      code: "build-pull-reopened",
+      sentence: "Its split has ended, so Hail does not go on.",
+    };
+  }
+  const patch = {
+    ...{ reason: "build-open", pullState: "open" as const, nextTryAt: later(scope, FOLLOW_MS) },
+    ...{ unreadWaitAt: null, placeWaitAt: null },
+  };
+  if (!(await steps.move(row, "open", patch))) return null;
+  return { code: "build-open", sentence: "The pull request was opened again." };
+}
+
+async function splitEnded({ planning, key }: BuildScope, row: BuildItem): Promise<boolean> {
+  if (row.parentIssue === null) return false;
+  const parent = await planning.items.get({ ...key, issue: row.parentIssue });
+  if (parent?.state !== "split") return true;
+  return (await planning.items.list(key)).some(
+    (other) =>
+      other.parentIssue === row.parentIssue &&
+      (other.part ?? 0) > (row.part ?? 0) &&
+      other.state === "stopped",
+  );
+}

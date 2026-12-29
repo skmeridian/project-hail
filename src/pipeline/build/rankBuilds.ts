@@ -16,6 +16,8 @@ export interface WaitFor {
   readonly number: number;
   /** The same state judgeParts records for its dependency. */
   readonly state: Read<PartOutcome>;
+  /** It is merged, but the default branch was read without that merge. The state is still `wait`. */
+  readonly unseen?: true;
 }
 
 /** A person's place for one issue. A later website writes it. It is not built. */

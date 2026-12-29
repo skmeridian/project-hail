@@ -55,6 +55,7 @@ type AccessShape = {
 export const FORGE_METHOD_ACCESS = {
   prs: {
     get: "read",
+    mergedInto: "read",
     list: "read",
     mergeability: "read",
     lastPusher: "read",

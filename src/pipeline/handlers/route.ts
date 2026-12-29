@@ -5,6 +5,7 @@ import { threadKeyFor } from "../../forge/types.js";
 import { limitNoticeKind } from "../limits/verdict.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
 import { bodyHolds } from "../trust.js";
+import { buildLookJob } from "./buildLook.js";
 
 import {
   baseTipOf,
@@ -444,9 +445,28 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
     // left can only be removed on its own host, by the cleaning pass there.
     return {
       ...{ kind: "done", summary: `the pull request is ${pr.state}`, reason: "pr-closed" },
-      followUps,
+      followUps: [...followUps, ...(await issueLooks(deps, scope))],
     };
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
-  return routeOpen(deps, ctx, scope, pr);
+  const routed = await routeOpen(deps, ctx, scope, pr);
+  if (ctx.job.kind !== "pr.reopened") return routed;
+  const looks = await issueLooks(deps, scope);
+  return { ...routed, followUps: [...(routed.followUps ?? []), ...looks] };
 };
+
+/**
+ * The look at the issue that this pull request was built for, if Hail built
+ * it. It only makes the regular look come sooner: it carries no news, reads
+ * everything itself, and is harmless when it comes twice or late.
+ */
+async function issueLooks(deps: HandlerDeps, { host, repo, pr }: Scope): Promise<NewJob[]> {
+  const { planning } = deps.agentStep;
+  const rows = (await planning?.items.byPullNumber(repo.forgeId, pr.number)) ?? [];
+  if (rows.length === 0) return [];
+  // The number exists in every repository, and a name can pass to another one.
+  const repoId = await host.repo.stableId?.(repo);
+  return rows
+    .filter((row) => row.repoId === repoId)
+    .map(({ issue }) => buildLookJob(repo, repoId ?? "", issue, deps.forges.defaultForgeId));
+}

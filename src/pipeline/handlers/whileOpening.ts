@@ -15,7 +15,8 @@ async function isOpening(deps: HandlerDeps, ctx: HandlerContext): Promise<boolea
   if (pr === null || planning === undefined) return false;
   const { repo } = pr;
   // Also with building switched off: what was begun is still open. Almost always there is none.
-  const rows = await planning.items.opening(repo.forgeId);
+  const begun = await planning.items.begun(repo.forgeId);
+  const rows = begun.filter(({ state }) => state === "opening");
   if (rows.length === 0) return false;
   const host = deps.forges.get(repo.forgeId);
   let pull;

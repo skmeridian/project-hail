@@ -620,10 +620,20 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
       return result.rows.map(asRow);
     },
 
-    async opening(forge: string): Promise<readonly BuildItem[]> {
+    async begun(forge: string): Promise<readonly BuildItem[]> {
       const result = await db.query<Row>(
-        `${SELECT} WHERE forge = $1 AND state = 'opening' ORDER BY repo_id, issue`,
+        `${SELECT} WHERE forge = $1 AND state IN ('opening', 'open') ORDER BY repo_id, issue`,
         [forge],
+      );
+      return result.rows.map(asRow);
+    },
+
+    async byPullNumber(forge: string, number: number): Promise<readonly BuildItem[]> {
+      if (forge.length === 0 || !Number.isSafeInteger(number) || number < 1)
+        throw new TypeError("build item: invalid pull request lookup");
+      const result = await db.query<Row>(
+        `${SELECT} WHERE forge = $1 AND pull_number = $2 ORDER BY repo_id, issue`,
+        [forge, number],
       );
       return result.rows.map(asRow);
     },

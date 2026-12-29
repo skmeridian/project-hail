@@ -35,6 +35,8 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
+import { endedByClosing, followPull, reopenPull } from "./followPull.js";
+import type { FollowSteps } from "./followPull.js";
 import { beginOpening, openPull } from "./openPull.js";
 import type { OpenSteps } from "./openPull.js";
 import { splitWork, unnotedPart } from "./splitWork.js";
@@ -70,6 +72,16 @@ export function buildLookJob(
   };
 }
 
+/** Its pull request is on the code host, or on its way there. */
+const isBegun = ({ state }: BuildItem): boolean => state === "opening" || state === "open";
+
+const wasSaid = ({ notices, round }: BuildItem, reason: string): boolean =>
+  notices.some((said) => said.reason === reason && said.round === round);
+
+/** A build that ended with a pull request, by a worker that died before it said so. */
+const owesWord = (row: BuildItem): boolean =>
+  isEnd(row.state) && row.branch !== null && row.reason !== null && !wasSaid(row, row.reason);
+
 async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildScope | Outcome> {
   const { planning } = deps.agentStep;
   const thread = parseIssueThreadKey(ctx.job.threadKey);
@@ -86,7 +98,7 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
     // What has begun on the code host is still brought to its end.
     const key = { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug };
     const row = await planning.items.get({ ...key, issue: thread.number });
-    if (row?.state !== "opening") return off();
+    if (row === null || !(isBegun(row) || endedByClosing(row) || owesWord(row))) return off();
   }
   const denied = ({ notNow }: { readonly notNow?: boolean }): Outcome => {
     if (notNow === true) throw ownershipLost();
@@ -217,7 +229,9 @@ async function tell(look: Look, reason: string): Promise<void> {
   if (row === null) return;
   const { round, state, notices } = row;
   if (row.parentIssue !== null && SAID_ON_PARENT.has(reason)) return;
-  if (notices.some((said) => said.reason === reason && said.round === round)) return;
+  // The code host closes the issue with the merge, and that says it.
+  if (reason === "build-merged" && row.completion === "full") return;
+  if (wasSaid(row, reason)) return;
   await ctx.heartbeat();
   // An issue that is gone takes no comment.
   let said: PostedComment | null = null;
@@ -910,8 +924,21 @@ async function carryOut(
   const { code, sentence } = decision;
   switch (decision.kind) {
     case "ignore":
+      if (row !== null && endedByClosing(row)) {
+        const step = await reopened(look, row);
+        if (step !== "no") return step;
+      }
+      if (row !== null && owesWord(row)) return keep(look, row, code, sentence);
       return ignore(ctx, EVENT, code, sentence);
+    case "follow":
+      return row === null
+        ? movedOn(look)
+        : followed(look, await followPull(scope, followSteps(look), row));
     case "keep": {
+      if (row !== null && endedByClosing(row)) {
+        const step = await reopened(look, row);
+        if (step !== "no") return step;
+      }
       const reply = row === null ? null : await takeReply(look, question, row);
       return reply === null ? keep(look, row, code, sentence) : reply.step;
     }
@@ -965,6 +992,19 @@ async function carryOut(
       return plan(look, question, row, decision.cause);
     }
   }
+}
+
+const followSteps = (look: Look): FollowSteps => ({
+  move: (row, to, patch) => move(look, row, to, patch),
+  tell: (reason) => tell(look, reason),
+});
+
+const followed = (look: Look, end: Awaited<ReturnType<typeof followPull>>): Step =>
+  end === null ? movedOn(look) : done(look.ctx, end.code, end.sentence);
+
+async function reopened(look: Look, row: BuildItem): Promise<Step | "no"> {
+  const end = await reopenPull(look.scope, followSteps(look), row);
+  return end === "no" ? end : followed(look, end);
 }
 
 /** What opening a pull request may do to the row. */
@@ -1082,7 +1122,9 @@ export const buildLookHandler: HandlerFactory = (deps) => async (ctx) => {
   if ("summary" in scope) return scope;
   const look: Look = { ...NOTHING_READ, scope, ctx };
   try {
-    look.reading = await readBuild(scope);
+    // Of an open pull request nothing is read first: the issue is read after it.
+    const row = await scope.planning.items.get(scope.key);
+    if (row?.state !== "open") look.reading = await readBuild(scope);
     return await visit(look);
   } catch (error) {
     if (writeModeOf(scope.host, scope.repo) !== "live") throw error;

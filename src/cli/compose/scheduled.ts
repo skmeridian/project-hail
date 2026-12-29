@@ -209,8 +209,8 @@ const ISSUE_POLL_MS = 15 * 60_000;
 
 /**
  * The regular look at issues that wait, in live repositories that build.
- * Where building was switched off, a pull request that is being opened is
- * still brought to its end; without one, nothing is asked there.
+ * Where building was switched off, a pull request that Hail opened is still
+ * followed to its end; without one, nothing is asked there.
  */
 export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
   const modeOf = writeModeFor(config);
@@ -229,7 +229,7 @@ export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
         const items = createPgBuildItemStore(db);
         const begun = new Set<string>();
         for (const forge of new Set(repos.flatMap((r) => (r.endsOnly ? [r.ref.forgeId] : []))))
-          if ((await items.opening(forge)).length > 0) begun.add(forge);
+          if ((await items.begun(forge)).length > 0) begun.add(forge);
         const asked = repos.filter((r) => !r.endsOnly || begun.has(r.ref.forgeId));
         const { known, unread } = await knownRepos(asked, idOf);
         return { issues: await dueIssues(db, known), unread };

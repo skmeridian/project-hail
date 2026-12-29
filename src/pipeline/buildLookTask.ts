@@ -14,7 +14,7 @@ export const BUILD_LOOKS_PER_RUN = 50;
 export interface BuildingRepo {
   readonly ref: RepoRef;
   readonly maxOpenPrs: number;
-  /** Building is off: only a pull request that is being opened is brought to its end. */
+  /** Building is off: only the pull requests that Hail opened are followed to their end. */
   readonly endsOnly?: boolean;
 }
 
@@ -82,7 +82,7 @@ export async function dueIssues(
                WHERE j.kind = 'run.build-look'
                  AND j.thread_key = 'issue:' || i.forge || '@' || i.repo_id || '#' || i.issue::text) seen
         WHERE (i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL)
-          AND (served.ends_only = 0 OR i.state = 'opening')
+          AND (served.ends_only = 0 OR i.state IN ('opening', 'open'))
      ), room AS (
        SELECT forge, repo_id,
               min(most) - count(*) FILTER (WHERE state IN ('opening', 'open')) AS places,

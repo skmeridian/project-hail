@@ -67,11 +67,20 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-opening": "The pull request is being opened.",
   "build-publish": "The saved change is ready to publish.",
   "build-merged": "The pull request for this issue was merged.",
+  "build-merged-elsewhere":
+    "The pull request was merged into a branch other than the default branch.",
   "build-pull-refused":
     "The code host refused to open the pull request. A person can check the branch and its rules.",
   "build-plan-outdated": "The issue text changed after the plan was made. Hail plans again.",
   "build-pull-closed":
     "The pull request of this issue was closed. Set the build label again for a new one.",
+  "build-pull-gone": "The pull request is not there any more.",
+  "build-pull-goes-on":
+    "The issue was closed or lost its build label, but its pull request is open and goes on.",
+  "build-pull-reopened":
+    "The pull request was opened again, but its split has ended, so Hail does not go on with it.",
+  "build-merge-unread":
+    "The part before is merged, but the default branch does not show that yet. Hail looks again.",
   "build-push-refused":
     "Hail's push rules refused the saved change. A person can review the rules and change.",
   "build-push-denied":

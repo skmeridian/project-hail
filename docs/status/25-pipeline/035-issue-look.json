@@ -25,9 +25,13 @@
     "src/pipeline/handlers/buildStep.ts",
     "test/pipeline/handlers/buildStep.test.ts",
     "src/pipeline/handlers/openPull.ts",
+    "src/pipeline/handlers/followPull.ts",
+    "src/pipeline/handlers/route.ts",
     "src/pipeline/handlers/whileOpening.ts",
-    "test/pipeline/handlers/openPull.test.ts"
+    "test/pipeline/handlers/openPull.test.ts",
+    "test/pipeline/handlers/followPull.test.ts",
+    "test/forge/github/pulls.test.ts"
   ],
-  "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts, and the build of a planned issue up to its saved result, with an invented checkout and agent. Opening the pull request is tested with an invented code host and checkout, with a worker that dies before and after every single write; what follows a pull request that is open is not built. The intake is off (BUILD_LOOK_INTAKE), so nothing starts a look at a new issue yet. The webhook events and the polling of the issue list are built and tested with invented answers, the queries with a real database. Notices, questions, approvals and answers on issues use an invented code host only. The read of issues was not run against GitHub; scripts/live-check has a read-only step for it.",
+  "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts, and the build of a planned issue up to its saved result, with an invented checkout and agent. Opening a pull request and following it to its end are tested with an invented code host and checkout, with a worker that dies before and after every single write. The intake is off (BUILD_LOOK_INTAKE), so nothing starts a look at a new issue yet. The webhook events and the polling of the issue list are built and tested with invented answers, the queries with a real database. Notices, questions, approvals and answers on issues use an invented code host only. The read of issues was not run against GitHub; scripts/live-check has a read-only step for it.",
   "covers": ["job:run.build-look"]
 }

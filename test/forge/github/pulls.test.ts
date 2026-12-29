@@ -274,6 +274,37 @@ describe("GitHub pull requests: the one that brought in a commit", () => {
   });
 });
 
+describe("GitHub pull requests: whether a branch has the merge", () => {
+  it("asks about the commit of the merge, seen from the branch", async () => {
+    for (const [status, has] of [
+      ["identical", true],
+      ["ahead", true],
+      ["behind", false],
+      ["diverged", false],
+    ] as const) {
+      const { transport, prs } = setup();
+      transport.onGraphql("mergeCommit { oid }", () =>
+        data({ repository: { pullRequest: { mergeCommit: { oid: MERGE } } } }),
+      );
+      transport.on("GET", `${R}/compare/${MERGE}...release/2?per_page=1&page=2`, {
+        json: { status },
+      });
+      assert.equal(await prs.mergedInto?.(pr, "release/2"), has, status);
+    }
+  });
+
+  it("says no while GitHub names no commit, and takes no shortened one", async () => {
+    const { transport, prs } = setup();
+    let mergeCommit: { readonly oid: string } | null = null;
+    transport.onGraphql("mergeCommit { oid }", () =>
+      data({ repository: { pullRequest: { mergeCommit } } }),
+    );
+    assert.equal(await prs.mergedInto?.(pr, "main"), false);
+    mergeCommit = { oid: MERGE.slice(0, 12) };
+    await assert.rejects(async () => prs.mergedInto?.(pr, "main"), HostError);
+  });
+});
+
 describe("GitHub pull requests: mergeability", () => {
   const node = (
     mergeable: string,

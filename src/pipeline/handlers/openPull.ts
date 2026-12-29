@@ -708,7 +708,7 @@ async function present(
   if (last?.state !== "opening") return moved(steps);
   if (await off()) return declined();
   const patch = {
-    ...{ reason: "build-open", nextTryAt: null, unreadWaitAt: null },
+    ...{ reason: "build-open", nextTryAt: later(scope, 30 * 60_000), unreadWaitAt: null },
     ...{ uncheckedSince: null, uncheckedTries: 0 },
   };
   const kind = label === null ? "pr.opened" : "pr.labeled";

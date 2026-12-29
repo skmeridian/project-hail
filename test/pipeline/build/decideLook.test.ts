@@ -128,6 +128,22 @@ const STATES: Record<BuildItem["state"], true> = {
   stopped: true,
 };
 
+describe("a row whose pull request is open", () => {
+  it("is followed in every look, whatever became of the issue or the settings", () => {
+    const open = row("open", { nextTryAt: new Date(NOW.getTime() + 1) });
+    const cases = [
+      {},
+      { enabled: false },
+      { issue: { kind: "issue", number: 7, state: "closed" } as const },
+      { issue: { kind: "unread" } as const },
+      { issue: { kind: "absent", repositoryReadable: yes(true) } as const },
+      { facts: { ...facts, labelOn: yes(false) } },
+    ];
+    for (const over of cases)
+      assert.deepEqual(kindAndCode(look({ row: open, ...over })), ["follow", "build-follow"]);
+  });
+});
+
 describe("decideLook", () => {
   it("rechecks every current fact for ready and interrupted building rows", () => {
     const building = row("building");
@@ -252,7 +268,7 @@ describe("decideLook", () => {
   it("leaves finished work finished, and an open pull request to its own steps", () => {
     const closed = { kind: "issue", number: 7, state: "closed" } as const;
     for (const state of ["done", "stopped", "opening", "open"] as const) {
-      const expected = state === "opening" ? "open" : "keep";
+      const expected = state === "opening" ? "open" : state === "open" ? "follow" : "keep";
       assert.equal(look({ row: row(state), issue: closed }).kind, expected, state);
       const noLabel = { ...facts, labelOn: yes(false) };
       assert.equal(look({ row: row(state), facts: noLabel }).kind, expected, state);
@@ -478,7 +494,10 @@ describe("decideLook", () => {
 
   it("has an answer for every state of a row", () => {
     for (const state of Object.keys(STATES) as BuildItem["state"][]) {
-      assert.ok(["keep", "plan", "build", "open"].includes(look({ row: row(state) }).kind), state);
+      assert.ok(
+        ["keep", "plan", "build", "open", "follow"].includes(look({ row: row(state) }).kind),
+        state,
+      );
     }
   });
 });

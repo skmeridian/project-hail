@@ -182,13 +182,33 @@ const UNREAD_PARENT: ParentBuildFacts = {
   ...{ parentMarker: "", childCreatorId: unread, childMarker: unread },
 };
 
+/**
+ * Whether the default branch contains the merge of an earlier part, so that a
+ * plan is made from a tip that has it. It is no proof that the work is still
+ * there: a revert keeps the merge. The planner reads the tip as it is.
+ */
+async function onDefaultBranch({ host, repo }: BuildScope, earlier: BuildItem): Promise<boolean> {
+  // It ended without a pull request: there was nothing to do.
+  if (earlier.pullNumber === null || earlier.pullState !== "merged") return true;
+  const branch = await host.repo.defaultBranch(repo);
+  if (host.prs.mergedInto !== undefined)
+    return host.prs.mergedInto({ repo, number: earlier.pullNumber }, branch);
+  // The best a code host without that question can say: the branch moved since the part was built.
+  const tip = await host.repo.branchHead(repo, branch);
+  return tip !== null && tip !== earlier.result?.base;
+}
+
 /** The issue before this one in its split, and how far that is. */
 async function before(scope: BuildScope, row: BuildItem): Promise<ParentBuildFacts["waitsFor"]> {
   if (row.waitsFor === null) return undefined;
   const earlier = await scope.planning.items.get({ ...scope.key, issue: row.waitsFor });
   if (earlier === null) return { number: row.waitsFor, state: unread };
-  const { state, pullState } = earlier;
-  const done = state === "done" || pullState === "merged";
+  const { state } = earlier;
+  const done = state === "done";
+  // Only one that is about to be planned needs the tip. A pull request that is merged stays so.
+  const plans = row.state === "waiting" || row.state === "planning";
+  if (done && plans && !(await onDefaultBranch(scope, earlier)))
+    return { number: row.waitsFor, state: { ok: true, value: "wait" }, unseen: true };
   const value = done ? "done" : state === "stopped" ? "stop" : "wait";
   return { number: row.waitsFor, state: { ok: true, value } };
 }

@@ -159,7 +159,9 @@ type Saved = Awaited<ReturnType<typeof saved>>;
 /** Exactly one of everything, and in the right state. */
 async function assertOpened(t: Saved, name: string): Promise<void> {
   const row = await t.s.row(12);
-  assert.deepEqual([row.state, row.reason, row.nextTryAt], ["open", "build-open", null], name);
+  assert.deepEqual([row.state, row.reason], ["open", "build-open"], name);
+  assert.ok(row.nextTryAt !== null && row.nextTryAt > t.s.w.clock.now(), name);
+  assert.ok(row.nextTryAt.getTime() <= t.s.w.clock.now().getTime() + 30 * MINUTE, name);
   const pulls = await t.pulls();
   assert.equal(pulls.length, 1, `${name}: one pull request`);
   assert.equal(pulls[0]?.ref.number, row.pullNumber, name);
