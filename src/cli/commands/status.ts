@@ -4,9 +4,10 @@ import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
 import { stopReminderMs } from "../compose/stopReminder.js";
 import type { Db } from "../../core/db.js";
-import { SILENT_WORKER_MS } from "../../core/status.js";
+import {} from "../../core/status.js";
 import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
+import { workerStateOf } from "../../core/statusSnapshot.js";
 import type { StatusEntry, StatusList } from "../../core/statusRead.js";
 import type { IssueCommandWords } from "../../core/issueStatus.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
@@ -39,16 +40,10 @@ const NO_CONFIG =
 const word = (text: string): string => (/^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(text) ? text : "?");
 
 /** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. Pure. */
-export function workerOf({ entries, readAt, workers }: StatusList) {
+export function workerOf(list: StatusList) {
+  const { readAt, workers } = list;
   const { running, withAgent, stoppedCleanly } = workers;
-  const signs = entries.flatMap(({ facts: { job } }) =>
-    job?.claimed === true ? [job.lastSign ?? job.since] : [],
-  );
-  const held = signs.filter((sign) => readAt.getTime() - sign.getTime() <= SILENT_WORKER_MS);
-  const lastSign = [
-    ...signs,
-    ...(workers.lastSign === null ? [] : [workers.lastSign]),
-  ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const { state: found, lastSign } = workerStateOf(list);
   const versions = workers.versions.map(plainVersion);
   const say = (state: "running" | "stopped" | "lost" | "unknown", note: string) => ({
     ...{ state, running, lastSign, note, versions },
@@ -58,7 +53,7 @@ export function workerOf({ entries, readAt, workers }: StatusList) {
     const listed = versions.length === 0 ? "unknown" : versions.join(", ");
     return say("running", `${String(running)} worker(s) running. Versions: ${listed}.${agents}`);
   }
-  if (held.length > 0) return say("running", "A worker is at work.");
+  if (found === "running") return say("running", "A worker is at work.");
   if (workers.lastSign === null) {
     return say("unknown", "Unknown: no worker has signed in. One of an older version does not.");
   }

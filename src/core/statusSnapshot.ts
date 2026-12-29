@@ -1,0 +1,189 @@
+/**
+ * What every view of Hail outside the command line shows. Pure.
+ *
+ * It may leave the machine. So each key is written out here, and what is not
+ * in this file does not get out: codes, Hail's own sentences, numbers, times
+ * and names of repositories. Never a title, a branch, a comment, a file, a
+ * person, a machine, or a name that the operator gave to an agent or reviewer.
+ */
+import { explainReason, safeCode } from "./statusReasons.js";
+import type { WhoActs } from "./statusReasons.js";
+import { SILENT_WORKER_MS, STATUS_STATES } from "./status.js";
+import type { StatusState } from "./status.js";
+import { ISSUE_STATUS_STATES } from "./issueStatus.js";
+import type { IssueStatusState } from "./issueStatus.js";
+import type { StatusList } from "./statusRead.js";
+
+export interface SnapshotEntry {
+  readonly repository: string;
+  readonly number: number;
+  readonly state: StatusState | IssueStatusState;
+  readonly who: WhoActs;
+  readonly cause: string;
+  readonly code: string | null;
+  /** `assumption`: it looks like it, but a slow worker would look the same. */
+  readonly assumed: boolean;
+  readonly since: Date | null;
+  readonly next: Date | null;
+  readonly doingSince: Date | null;
+  readonly reviews: readonly {
+    readonly source: "internal" | "external" | "decline";
+    readonly verdict: "pass" | "changes" | "other";
+    readonly forThisHead: boolean;
+    readonly at: Date;
+  }[];
+  readonly command: string | null;
+  readonly kind: "pull-request" | "issue";
+  /** Of a pull request: whether Hail only looks. Null: an issue, or not known. */
+  readonly shadow: boolean | null;
+  /** The issue in front of this part, while that is what it waits for. */
+  readonly waitsFor: number | null;
+  readonly pullRequest: number | null;
+  readonly parent: number | null;
+  readonly part: number | null;
+  readonly parts: readonly {
+    readonly number: number;
+    readonly issue: number | null;
+    readonly done: boolean;
+  }[];
+}
+
+export interface StatusSnapshot {
+  readonly schema: 1;
+  readonly readAt: Date;
+  /** How often a new one is meant to come. */
+  readonly everySeconds: number;
+  readonly worker: {
+    readonly state: "running" | "stopped" | "lost" | "unknown";
+    readonly lastSign: Date | null;
+  };
+  readonly pullRequests: {
+    readonly total: number;
+    readonly shown: number;
+    readonly counts: Readonly<Record<string, number>>;
+    readonly entries: readonly SnapshotEntry[];
+  };
+  readonly issues: {
+    readonly total: number;
+    readonly shown: number;
+    readonly counts: Readonly<Record<string, number>>;
+    readonly entries: readonly SnapshotEntry[];
+  };
+}
+
+export interface SnapshotOptions {
+  readonly everySeconds: number;
+  readonly most?: number;
+}
+
+const UNKNOWN_REASON = "The reason is not known.";
+/** External reviewers have names that the operator chose; all of them are `external`. */
+function reviewSource(source: string): SnapshotEntry["reviews"][number]["source"] {
+  if (source === "decline") return source;
+  return source === "internal" || source === "internal-unpushed" ? "internal" : "external";
+}
+const reviewVerdict = (verdict: string): SnapshotEntry["reviews"][number]["verdict"] =>
+  verdict === "pass" || verdict === "changes" ? verdict : "other";
+
+function knownCode(code: string | null): string | null {
+  return code !== null && explainReason(code).known ? safeCode(code) : null;
+}
+
+/** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. */
+export function workerStateOf({
+  entries,
+  readAt,
+  workers,
+}: Pick<StatusList, "entries" | "readAt" | "workers">): StatusSnapshot["worker"] {
+  const signs = entries.flatMap(({ facts: { job } }) =>
+    job?.claimed === true ? [job.lastSign ?? job.since] : [],
+  );
+  const lastSign = [
+    ...signs,
+    ...(workers.lastSign === null ? [] : [workers.lastSign]),
+  ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const held = signs.some((sign) => readAt.getTime() - sign.getTime() <= SILENT_WORKER_MS);
+  if (workers.running > 0 || held) return { state: "running", lastSign };
+  if (workers.lastSign === null) return { state: "unknown", lastSign };
+  return { state: workers.stoppedCleanly ? "stopped" : "lost", lastSign };
+}
+
+/** The snapshot of one read. At most `most` entries of each kind; the totals stay true. */
+export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSnapshot {
+  const most = Math.max(0, Math.floor(options.most ?? 50));
+  const prEntries = list.entries.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
+    repository: facts.repo,
+    number: facts.number,
+    state: status.state,
+    who: status.who,
+    cause:
+      status.code !== null && !explainReason(status.code).known ? UNKNOWN_REASON : status.cause,
+    code: knownCode(status.code),
+    assumed: status.certainty === "assumption",
+    since: status.since,
+    next: status.next?.at ?? null,
+    doingSince: status.doing === null ? null : (facts.agent?.startedAt ?? null),
+    reviews: facts.reviews.map(({ source, verdict, head, at }) => ({
+      source: reviewSource(source),
+      verdict: reviewVerdict(verdict),
+      forThisHead: head === facts.head,
+      at,
+    })),
+    command: status.state === "not-opted-in" ? null : status.command,
+    kind: "pull-request",
+    shadow: facts.shadow,
+    waitsFor: null,
+    pullRequest: null,
+    parent: null,
+    part: null,
+    parts: [],
+  }));
+  const issueEntries = list.issues.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
+    repository: facts.repo,
+    number: facts.issue,
+    state: status.state,
+    who: status.who,
+    cause: status.code !== null && knownCode(status.code) === null ? UNKNOWN_REASON : status.cause,
+    code: knownCode(status.code),
+    assumed: status.certainty === "assumption",
+    since: status.since,
+    next: status.nextLookAt,
+    doingSince: status.doing === null ? null : (facts.agent?.startedAt ?? null),
+    reviews: [],
+    command: status.command,
+    kind: "issue",
+    shadow: null,
+    waitsFor: status.waitsFor,
+    pullRequest: facts.pullNumber,
+    parent: facts.parentIssue,
+    part: facts.part,
+    parts: facts.parts.map(({ number, issue, done }) => ({ number, issue, done })),
+  }));
+  const counts = (
+    states: readonly string[],
+    values: ReadonlyMap<string, number>,
+  ): Record<string, number> =>
+    Object.fromEntries(
+      states
+        .filter((state) => (values.get(state) ?? 0) > 0)
+        .map((state) => [state, values.get(state) ?? 0]),
+    );
+  return {
+    schema: 1,
+    readAt: list.readAt,
+    everySeconds: options.everySeconds,
+    worker: workerStateOf(list),
+    pullRequests: {
+      total: list.total,
+      shown: prEntries.length,
+      counts: counts(STATUS_STATES, list.counts),
+      entries: prEntries,
+    },
+    issues: {
+      total: list.issueTotal,
+      shown: issueEntries.length,
+      counts: counts(ISSUE_STATUS_STATES, list.issueCounts),
+      entries: issueEntries,
+    },
+  };
+}

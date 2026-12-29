@@ -18,6 +18,7 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `textEnd.ts`         | Where the last run of characters of one kind begins                                         |
 | `storable.ts`        | Text without the characters Postgres refuses                                                |
 | `ownValue.ts`        | Reading a table by a name from outside, without what every object inherits                  |
+| `html.ts`            | A template that escapes every value it is given                                             |
 | `duration.ts`        | Strict durations (`90s`, `5m`, `2h`)                                                        |
 | `headPlaceholder.ts` | `{head}` and `{head_sha}` in a configured text                                              |
 | `programPath.ts`     | Where a program is found: by name on `PATH` or by full path, never in the working directory |
