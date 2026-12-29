@@ -104,6 +104,9 @@ export function decidePullStart(row: OpeningMemory, host: HostOpening): PullStar
   return { action: "adopt", number: pull.number };
 }
 
+/** The largest number the round column holds. */
+const MAX_ROUND = 2_147_483_647;
+
 export type FirstBuildRound =
   { readonly known: true; readonly round: number } | { readonly known: false };
 
@@ -126,16 +129,20 @@ export function firstBuildRound(
     "u",
   );
   let highest = 0;
-  for (const branch of host.value.branches) {
-    const match = branchPattern.exec(branch);
-    if (match) highest = Math.max(highest, Number(match[1] ?? 1));
-  }
+  const seen = (match: RegExpExecArray | null): void => {
+    if (match === null) return;
+    const round = Number(match[1] ?? 1);
+    // Hail never writes a number it cannot store, so such a name is not Hail's.
+    if (round < MAX_ROUND) highest = Math.max(highest, round);
+  };
+  for (const branch of host.value.branches) seen(branchPattern.exec(branch));
   for (const pull of host.value.pulls) {
     if (pull.authorOwn.known && !pull.authorOwn.value) continue;
-    if (pull.marker.known && pull.marker.value === null) continue;
-    if (!pull.authorOwn.known || !pull.marker.known) return { known: false };
-    const match = markerPattern.exec(pull.marker.value);
-    if (match) highest = Math.max(highest, Number(match[1] ?? 1));
+    if (!pull.marker.known) return { known: false };
+    const marker = pull.marker.value;
+    if (marker === null) continue;
+    if (!pull.authorOwn.known) return { known: false };
+    seen(markerPattern.exec(marker));
   }
   return { known: true, round: highest + 1 };
 }

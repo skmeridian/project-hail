@@ -417,7 +417,6 @@ function unixSecond(ms: number): number {
   return Math.floor(ms / 1000);
 }
 
-/** What the earlier part's own row says. `pullState` is not inferred from `state`. */
 /** A row that might be opening or holding an open pull request. */
 export interface OpenPullRow {
   readonly state: BuildItemState;

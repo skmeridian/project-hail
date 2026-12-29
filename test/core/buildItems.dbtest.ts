@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
+import type { SqlParam } from "../../src/core/db.js";
+import type { Queryable } from "../../src/core/resourcesPg.js";
 import { createPgBuildItemStore } from "../../src/core/buildItemsPg.js";
 import { runBuildItemContract } from "./buildItems.contract.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
@@ -49,8 +51,11 @@ describe("postgres build items", () => {
     // A finished part stays while its parent is still at work, whatever its age.
     await insert(110, "waiting", null, null, "open");
     await insert(111, "done", 110, 1, "closed");
+    const queryable: Queryable = {
+      query: (text, values) => db.db.query(text, values as SqlParam[] | undefined),
+    };
     const rules = retentionRules(DEFAULT_RETENTION_DAYS);
-    const first = await runRetention(db.db, rules, { now: () => new Date() });
+    const first = await runRetention(queryable, rules, { now: () => new Date() });
     assert.equal(first.find((result) => result.table === "build_item")?.rows, 3);
     const kept = await db.db.query<{ readonly issue: number }>(
       "SELECT issue FROM build_item WHERE repo_id = 'retention-repo' ORDER BY issue",
@@ -59,7 +64,7 @@ describe("postgres build items", () => {
       kept.rows,
       [101, 102, 105, 110, 111].map((issue) => ({ issue })),
     );
-    const second = await runRetention(db.db, rules, { now: () => new Date() });
+    const second = await runRetention(queryable, rules, { now: () => new Date() });
     assert.equal(second.find((result) => result.table === "build_item")?.rows, 1);
     await db.db.query("DELETE FROM build_item WHERE repo_id = 'retention-repo'");
   });
