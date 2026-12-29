@@ -1,0 +1,13 @@
+# Linux only. systemd on Linux. Never installed by this repository.
+# Every five minutes. Persistent so a machine that was off catches up once.
+# STATUS: never installed on a host.
+[Unit]
+Description=Project Hail installation watch
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -50,17 +50,23 @@ function refusal(argv: readonly string[]): string | null {
 describe("the files under deploy/", () => {
   const files = (dir: string, ending: string): string[] =>
     readdirSync(path.join(DEPLOY, dir)).filter((name) => name.endsWith(ending));
-  const shapes: readonly (readonly [string, readonly string[][]])[] = [
-    ["compose", fromYaml(read("compose", "docker-compose.yml"), "command")],
+  const shapes: readonly (readonly [string, readonly string[][], string])[] = [
+    ["compose", fromYaml(read("compose", "docker-compose.yml"), "command"), ""],
     ...files("kubernetes", ".yaml").map(
-      (name) => [name, fromYaml(read("kubernetes", name), "args")] as const,
+      (name) => [name, fromYaml(read("kubernetes", name), "args"), ""] as const,
     ),
-    ...files("systemd", ".service").map((name) => [name, fromUnit(read("systemd", name))] as const),
+    ...files("systemd", ".service").map((name) => {
+      const text = read("systemd", name);
+      return [name, fromUnit(text), text] as const;
+    }),
   ];
 
-  for (const [name, commands] of shapes) {
+  for (const [name, commands, text] of shapes) {
     it(`${name} starts only commands the program accepts`, () => {
-      assert.ok(commands.length > 0, "no command was found, so nothing was checked");
+      if (commands.length === 0) {
+        assert.match(text, /Linux only/u, "a unit with no hail command must say it is Linux only");
+        return;
+      }
       const refused = commands.map((argv) => [argv.join(" "), refusal(argv)] as const);
       assert.deepEqual(
         refused.filter(([, why]) => why !== null),
@@ -68,6 +74,52 @@ describe("the files under deploy/", () => {
       );
     });
   }
+
+  it("the backup and the watcher are Linux-only helpers around hail doctor --quick", () => {
+    const watch = read("systemd", "watch.mjs");
+    const backup = read("systemd", "backup.mjs");
+    assert.match(watch, /doctor/u);
+    assert.match(watch, /--quick/u);
+    assert.equal(refusal(["doctor", "--quick"]), null);
+    assert.match(backup, /HAIL_BACKUP_KEEP/u);
+    assert.match(backup, /0o600/u);
+    assert.match(backup, /rename/u);
+    assert.match(read("systemd", "hail-backup.service"), /UMask=0077/u);
+    assert.match(read("systemd", "hail-backup.service"), /Nice=10/u);
+    assert.match(read("systemd", "hail-backup.service"), /IOSchedulingClass=idle/u);
+    for (const name of [
+      "hail-backup.service",
+      "hail-backup.timer",
+      "hail-watch.service",
+      "hail-watch.timer",
+      "hail-watch-test.service",
+    ]) {
+      assert.match(read("systemd", name), /Linux only/u, name);
+    }
+    assert.match(read("systemd", "hail-watch-test.service"), /--test/u);
+  });
+
+  it("passes the build commit into the image without copying git metadata", () => {
+    const dockerfile = readFileSync(path.join(DEPLOY, "..", "Dockerfile"), "utf8");
+    assert.match(dockerfile, /ARG HAIL_BUILD_COMMIT/u);
+    const buildStage =
+      dockerfile.split("FROM deps AS build")[1]?.split("FROM ${NODE_IMAGE} AS runtime")[0] ?? "";
+    const buildCommand = buildStage.match(/RUN corepack pnpm build/u)?.[0] ?? "";
+    assert.notEqual(buildCommand, "");
+    const packageJson = JSON.parse(
+      readFileSync(path.join(DEPLOY, "..", "package.json"), "utf8"),
+    ) as {
+      scripts: { build: string };
+    };
+    for (const script of packageJson.scripts.build.matchAll(/scripts\/([A-Za-z0-9._-]+\.mjs)/gu)) {
+      assert.match(
+        buildStage,
+        new RegExp(`COPY scripts/${script[1]} `, "u"),
+        `${script[1]} is copied before build`,
+      );
+    }
+    assert.match(read("compose", "docker-compose.yml"), /HAIL_BUILD_COMMIT/u);
+  });
 
   it("notices a flag that no command has", () => {
     assert.notEqual(refusal(["worker", "--loop"]), null);
