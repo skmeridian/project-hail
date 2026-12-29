@@ -50,6 +50,8 @@ export interface RunContext {
   readonly repo: RepoRef;
   /** The account id Hail writes as, read from the code host. */
   readonly selfId: string;
+  /** Optional existing issue, with comments, selected for the read-only issue-source check. */
+  readonly issueReadNumber?: number;
   /** Names the run; part of every branch and label it makes. */
   readonly run: string;
   /** Waits a moment before the code host is asked again. */
@@ -210,6 +212,23 @@ const approveStep = (
 
 /** The first steps, in order: everything but moving commits. */
 export const FIRST_STEPS: readonly Step[] = [
+  {
+    op: "set-up",
+    what: "read an issue and comment editors by node id",
+    expected: "ok",
+    noFake: "live read only; no issue is read by the fake",
+    run: async ({ host, repo, issueReadNumber }) => {
+      if (issueReadNumber === undefined || host.issueSource === undefined) {
+        throw new NotTriedError("no issue number or issue source");
+      }
+      const read = await host.issueSource.read({ repo, number: issueReadNumber });
+      if (read.kind !== "issue" || read.issue.comments.length === 0) {
+        throw new Error("issue read did not contain comments");
+      }
+      const editors = read.issue.comments.filter((comment) => comment.editorId.known).length;
+      return `${String(read.issue.comments.length)} comment(s), ${String(editors)} editor id(s) read by node id; deleted comment node null + NOT_FOUND is tolerated`;
+    },
+  },
   {
     op: "set-up",
     what: "two branches",

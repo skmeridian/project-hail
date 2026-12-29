@@ -7,8 +7,8 @@ import type { NormalisedEvent, RepoRef } from "./types.js";
  * One look at one issue. The same event from a webhook and from polling,
  * with one dedupe key, so the two paths cannot queue two jobs.
  *
- * Off until a handler exists. A `run.*` job with no handler fails and posts
- * a notice, so ingest must not enqueue this. Nothing calls this yet.
+ * Intake stays off until the configured gate is enabled. The handler exists,
+ * but a `run.*` job must never be enqueued while intake is off.
  *
  * GitHub numbers issues and pull requests in one sequence, so `slug#n` is
  * one object. A host that numbers them apart must not reuse a pull request's

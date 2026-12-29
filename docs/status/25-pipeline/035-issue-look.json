@@ -2,7 +2,7 @@
   "item": "Issue look",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "evidence": [
     "src/pipeline/handlers/buildLook.ts",
     "src/pipeline/handlers/buildFacts.ts",
@@ -16,8 +16,13 @@
     "src/forge/issueLook.ts",
     "test/forge/issueLook.test.ts",
     "src/pipeline/buildLookTask.ts",
-    "test/pipeline/buildLookTask.dbtest.ts"
+    "test/pipeline/buildLookTask.dbtest.ts",
+    "src/pipeline/poll/issuePoll.ts",
+    "test/pipeline/poll/issuePoll.test.ts",
+    "test/pipeline/poll/issuePoll.dbtest.ts",
+    "src/forge/github/events.ts",
+    "src/forge/github/issueSource.ts"
   ],
-  "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts. Leaving the planning slot together with the next job is tested with Postgres. The worker registers the handler, but ingest does not enqueue run.build-look while the intake is off, so nothing starts it. Notices, questions, approvals and answers on the issue are tested with an invented code host only. The parts of a split are not created. The regular look that queues due issues is tested with Postgres.",
+  "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts. The intake is off (BUILD_LOOK_INTAKE), so nothing starts a look at a new issue yet. The webhook events and the polling of the issue list are built and tested with invented answers, the queries with a real database. Notices, questions, approvals and answers on issues use an invented code host only. The read of issues was not run against GitHub; scripts/live-check has a read-only step for it.",
   "covers": ["job:run.build-look"]
 }

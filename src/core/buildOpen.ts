@@ -129,11 +129,15 @@ export function firstBuildRound(
     "u",
   );
   let highest = 0;
+  let invalidRound = false;
   const seen = (match: RegExpExecArray | null): void => {
     if (match === null) return;
     const round = Number(match[1] ?? 1);
-    // Hail never writes a number it cannot store, so such a name is not Hail's.
-    if (round < MAX_ROUND) highest = Math.max(highest, round);
+    if (!Number.isSafeInteger(round) || round > MAX_ROUND) {
+      invalidRound = true;
+      return;
+    }
+    highest = Math.max(highest, round);
   };
   for (const branch of host.value.branches) seen(branchPattern.exec(branch));
   for (const pull of host.value.pulls) {
@@ -144,5 +148,6 @@ export function firstBuildRound(
     if (!pull.authorOwn.known) return { known: false };
     seen(markerPattern.exec(marker));
   }
-  return { known: true, round: highest + 1 };
+  const next = highest + 1;
+  return invalidRound || next > MAX_ROUND ? { known: false } : { known: true, round: next };
 }
