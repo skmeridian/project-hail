@@ -319,6 +319,46 @@ describe("GitHost", () => {
     }
   });
 
+  it("does not take a branch whose name only ends alike for its own", async () => {
+    const topic = await freshBranch({ "src/neighbour.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/neighbour.txt": "next\n" },
+        "next",
+      );
+      const branch = "hail/neighbour";
+      const push = async (at: string) => {
+        const beside = `refs/heads/aaa/refs/heads/${branch}`;
+        await root.git.run(["push", "--force", "--", origin.url, `${at}:${beside}`], {
+          cwd: lease.workspace.path,
+        });
+        const exec: Exec = {
+          run: (spec) =>
+            spec.args.includes("push")
+              ? Promise.reject(new Error("connection closed before the push"))
+              : root.exec.run(spec),
+        };
+        const host = new GitHost({
+          git: new GitRunner({ exec, hostEnv: process.env }),
+          ...{ log: new MemoryLogger(), identity: TEST_IDENTITY },
+          ...{ lockfiles: TEST_LOCKFILES, pushPolicy: TEST_POLICY },
+        });
+        return host.pushNewBranch(lease.workspace, {
+          ...{ host: liveHost, auth, branch, base: topic.sha, commit },
+          baseTip: () => Promise.resolve(topic.sha),
+        });
+      };
+      // Neither "pushed" with the same commit there, nor "taken" with another one.
+      await assert.rejects(push(commit), /before the push/u);
+      await assert.rejects(push(topic.sha), /before the push/u);
+    } finally {
+      await lease.release();
+    }
+  });
+
   it("judges a base merge by what it adds to git's own merge, and only the merge asked for", async () => {
     const topic = await freshBranch({ "src/topic.txt": "topic\n" });
     const mergedBase = await origin.commit("main", { ".github/base.yml": "on: push\n" }, "base");

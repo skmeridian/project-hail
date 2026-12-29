@@ -19,7 +19,8 @@ const body = (facts: Partial<BuildResultFacts> = {}, more = {}) =>
     ...{ issue: 12, closes: true, part: null, facts: { ...FACTS, ...facts } },
     ...{ marker: buildMarker(12), tags: TAGS, ...more },
   });
-const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:]*(?:[\w./-]+)?#\d+/giu;
+const CLOSING =
+  /\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing))\b[\s:]*(?:[\w./-]+)?#\d+/giu;
 
 describe("the title of a pull request that Hail opens", () => {
   it("keeps a normal title, and adds the issue", () => {
@@ -43,7 +44,19 @@ describe("the title of a pull request that Hail opens", () => {
   it("closes nothing, names nobody and gives no command", () => {
     assert.doesNotMatch(title("Does not fix #7, closes octo-org/widgets#8 and GH-9"), /#(?!12\))/u);
     assert.doesNotMatch(title("@octocat and (@octo-org/team) look"), /@/u);
+    for (const more of [
+      "@@octocat hi",
+      "@@@octo-org/team hi",
+      "a@@octocat",
+      "(@#octocat",
+      "@*octocat",
+    ])
+      assert.doesNotMatch(title(more), /(?:^|[^a-z])@/u, more);
+    for (const hidden of ["GH-\u20609", "GH*-9", "GH#-9", "G\u200bH-9", "!*7", "#\ufe0f7"])
+      assert.doesNotMatch(title(`See ${hidden}`), /GH-\d|!\d|#(?!12\))/iu, hidden);
     assert.doesNotMatch(title("bot:fix now"), /^bot:fix/u);
+    for (const word of ["closing", "fixing", "resolving", "implementing", "Fix\u200bing"])
+      assert.equal(title(word, "{title} #{issue}"), "Change for issue 12", word);
     assert.equal(title("This fixes", "{title} #{issue}"), "Change for issue 12");
     assert.equal(title("Total", "Closes: #{issue} {title}"), "Change for issue 12");
   });
@@ -95,6 +108,33 @@ describe("the description of a pull request that Hail opens", () => {
     assert.equal(made.match(/<!-- hail-build/gu)?.length, 1);
     assert.doesNotMatch(made, /https?:/u);
     assert.doesNotMatch(made, /^\s*(?:- )?bot:fix/mu);
+  });
+
+  it("finds a secret and a reference behind characters nobody sees", () => {
+    const secret = "ghp_".concat("a1B2".repeat(9));
+    const words = (at: number, sign: string) => {
+      const value = `${secret.slice(0, at)}${sign}${secret.slice(at)}`;
+      return `Uses ${value} and GH-\u20609 \u202eback skip-checks: true`;
+    };
+    for (const sign of ["\u200b", "\u2060", "\u00ad", "\ufe0f", "\u0000"]) {
+      const bad = words(12, sign);
+      const made = [
+        title(bad),
+        body({
+          ...{ summary: bad, leftOut: [bad], proof: { outcome: "not proven", reason: bad } },
+          tests: [{ file: bad, name: bad }],
+          holds: [{ kind: "concern", text: bad }],
+        }),
+      ].join("\n");
+      assert.doesNotMatch(made, /a1B2/u, JSON.stringify(sign));
+      assert.doesNotMatch(made, /GH-|skip-checks|[^\P{C}\n]/u, JSON.stringify(sign));
+    }
+  });
+
+  it("switches off no check and names nobody, also in the name of a test", () => {
+    const bad = "[skip ci] ***NO_CI*** @@octocat";
+    const made = body({ summary: bad, tests: [{ file: "test/@octo/x.ts", name: bad }] });
+    assert.doesNotMatch(made, /\[skip|\*\*\*|@[a-z]/u);
   });
 
   it("keeps what a person decides apart from what the checks prove, and cuts long lists", () => {

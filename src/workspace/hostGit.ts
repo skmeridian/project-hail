@@ -1203,8 +1203,8 @@ export class GitHost implements HostGit {
       ["ls-remote", "--", auth.url, `refs/heads/${branch}`],
       { ...at(workspace, signal), auth, transfer: true },
     );
-    const line = splitOutput(listed.stdout, "line")[0];
-    return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
+    // The remote also lists refs that only end in this name.
+    return readRemoteBranch(splitOutput(listed.stdout, "line"), branch).head;
   }
 }
 

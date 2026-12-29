@@ -35,10 +35,22 @@ export interface IssueNoticeInput {
 const MAX_NOTICE = 6_000;
 const MAX_FIELD = 700;
 
+/**
+ * The words of an untrusted value, without the characters nobody sees and
+ * without secrets. A hidden character inside a token or a reference would
+ * keep it from being found, so those go first, and with nothing in their
+ * place. Line breaks and other spaces become one space.
+ */
+export function visibleWords(value: string): string {
+  const seen = redact(value)
+    .replace(/[\s\p{Z}]+/gu, " ")
+    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}]+/gu, "");
+  return redact(seen);
+}
+
 /** Make an untrusted value plain, bounded display text, never a Markdown block. */
 export function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
-  const plain = defuseReferences(redact(value))
-    .replace(/[\r\n\u2028\u2029]+/gu, " ")
+  const plain = defuseReferences(visibleWords(value))
     // No link, no picture, no block: what an outsider wrote must not look like Hail's own.
     .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*/giu, " (link) ")
     .replace(/[<>`#*_{}|@[\]\\]/gu, " ")
@@ -50,9 +62,7 @@ export function field(value: string, tags: readonly string[], max = MAX_FIELD): 
 
 /** A name as code: nothing in it is Markdown, and no character of it is lost but a backtick. */
 export function name(value: string, max = 200): string {
-  const plain = defuseReferences(redact(value))
-    .replace(/[`\p{C}\u2028\u2029]+/gu, " ")
-    .trim();
+  const plain = defuseReferences(visibleWords(value)).replace(/`+/gu, " ").trim();
   const shown = Array.from(plain).slice(0, max).join("");
   return shown === "" ? "not available" : `\`${shown}\``;
 }

@@ -1,9 +1,8 @@
 /** What Hail writes into the pull request of a build, and into its one commit. */
 import type { BuildResultFacts } from "../../core/buildItems.js";
-import { redact } from "../../util/redact.js";
 import { defangTags } from "../../util/tags.js";
 import { defuseReferences } from "../protocol/defuseReferences.js";
-import { field, name } from "./issueNoticeText.js";
+import { field, name, visibleWords } from "./issueNoticeText.js";
 
 /** The placeholders of `build.pr_title`, written `{name}`. */
 export const PULL_TITLE_PLACEHOLDERS = ["title", "issue"] as const;
@@ -13,7 +12,11 @@ const MAX_TITLE = 200;
 const MOST_LINES = 20;
 const MAX_LINE = 500;
 /** A closing word right before a number closes that issue at the merge, whatever the build left open. */
-const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)\b[\s:]*#\d/iu;
+const CLOSES =
+  /\b(?:clos(?:e[sd]?|ing)|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|implement(?:s|ed|ing)?)\b[\s:]*#\d/iu;
+
+/** The one mark that switches off checks without brackets or stars. */
+const noSkipLine = (text: string): string => text.replace(/\bskip-checks?\s*:/giu, "skip checks");
 
 /**
  * The title of an issue for a commit message, where a stranger's words can
@@ -21,14 +24,18 @@ const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)\b
  * after a closing word closes an issue, and an account name notifies.
  */
 export function plainTitle(text: string, tags: readonly string[]): string {
-  const flat = defuseReferences(redact(text).replace(/[\p{C}\p{Z}]+/gu, " "))
+  const flat = defuseReferences(visibleWords(text).replace(/[*`]/gu, ""))
     // Without brackets and stars no code host or build service finds its mark.
     .replace(/[[{<]/gu, "(")
     .replace(/[\]}>]/gu, ")")
-    .replace(/[*`#]/gu, "")
-    .replace(/(^|[^\p{L}\p{N}])@(?=[\p{L}\p{N}_-])/gu, "$1")
-    .replace(/\bskip-checks?\s*:/giu, "skip checks");
-  const plain = defangTags(flat, tags).replace(/\s+/gu, " ").trim();
+    .replace(/#/gu, "")
+    // Only a single one inside a word stays, as in an address.
+    .replace(/@+/gu, "@")
+    .replace(/(^|[^\p{L}\p{N}])@/gu, "$1");
+  // Once more: what was taken out can have stood inside a reference.
+  const plain = defangTags(noSkipLine(defuseReferences(flat)), tags)
+    .replace(/\s+/gu, " ")
+    .trim();
   return Array.from(plain).slice(0, MAX_ISSUE_TITLE).join("").trim();
 }
 
@@ -84,9 +91,20 @@ export function pullBody(input: {
   readonly tags: readonly string[];
 }): string {
   const { facts, tags } = input;
-  const say = (value: string): string => field(value, tags, MAX_LINE);
-  // Only the marker of the host is one, also for whoever searches the text.
-  const code = (value: string): string => name(value.replace(/<(?=!--)/gu, "< "));
+  // A squash can take the description into the commit message, where code is not code.
+  const say = (value: string): string => noSkipLine(field(value, tags, MAX_LINE));
+  const code = (value: string): string =>
+    noSkipLine(
+      name(
+        visibleWords(value)
+          .replace(/\[/gu, "(")
+          .replace(/\]/gu, ")")
+          .replace(/\*{2,}/gu, "*")
+          .replace(/@+(?=[\p{L}\p{N}_-])/gu, "@ ")
+          // Only the marker of the host is one, also for whoever searches the text.
+          .replace(/<(?=!--)/gu, "< "),
+      ),
+    );
   const held = facts.holds.filter(({ kind }) => kind === "concern");
   const checks = facts.holds.flatMap(({ kind }) => PROVED_BY_CHECKS[kind] ?? []);
   const { part } = input;
