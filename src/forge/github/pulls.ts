@@ -70,12 +70,6 @@ const CLOSING_ISSUES_QUERY = `query($owner: String!, $name: String!, $number: In
   }
 }`;
 
-const MERGE_COMMIT_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { mergeCommit { oid } }
-  }
-}`;
-
 /**
  * Pure mapping of GitHub's mergeability fields. `mergeStateStatus` names one
  * reason at a time, so the absence of a reason proves nothing; in particular
@@ -197,17 +191,24 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
     },
 
     async mergedInto(pr: PrRef, branch: string): Promise<boolean> {
-      const data = await api.graphql(MERGE_COMMIT_QUERY, pullVariables(pr), { repo: pr.repo });
-      const commit = at(pullNode(data), "mergeCommit");
-      if (commit === null) return false;
-      const made = reqSha(commit, "oid", WHAT);
-      const raw = await api.json({
-        method: "GET",
-        path: `${repoPath(pr.repo)}/compare/${made}...${encodeRefPath(branch)}`,
-        repo: pr.repo,
-        // Only the relation is wanted: the first page would carry the changed files too.
-        query: { per_page: "1", page: "2" },
-      });
+      // Documented for all three ways to merge; before the merge it names a test merge.
+      const merged = await api.json({ method: "GET", path: pullPath(pr), repo: pr.repo });
+      if (at(merged, "merged") !== true || at(merged, "merge_commit_sha") === null) return false;
+      const made = reqSha(merged, "merge_commit_sha", WHAT);
+      let raw: unknown;
+      try {
+        raw = await api.json({
+          method: "GET",
+          path: `${repoPath(pr.repo)}/compare/${made}...${encodeRefPath(branch)}`,
+          repo: pr.repo,
+          // Only the relation is wanted: the first page would carry the changed files too.
+          query: { per_page: "1", page: "2" },
+        });
+      } catch (error) {
+        // The repository was read just now, so the commit is what is missing, as after a rewrite.
+        if (isHostError(error, "not_found")) return false;
+        throw error;
+      }
       // Seen from the merge, a branch that contains it is the same commit or ahead of it.
       const status = at(raw, "status");
       return status === "ahead" || status === "identical";

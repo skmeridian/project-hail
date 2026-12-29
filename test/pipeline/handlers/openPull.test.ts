@@ -293,6 +293,26 @@ describe("opening the pull request of a saved build", () => {
     assert.equal((await closed.pulls()).length, 1);
   });
 
+  it("counts a merge into another branch as no end of the work", async () => {
+    for (const baseBranch of ["main", "release"]) {
+      const t = await saved();
+      t.host.whileWaiting("labels.add", async () => {
+        const [pull] = await t.pulls();
+        assert.ok(pull);
+        t.host.editPr(pull.ref, { state: "merged", baseBranch });
+        t.life.dead = true;
+      });
+      await t.goesOn(1);
+      await t.goesOn();
+      const row = await t.s.row(12);
+      const elsewhere = ["stopped", "build-merged-elsewhere", "merged", null];
+      assert.deepEqual(
+        [row.state, row.reason, row.pullState, row.completion],
+        baseBranch === "main" ? ["done", "build-merged", "merged", "full"] : elsewhere,
+      );
+    }
+  });
+
   it("sets no label when somebody says off on the pull request", async () => {
     const t = await saved();
     t.host.whileWaiting("labels.add", async () => {

@@ -366,6 +366,10 @@ describe("a part of a split", () => {
     }
     assert.equal(said().length, 1);
     s.w.host.editPr(ref, { mergeCommit: "f".repeat(40) });
+    // A question that fails is a wait as well, and no error of the look.
+    s.w.host.fail("prs.mergedInto", "not_found", { times: 1 });
+    s.w.clock.advance(11 * MINUTE);
+    assert.equal((await s.look(second)).reason, "build-merge-unread");
     s.answers(PLAN);
     s.w.clock.advance(11 * MINUTE);
     await s.look(second);

@@ -158,7 +158,8 @@ describe("following the pull request of a build", () => {
             const at = `${name}, write ${String(dieAt)}, ${String(after)}, ${String(enabled)}`;
             assert.deepEqual([row.state, row.reason, row.completion], expected, at);
             assert.deepEqual(t.said(), said, at);
-            assert.equal(row.nextTryAt, null, at);
+            // Only a closed one can come back, and the event of that can be lost.
+            assert.equal(row.nextTryAt !== null, name === "closed", at);
           }
         }
       }
@@ -268,6 +269,47 @@ describe("following the pull request of a build", () => {
     }
   });
 
+  it("finds a reopening whose event was lost, for 14 days, and then leaves it", async () => {
+    for (const enabled of [true, false]) {
+      for (const state of ["open", "merged"] as const) {
+        const t = await opened({}, { enabled });
+        t.host.editPr(t.ref, { state: "closed" });
+        await t.goesOn(1);
+        const { nextTryAt } = await t.s.row(12);
+        assert.equal(nextTryAt?.getTime(), t.s.w.clock.now().getTime() + 360 * MINUTE);
+        // Opened again and merged before anybody looked: still a merge.
+        t.host.editPr(t.ref, { state });
+        t.s.w.clock.advance(361 * MINUTE);
+        await t.s.look();
+        if (state === "merged") await t.s.look();
+        const row = await t.s.row(12);
+        assert.equal(row.state, state === "open" ? "open" : "done", `${state}, ${String(enabled)}`);
+        assert.deepEqual(t.said(), ["build-pull-closed"]);
+      }
+    }
+    const t = await opened();
+    t.host.editPr(t.ref, { state: "closed" });
+    await t.goesOn(1);
+    let looks = 0;
+    for (; (await t.s.row(12)).nextTryAt !== null; looks += 1) {
+      assert.ok(looks < 100, "it ends");
+      t.s.w.clock.advance(361 * MINUTE);
+      await t.s.look();
+    }
+    assert.equal(looks, 56);
+  });
+
+  it("asks a second time before a pull request that is not found ends anything", async () => {
+    const t = await opened();
+    t.host.fail("prs.get", "not_found", { times: 1 });
+    await t.goesOn(1);
+    const row = await t.s.row(12);
+    assert.deepEqual([row.state, t.said()], ["open", []]);
+    assert.equal(row.nextTryAt?.getTime(), t.s.w.clock.now().getTime() + 5 * MINUTE);
+    await t.goesOn(1);
+    assert.deepEqual([(await t.s.row(12)).state, (await t.s.row(12)).unreadWaitAt], ["open", null]);
+  });
+
   it("says that it goes on, and goes on after a reopening, whichever write was the last", async () => {
     for (const reopens of [false, true]) {
       for (let dieAt = 1; dieAt <= 8; dieAt += 1) {
@@ -293,7 +335,9 @@ describe("following the pull request of a build", () => {
           const last = reopens ? "build-pull-reopened" : "build-pull-goes-on";
           const at = `${last}, write ${String(dieAt)}, ${String(after)}`;
           assert.deepEqual(t.said(), reopens ? ["build-pull-closed", last] : [last], at);
-          assert.equal((await t.s.row(12)).state, reopens ? "stopped" : "open", at);
+          const row = await t.s.row(12);
+          assert.equal(row.state, reopens ? "stopped" : "open", at);
+          if (reopens) assert.equal(row.nextTryAt, null, at);
         }
       }
     }

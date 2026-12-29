@@ -207,8 +207,12 @@ async function before(scope: BuildScope, row: BuildItem): Promise<ParentBuildFac
   const done = state === "done";
   // Only one that is about to be planned needs the tip. A pull request that is merged stays so.
   const plans = row.state === "waiting" || row.state === "planning";
-  if (done && plans && !(await onDefaultBranch(scope, earlier)))
-    return { number: row.waitsFor, state: { ok: true, value: "wait" }, unseen: true };
+  if (done && plans) {
+    // Other issues are ranked with this answer too, so a failed read is no error of the look.
+    const there = await orUnread(() => onDefaultBranch(scope, earlier));
+    if (there !== true)
+      return { number: row.waitsFor, state: { ok: true, value: "wait" }, unseen: true };
+  }
   const value = done ? "done" : state === "stopped" ? "stop" : "wait";
   return { number: row.waitsFor, state: { ok: true, value } };
 }

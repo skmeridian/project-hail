@@ -283,9 +283,9 @@ describe("GitHub pull requests: whether a branch has the merge", () => {
       ["diverged", false],
     ] as const) {
       const { transport, prs } = setup();
-      transport.onGraphql("mergeCommit { oid }", () =>
-        data({ repository: { pullRequest: { mergeCommit: { oid: MERGE } } } }),
-      );
+      transport.on("GET", `${R}/pulls/${String(pr.number)}`, {
+        json: { merged: true, merge_commit_sha: MERGE },
+      });
       transport.on("GET", `${R}/compare/${MERGE}...release/2?per_page=1&page=2`, {
         json: { status },
       });
@@ -293,15 +293,20 @@ describe("GitHub pull requests: whether a branch has the merge", () => {
     }
   });
 
-  it("says no while GitHub names no commit, and takes no shortened one", async () => {
-    const { transport, prs } = setup();
-    let mergeCommit: { readonly oid: string } | null = null;
-    transport.onGraphql("mergeCommit { oid }", () =>
-      data({ repository: { pullRequest: { mergeCommit } } }),
-    );
-    assert.equal(await prs.mergedInto?.(pr, "main"), false);
-    mergeCommit = { oid: MERGE.slice(0, 12) };
-    await assert.rejects(async () => prs.mergedInto?.(pr, "main"), HostError);
+  it("says no while there is no merge, or no such commit any more, and takes no shortened one", async () => {
+    const ask = async (json: object) => {
+      const { transport, prs } = setup();
+      transport.on("GET", `${R}/pulls/${String(pr.number)}`, { json });
+      transport.on("GET", `${R}/compare/${MERGE}...main?per_page=1&page=2`, {
+        ...{ status: 404, json: { message: "Not Found" } },
+      });
+      return prs.mergedInto?.(pr, "main");
+    };
+    // Before the merge the commit is one of a test.
+    assert.equal(await ask({ merged: false, merge_commit_sha: MERGE }), false);
+    assert.equal(await ask({ merged: true, merge_commit_sha: null }), false);
+    assert.equal(await ask({ merged: true, merge_commit_sha: MERGE }), false);
+    await assert.rejects(ask({ merged: true, merge_commit_sha: MERGE.slice(0, 12) }), HostError);
   });
 });
 

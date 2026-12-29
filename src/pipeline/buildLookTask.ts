@@ -52,7 +52,8 @@ export interface DueIssue {
  *
  * 1. one left in `planning`, or in `building` without a result, without a job, because its worker and its job are gone;
  * 2. one whose next try has come, whatever it waits for. A finished one has a
- *    next try only while a new label waits for the parts of its split, or for a fact;
+ *    next try only while a new label waits for the parts of its split, or for a fact,
+ *    or its closed pull request may be opened again, or a word on the issue failed;
  * 3. one per repository that could be planned or built while the slot is free
  *    and the cap leaves room. One that is ready has its place in the cap already. That look finds out which issue is first. The one whose
  *    last look is longest ago is asked for, so that an issue that cannot
@@ -82,7 +83,8 @@ export async function dueIssues(
                WHERE j.kind = 'run.build-look'
                  AND j.thread_key = 'issue:' || i.forge || '@' || i.repo_id || '#' || i.issue::text) seen
         WHERE (i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL)
-          AND (served.ends_only = 0 OR i.state IN ('opening', 'open'))
+          AND (served.ends_only = 0 OR i.state IN ('opening', 'open')
+               OR (i.state IN ('stopped', 'done') AND i.branch IS NOT NULL))
      ), room AS (
        SELECT forge, repo_id,
               min(most) - count(*) FILTER (WHERE state IN ('opening', 'open')) AS places,

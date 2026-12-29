@@ -14,6 +14,11 @@ export const FOLLOW_MS = 30 * 60_000;
  */
 export const GOES_ON_MS = 5 * 60_000;
 const GOES_ON = "build-pull-goes-on";
+/** A pull request that is not found is asked for once more after this long. */
+export const GONE_MS = 5 * 60_000;
+/** A closed one is looked at this often, for this long, because the event of a reopening can be lost. */
+export const REOPEN_LOOK_MS = 6 * 60 * 60_000;
+const REOPEN_FOR_MS = 14 * 24 * 60 * 60_000;
 
 /** What the look at the issue lends to this work. */
 export interface FollowSteps {
@@ -73,20 +78,56 @@ export async function followPull(
     return { code, sentence };
   };
   const pull = await readPull(scope, row.pullNumber);
-  if (pull === null)
-    return finish("stopped", "build-pull-gone", "The pull request is not there any more.");
+  if (pull === null) {
+    // One answer is not enough to end a build and its split.
+    const missing = row.unreadWaitAt ?? scope.now();
+    const again = missing.getTime() + GONE_MS;
+    if (scope.now().getTime() >= again)
+      return finish("stopped", "build-pull-gone", "The pull request is not there any more.");
+    const patch = { nextTryAt: new Date(again), unreadWaitAt: missing };
+    if (!(await steps.move(row, "open", patch))) return null;
+    return { code: "build-open", sentence: "The pull request was not found; it is asked again." };
+  }
   if (pull.state === "closed")
-    return finish("stopped", "build-pull-closed", "A person closed it.", { pullState: "closed" });
+    return finish("stopped", "build-pull-closed", "A person closed it.", closedPatch(scope));
   if (pull.state === "merged") {
-    const merged = { pullState: "merged" as const };
-    if (pull.baseBranch !== (await scope.host.repo.defaultBranch(scope.repo)))
-      return finish("stopped", "build-merged-elsewhere", "It was merged elsewhere.", merged);
-    return finish("done", "build-merged", "The pull request was merged.", {
-      ...merged,
-      completion: row.resultFacts?.leftOut.length === 0 ? "full" : "partial",
-    });
+    const { to, code, sentence, patch } = await mergedEnd(scope, row, pull);
+    return finish(to, code, sentence, patch);
   }
   return goesOn(scope, steps, row);
+}
+
+/** What a merge means for the build, wherever it is seen: only one into the default branch is the end that was wanted. */
+export async function mergedEnd(
+  { host, repo }: BuildScope,
+  row: BuildItem,
+  pull: PullRequest,
+): Promise<{
+  readonly to: "done" | "stopped";
+  readonly code: string;
+  readonly sentence: string;
+  readonly patch: BuildItemPatch;
+}> {
+  const pullState = "merged" as const;
+  if (pull.baseBranch !== (await host.repo.defaultBranch(repo))) {
+    const sentence = "It was merged elsewhere.";
+    return { to: "stopped", code: "build-merged-elsewhere", sentence, patch: { pullState } };
+  }
+  const completion = row.resultFacts?.leftOut.length === 0 ? "full" : "partial";
+  const sentence = "The pull request was merged.";
+  return { to: "done", code: "build-merged", sentence, patch: { pullState, completion } };
+}
+
+/** The row of a closed pull request. `place_wait_at` says since when it is closed; it waits for no place. */
+export const closedPatch = (scope: BuildScope): BuildItemPatch => ({
+  ...{ pullState: "closed", placeWaitAt: scope.now(), nextTryAt: later(scope, REOPEN_LOOK_MS) },
+});
+
+/** When a row that {@link endedByClosing} is looked at again without an event; null: not any more. */
+export function reopenLookAt(row: BuildItem, now: Date): Date | null {
+  if (!endedByClosing(row) || row.placeWaitAt === null) return null;
+  const open = now.getTime() - row.placeWaitAt.getTime() < REOPEN_FOR_MS;
+  return open ? new Date(now.getTime() + REOPEN_LOOK_MS) : null;
 }
 
 /** The pull request is open. When the issue does not ask for it any more, a person hears once how to stop it. */
@@ -146,9 +187,16 @@ export async function reopenPull(
 ): Promise<Followed | "no"> {
   if (row.pullNumber === null) return "no";
   const pull = await readPull(scope, row.pullNumber);
-  if (pull?.state !== "open") return "no";
-  if (await splitEnded(scope, row)) {
+  if (pull === null || pull.state === "closed") return "no";
+  // It was opened again and merged before anybody looked. The next look ends it by the usual rules.
+  const merged = pull.state === "merged";
+  if (!merged && (await splitEnded(scope, row))) {
     await steps.tell("build-pull-reopened");
+    // That was the answer, so the regular look does not come again.
+    const said = await scope.planning.items.get(scope.key);
+    if (said === null) return null;
+    if (said.nextTryAt !== null && !(await steps.move(said, said.state, { nextTryAt: null })))
+      return null;
     return {
       code: "build-pull-reopened",
       sentence: "Its split has ended, so Hail does not go on.",
@@ -158,7 +206,7 @@ export async function reopenPull(
     ...{ reason: "build-open", pullState: "open" as const, nextTryAt: later(scope, FOLLOW_MS) },
     ...{ unreadWaitAt: null, placeWaitAt: null },
   };
-  if (!(await steps.move(row, "open", patch))) return null;
+  if (!(await steps.move(row, "open", patch)) || merged) return null;
   return { code: "build-open", sentence: "The pull request was opened again." };
 }
 

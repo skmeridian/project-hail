@@ -33,6 +33,7 @@ import type { BuildCheckout } from "./buildPorts.js";
 import { NEW_BUILD } from "./buildStep.js";
 import { ownershipLost } from "./common.js";
 import { effect, isDone } from "./effect.js";
+import { closedPatch, mergedEnd } from "./followPull.js";
 import { requireAbsent } from "./postAbsent.js";
 import { activeStops, unansweredOffs } from "./stops.js";
 
@@ -230,11 +231,12 @@ export async function openPull(
   switch (start.action) {
     case "wait":
       return pause(scope, steps, row, UNREAD_MS, "The pull request is not to be seen yet.");
-    case "merged":
-      return finish(steps, row, "done", "build-merged", "The pull request was merged.", {
-        ...{ pullNumber: start.number, pullState: "merged" },
-        completion: resultFacts.leftOut.length === 0 ? "full" : "partial",
-      });
+    case "merged": {
+      const pull = pulls.find(({ ref }) => ref.number === start.number);
+      if (pull === undefined) return moved(steps);
+      const { to, code, sentence, patch } = await mergedEnd(scope, row, pull);
+      return finish(steps, row, to, code, sentence, { ...patch, pullNumber: start.number });
+    }
     case "stop": {
       if (start.reason !== "pull-closed")
         return finish(
@@ -248,7 +250,7 @@ export async function openPull(
       // A person may open it again and set the label.
       if (pull !== undefined) await holdUnchecked(scope, ctx, row, pull);
       return finish(steps, row, "stopped", "build-pull-closed", "A person closed it.", {
-        pullState: "closed",
+        ...closedPatch(scope),
       });
     }
     case "push":

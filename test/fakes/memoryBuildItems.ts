@@ -165,7 +165,15 @@ export class MemoryBuildItemStore implements BuildItemStore {
   begun(forge: string): Promise<readonly BuildItem[]> {
     return asPromise(() =>
       [...this.rows.values()]
-        .filter((row) => row.forge === forge && (row.state === "opening" || row.state === "open"))
+        .filter(
+          (row) =>
+            row.forge === forge &&
+            (row.state === "opening" ||
+              row.state === "open" ||
+              ((row.state === "stopped" || row.state === "done") &&
+                row.branch !== null &&
+                row.nextTryAt !== null)),
+        )
         .sort((left, right) => left.issue - right.issue)
         .map(clone),
     );

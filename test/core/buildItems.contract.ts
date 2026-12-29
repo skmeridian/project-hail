@@ -277,6 +277,14 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     [15],
   );
   assert.deepEqual(await store.begun("elsewhere"), []);
+  // One that ended on the code host is still followed while it has a next look.
+  const ended = { ...key, issue: 16, state: "stopped", branch: "hail/issue-16" } as const;
+  await store.insert({ ...ended, nextTryAt: at });
+  await store.insert({ ...ended, issue: 17, branch: "hail/issue-17" });
+  assert.deepEqual(
+    (await store.begun(key.forge)).filter(({ state }) => state === "stopped").map((r) => r.issue),
+    [16],
+  );
 
   const last = parts[1];
   assert.ok(last);

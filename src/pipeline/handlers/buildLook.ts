@@ -35,7 +35,7 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
-import { endedByClosing, followPull, reopenPull } from "./followPull.js";
+import { endedByClosing, followPull, reopenLookAt, reopenPull } from "./followPull.js";
 import type { FollowSteps } from "./followPull.js";
 import { beginOpening, openPull } from "./openPull.js";
 import type { OpenSteps } from "./openPull.js";
@@ -78,9 +78,11 @@ const isBegun = ({ state }: BuildItem): boolean => state === "opening" || state 
 const wasSaid = ({ notices, round }: BuildItem, reason: string): boolean =>
   notices.some((said) => said.reason === reason && said.round === round);
 
-/** A build that ended with a pull request, by a worker that died before it said so. */
+/** A build that ended on the code host, and a worker died before it said so, or it is due for another look. */
 const owesWord = (row: BuildItem): boolean =>
-  isEnd(row.state) && row.branch !== null && row.reason !== null && !wasSaid(row, row.reason);
+  isEnd(row.state) &&
+  row.branch !== null &&
+  (row.nextTryAt !== null || (row.reason !== null && !wasSaid(row, row.reason)));
 
 async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildScope | Outcome> {
   const { planning } = deps.agentStep;
@@ -276,7 +278,7 @@ async function keep(look: Look, row: BuildItem | null, code: string, said: strin
       await move(look, row, row.state, {
         ...(state === null ? {} : { issueState: state, issueReadAt: scope.now() }),
         // Everything was read, so nothing is waited for: a time left here would be due for ever.
-        ...{ nextTryAt: null, unreadWaitAt: null },
+        ...{ nextTryAt: reopenLookAt(row, scope.now()), unreadWaitAt: null },
       });
     }
     if (isEnd(row.state) && row.reason !== null) await tell(look, row.reason);

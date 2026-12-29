@@ -622,7 +622,9 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
 
     async begun(forge: string): Promise<readonly BuildItem[]> {
       const result = await db.query<Row>(
-        `${SELECT} WHERE forge = $1 AND state IN ('opening', 'open') ORDER BY repo_id, issue`,
+        `${SELECT} WHERE forge = $1 AND (state IN ('opening', 'open')
+           OR (state IN ('stopped', 'done') AND branch IS NOT NULL AND next_try_at IS NOT NULL))
+          ORDER BY repo_id, issue`,
         [forge],
       );
       return result.rows.map(asRow);
