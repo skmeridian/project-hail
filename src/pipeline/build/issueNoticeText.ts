@@ -1,6 +1,7 @@
 /** Bounded, defanged issue notices for the issue build flow. */
 import type { BuildItemState } from "../../core/buildItems.js";
 import { explainReason } from "../../core/statusReasons.js";
+import { redact } from "../../util/redact.js";
 import { defangTags } from "../../util/tags.js";
 import type { PlanAnswer } from "../types.js";
 import { APPROVAL_REASONS } from "./issueReply.js";
@@ -23,7 +24,7 @@ const MAX_FIELD = 700;
 
 /** Make an untrusted value plain, bounded display text, never a Markdown block. */
 function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
-  const plain = defuseReferences(value)
+  const plain = defuseReferences(redact(value))
     .replace(/[\r\n\u2028\u2029]+/gu, " ")
     .replace(/<!--|-->/gu, " ")
     .replace(/[<>`#>*_{}|@]/gu, " ")
@@ -35,7 +36,7 @@ function field(value: string, tags: readonly string[], max = MAX_FIELD): string 
 
 /** A name as code: nothing in it is Markdown, and no character of it is lost but a backtick. */
 function name(value: string, max = 200): string {
-  const plain = defuseReferences(value)
+  const plain = defuseReferences(redact(value))
     .replace(/[`\p{C}\u2028\u2029]+/gu, " ")
     .trim();
   const shown = Array.from(plain).slice(0, max).join("");
@@ -112,7 +113,7 @@ function action(input: IssueNoticeInput): string[] {
     ];
   }
   return [
-    `A maintainer can remove the ${name(input.labelName, 100)} label and set it again to start a new round.`,
+    `Hail goes on by itself when this has passed. To stop it, remove the ${name(input.labelName, 100)} label.`,
   ];
 }
 

@@ -41,7 +41,7 @@ describe("renderIssueNotice", () => {
     const asked = renderIssueNotice(
       base({ reason: "build-question", plan: { ...plan, files: ["src/my_file*.ts"] } }),
     );
-    assert.doesNotMatch(asked, /bot:approve/u);
+    assert.doesNotMatch(asked, /Write `bot:approve/u);
     assert.match(asked, /Write `bot:answer` followed by your answer/u);
     assert.match(asked, /`src\/my_file\*\.ts`/u);
     assert.match(renderIssueNotice(base({ planNumber: 3 })), /`bot:approve 3`/u);

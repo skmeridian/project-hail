@@ -24,6 +24,8 @@ export interface BuildScope {
   readonly key: BuildItemKey;
   readonly settings: RepoSettings;
   readonly build: BuildSettings;
+  /** The ownership epoch the job started under; `effect()` refuses to write under another. */
+  readonly epoch: number;
   readonly now: () => Date;
 }
 

@@ -282,7 +282,7 @@ function tooBig(facts: PlanFacts, rules: PlanRules): PlanRuling {
       reason: "It is larger than one pull request, so a person is asked before it is split.",
     };
   }
-  if (mode === "propose") {
+  if (mode === "propose" && !approvedPlan(facts)) {
     return {
       outcome: "propose only",
       reason: "It is larger than one pull request, so the parts are only proposed.",

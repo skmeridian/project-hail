@@ -68,6 +68,8 @@ export const BOB: Actor = { login: "bob", id: "u-bob" };
 export const BOT: Actor = { login: "hail-bot[bot]", id: "u-bot", isBot: true };
 const BOT_ID = "u-bot";
 const MONA_ID = "u-mona";
+/** A maintainer whose id has the form a host gives: a prompt for an issue takes no other. */
+export const MAINTAINER_ID = "7001";
 
 /** What one job did, as the store recorded it. */
 export interface RunReport {
@@ -185,7 +187,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       authz: {
         sources: {
           ...NO_ROLE_SOURCES,
-          users: { contributor: [], maintainer: [MONA_ID], operator: [] },
+          users: { contributor: [], maintainer: [MONA_ID, MAINTAINER_ID], operator: [] },
           botIds: [BOT_ID],
         },
         matrix: DEFAULT_PERMISSION_MATRIX,

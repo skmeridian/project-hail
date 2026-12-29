@@ -62,6 +62,9 @@ function timeOf(value: Known<string>): Date | null {
   return Number.isNaN(time.getTime()) ? null : time;
 }
 
+/** Stands for the author of a comment whose account is gone. It has the form of an id, and no account has it. */
+const NO_ACCOUNT = "0";
+
 type RoleOf = (accountId: string | null) => Promise<Read<AccountRole>>;
 
 async function commentsOf(view: IssueView, role: RoleOf): Promise<Read<readonly PlanComment[]>> {
@@ -80,7 +83,7 @@ async function commentsOf(view: IssueView, role: RoleOf): Promise<Read<readonly 
       by: authorId.known ? await role(authorId.value) : unread(),
       lastEditor,
       included: true,
-      authorId: (authorId.known ? authorId.value : null) ?? "nobody",
+      authorId: (authorId.known ? authorId.value : null) ?? NO_ACCOUNT,
       at: createdAt.value,
       text: text.value.value,
     });

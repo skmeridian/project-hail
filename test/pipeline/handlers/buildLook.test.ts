@@ -5,22 +5,22 @@ import { hashIssueText } from "../../../src/core/buildItems.js";
 import type { BuildItem, BuildItemInsert } from "../../../src/core/buildItems.js";
 import type { NewJob } from "../../../src/core/types.js";
 import { known, unread } from "../../../src/forge/types.js";
-import type { IssueView } from "../../../src/forge/types.js";
+import type { IssueCommentView, IssueView } from "../../../src/forge/types.js";
 import { closesIssue } from "../../../src/pipeline/handlers/buildFacts.js";
 import { buildLookJob } from "../../../src/pipeline/handlers/buildLook.js";
 import type { PlanEnding, StoredPlanAnswer } from "../../../src/pipeline/handlers/planRun.js";
 import type {
   BuildSettings,
-  IssueNotice,
   NoncedRunRequest,
   PlanningPorts,
 } from "../../../src/pipeline/handlers/ports.js";
 import { beginLine, endLine } from "../../../src/pipeline/protocol/extract.js";
+import { findMarker } from "../../../src/util/markers.js";
 import { MemoryBuildItemStore } from "../../fakes/memoryBuildItems.js";
 import { MemoryIssueSource } from "../../fakes/memoryIssueSource.js";
 import { fakeRunner } from "./agentFakes.js";
 import type { AgentFakeOptions } from "./agentFakes.js";
-import { createHarness } from "./harness.js";
+import { createHarness, MAINTAINER_ID } from "./harness.js";
 
 const BASE = "b".repeat(40);
 const MINUTE = 60_000;
@@ -32,6 +32,7 @@ const PLAN = {
 };
 const BUILD: BuildSettings = {
   ...{ enabled: true, label: "bot:build", maxOpenPrs: 3, attempts: 2, unreadWaitMs: 60 * MINUTE },
+  tags: { approve: "bot:approve", answer: "bot:answer" },
   order: { priorityLabels: ["P0", "P1"], bugLabel: "bug" },
   protectedPaths: [".gitattributes"],
   concerns: { labels: [], paths: [], words: [] },
@@ -67,7 +68,6 @@ async function setup(build: Partial<BuildSettings> = {}, agent: AgentFakeOptions
   const repoId = await w.host.repo.stableId?.(repo);
   assert.ok(repoId);
   const items = new MemoryBuildItemStore({ now: () => w.clock.now() });
-  const said: IssueNotice[] = [];
   const next: NewJob[] = [];
   const stored = new Map<string, StoredPlanAnswer & { readonly final?: PlanEnding }>();
   const checkouts = { made: 0, left: 0 };
@@ -109,19 +109,43 @@ async function setup(build: Partial<BuildSettings> = {}, agent: AgentFakeOptions
       if (moved && input.next !== null) next.push(input.next);
       return moved;
     },
-    notices: {
-      say: (notice) => {
-        said.push(notice);
-        return Promise.resolve();
-      },
-    },
   };
   Object.assign(w.deps.agentStep, { planning });
+  const views = new Map<number, IssueView>();
+  const show = (issue: IssueView): void => {
+    views.set(issue.number, issue);
+    source.put({ repo, number: issue.number }, { kind: "issue", issue });
+  };
+  /** Everything written on the issue, oldest first. */
+  const written = (number = 12) => w.host.peekComments({ kind: "issue", repo, number });
   const key = (issue: number) => ({ forge: repo.forgeId, repoId, repo: slug, issue });
   return {
-    ...{ w, repo, items, said, next, stored, checkouts, key },
+    ...{ w, repo, items, written, next, stored, checkouts, key },
     issue: (number: number, over: Partial<IssueView> = {}) => {
-      source.put({ repo, number }, { kind: "issue", issue: view(number, over) });
+      if (!views.has(number)) w.host.addIssue({ slug, number });
+      show(view(number, { comments: views.get(number)?.comments ?? [], ...over }));
+    },
+    /** Hail's notices on the issue: the reason and the number of the plan. */
+    get said() {
+      return written().flatMap(({ body }) => {
+        const found = findMarker(body, "hail", "issue-notice")?.fields["key"];
+        const [reason = "", , plan = ""] = found?.split(":") ?? [];
+        return found === undefined ? [] : [{ reason, planNumber: Number(plan.slice(1)) }];
+      });
+    },
+    /** A person writes on the issue, after everything that is there. */
+    writes: (text: string, over: Partial<IssueCommentView> = {}, number = 12) => {
+      w.clock.advance(MINUTE);
+      const { id } = w.host.addComment({ kind: "issue", repo, number }, "mona", text);
+      const at = known(w.clock.now().toISOString());
+      const old = views.get(number) ?? assert.fail();
+      const comment: IssueCommentView = {
+        ...{ id, authorId: known(MAINTAINER_ID), createdAt: at, edited: known(false) },
+        ...{ editorId: known(null), editedAt: unread() },
+        ...{ text: known({ value: text, truncated: false }), ...over },
+      };
+      show({ ...old, comments: [...old.comments, comment] });
+      return id;
     },
     gone: (number: number) => {
       source.put({ repo, number }, { kind: "absent" });
@@ -232,6 +256,124 @@ describe("a look at a labelled issue", () => {
     });
     await s.look();
     assert.deepEqual([s.said.length, s.said.at(-1)?.planNumber], [2, 2]);
+  });
+});
+
+describe("a reply to Hail's question", () => {
+  const approval = {
+    rules: { ...BUILD.rules, approval: { mode: "always" as const, labels: [] } },
+  };
+
+  it("approves the shown plan, which is then built as it is", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    assert.equal((await s.look()).reason, "build-plan-approval");
+    const asked = await s.row(12);
+    assert.deepEqual([asked.state, asked.questionCommentId], ["question", s.written()[0]?.id]);
+    assert.match(s.written()[0]?.body ?? "", /Write `bot:approve` to approve/u);
+    assert.equal((await s.look()).reason, "build-question", "nobody replied yet");
+    const id = s.writes("Fine.\n\nbot:approve");
+    assert.equal((await s.look()).reason, "build-planned");
+    const row = await s.row(12);
+    assert.deepEqual(
+      [row.state, row.planNumber, row.planDigest, row.acceptedCommentId, row.questionCommentId],
+      ["ready", 1, asked.planDigest, id, null],
+    );
+    assert.deepEqual([s.runs(), s.written().length], [1, 2]);
+  });
+
+  it("does not count for a stranger, a quote, an older comment or a changed comment", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.writes("bot:approve");
+    s.w.clock.advance(MINUTE);
+    s.answers(PLAN);
+    await s.look();
+    s.writes("bot:approve", { authorId: known("7002") });
+    s.writes("> bot:approve");
+    s.writes("bot:approve", { edited: known(true), editorId: known("7002") });
+    s.writes("bot:approve", { authorId: known(null) });
+    assert.equal((await s.look()).reason, "build-question");
+    assert.deepEqual([(await s.row(12)).state, s.runs(), s.said.length], ["question", 1, 1]);
+  });
+
+  it("waits when a comment cannot be read, and approves once it can", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    await s.look();
+    s.writes("bot:approve");
+    s.writes("Something else.", { text: unread() });
+    assert.equal((await s.look()).reason, "issue-facts-unread");
+    const row = await s.row(12);
+    assert.equal(row.state, "question");
+    assert.ok(row.nextTryAt !== null);
+    s.issue(12, { comments: [] });
+    s.writes("bot:approve");
+    assert.equal((await s.look()).reason, "build-planned");
+  });
+
+  it("an answer makes a new plan, whose approval needs its number", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers({ ...PLAN, question: "Which colour?" }, PLAN);
+    assert.equal((await s.look()).reason, "build-question");
+    s.writes("bot:approve");
+    await s.look();
+    await s.look();
+    assert.equal(s.written().length, 3, "one reply to an approval that answers nothing");
+    assert.match(s.written()[2]?.body ?? "", /still has an open question/u);
+    s.writes("bot:answer Blue.");
+    assert.equal((await s.look()).reason, "build-plan-approval");
+    let row = await s.row(12);
+    assert.deepEqual([row.planNumber, row.attempts, row.acceptedCommentId], [2, 0, null]);
+    assert.ok(s.w.agent.agents.calls[1]?.request.prompt.includes("Blue."));
+    s.writes("bot:approve");
+    await s.look();
+    assert.match(s.written().at(-1)?.body ?? "", /write `bot:approve 2`/u);
+    s.writes("bot:approve 2");
+    assert.equal((await s.look()).reason, "build-planned");
+    row = await s.row(12);
+    assert.deepEqual([row.state, row.planNumber, s.runs()], ["ready", 2, 2]);
+  });
+
+  it("starts the split that was only proposed", async () => {
+    const s = await setup({ rules: { ...BUILD.rules, whenTooBig: "propose" } });
+    s.issue(12);
+    const part = { ...PLAN, change: "One half.", estimatedLines: 250 };
+    s.answers({
+      ...{ ...PLAN, estimatedLines: 500 },
+      parts: [part, { ...part, change: "The other half." }],
+    });
+    assert.equal((await s.look()).reason, "build-split-proposed");
+    s.writes("bot:approve");
+    await s.look();
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.parts.length, s.runs()], ["split", 2, 1]);
+  });
+
+  it("asks once although the worker died before it noted that", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    await s.look();
+    const { state, revision } = await s.row(12);
+    const lost = { notices: [], questionCommentId: null, questionAt: null };
+    assert.ok(await s.items.compareAndSet(s.key(12), state, revision, state, lost));
+    await s.look();
+    const row = await s.row(12);
+    assert.deepEqual([s.written().length, row.questionCommentId], [1, s.written()[0]?.id]);
+  });
+
+  it("goes on when the issue takes no comment", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    s.w.host.fail("comments.post", "forbidden");
+    assert.equal((await s.look()).reason, "build-plan-approval");
+    assert.equal((await s.row(12)).questionCommentId, null);
+    assert.ok(s.w.log.events.some(({ name }) => name === "build.notice-refused"));
   });
 });
 

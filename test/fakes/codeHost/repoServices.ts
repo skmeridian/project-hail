@@ -27,7 +27,7 @@ export function fakeComments(world: World): Comments {
     post: (target, body, options) => {
       world.enter("comments.post", target, body, options);
       const comment = {
-        id: world.nextId("comment"),
+        id: world.commentId(target),
         author: world.actor(options?.as),
         body,
         createdAt: world.now(),

@@ -12,6 +12,18 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Hail asks on the issue and reads the answer
+
+State:
+
+- `issueTalk.ts` posts each notice on the issue once per reason, round and plan, through the effect ledger. A question names the plan, its concerns and the command that answers it. The row keeps the comment's id and time; only later comments answer it.
+- A maintainer's `bot:approve` approves exactly the stored plan: the rules run again on the same base with that approval, and no agent runs. From the second plan on the number is needed. `bot:answer` (new, `commands.answer`) makes a new plan. The author's and the last editor's roles are read by account id; a comment that cannot be read makes the issue wait.
+- An approval starts a split that was only proposed (`build.oversized: propose`).
+- A comment whose author's account is gone no longer keeps an issue from being planned.
+- An issue that takes no comment (gone, locked) is only logged (`build.notice-refused`).
+
+Next: the parts of a split, then the intake.
+
 ## 2026-12-28: An issue can be looked at and planned, and nothing starts it
 
 ### Current state
@@ -26,7 +38,6 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Next steps
 
 - The place in line in the shadow log line: it needs the list of labelled issues, so it comes with the intake.
-- Notices, answers and approvals as comments on the issue. Then the parts of a split, then the intake.
 - Not decided here: which round number an issue gets when its old row was deleted but its branch still exists. The step that names the branch has to look.
 
 ---

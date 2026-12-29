@@ -300,10 +300,11 @@ export function toPlanSettings(
 
 /** The `build` section of a repository, with the limits and paths of other sections that bind a plan. */
 export function toBuildSettings(repo: RepoConfig): BuildSettings {
-  const { build, limits, fix } = repo;
+  const { build, commands, limits, fix } = repo;
   const { top, priorities, bug } = build.order;
   return {
     ...{ enabled: build.enabled, label: build.label, attempts: build.attempts },
+    tags: { approve: commands.approve, answer: commands.answer },
     order: {
       ...(top === undefined ? {} : { topLabel: top }),
       priorityLabels: priorities,
