@@ -3,7 +3,7 @@ import { REPOSITORY_NOT_LISTED, RepositoryNotListedError } from "../../core/type
 import type { ClaimedJob, ClassifiedError, Job, Logger, Outcome } from "../../core/types.js";
 import type { OwnershipFence } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
+import { repoOfJob } from "./jobRepo.js";
 
 /**
  * "Not now" for a job whose repository this instance does not hold at the
@@ -80,9 +80,7 @@ export function ownedOrNotNow(
   const droppedSince = new Map<string, number>();
   return async (claimed) => {
     const { job } = claimed;
-    const repo =
-      prRefFromThreadKey(job.threadKey, deps.defaultForgeId)?.repo ??
-      repoRefFromKey(job.threadKey, deps.defaultForgeId);
+    const repo = repoOfJob(job, deps.defaultForgeId);
     if (repo === null) return null;
     let reason: string | null;
     try {

@@ -10,6 +10,7 @@ import type {
 } from "../../core/types.js";
 import type { MetricName } from "../../observability/catalogue.js";
 import type { Metrics } from "../../observability/types.js";
+import type { RepoRef } from "../../forge/types.js";
 import type { RoleAssignment } from "../../runners/types.js";
 import { decideExhaustion, scopeOf } from "../../pipeline/exhaustion.js";
 import type {
@@ -71,6 +72,7 @@ export interface OnExhaustionOptions {
   /** The runners of the role in the order they would be tried, with fresh facts about each. */
   candidates(subject: {
     readonly threadKey: string;
+    readonly repository?: RepoRef;
     readonly role: string;
     readonly runner: string;
     readonly assignment?: RoleAssignment;
@@ -99,6 +101,7 @@ export function createOnExhaustion(options: OnExhaustionOptions): (
   event: ExhaustionEvent,
   subject: {
     readonly threadKey: string;
+    readonly repository?: RepoRef;
     readonly role: string;
     readonly runner: string;
     readonly assignment?: RoleAssignment;

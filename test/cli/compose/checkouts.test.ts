@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import { HeadMovedError } from "../../../src/workspace/types.js";
+import { formatIssueThreadKey } from "../../../src/util/threadKey.js";
 import { commitFiles } from "../../workspace/support/harness.js";
 import { checkoutsRig } from "./checkouts.support.js";
 
@@ -179,6 +180,27 @@ describe("composeCheckouts", () => {
 
     await rig.origin.commit(request.branch, { "src/a.txt": "moved\n" }, "moved");
     await assert.rejects(ports.checkouts.acquire(request), HeadMovedError);
+    assert.deepEqual(rig.tracker.active(), []);
+    assert.equal(rig.pushCredentialCalls(), 0);
+  });
+
+  it("gives the planner the base branch at one commit, for an issue, and refuses one that moved", async () => {
+    const ports = await rig.compose();
+    const { pull, signal } = await rig.requestFor();
+    const commit = await rig.root.git.text(["rev-parse", "main"], { cwd: rig.origin.url });
+    const threadKey = formatIssueThreadKey("main", "4711", 12);
+    const request = {
+      ...{ repo: pull.ref.repo, threadKey, jobId: "job-9", branch: "main", commit, signal },
+    };
+    const checkout = await ports.baseCheckouts.acquire(request);
+    const here = { cwd: checkout.cwd };
+    assert.equal(await rig.root.git.text(["rev-parse", "HEAD"], here), commit);
+    const [row] = rig.tracker.active();
+    assert.deepEqual([row?.owner.id, checkout.workspaceId !== ""], ["job-9", true]);
+    await checkout.release();
+    assert.deepEqual(rig.tracker.active(), []);
+    await rig.origin.commit("main", { "src/later.txt": "later\n" }, "later");
+    await assert.rejects(ports.baseCheckouts.acquire(request), HeadMovedError);
     assert.deepEqual(rig.tracker.active(), []);
     assert.equal(rig.pushCredentialCalls(), 0);
   });

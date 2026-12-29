@@ -7,6 +7,7 @@ import {
   toAgentRepoSettings,
   toCheckLogSettings,
   toFixSettings,
+  toPlanSettings,
 } from "../../../src/cli/compose/agentSettings.js";
 import {
   commitIdentity,
@@ -200,6 +201,26 @@ describe("settings and instructions", () => {
     const review = { ...repo.review, distinct_from_fixer: "prefer" } as const;
     const prefer = toAgentRepoSettings(config, { ...repo, review }, "template");
     assert.equal(prefer.distinctFromFixer, "prefer");
+  });
+
+  it("maps the planner's role only where building is on, and falls back to the reviewer's agents", () => {
+    const config = parseConfig(minimal());
+    const repo = widgets(minimal());
+    const planner = (over: Partial<typeof repo>) =>
+      toPlanSettings(config, { ...repo, ...over }, "template")?.assignment;
+    assert.equal(planner({}), undefined, "building is off unless switched on");
+    const build = { ...repo.build, enabled: true };
+    const { review } = repo.roles;
+    assert.ok(review);
+    const fallback = planner({ build });
+    assert.deepEqual(
+      [fallback?.role, fallback?.profile, fallback?.runners],
+      ["plan", "read-only", review.agents],
+    );
+    const when = [{ labels: ["P0"], model: "strong", effort: "high" as const }];
+    const own = planner({ build, roles: { plan: { ...review, model: "small", when } } });
+    assert.deepEqual([own?.model, own?.when], ["small", when]);
+    assert.equal(planner({ build, roles: {} }), undefined);
   });
 
   it("hands a check's log on within the configured limit, without the known credentials", () => {

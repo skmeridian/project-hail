@@ -12,6 +12,21 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: The planner can run, and nothing starts it
+
+### Current state
+
+- A plan is one accounted read-only agent run plus at most one repair, in a checkout of the base commit without a pull request. The paid answer is stored (`plan_answer`, migration 253) under an id made of the issue, the round, the base commit, the text digest and the answered question, so a repeated job never pays twice.
+- A refusal (budget, an agent that may not work here) and a passing failure are not stored. A pause goes back to the queue.
+- Jobs of an issue are now held to the ownership check, the write mode and the request reserve of their repository. Its name comes from the job's payload (`repoOfJob`), because the key of an issue has only the repository's id.
+- The files a plan names are read from the code host at the commit, never from the agent's checkout.
+
+### Next steps
+
+- The handler of `run.build-look`: carry out `decideLook`, run the planner, store the plan.
+
+---
+
 ## 2026-12-28: Installation health
 
 ### Current state

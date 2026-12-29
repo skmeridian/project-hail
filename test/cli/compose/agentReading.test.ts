@@ -254,6 +254,34 @@ describe("the look before each run", () => {
     assert.equal(await ask(yes, { runner: "claude" }), null, "it stays inside its checkout");
   });
 
+  it("uses the immutable repository supplied for an issue key and refuses outside reading on a public repository", async () => {
+    const fake = new FakeCodeHost({ forgeId: "main" });
+    fake.addRepo("octo-org/widgets");
+    const host = guardWrites(
+      { ...fake, repo: { ...fake.repo, isPublic: () => Promise.resolve(true) } },
+      () => "live",
+      { log: new MemoryLogger() },
+    );
+    const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const job = createReadingLook({
+      config: configOf(BOTH),
+      registry: registryWith(TRIED),
+      platform: "linux",
+      forges,
+      signIns: () => Promise.resolve([]),
+    })();
+    assert.equal(
+      await job({
+        threadKey: "issue:repo-77#7",
+        repository: { forgeId: "main", slug: "octo-org/widgets" },
+        role: "plan",
+        profile: "read-only",
+        runner: "codex",
+      }),
+      "public",
+    );
+  });
+
   it("applies the read-only lock to the configured planner role", async () => {
     const planner = (enabled: boolean) =>
       configOf(

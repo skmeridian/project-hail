@@ -276,3 +276,20 @@ export function toFixSettings(
     },
   };
 }
+
+/**
+ * The planner's role in a repository, or null where building is off. Without
+ * `roles.plan` the agents of `roles.review` plan, as the settings say. One
+ * prompt holds as much of an issue as a review holds of a change.
+ */
+export function toPlanSettings(
+  config: HailConfig,
+  repo: RepoConfig,
+  plannerTemplate: string,
+): RoleSettings | null {
+  const role = repo.roles.plan ?? repo.roles.review;
+  if (!repo.build.enabled || role === undefined) return null;
+  const assignment = toRoleAssignment("plan", "read-only", role);
+  const maxDataChars = bytes(repo.review.max_diff_size);
+  return toRoleSettings(config, assignment, plannerTemplate, maxDataChars, repo.instructions);
+}
