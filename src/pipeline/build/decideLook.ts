@@ -40,6 +40,8 @@ export interface DecideLookInput {
   readonly now: Date;
   /** Issues the host read as closed. A created part missing its row is finished only when listed here. */
   readonly closedIssues: ReadonlySet<number>;
+  /** Created parts without a row that the host could not be asked about. */
+  readonly unreadIssues: ReadonlySet<number>;
 }
 
 export type PlanCause = "first" | "again" | "answered" | "text changed" | "interrupted";
@@ -110,6 +112,9 @@ function partAtWork(
   });
 }
 
+/** How often a new label looks whether the parts of the earlier split are finished. */
+export const PARTS_LOOK_MS = 30 * 60_000;
+
 /** A finished row changes only through a label a maintainer set after it was opted in. */
 function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const { optedInAt, facts } = input;
@@ -119,12 +124,21 @@ function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const consent = mayBuild({ ...facts, plannedDigest: { ok: true, value: null } });
   if (consent.code === "unread") return unreadWait(input, CODES.unread, consent.reason);
   if (consent.outcome !== "go") return keepAs(row);
-  if (partAtWork(row, input.rows, input.closedIssues))
-    return say(
-      "keep",
-      "build-parts-at-work",
-      "The new label waits until the parts of the earlier split are finished.",
-    );
+  if (partAtWork(row, input.rows, input.closedIssues)) {
+    if (
+      row.parts.some(({ issue, done }) => !done && issue !== null && input.unreadIssues.has(issue))
+    )
+      return unreadWait(input, CODES.unread, "A part of the earlier split could not be read.");
+    return {
+      ...say(
+        "wait",
+        "build-parts-at-work",
+        "The new label waits until the parts of the earlier split are finished.",
+      ),
+      // Nothing about the parent happens when its last part ends, so it is looked at again.
+      at: new Date(input.now.getTime() + PARTS_LOOK_MS),
+    };
+  }
   return {
     ...say("new round", "build-new-round", "A new label starts a new round."),
     round: row.round + 1,

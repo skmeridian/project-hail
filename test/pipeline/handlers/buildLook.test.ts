@@ -307,6 +307,100 @@ describe("a planner that does not come to a plan", () => {
     assert.equal(s.runs(), 3);
   });
 
+  it("never reads a bad answer back, also when a crash came in between", async () => {
+    const s = await setup({ attempts: 4 });
+    s.issue(12);
+    s.answers("no result", "still none");
+    await s.look();
+    s.w.clock.advance(11 * MINUTE);
+    s.w.agent.agents.script(() => ({ ok: false, failure: { class: "failed" }, finalMessage: "" }));
+    await s.look();
+    s.w.clock.advance(21 * MINUTE);
+    s.answers(PLAN);
+    assert.equal((await s.look()).reason, "build-planned");
+    assert.equal(s.runs(), 4);
+  });
+
+  it("keeps a plan whose answer names characters that no database stores", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.answers({ ...PLAN, change: "Make\0 the \ud800change." });
+    assert.equal((await s.look()).reason, "build-planned");
+    assert.equal(
+      ((await s.row(12)).plan as { change?: string }).change,
+      "Make\uFFFD the \uFFFDchange.",
+    );
+  });
+
+  it("an issue whose look fails for good leaves the line to the others, and stops the second time", async () => {
+    const s = await setup();
+    for (const number of [12, 13]) {
+      s.issue(number);
+      await s.stands(number);
+    }
+    s.w.host.fail("repo.fileAt", new Error("nothing can read this"));
+    s.answers(PLAN);
+    assert.equal((await s.look()).result, "failed");
+    let row = await s.row(12);
+    assert.deepEqual(
+      [row.state, row.reason, row.attempts, row.failure?.run],
+      ["waiting", "build-look-failed", 1, 1],
+    );
+    assert.deepEqual(
+      s.next.map(({ payload }) => payload["issue"]),
+      [13],
+    );
+    s.w.host.clearFailures();
+    s.answers(PLAN);
+    assert.equal((await s.look(13)).reason, "build-planned");
+    s.w.host.fail("repo.fileAt", new Error("nothing can read this"));
+    s.w.clock.advance(11 * MINUTE);
+    assert.equal((await s.look()).result, "failed");
+    assert.equal((await s.look()).reason, "build-failure-repeated");
+    row = await s.row(12);
+    assert.deepEqual([row.state, s.said.length, s.runs()], ["stopped", 1, 2]);
+  });
+
+  it("an issue that cannot even be read leaves the line without an attempt", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12);
+    s.w.host.fail("repo.branchHead", new Error("nothing can read this"));
+    assert.equal((await s.look()).result, "failed");
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.attempts, row.failure], ["waiting", 0, null]);
+    assert.ok(row.nextTryAt !== null && row.nextTryAt > s.w.clock.now());
+  });
+
+  it("knows after a crash whose turn was used", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.w.agent.agents.script(() => {
+      throw new Error("the worker is gone");
+    });
+    await s.look();
+    const used = (await s.row(12)).planTurn;
+    assert.ok(used);
+    s.answers(PLAN);
+    s.w.clock.advance(11 * MINUTE);
+    await s.look();
+    assert.ok(((await s.row(12)).planTurn?.at ?? used.at) > used.at);
+  });
+
+  it("gives the line on when the issue in the slot was put on hold", async () => {
+    const s = await setup();
+    for (const number of [12, 13]) {
+      s.issue(number);
+      await s.stands(number, number === 12 ? { held: "needs-person" } : {});
+    }
+    await s.planning(12);
+    assert.equal((await s.look()).reason, "build-held");
+    assert.deepEqual(
+      s.next.map(({ payload }) => payload["issue"]),
+      [13],
+    );
+  });
+
   it("does not count an agent that was not available, and leaves the slot meanwhile", async () => {
     const s = await setup();
     s.issue(12);

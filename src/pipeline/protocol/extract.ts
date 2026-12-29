@@ -1,3 +1,4 @@
+import { storable } from "../../util/storable.js";
 import { RESULT_BEGIN, RESULT_END } from "../types.js";
 import type { ParsedResult } from "../types.js";
 
@@ -128,7 +129,10 @@ export function extractResultBlock(text: string, options: ExtractOptions): Parse
   }
   let value: unknown;
   try {
-    value = JSON.parse(body);
+    // An escape in the JSON may name a character that no database stores.
+    value = JSON.parse(body, (_, part: unknown) =>
+      typeof part === "string" ? storable(part) : part,
+    );
   } catch {
     return fail("invalid", "the block is not valid JSON");
   }
