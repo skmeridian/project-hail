@@ -32,6 +32,7 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
+import { splitWork } from "./splitWork.js";
 import { agentStepDeps } from "./ports.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -290,7 +291,14 @@ async function stop(
     const patch = { reason: code, nextTryAt: null, unreadWaitAt: null };
     if (!(await move(look, row, "stopped", patch, next))) return movedOn(look);
   }
-  await tell(look, code);
+  // Parent stop notices belong to the parent issue; children with no pull request stay silent.
+  if (!(
+    row?.parentIssue !== null &&
+    row?.parentIssue !== undefined &&
+    ["build-parent-closed", "build-parent-gone"].includes(code)
+  )) {
+    await tell(look, code);
+  }
   return done(ctx, code, sentence, row?.state === "planning" ? null : next);
 }
 
@@ -766,6 +774,23 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
     let question = await questionOf(scope, look.reading, row, false);
     look.question = question;
     let decision = decideLook(question.input);
+    if (row?.state === "split" && decision.kind !== "stop" && decision.kind !== "wait") {
+      if (writeModeOf(scope.host, scope.repo) !== "live") {
+        for (const part of row.parts.filter((item) => item.round === row.round)) {
+          ctx.log.event("build.shadow", {
+            would: "create-part",
+            issue: row.issue,
+            part: part.number,
+          });
+        }
+        return {
+          kind: "done",
+          summary: "shadow: split parts would be created",
+          reason: "build-split",
+        };
+      }
+      return splitWork(scope, ctx, row);
+    }
     if (decision.kind === "plan" && decision.cause !== "interrupted") {
       look.question = question = await questionOf(scope, look.reading, row, true);
       decision = decideLook(question.input);
@@ -775,7 +800,16 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
     const step = await carryOut(look, question, row, decision);
-    if (step !== null) return step;
+    if (step !== null) {
+      if (
+        row?.parentIssue !== null &&
+        row?.parentIssue !== undefined &&
+        (row.state === "done" || row.state === "stopped")
+      ) {
+        return { ...step, followUps: [...(step.followUps ?? []), lookAt(scope, row.parentIssue)] };
+      }
+      return step;
+    }
   }
   const row = await scope.planning.items.get(scope.key);
   if (row?.state === "planning") await move(look, row, "waiting", { reason: "build-paused" });

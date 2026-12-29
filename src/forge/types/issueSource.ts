@@ -2,7 +2,7 @@ import type { IssueRef, RepoRef } from "./domain.js";
 
 /**
  * A fact the host stated, or one it did not. `known: false` means unread.
- * It is never an empty list, a false, or nobody. Nothing calls this yet.
+ * It is never an empty list, a false, or nobody. Build facts read it through the issue source.
  */
 export type Known<T> = { readonly known: true; readonly value: T } | { readonly known: false };
 
@@ -68,6 +68,8 @@ export interface IssueCommentView {
 }
 
 export interface IssueView extends IssueSummary {
+  /** Account id that created the issue. Optional on older adapters; absent is unread. */
+  readonly authorId?: Known<string | null>;
   readonly titleTouch: TextTouch;
   readonly bodyTouch: TextTouch;
   /** Every body edit on one page. Unread when that page was not read. */

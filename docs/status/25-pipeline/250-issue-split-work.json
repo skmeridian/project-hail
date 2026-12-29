@@ -1,0 +1,13 @@
+{
+  "item": "Issue split work",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-29",
+  "evidence": [
+    "src/pipeline/handlers/splitWork.ts",
+    "src/pipeline/build/partText.ts",
+    "src/pipeline/handlers/buildFacts.ts",
+    "test/pipeline/handlers/splitWork.test.ts"
+  ],
+  "limits": "The split handler is called for stored split rows, but intake remains off. Unit coverage checks bounded child text and effect-kind identity only. Creation recovery, linking, parent stops, child sequencing and completion are not verified."
+}

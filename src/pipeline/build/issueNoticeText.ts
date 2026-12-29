@@ -14,16 +14,22 @@ export interface IssueNoticeInput {
   readonly plan: PlanAnswer | null;
   readonly ruling: {
     readonly concerns: readonly { readonly kind: string; readonly text: string }[];
+    readonly partNumber?: number;
   } | null;
   readonly tags: { readonly approve: string; readonly answer: string };
   readonly labelName: string;
+  readonly partIssues?: readonly {
+    readonly number: number;
+    readonly issue: number | null;
+    readonly linked: boolean;
+  }[];
 }
 
 const MAX_NOTICE = 6_000;
 const MAX_FIELD = 700;
 
 /** Make an untrusted value plain, bounded display text, never a Markdown block. */
-function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
+export function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
   const plain = defuseReferences(redact(value))
     .replace(/[\r\n\u2028\u2029]+/gu, " ")
     // No link, no picture, no block: what an outsider wrote must not look like Hail's own.
@@ -36,7 +42,7 @@ function field(value: string, tags: readonly string[], max = MAX_FIELD): string 
 }
 
 /** A name as code: nothing in it is Markdown, and no character of it is lost but a backtick. */
-function name(value: string, max = 200): string {
+export function name(value: string, max = 200): string {
   const plain = defuseReferences(redact(value))
     .replace(/[`\p{C}\u2028\u2029]+/gu, " ")
     .trim();
@@ -87,6 +93,11 @@ function heading(state: BuildItemState): string {
 
 function action(input: IssueNoticeInput): string[] {
   if (input.state === "question") {
+    if (input.reason === "build-split-unsupported") {
+      return [
+        "Create the planned parts by hand, or write `bot:answer` followed by what should happen next.",
+      ];
+    }
     const approval =
       input.planNumber === 1 ? input.tags.approve : `${input.tags.approve} ${input.planNumber}`;
     const answer = `Write \`${input.tags.answer}\` followed by your answer. Hail then plans again with it.`;
@@ -123,6 +134,20 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
   const reason = explainReason(input.reason).sentence;
   const tags = [input.tags.approve, input.tags.answer];
   const lines = [heading(input.state), "", reason];
+  if (input.reason === "build-split-created") {
+    const parts = input.partIssues ?? [];
+    if (parts.length > 0) {
+      lines.push(
+        "",
+        `Parts: ${parts.map(({ issue }) => (issue === null ? "not created" : `#${String(issue)}`)).join(", ")}.`,
+      );
+      if (parts.some(({ linked }) => !linked))
+        lines.push("Some parts are not linked; their rows still determine the order.");
+    }
+  }
+  if (input.reason === "build-part-stopped" && input.ruling?.partNumber !== undefined) {
+    lines.push("", `Part ${String(input.ruling.partNumber)} stopped; later parts did not start.`);
+  }
   if (input.state === "question") {
     lines.push("", ...shortPlan(input.plan, tags));
     const concerns = input.ruling?.concerns ?? [];

@@ -117,6 +117,9 @@ export function sayOnIssue(
     // Stored by `land` from an answer that passed the schema.
     plan: row.plan as PlanAnswer | null,
     ...{ tags: scope.build.tags, labelName: scope.build.label },
+    ...(reason === "build-split-created"
+      ? { partIssues: row.parts.filter((part) => part.round === row.round) }
+      : {}),
   });
   // A question that an approval led to is a new one: only what is written after it counts.
   const { askedAfter } = (row.ruling ?? {}) as { readonly askedAfter?: string };

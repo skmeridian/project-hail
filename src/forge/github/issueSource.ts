@@ -18,7 +18,7 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
  * appliers unread. The body editor, one page of body edits, and, on the first
  * comment page, the comment editor come from one GraphQL query. An issue nobody
  * edited is its author, at creation. "Blocked by" stays unread: nothing here
- * states it. Nothing calls this yet.
+ * states it. The build look handler reads it for issue facts.
  *
  * `GET /repos/{owner}/{repo}/issues` also returns pull requests; they are left out.
  * A rate limit or a transient GraphQL failure fails the read. Any other
@@ -682,6 +682,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
       const restComments = commentsOf(asList(comments.body, "a comment list"));
       const view: IssueView = {
         ...summary,
+        authorId: account(issuePage.body, "user"),
         titleTouch: titleTouch(
           author,
           created === null ? unread() : known(created),

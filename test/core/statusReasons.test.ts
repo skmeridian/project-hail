@@ -69,6 +69,7 @@ describe("explainReason", () => {
     const handled = [
       ...["**", "*-expired", "*-rate-limited", "*-stale", "*-too-long", "*-transient"],
       ...["*-unreadable", "base-changes-lost-*", "base-changes-uncompared-*", "drift-*"],
+      ...["duplicate-part-*"],
       ...["external-*", "external-agent-*", "kill-switch-*", "limit-*"],
       ...["merge-*", "no-progress-*", "no-worker-for-*"],
     ];

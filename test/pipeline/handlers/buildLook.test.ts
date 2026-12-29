@@ -403,6 +403,36 @@ describe("a reply to Hail's question", () => {
     assert.deepEqual([row.state, row.parts.length, s.runs()], ["split", 2, 1]);
   });
 
+  it("resumes a stored split by creating ordered child rows", async () => {
+    const s = await setup();
+    s.issue(12);
+    const part = { change: "A bounded first step.", files: ["src/example.ts"], estimatedLines: 2 };
+    await s.stands(12, {
+      state: "split",
+      plan: { ...PLAN, parts: [part, { ...part, change: "A bounded second step." }] },
+      planDigest: "a".repeat(64),
+      parts: [1, 2].map((number) => ({
+        number,
+        round: 1,
+        issue: null,
+        created: false,
+        linked: false,
+        done: false,
+      })),
+    });
+    assert.equal((await s.look()).reason, "build-split");
+    const parent = await s.row(12);
+    assert.deepEqual(
+      parent.parts.map(({ created }) => created),
+      [true, true],
+    );
+    const first = await s.row(parent.parts[0]?.issue ?? 0);
+    const second = await s.row(parent.parts[1]?.issue ?? 0);
+    assert.deepEqual([first.parentIssue, first.part, first.waitsFor], [12, 1, null]);
+    assert.deepEqual([second.parentIssue, second.part, second.waitsFor], [12, 2, first.issue]);
+    assert.equal(s.said.length, 1);
+  });
+
   it("asks once although the worker died before it noted that", async () => {
     const s = await setup(approval);
     s.issue(12);

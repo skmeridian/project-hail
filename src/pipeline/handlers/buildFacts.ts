@@ -9,11 +9,13 @@ import type { DecideLookInput, LookIssue, LookRow } from "../build/decideLook.js
 import { wantsSlot } from "../build/decideLook.js";
 import type { AccountRole, Read } from "../build/facts.js";
 import { maintains } from "../build/facts.js";
+import { parseMarkers } from "../../util/markers.js";
 import { issueFacts } from "../build/issueFacts.js";
 import type { IssueFacts, ParentBuildFacts } from "../build/issueFacts.js";
 import type { BuildFacts } from "../build/mayBuild.js";
 import type { HandlerDeps, RepoSettings } from "./deps.js";
 import type { BuildSettings, PlanningPorts } from "./ports.js";
+import { partMarkerFor } from "../build/partText.js";
 
 /** The repository and the issue of one job, all of it checked. */
 export interface BuildScope {
@@ -125,24 +127,146 @@ function openPullOf(
   return { ok: true, value: found ? { state: "open", number: found.ref.number } : "none" };
 }
 
-/** Nothing creates the parts of a split yet, so nothing about a parent is known and a part waits. */
-const UNREAD_PARENT: ParentBuildFacts = {
-  ...{ parentOpen: unread, parentLabelOn: unread, parentLabelBy: unread },
-  ...{ parentMarker: "", childCreatorId: unread, childMarker: unread },
-};
+async function parentFacts(
+  scope: BuildScope,
+  child: IssueView | null,
+  row: BuildItem | null,
+  roleOf: BuildReading["roleOf"],
+): Promise<ParentBuildFacts | null> {
+  if (row?.parentIssue == null) return null;
+  const source = scope.host.issueSource;
+  if (source === undefined)
+    return {
+      parentOpen: unread,
+      parentLabelOn: unread,
+      parentLabelBy: unread,
+      parentMarker: "",
+      childCreatorId: unread,
+      childMarker: unread,
+    };
+  let parent: IssueView | null = null;
+  try {
+    const result = await source.read(
+      { repo: scope.repo, number: row.parentIssue },
+      { commentLimit: 0 },
+    );
+    if (result.kind === "issue") parent = result.issue;
+  } catch {
+    /* unread remains unread */
+  }
+  const part =
+    child === null
+      ? null
+      : {
+          number: row.part ?? 0,
+          round: 1,
+          issue: row.issue,
+          created: true,
+          linked: false,
+          done: false,
+        };
+  const parentRow = await scope.planning.items.get({ ...scope.key, issue: row.parentIssue });
+  const saved =
+    parentRow?.parts.find((item) => item.issue === row.issue && item.number === row.part) ?? part;
+  const expected = parentRow !== null && saved !== null ? partMarkerFor(parentRow, saved) : "";
+  const touch = parent?.applied.known
+    ? parent.applied.value
+        .filter((item) => item.label.toLowerCase() === scope.build.label.toLowerCase())
+        .at(-1)
+    : undefined;
+  const actor = touch?.accountId.known ? await roleOf(touch.accountId.value) : unread;
+  const raw = child?.body.known ? child.body.value : "";
+  const marker =
+    raw === ""
+      ? ""
+      : (parseMarkers(raw, "hail")
+          .map(({ fields }) => fields["part"] ?? "")
+          .find((value) => value !== "") ?? "");
+  const fallback = raw.match(/<!-- (hail\.part-[A-Za-z0-9.-]{1,64}) -->/u)?.[1] ?? "";
+  const parentPart = parentRow?.parts.find(
+    (item) => item.issue === row.issue && item.number === row.part,
+  );
+  const waitsFor =
+    parentPart === undefined
+      ? undefined
+      : (parentRow?.parts.find(
+          (item) => item.round === parentPart.round && item.number === parentPart.number - 1,
+        )?.issue ?? null);
+  const previous =
+    waitsFor === null || waitsFor === undefined
+      ? null
+      : await scope.planning.items.get({ ...scope.key, issue: waitsFor });
+  return {
+    parentOpen: parent === null ? unread : { ok: true, value: parent.state === "open" },
+    parentLabelOn:
+      parent === null || !parent.labels.known
+        ? unread
+        : {
+            ok: true,
+            value: parent.labels.value.some(
+              (label) => label.toLowerCase() === scope.build.label.toLowerCase(),
+            ),
+          },
+    parentLabelBy: actor,
+    parentMarker: expected,
+    childCreatorId:
+      child?.authorId?.known && child.authorId.value !== null
+        ? { ok: true, value: child.authorId.value }
+        : unread,
+    childMarker: child?.body.known ? { ok: true, value: marker || fallback } : unread,
+    ...(waitsFor === undefined || waitsFor === null
+      ? {}
+      : {
+          waitsFor: {
+            number: waitsFor,
+            state:
+              previous === null
+                ? unread
+                : {
+                    ok: true,
+                    value:
+                      previous.state === "stopped"
+                        ? "stop"
+                        : previous.state === "done" || previous.pullState === "merged"
+                          ? "done"
+                          : "wait",
+                  },
+          },
+        }),
+  };
+}
 
-export function factsOf(
+export async function factsOf(
   scope: BuildScope,
   view: IssueView | null,
   row: BuildItem | null,
   roleOf: BuildReading["roleOf"],
   openPullRequest: BuildFacts["openPullRequest"],
 ): Promise<IssueFacts> {
+  let parent = await parentFacts(scope, view, row, roleOf);
+  const hailIds = scope.deps.self(scope.repo.forgeId).accountIds;
+  const orphanMarker =
+    view?.authorId?.known === true &&
+    view.authorId.value !== null &&
+    hailIds.includes(view.authorId.value) &&
+    view.body.known &&
+    /<!-- hail\.part-[A-Za-z0-9.-]{1,64} -->/u.test(view.body.value);
+  if (row === null && orphanMarker) {
+    // E11: a Hail-created marked issue without its durable row is unresolved, never a stranger opt-in.
+    parent = {
+      parentOpen: unread,
+      parentLabelOn: unread,
+      parentLabelBy: unread,
+      parentMarker: "",
+      childCreatorId: unread,
+      childMarker: unread,
+    };
+  }
   return issueFacts({
     ...{ view: view ?? { kind: "unread" as const }, row, roleOf, openPullRequest },
     hailAccountIds: scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== ""),
     settings: { enabled: scope.build.enabled, label: scope.build.label },
-    parent: row?.parentIssue === undefined || row.parentIssue === null ? null : UNREAD_PARENT,
+    parent,
     now: scope.now(),
   });
 }

@@ -42,7 +42,7 @@ export interface IssuePartCreateResult {
 
 /**
  * Creating the parts of an issue. Optional: present only when
- * {@link ForgeCapabilities.issueParts} is true. Nothing in Hail calls this yet.
+ * {@link ForgeCapabilities.issueParts} is true. The split handler calls it only for stored split rows.
  *
  * `create` looks for the marker before it posts, and once more when the post's
  * outcome is unknown. `link` uses the host's sub-issue route and does not

@@ -181,11 +181,15 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
     now: textDigest.ok ? textDigest.value : null,
   });
   const optInHistory: BuildFacts["optInHistory"] =
-    standing.outcome === "unknown"
-      ? unread()
-      : standing.outcome === "needs-label"
-        ? read({ state: "needs-label" })
-        : read({ state: "stands", digest: standing.digest });
+    input.parent !== null
+      ? textDigest.ok
+        ? read({ state: "stands" as const, digest: textDigest.value })
+        : unread()
+      : standing.outcome === "unknown"
+        ? unread()
+        : standing.outcome === "needs-label"
+          ? read({ state: "needs-label" })
+          : read({ state: "stands", digest: standing.digest });
   const parentConsent =
     input.parent === null
       ? read(null)
