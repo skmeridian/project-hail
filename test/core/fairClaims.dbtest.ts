@@ -6,6 +6,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { unfenced } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import type { JobKind, NewJob } from "../../src/core/types.js";
+import { formatIssueThreadKey } from "../../src/util/threadKey.js";
 import { stopNotice } from "./support/stopNotice.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
@@ -216,6 +217,35 @@ describe("fair claims", () => {
       assert.equal(claimed, false, "the claim itself does wait for the lock");
     });
     await waiting;
+  });
+
+  it("counts an issue's job, whose key holds the repository's id, as the repository's own", async () => {
+    const store = new PgJobStore(testDb.db, { fence, onExhausted: stopNotice });
+    const kind = "run.internal-review";
+    const issue = formatIssueThreadKey("github", "77", 5);
+    for (const entry of jobsOf(BUSY, 1, kind)) await store.enqueue(entry);
+    await store.enqueue({
+      kind,
+      threadKey: issue,
+      dedupeKey: "issue-job",
+      payload: { repoKey: BUSY },
+    });
+    const limits = {
+      heavyTotal: 5,
+      defaultRepo: { heavy: 9, sync: 1 },
+      perRepo: { [BUSY]: { heavy: 1, sync: 1 } },
+    };
+    const excluded = await store.claim({ workerId: "host-a:1", limits, excludeRepos: [BUSY] });
+    assert.equal(excluded, null, "an excluded repository's issue stays queued too");
+    const first = await store.claim({ workerId: "host-a:1", limits });
+    assert.ok(first !== null);
+    assert.equal(await store.claim({ workerId: "host-a:2", limits }), null, "one place, one job");
+    await store.finish(first.lease, { kind: "done", summary: "ok" });
+    const second = await store.claim({ workerId: "host-a:2", limits });
+    assert.deepEqual(
+      new Set([first.job.threadKey, second?.job.threadKey]),
+      new Set([issue, `${BUSY}#1`]),
+    );
   });
 
   it("follows a job to its repository's new name", async () => {

@@ -34,7 +34,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     }),
     { outcome: "inserted" },
   );
-  assert.deepEqual(await store.insert({ ...key, state: "planning" }), { outcome: "issue-exists" });
+  assert.deepEqual(await store.insert({ ...key, state: "waiting" }), { outcome: "issue-exists" });
   const row = await store.get(key);
   assert.equal(row?.state, "waiting");
   assert.equal(row?.optedBy, "alice");
@@ -77,6 +77,10 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     store.compareAndSet(third, "waiting", 0, "planning"),
   ]);
   assert.equal(Number(contenders[0]) + Number(contenders[1]), 1);
+  // The refused one has not moved, which is how a caller tells a taken slot from a late answer.
+  const refused = await store.get(contenders[0] === true ? third : second);
+  assert.deepEqual([refused?.state, refused?.revision], ["waiting", 0]);
+  await assert.rejects(store.insert({ ...key, issue: 72, state: "planning" }), TypeError);
   assert.equal(await store.compareAndSet(independent, "waiting", 0, "planning"), true);
   assert.equal(
     await store.compareAndSet(key, "waiting", 0, "ready", { plan: { late: true } }),
@@ -95,7 +99,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
       ruling: { outcome: "build" },
       acceptedCommentId: "124",
       acceptedTextDigest: renewed,
-      parts: [{ number: 1, issue: null, created: false, linked: false, done: false }],
+      parts: [{ number: 1, round: 1, issue: null, created: false, linked: false, done: false }],
       pullNumber: 9,
     }),
     true,
@@ -114,7 +118,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(opening?.acceptedCommentId, "124");
   assert.equal(opening?.acceptedTextDigest, renewed);
   assert.deepEqual(opening?.parts, [
-    { number: 1, issue: null, created: false, linked: false, done: false },
+    { number: 1, round: 1, issue: null, created: false, linked: false, done: false },
   ]);
 
   await assert.rejects(

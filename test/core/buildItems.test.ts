@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { BuildItemState } from "../../src/core/buildItems.js";
+import type { BuildItemState, BuildPartProgress } from "../../src/core/buildItems.js";
 import type { OptInEditor, TextEdit, TextHistory } from "../../src/core/buildItems.js";
 import {
   countOpenByHail,
@@ -9,6 +9,7 @@ import {
   hashIssueText,
   mayDeleteBuildItem,
   nextBuildRound,
+  normaliseInsert,
   optInStands,
   recordedPullMissing,
 } from "../../src/core/buildItems.js";
@@ -87,6 +88,28 @@ describe("build items", () => {
     assert.match(rule?.where ?? "", /issue_state = 'closed'/u);
     assert.equal(rule?.keepDays, 180);
     assert.equal(rule?.pullRequest, undefined);
+  });
+
+  it("refuses progress of a split that cannot be", () => {
+    const key = { forge: "github", repoId: "1", repo: "octo-org/widgets", issue: 7 };
+    const open = { number: 1, round: 1, issue: null, created: false, linked: false, done: false };
+    const made = { ...open, issue: 21, created: true };
+    const insert = (...parts: BuildPartProgress[]) =>
+      normaliseInsert({ ...key, state: "waiting", parts }).parts.length;
+    assert.equal(insert(made, { ...open, number: 2, round: 2 }), 2);
+    for (const parts of [
+      [{ ...open, created: true }],
+      [{ ...open, issue: 21 }],
+      [{ ...open, linked: true }],
+      [{ ...open, done: true }],
+      [made, { ...made, number: 2 }],
+      [
+        { ...open, round: 2 },
+        { ...open, number: 2 },
+      ],
+      [{ ...open, number: 2 }],
+    ])
+      assert.throws(() => insert(...parts), TypeError);
   });
 
   it("binds plan digests to base, issue text and round, and bounds unread recorded pulls", () => {
@@ -372,13 +395,11 @@ describe("build items", () => {
       attempts: 0,
       failure: null,
       plan: null,
-      planNumber: 1,
       planDigest: null,
       planBase: null,
       ruling: null,
       acceptedCommentId: null,
       acceptedTextDigest: null,
-      parts: [],
       unreadWaitAt: null,
       result: null,
       pullState: null,

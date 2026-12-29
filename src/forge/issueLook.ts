@@ -1,5 +1,6 @@
 import type { JobKind } from "../core/types.js";
 import { formatDedupeKey, formatIssueThreadKey } from "../util/threadKey.js";
+import { threadKeyFor } from "./types.js";
 import type { NormalisedEvent, RepoRef } from "./types.js";
 
 /**
@@ -59,6 +60,11 @@ export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
     dedupeKey: formatDedupeKey(threadKey, BUILD_LOOK_KIND),
     payload: {
       issue: input.issue,
+      // The key the queue knows this repository by, the same as its pull requests have.
+      repoKey: threadKeyFor({ repo: input.repo, number: 1 }, input.defaultForgeId).replace(
+        "#1",
+        "",
+      ),
       ...(input.label === undefined ? {} : { label: input.label }),
     },
   };

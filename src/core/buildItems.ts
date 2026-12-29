@@ -150,6 +150,7 @@ export interface BuildItem extends BuildItemKey {
   readonly textHash: string | null;
   readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
+  /** How many plans this issue has had, over all rounds. It is also the number of the newest one. */
   readonly planNumber: number;
   readonly planDigest: string | null;
   readonly planBase: string | null;
@@ -193,6 +194,8 @@ export interface BuildItem extends BuildItemKey {
 /** Durable split cursor; all entries exist before the first child is created. */
 export interface BuildPartProgress {
   readonly number: number;
+  /** The round of the parent that asked for this part. */
+  readonly round: number;
   readonly issue: number | null;
   readonly created: boolean;
   readonly linked: boolean;
@@ -284,7 +287,12 @@ export interface BuildItemPatch {
   readonly issueReadAt?: Date | null;
 }
 
-/** Start a fresh opt-in round while preserving prior pull request numbers. */
+/**
+ * Start a fresh opt-in round while preserving prior pull request numbers. The
+ * number of plans keeps rising, so an approval written for an earlier round
+ * never names a plan of this one. The parts of earlier rounds stay in the
+ * list, so their issues are never created again; new parts continue the count.
+ */
 export function nextBuildRound(
   current: Pick<BuildItem, "round" | "pullNumber" | "pullHistory">,
 ): BuildItemPatch {
@@ -302,13 +310,11 @@ export function nextBuildRound(
     attempts: 0,
     failure: null,
     plan: null,
-    planNumber: 1,
     planDigest: null,
     planBase: null,
     ruling: null,
     acceptedCommentId: null,
     acceptedTextDigest: null,
-    parts: [],
     unreadWaitAt: null,
     result: null,
     pullState: null,
@@ -332,6 +338,7 @@ export interface BuildItemWrite {
   readonly textHash: string | null;
   readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
+  /** How many plans this issue has had, over all rounds. It is also the number of the newest one. */
   readonly planNumber: number;
   readonly planDigest: string | null;
   readonly planBase: string | null;
@@ -377,7 +384,10 @@ export interface BuildItemStore {
   insert(row: BuildItemInsert): Promise<BuildItemInsertResult>;
   /**
    * Writes only when the row is still `from` at `revision`. False when
-   * another worker won or the row is absent. The same state is allowed, so
+   * another worker won, the row is absent, or `to` is `planning` and another
+   * issue of the repository holds that slot. Read the row again to tell them
+   * apart: a row still at `from` and `revision` waits for the slot, and any
+   * other one has moved on, so the answer is dropped. The same state is allowed, so
    * an order can change without a state change. An invalid row throws
    * `TypeError` and is not a lost race. The revision becomes one greater.
    */
@@ -843,8 +853,8 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.textHash !== undefined) checkHash(patch.textHash);
   if (patch.textHashAt !== undefined) checkTime(patch.textHashAt, "text hash time");
   if (patch.plan !== undefined) checkPlan(patch.plan);
-  if (patch.planNumber !== undefined && !positiveInt(patch.planNumber)) {
-    throw new TypeError("build item: plan number must be positive");
+  if (patch.planNumber !== undefined && patch.planNumber !== 0 && !positiveInt(patch.planNumber)) {
+    throw new TypeError("build item: plan number must be zero or more");
   }
   if (patch.planDigest !== undefined && patch.planDigest !== null && !HASH.test(patch.planDigest)) {
     throw new TypeError("build item: plan digest must be 64 lower-case hex characters");
@@ -928,24 +938,28 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.issueReadAt !== undefined) checkTime(patch.issueReadAt, "issue read time");
 }
 
+/** This list prevents a second issue after a crash, so progress that cannot be is refused. */
 function checkParts(parts: readonly BuildPartProgress[]): void {
+  const issues = parts.flatMap((part) => (part.issue === null ? [] : [part.issue]));
   if (
     parts.length > 100 ||
+    new Set(issues).size !== issues.length ||
     parts.some(
       (part, index) =>
         part.number !== index + 1 ||
+        !positiveInt(part.round) ||
+        part.round < (parts[index - 1]?.round ?? 1) ||
         (part.issue !== null && !positiveInt(part.issue)) ||
-        typeof part.created !== "boolean" ||
-        typeof part.linked !== "boolean" ||
-        typeof part.done !== "boolean",
+        part.created !== (part.issue !== null) ||
+        ((part.linked || part.done) && !part.created),
     )
   )
     throw new TypeError("build item: split progress is invalid");
 }
 
 function checkPlanningMemory(write: BuildItemWrite): void {
-  if (!positiveInt(write.planNumber))
-    throw new TypeError("build item: plan number must be positive");
+  if (write.planNumber !== 0 && !positiveInt(write.planNumber))
+    throw new TypeError("build item: plan number must be zero or more");
   if (write.planDigest !== null && !HASH.test(write.planDigest))
     throw new TypeError("build item: plan digest is invalid");
   if (write.planBase !== null && !isFullCommitId(write.planBase))
@@ -963,6 +977,11 @@ function checkPlanningMemory(write: BuildItemWrite): void {
 
 export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
   assertBuildKey(row);
+  if (row.state === "planning") {
+    throw new TypeError(
+      "build item: a new row cannot hold the planning slot; insert, then move it",
+    );
+  }
   return assertWrite(row.issue, {
     state: row.state,
     reason: row.reason ?? null,
@@ -971,7 +990,7 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     textHash: row.textHash ?? null,
     textHashAt: row.textHashAt ?? null,
     plan: row.plan ?? null,
-    planNumber: row.planNumber ?? 1,
+    planNumber: row.planNumber ?? 0,
     planDigest: row.planDigest ?? null,
     planBase: row.planBase ?? null,
     ruling: row.ruling ?? null,

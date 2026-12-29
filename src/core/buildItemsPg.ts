@@ -234,6 +234,7 @@ function parseParts(value: unknown): BuildItem["parts"] {
     if (
       !isRecord(part) ||
       typeof part["number"] !== "number" ||
+      typeof part["round"] !== "number" ||
       typeof part["created"] !== "boolean" ||
       typeof part["linked"] !== "boolean" ||
       typeof part["done"] !== "boolean" ||
@@ -243,6 +244,7 @@ function parseParts(value: unknown): BuildItem["parts"] {
     }
     return {
       number: part["number"],
+      round: part["round"],
       issue: part["issue"],
       created: part["created"],
       linked: part["linked"],
