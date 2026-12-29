@@ -1,0 +1,9 @@
+{
+  "item": "`hail report`",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-28",
+  "evidence": ["test/cli/report.test.ts"],
+  "limits": "Writes one local file and sends nothing. The file is an allowlist: version, platform, the doctor's lines with identifiers replaced, event-name counts from a bounded tail of the first file log, and the configuration's keys and types. Operator-chosen keys of schema records are replaced from the configuration schema. It tells the operator to read the file first. An existing file is left as it is.",
+  "covers": ["command:report"]
+}

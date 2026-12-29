@@ -172,6 +172,15 @@ describe("the reader account", () => {
        VALUES ($1, false, $3, $2, $3, $3, now() - interval '1 hour', gen_random_uuid())`,
       ...[KEY, HEAD, HIDDEN],
     );
+    const presence = (await names(views, "VIEW")).find((view) => view.includes("worker_presence"));
+    const shown = async () =>
+      JSON.stringify((await reader.query(`SELECT version FROM ${String(presence)}`)).rows);
+    assert.equal(await shown(), '[{"version":"unknown"}]', "only a version of Hail's own form");
+    for (const version of [`1.2.3 (${"a".repeat(64)}+changed)`, "0.1.0-rc.1 (unknown)"]) {
+      await run("UPDATE worker_presence SET version = $1", version);
+      assert.equal(await shown(), JSON.stringify([{ version }]));
+    }
+    await run("UPDATE worker_presence SET version = $1", HIDDEN);
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.notEqual(text, "[]", view);

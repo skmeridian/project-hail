@@ -1,3 +1,4 @@
+import { plainVersion } from "../buildVersion.js";
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
 import { stopReminderMs } from "../compose/stopReminder.js";
@@ -60,12 +61,14 @@ export function workerOf({ entries, readAt, workers }: StatusList) {
     ...signs,
     ...(workers.lastSign === null ? [] : [workers.lastSign]),
   ].reduce<Date | null>((last, sign) => (last === null || sign > last ? sign : last), null);
+  const versions = workers.versions.map(plainVersion);
   const say = (state: "running" | "stopped" | "lost" | "unknown", note: string) => ({
-    ...{ state, running, lastSign, note },
+    ...{ state, running, lastSign, note, versions },
   });
   if (running > 0) {
     const agents = withAgent ? "" : " None of them can run an AI agent, so reviews and fixes wait.";
-    return say("running", `${String(running)} worker(s) running.${agents}`);
+    const listed = versions.length === 0 ? "unknown" : versions.join(", ");
+    return say("running", `${String(running)} worker(s) running. Versions: ${listed}.${agents}`);
   }
   if (held.length > 0) return say("running", "A worker is at work.");
   if (workers.lastSign === null) {

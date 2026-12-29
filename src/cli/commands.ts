@@ -46,6 +46,10 @@ export interface CliContext {
   readonly hostname: string;
   readonly pid: number;
   readonly platform: NodeJS.Platform;
+  /** `process.arch`. A command prints it only after checking it is a known token. */
+  readonly arch: string;
+  /** `process.versions.node`. A command prints it only when it is digits and dots. */
+  readonly node: string;
   /** Registers a listener for stop requests (interrupt, terminate). @returns a function that removes it. */
   readonly onStop: (listener: () => void) => () => void;
   /** The log's own output. Absent: every line arrives. */

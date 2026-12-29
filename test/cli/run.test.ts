@@ -55,6 +55,8 @@ async function capture(
       hostname: "host-a",
       pid: 1,
       platform: process.platform,
+      arch: "x64",
+      node: "22.14.0",
       onStop: () => () => undefined,
       version: "1.2.3",
     },
