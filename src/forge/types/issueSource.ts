@@ -2,7 +2,7 @@ import type { IssueRef, RepoRef } from "./domain.js";
 
 /**
  * A fact the host stated, or one it did not. `known: false` means unread.
- * It is never an empty list, a false, or nobody. Build facts read it through the issue source.
+ * It is never an empty list, a false, or nobody.
  */
 export type Known<T> = { readonly known: true; readonly value: T } | { readonly known: false };
 
@@ -20,6 +20,8 @@ export interface IssueSummary {
   readonly repoId: string | null;
   readonly number: number;
   readonly title: string;
+  /** Last host update time when the listing reports it. */
+  readonly updatedAt?: string;
   /** Absent in the payload is unread. A JSON null is a known empty body. */
   readonly body: Known<string>;
   readonly state: "open" | "closed";

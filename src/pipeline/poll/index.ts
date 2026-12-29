@@ -8,3 +8,4 @@ export * from "./diff.js";
 export * from "./task.js";
 export * from "./pgCursorStore.js";
 export * from "./unseen.js";
+export * from "./issuePoll.js";

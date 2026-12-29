@@ -242,6 +242,44 @@ describe("an issue that was split", () => {
     );
   });
 
+  it("names an issue that was created but not noted when the label goes", async () => {
+    const s = await split(2);
+    const items = s.items as { -readonly [K in keyof typeof s.items]: (typeof s.items)[K] };
+    const set = items.compareAndSet.bind(items);
+    items.compareAndSet = () => Promise.reject(new LeaseLostError());
+    await s.look().catch(() => undefined);
+    items.compareAndSet = set;
+    const [made] = children(s);
+    assert.ok(made);
+    s.w.clock.advance(31 * MINUTE);
+    s.issue(12, { labels: known([]) });
+    assert.equal((await s.look()).reason, "build-label-gone");
+    const said = s.written().at(-1)?.body ?? "";
+    assert.match(said, new RegExp(`created #${String(made.ref.number)} for part 1`, "u"));
+  });
+
+  it("ends although nobody may read what Hail created, and names a later part when an earlier one stops", async () => {
+    const no = await split(2);
+    no.issue(12, { labels: known([]) });
+    no.w.host.fail("issueParts.findByMarker", "forbidden", { times: 9 });
+    assert.equal((await no.look()).reason, "build-label-gone");
+    assert.match(no.written().at(-1)?.body ?? "", /could not read whether an issue for part 1/u);
+
+    const s = await split(2);
+    const items = s.items as { -readonly [K in keyof typeof s.items]: (typeof s.items)[K] };
+    const set = items.compareAndSet.bind(items);
+    items.compareAndSet = (...args) =>
+      children(s).length === 2 ? Promise.reject(new LeaseLostError()) : set(...args);
+    await s.look().catch(() => undefined);
+    items.compareAndSet = set;
+    const [first, second] = children(s).map(({ ref }) => ref.number);
+    s.w.clock.advance(31 * MINUTE);
+    await put(s, first ?? 0, "stopped");
+    assert.equal((await s.look()).reason, "build-part-stopped");
+    const said = s.written().at(-1)?.body ?? "";
+    assert.match(said, new RegExp(`created #${String(second)} for part 2`, "u"));
+  });
+
   it("asks a person when the code host cannot create parts", async () => {
     const s = await split(2, {}, {}, { issueParts: false });
     assert.equal((await s.look()).reason, "build-split-unsupported");

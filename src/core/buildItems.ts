@@ -555,7 +555,7 @@ function unixSecond(ms: number): number {
   return Math.floor(ms / 1000);
 }
 
-/** A row that might be opening or holding an open pull request. */
+/** A build row that might be opening or holding an open pull request. */
 export interface OpenPullRow {
   readonly state: BuildItemState;
   readonly pullNumber: number | null;

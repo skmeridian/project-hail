@@ -18,6 +18,7 @@ import type { LookDecision, PlanCause } from "../build/decideLook.js";
 import { partsOfRound } from "../build/splitProgress.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
+import { rankBuilds } from "../build/rankBuilds.js";
 import { maintains } from "../build/facts.js";
 import { createPlanFileReader } from "../build/planFiles.js";
 import { planPaths, readPlanFiles } from "../build/validatePlan.js";
@@ -33,7 +34,7 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
-import { splitWork } from "./splitWork.js";
+import { splitWork, unnotedPart } from "./splitWork.js";
 import { agentStepDeps } from "./ports.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -297,7 +298,12 @@ async function stop(
     await ctx.heartbeat();
     await scope.planning.items.insert({ ...scope.key, state: "stopped", reason: code, ...opted });
   } else {
-    const patch = { reason: code, nextTryAt: null, unreadWaitAt: null };
+    const unnoted = row.state === "split" ? await unnotedPart(scope, row) : null;
+    const left =
+      unnoted === null
+        ? {}
+        : { ruling: { concerns: concernsOf(row).map((item) => ({ ...item })), unnoted } };
+    const patch = { reason: code, nextTryAt: null, unreadWaitAt: null, ...left };
     if (!(await move(look, row, "stopped", patch, next))) return movedOn(look);
   }
   await tell(look, code);
@@ -802,7 +808,17 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       decision = decideLook(question.input);
     }
     if (writeModeOf(scope.host, scope.repo) !== "live") {
-      ctx.log.event("build.shadow", { would: decision.kind, reason: decision.code });
+      const rankItem = question.facts.rank;
+      const rank =
+        rankItem !== null &&
+        question.input.rows.every(({ row: other }) => other.issue === scope.key.issue)
+          ? rankBuilds([rankItem], question.input.order)[0]?.place
+          : undefined;
+      ctx.log.event("build.shadow", {
+        would: decision.kind,
+        reason: decision.code,
+        ...(rank === undefined ? {} : { rank }),
+      });
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
     const step =

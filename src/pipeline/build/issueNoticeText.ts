@@ -15,6 +15,8 @@ export interface IssueNoticeInput {
   readonly ruling: {
     readonly concerns: readonly { readonly kind: string; readonly text: string }[];
     readonly partNumber?: number;
+    /** A part that may have an issue nobody stored. */
+    readonly unnoted?: { readonly part: number; readonly issue: number | null };
   } | null;
   readonly tags: { readonly approve: string; readonly answer: string };
   readonly labelName: string;
@@ -157,6 +159,15 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
   }
   if (input.reason === "build-part-stopped" && input.ruling?.partNumber !== undefined) {
     lines.push("", `Part ${String(input.ruling.partNumber)} stopped; later parts did not start.`);
+  }
+  const unnoted = input.state === "stopped" ? input.ruling?.unnoted : undefined;
+  if (unnoted !== undefined) {
+    lines.push(
+      "",
+      unnoted.issue === null
+        ? `Hail could not read whether an issue for part ${String(unnoted.part)} was created. If there is one, close it when it is not needed.`
+        : `Hail had just created #${String(unnoted.issue)} for part ${String(unnoted.part)}. It will not work on it. Close it when it is not needed.`,
+    );
   }
   if (input.state === "question") {
     lines.push("", ...shortPlan(input.plan, tags));

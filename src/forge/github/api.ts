@@ -77,6 +77,8 @@ export interface CallContext {
    * for a question about that credential itself.
    */
   readonly asWriter?: boolean;
+  /** A node of the query's `nodes` list that no longer exists is null in the answer, and no error. */
+  readonly allowMissingCommentNodes?: boolean;
 }
 
 /** A GraphQL connection page as the adapter always requests it. */
@@ -294,7 +296,11 @@ export class GitHubApi {
     const body = response.json;
     if (!isRecord(body)) throw new HostError("transient", "GitHub answered GraphQL without JSON");
     if (Array.isArray(body["errors"]) && body["errors"].length > 0) {
-      throw this.graphqlError(body["errors"] as readonly unknown[], response, reads);
+      const errors = body["errors"] as readonly unknown[];
+      const remaining = context.allowMissingCommentNodes
+        ? errors.filter((error) => !missingCommentNode(error))
+        : errors;
+      if (remaining.length > 0) throw this.graphqlError(remaining, response, reads);
     }
     return reqRecord(body, "data", "GraphQL response");
   }
@@ -370,6 +376,14 @@ export class GitHubApi {
     }
     return new HostError("validation", summary);
   }
+}
+
+function missingCommentNode(value: unknown): boolean {
+  if (!isRecord(value) || value["type"] !== "NOT_FOUND" || !Array.isArray(value["path"])) {
+    return false;
+  }
+  // Exactly one node of the list, not something inside a node that exists.
+  return value["path"].length === 2 && value["path"][0] === "nodes";
 }
 
 /** Reads `pageInfo` and `nodes` from a connection; a connection without them is not an empty list. */

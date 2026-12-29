@@ -133,6 +133,33 @@ async function issueOf(
 }
 
 /**
+ * An issue that was created for a part although its number was never stored,
+ * because the worker died in between. Read when the split ends, so that a
+ * person hears of it. Null: no such issue is there.
+ */
+export async function unnotedPart(
+  { host, repo }: Pick<BuildScope, "host" | "repo">,
+  row: BuildItem,
+): Promise<{ readonly part: number; readonly issue: number | null } | null> {
+  // Parts are created in order, so only the first one without a number can have an issue.
+  const part = partsOfRound(row).find(({ issue }) => issue === null);
+  if (part === undefined || host.issueParts === undefined) return null;
+  const since = row.optedAt ?? row.createdAt;
+  const nobody = { part: part.number, issue: null };
+  let found;
+  try {
+    found = await host.issueParts.findByMarker(repo, partMarker(row, part), since);
+  } catch (error) {
+    // Only what may pass is waited for: the end of the split matters more than this sentence.
+    if (!isHostError(error) || error.kind === "transient" || error.kind === "rate_limited")
+      throw error;
+    return nobody;
+  }
+  if (found.outcome === "none") return null;
+  return found.outcome === "found" ? { part: part.number, issue: found.number } : nobody;
+}
+
+/**
  * Shows the part under its parent on the code host. It decides nothing, so a
  * refusal is noted once and never tried again.
  */
@@ -322,7 +349,10 @@ export async function splitWork(
     const { part: at, code } = stop;
     if (!(await endBehind(row, at))) return moved();
     if (partsOfRound(row).every(({ number }) => number >= at || isBuilt(number))) {
-      const ruling = { concerns: [], partNumber: at };
+      // The one that is missing was looked for in this look already.
+      const unnoted = code === "build-part-missing" ? null : await unnotedPart(scope, row);
+      const left = unnoted === null ? {} : { unnoted };
+      const ruling = { concerns: [], partNumber: at, ...left };
       const sentence = `Part ${String(at)} stopped the split.`;
       return finish(row, "stopped", code, sentence, { ruling, parts });
     }

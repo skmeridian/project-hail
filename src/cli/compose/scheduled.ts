@@ -21,7 +21,10 @@ import {
   createPollTask,
   createUnseenTask,
   takeUnseen,
+  createIssuePollTask,
+  issuePollRows,
 } from "../../pipeline/poll/index.js";
+import { BUILD_LOOK_INTAKE } from "../../forge/issueLook.js";
 import {
   CLEAR_LOOK_EVERY_MS,
   clearToMerge,
@@ -171,6 +174,38 @@ export function clearLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
   ];
 }
 
+/** Reads the lists of labelled issues, one task per code host, while the intake is on. */
+export function issuePollTasksOf(
+  config: HailConfig,
+  { forges, db }: TaskBase,
+  intake: boolean = BUILD_LOOK_INTAKE,
+): ScheduledTask[] {
+  if (!intake) return [];
+  const byForge = new Map<string, { ref: RepoRef; label: string }[]>();
+  for (const ref of servedRefs(config)) {
+    const build = config.repos[ref.slug]?.build;
+    if (build?.enabled !== true) continue;
+    byForge.set(ref.forgeId, [...(byForge.get(ref.forgeId) ?? []), { ref, label: build.label }]);
+  }
+  return [...byForge].flatMap(([forgeId, repos]) => {
+    const host = forges.get(forgeId);
+    const { issueSource: source } = host;
+    if (source === undefined || host.repo.stableId === undefined) return [];
+    const polling = config.forges[forgeId]?.polling;
+    const task = createIssuePollTask({
+      ...{ forgeId, repos, source, defaultForgeId: forges.defaultForgeId },
+      stableId: (repo) => host.repo.stableId?.(repo) ?? Promise.resolve(null),
+      rows: (repoId, listed) => issuePollRows(db, forgeId, repoId, listed),
+      jobs: ingestQueueOf(config, db),
+    });
+    const everyMs = polling?.enabled === true ? parseDuration(polling.interval) : ISSUE_POLL_MS;
+    return [{ task, everyMs }];
+  });
+}
+
+/** The pace of the net under the webhooks. */
+const ISSUE_POLL_MS = 15 * 60_000;
+
 /** The regular look at issues that wait, in live repositories that build. */
 export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
   const modeOf = writeModeFor(config);
@@ -316,6 +351,7 @@ export async function runScheduled(
     ...holdReminderTasksOf(config, base),
     ...clearLookTasksOf(config, base),
     ...buildLookTasksOf(config, base),
+    ...issuePollTasksOf(config, base).map(({ task }) => task),
     retentionTaskOf(config, base),
   ]);
 }
@@ -334,6 +370,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...clearLookTasksOf(config, base).map((task) => ({ task, everyMs: CLEAR_LOOK_EVERY_MS })),
     ...buildLookTasksOf(config, base).map((task) => ({ task, everyMs: BUILD_LOOK_EVERY_MS })),
+    ...issuePollTasksOf(config, base),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
 }

@@ -42,6 +42,19 @@ export interface BuildReading {
 
 const unread = { ok: false } as const;
 
+/** Whether the open pull requests matter. An issue without a row and without the label is left alone, so they are not read. */
+export function shouldReadOpenPulls(input: {
+  readonly state: "open" | "closed";
+  readonly labels: IssueView["labels"];
+  readonly label: string;
+  readonly hasRow: boolean;
+}): boolean {
+  return (
+    input.state === "open" &&
+    (input.hasRow || !input.labels.known || hasLabel(input.labels.value, input.label))
+  );
+}
+
 /** Null when the read failed for a reason that may pass. A limit, a pause and a lost lease go to the queue. */
 async function orUnread<T>(read: () => Promise<T>): Promise<T | null> {
   try {
@@ -110,8 +123,16 @@ export async function readBuild(scope: BuildScope): Promise<BuildReading> {
   const read = await readIssue(scope, key.issue);
   const readable =
     read?.kind === "absent" ? await orUnread(() => host.repo.defaultBranch(repo)) : "";
+  const row = await scope.planning.items.get(key);
+  const issue = read?.kind === "issue" ? read.issue : null;
   const pulls =
-    read?.kind === "issue" && read.issue.state === "open"
+    issue !== null &&
+    shouldReadOpenPulls({
+      state: issue.state,
+      labels: issue.labels,
+      label: scope.build.label,
+      hasRow: row !== null,
+    })
       ? await orUnread(() => host.prs.list(repo, { state: "open" }))
       : null;
   return {
