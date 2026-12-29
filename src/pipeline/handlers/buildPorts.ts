@@ -47,6 +47,14 @@ export interface BuildCheckout {
   save(commit: string): Promise<"kept" | "too-large">;
   preserve(reason: string): Promise<PreserveOutcome>;
   resume(): Promise<"applied" | "none" | "does-not-apply" | "too-large">;
+  /** Applies this kept patch again after a crash. It remains available for another recovery. */
+  resumeWork(id: string): Promise<boolean>;
+  /** Changed paths and additions against the build base. Null means unreadable. */
+  changed(
+    commit: string,
+  ): Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
+  /** Reads a regular, valid UTF-8 file of at most 256 KiB from the commit tree. */
+  textAt(path: string, commit: string): Promise<string | null>;
   release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }
 

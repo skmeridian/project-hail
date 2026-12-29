@@ -47,7 +47,7 @@ export interface BuildCheckoutOptions {
   readonly hostGitFor: (repo: RepoRef) => HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save"> &
-    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take" | "entry">>;
   readonly results?: BuildResultStore;
   readonly clock: Clock;
   readonly log: Logger;
@@ -117,6 +117,45 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, request.signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, request.signal),
       head: () => hostGit.head(workspace, request.signal),
+      changed: async (commit) => {
+        try {
+          const facts = await readChangeFacts(
+            options.git,
+            { ...workspace, headSha: commit },
+            {
+              baseSha: request.baseSha,
+              lockfiles: options.sizeExclusionsFor(request.repo).lockfiles,
+              signal: request.signal,
+            },
+          );
+          const paths = facts.files.flatMap(({ path, oldPath }) =>
+            oldPath === undefined ? [path] : [oldPath, path],
+          );
+          const added = await Promise.all(
+            facts.files.map(async ({ path }) =>
+              (await hostGit.hasFile(workspace, request.baseSha, path, request.signal))
+                ? null
+                : path,
+            ),
+          );
+          return {
+            paths: [...new Set(paths)],
+            added: added.filter((path): path is string => path !== null),
+          };
+        } catch {
+          return null;
+        }
+      },
+      textAt: async (file, commit) => {
+        try {
+          const result = await hostGit.readFile(workspace, commit, file, request.signal);
+          if (result.kind !== "text" || Buffer.byteLength(result.text, "utf8") > 256 * 1024)
+            return null;
+          return result.text;
+        } catch {
+          return null;
+        }
+      },
       measure: async (commit): Promise<ChangeMeasure> => {
         const exclusions = options.sizeExclusionsFor(request.repo);
         const facts = await readChangeFacts(
@@ -262,6 +301,27 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
           request.signal,
         );
         return applied.kind === "applied" ? "applied" : "does-not-apply";
+      },
+      resumeWork: async (id) => {
+        if (options.artifacts.entry === undefined || options.artifacts.read === undefined)
+          return false;
+        const saved = await options.artifacts.entry(id);
+        if (
+          saved === null ||
+          saved.threadKey !== request.threadKey ||
+          saved.baseSha !== request.baseSha
+        )
+          return false;
+        if (saved.bytes > options.maxPatchBytes) return false;
+        const patch = await options.artifacts.read(id);
+        if (patch === null) return false;
+        const applied = await applyPreservedWork(
+          options.git,
+          workspace,
+          { baseSha: saved.baseSha, patch },
+          request.signal,
+        );
+        return applied.kind === "applied";
       },
     };
   };

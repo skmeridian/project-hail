@@ -141,7 +141,8 @@ describe("build checkouts", () => {
     const first = await ports.buildCheckouts.acquire(request);
     assert.ok(first);
     await writeFile(path.join(first.cwd, "src", "preserved.txt"), "saved work\n");
-    assert.equal((await first.preserve("interrupted")).kind, "saved");
+    const kept = await first.preserve("interrupted");
+    assert.equal(kept.kind, "saved");
     await first.release();
     const second = await ports.buildCheckouts.acquire({ ...request, jobId: "job-build-6" });
     assert.ok(second);
@@ -153,6 +154,66 @@ describe("build checkouts", () => {
       );
     } finally {
       await second.release();
+    }
+    if (kept.kind === "saved") {
+      const third = await ports.buildCheckouts.acquire({ ...request, jobId: "job-build-6" });
+      assert.ok(third);
+      try {
+        assert.equal(await third.resumeWork(kept.id), true);
+        assert.equal(
+          await readFile(path.join(third.cwd, "src", "preserved.txt"), "utf8"),
+          "saved work\n",
+        );
+      } finally {
+        await third.release();
+      }
+    }
+  });
+
+  it("reads changed paths and regular UTF-8 files only from a commit tree", async () => {
+    const ports = await rig.compose();
+    const repoRequest = await rig.requestFor();
+    const baseSha = await rig.remoteHead("main");
+    const request = {
+      repo: repoRequest.pull.ref.repo,
+      threadKey: "octo-org/widgets#issue-13",
+      baseSha,
+      defaultBranch: "main",
+      issue: 13,
+      round: 1,
+      jobId: "job-build-13",
+      planDigest: "plan-m",
+      signal: new AbortController().signal,
+    };
+    const host = await ports.buildCheckouts.acquire(request);
+    assert.ok(host);
+    try {
+      await writeFile(path.join(host.cwd, "src", "read-me.txt"), "commit text\n");
+      await symlink("read-me.txt", path.join(host.cwd, "src", "link.txt"));
+      assert.equal(await host.commitLeftovers(), true);
+      const commit = await host.head();
+      assert.deepEqual(await host.changed(commit), {
+        paths: ["src/link.txt", "src/read-me.txt"],
+        added: ["src/link.txt", "src/read-me.txt"],
+      });
+      assert.equal(await host.textAt("src/read-me.txt", commit), "commit text\n");
+      assert.equal(await host.textAt("src/link.txt", commit), null);
+      assert.equal(await host.textAt("src/read-me.txt", baseSha), null);
+      const baseFiles = await rig.root.git.text(["ls-tree", "-r", "--name-only", baseSha], {
+        cwd: host.cwd,
+      });
+      const sourcePath = baseFiles.split(/\r?\n/u).find((file) => file.startsWith("src/"));
+      assert.ok(sourcePath);
+      const renamedPath = `${sourcePath}.renamed`;
+      await rig.root.git.run(["mv", sourcePath, renamedPath], { cwd: host.cwd });
+      assert.equal(await host.commitLeftovers(), true);
+      const renamed = await host.changed(await host.head());
+      assert.ok(renamed);
+      assert.ok(renamed.paths.includes(sourcePath));
+      assert.ok(renamed.paths.includes(renamedPath));
+      assert.ok(renamed.added.includes(renamedPath));
+    } finally {
+      await host.release();
     }
   });
 

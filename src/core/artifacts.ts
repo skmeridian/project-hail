@@ -79,6 +79,8 @@ export interface ArtifactStore {
   latestOpen(threadKey: string): Promise<PreservedWorkEntry | null>;
   /** The newest untaken patch for a thread made against exactly `baseSha`, or `null`. */
   latestOpenOn(threadKey: string, baseSha: string): Promise<PreservedWorkEntry | null>;
+  /** The entry by id, including taken entries; callers still validate its owner and base. */
+  entry(id: string): Promise<PreservedWorkEntry | null>;
   /** The patch bytes, or `null` when the entry is missing or fails its digest check. */
   read(id: string): Promise<Uint8Array | null>;
   /** Marks an entry as taken by a run. Returns `false` if it was already taken or is missing. */
@@ -250,6 +252,12 @@ export function createArtifactStore(
           ORDER BY created_at DESC, id DESC LIMIT 1`,
         [threadKey, baseSha, SETTLED_CONFLICT_RUN],
       );
+      const row = result.rows[0];
+      return row === undefined ? null : toEntry(row);
+    },
+
+    async entry(id: string): Promise<PreservedWorkEntry | null> {
+      const result = await db.query(`SELECT ${COLUMNS} FROM preserved_work WHERE id = $1`, [id]);
       const row = result.rows[0];
       return row === undefined ? null : toEntry(row);
     },

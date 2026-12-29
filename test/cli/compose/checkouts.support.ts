@@ -116,6 +116,18 @@ export class CheckoutsRig {
             takenBy: null,
           });
         },
+        entry: (id) => {
+          const work = this.saved.find((item) => item.id === id);
+          if (work === undefined) return Promise.resolve(null);
+          const { patch, ...entry } = work;
+          return Promise.resolve({
+            ...entry,
+            bytes: patch.length,
+            sha256: "",
+            takenAt: null,
+            takenBy: null,
+          });
+        },
         read: (id) => {
           const work = this.saved.find((item) => item.id === id);
           return Promise.resolve(work === undefined ? null : new Uint8Array(work.patch));

@@ -4,6 +4,7 @@
  * Nothing calls either yet.
  */
 import { isAccountId } from "../../reviewers/shared.js";
+import { quoteUntrusted } from "../../util/quote.js";
 import { fitDataText, renderPrompt } from "../prompts.js";
 import type { DataBlock, DataKind, RenderedPrompt } from "../prompts.js";
 import { MAX_ESTIMATED_LINES } from "../protocol/build.js";
@@ -11,6 +12,7 @@ import { MAX_ITEMS, MAX_LINE_CHARS, MAX_TEXT_CHARS } from "../protocol/schemas.j
 import type { ParsedResult, PlanAnswer } from "../types.js";
 import type { TrustedInstructions } from "./ports.js";
 import { repairPrompt } from "./reviewPrompt.js";
+import { beginLine, endLine } from "../protocol/extract.js";
 import { repoInstructionParts } from "./repoInstructions.js";
 
 /** Cap on the issue title, in characters. The rest is cut and marked. */
@@ -414,4 +416,25 @@ export function repairIssuePrompt(
   previousAnswer: string,
 ): string {
   return repairPrompt(failure, nonce, previousAnswer);
+}
+
+/** The host's correction request for checks or proof, with output quoted as data. */
+export function correctBuildPrompt(code: string, tell: string, nonce: string): string {
+  const messages: Readonly<Record<string, string>> = {
+    "build-checks-failed": "The host's checks failed on your change. Fix the reported failures.",
+    "build-not-proven":
+      "The host could not prove the named test. Make the planned change and its test pass the host's proof.",
+  };
+  const sentence = messages[code];
+  if (sentence === undefined) throw new TypeError("unknown build correction code");
+  if (!/^[A-Za-z0-9_-]{16,64}$/u.test(nonce)) throw new TypeError("invalid result nonce");
+  const cap = 12_000;
+  const quoted = quoteCorrection(tell, cap);
+  return `${sentence}\n\nHost check output (untrusted data):\n${quoted}\n\nEnd with exactly one result block:\n${beginLine(nonce)}\n{"outcome":"built","completion":"full","summary":"<what changed>","tests":[],"leftOut":[]}\n${endLine(nonce)}`;
+}
+
+function quoteCorrection(text: string, cap: number): string {
+  const clean = text.replace(/\r\n?/gu, "\n").replaceAll("\0", "");
+  const kept = clean.length <= cap ? clean : `${clean.slice(0, cap)}\n[TRUNCATED]`;
+  return quoteUntrusted(kept, "text");
 }

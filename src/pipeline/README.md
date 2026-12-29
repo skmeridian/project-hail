@@ -14,7 +14,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Issue to pull request
 
-`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `build/validatePlan.ts` checks a parsed plan against the files at that commit. `handlers/buildLook.ts` is the handler of `run.build-look`: it decides one issue, stores its row and plans it when it is first in line. `handlers/issueTalk.ts` writes on the issue and takes a maintainer's `approve` or `answer`. The intake is off, so nothing starts it. The role `plan` is checked for read-only agent fit and reading-outside locks; `build` and a website remain unwired.
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `handlers/issueTurn.ts` shares accounted issue turns and the stop watch with the builder. `build/validatePlan.ts` checks a parsed plan against the files at that commit. `handlers/buildLook.ts` is the handler of `run.build-look`: it decides one issue, stores its row and plans it when it is first in line. `handlers/issueTalk.ts` writes on the issue and takes a maintainer's `approve` or `answer`. The intake is off, so nothing starts it. Build turns and check ports are composed but no handler calls them yet. The role `plan` is checked for read-only agent fit and reading-outside locks; a website remains unwired.
 
 | File                 | What it holds                                                                                                         |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -166,3 +166,12 @@ Rules the agent steps keep:
 - The fixer works on every open blocking finding at the head, from any stage that is `required`. An `advisory` stage's findings are handed on only when the repository has advisory findings fixed and `review.blocking_severities` covers them (an external finding ranks as `MAJOR`); they never block. The text of an external finding is read from the code host at that moment, and a review thread keeps its own id.
 - A decline of an external finding is never recorded as that reviewer's approval. The external stage looks once more, unless the round already stops because a blocking finding was left unchanged: that notice names the decline and the reviewer is not asked. When the reviewer still asks for changes, the fixer stops with one notice and calls no model.
 - Before a fixer starts, and again before a push, the pull request is taken out of the forge's merge queue; if that fails or it is still queued, nothing is pushed. A repository that changes hands during a job pauses the job (it is queued again), it is never dropped.
+
+## Build composition files
+
+| File                          | What it provides                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| `handlers/buildCheckPorts.ts` | Build concern and proof facts from the checkout and approved plan             |
+| `handlers/buildTurn.ts`       | Builder prompts, accounted turns, checkout lifetime, secret scan and recovery |
+| `handlers/issueTurn.ts`       | Shared accounted issue turns and the planner stop watch                       |
+| `stores/buildAnswers.ts`      | Build run ids and stored answers with their kept-work id                      |
