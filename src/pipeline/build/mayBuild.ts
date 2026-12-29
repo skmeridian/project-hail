@@ -121,6 +121,13 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
       "The issue text is not the text the opt-in stands for, so a new label is needed.",
       "text-changed",
     );
+  // Before the plan's age: an open pull request leaves nothing to plan again.
+  const pullRequest = facts.openPullRequest.value;
+  if (typeof pullRequest === "object")
+    return stopped(
+      `This issue already has open pull request #${String(pullRequest.number)}.`,
+      "has-pull-request",
+    );
   if (
     !facts.plannedDigest.ok ||
     (facts.plannedDigest.value !== null &&
@@ -129,12 +136,6 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
     return notYet(
       "A maintainer changed the issue text after planning, so the plan is made again.",
       "plan-outdated",
-    );
-  const pullRequest = facts.openPullRequest.value;
-  if (typeof pullRequest === "object")
-    return stopped(
-      `This issue already has open pull request #${String(pullRequest.number)}.`,
-      "has-pull-request",
     );
   return go("The complete edit history shows that the opt-in stands for this issue text.");
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
-import { decideLook } from "../../../src/pipeline/build/decideLook.js";
+import { decideLook, UNREAD_LOOK_MS } from "../../../src/pipeline/build/decideLook.js";
 import type {
   DecideLookInput,
   LookDecision,
@@ -240,6 +240,44 @@ describe("decideLook", () => {
     assert.equal(look({}, [other({}, place(3, "2026-01-01T06:00:00Z"))]).kind, "plan");
     assert.equal(look({}, [other({}, null)]).kind, "plan");
     assert.equal(look({ rows: [{ row: row(), rank: null }] }).code, "build-rank-unread");
+  });
+
+  it("gives a place only to rows that could take the slot now", () => {
+    const old = place(3, "2025-12-01T00:00:00Z");
+    for (const state of Object.keys(STATES) as BuildItem["state"][]) {
+      const decided = look({}, [other({ state }, old)]);
+      assert.equal(decided.kind, state === "waiting" ? "look at another" : "plan", state);
+    }
+    const kind = (over: Partial<BuildItem>) => look({}, [other(over, old)]).kind;
+    assert.equal(kind({ state: "question", acceptedCommentId: "99" }), "look at another");
+    assert.equal(kind({ held: "Wait." }), "plan");
+    assert.equal(kind({ nextTryAt: new Date(NOW.getTime() + 1) }), "plan");
+    assert.equal(kind({ nextTryAt: NOW }), "look at another");
+  });
+
+  it("sets the next look after an unread fact, and never shortens a wait", () => {
+    const facts7 = { ...facts, optInHistory: { ok: false } as const };
+    const at = (nextTryAt: Date | null) => {
+      const decided = look({ row: row("waiting", { nextTryAt }), facts: facts7 });
+      return decided.kind === "wait" ? decided.at?.getTime() : null;
+    };
+    assert.equal(at(null), NOW.getTime() + UNREAD_LOOK_MS);
+    const far = NOW.getTime() + 10 * UNREAD_LOOK_MS;
+    assert.equal(at(new Date(far)), far);
+  });
+
+  it("counts the coming pull requests of other issues, not its own", () => {
+    const ready = { row: row("ready"), facts: planned, maxOpenPrs: 1 };
+    assert.equal(look(ready).kind, "plan");
+    assert.equal(look(ready, [other({ state: "ready" })]).kind, "wait");
+    assert.equal(look(ready, [other({ state: "building" })]).kind, "wait");
+    assert.equal(look({ ...ready, openCount: yes(1) }).kind, "wait");
+  });
+
+  it("does not plan a changed issue that has an open pull request", () => {
+    const openPullRequest = yes({ state: "open" as const, number: 12 });
+    const decided = look({ row: row("ready"), facts: { ...planned, openPullRequest } });
+    assert.deepEqual(kindAndCode(decided), ["stop", "build-has-pull-request"]);
   });
 
   it("has an answer for every state of a row", () => {

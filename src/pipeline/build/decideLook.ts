@@ -31,7 +31,7 @@ export interface DecideLookInput {
   readonly rows: readonly LookRow[];
   readonly order: BuildOrder;
   readonly maxOpenPrs: number;
-  /** Rows in ready, building, opening and open, joined with the host's open pull requests by Hail. */
+  /** What `countOpenByHail` gives. Rows in `ready` and `building` are added here, without this issue's own. */
   readonly openCount: Read<number>;
   /** Another issue holds the planning slot, or a build runs. */
   readonly slotTaken: Read<boolean>;
@@ -53,9 +53,11 @@ interface Said {
  * - `ignore`: nothing is stored and nothing is said.
  * - `keep`: another step or a person has the issue; nothing changes.
  * - `wait`: nothing is decided. A row in `planning` leaves the slot for
- *   `waiting`; any other row keeps its state.
+ *   `waiting`; any other row keeps its state. `at` is stored as the time of
+ *   the next try, which also takes the row out of the order until then.
  * - `stop`: ends with one notice. Without a row, one is inserted as stopped,
- *   so that the notice is written once.
+ *   so that the notice is written once. It needs the time of its label, or a
+ *   later label could never start a new round.
  * - `insert` and `new round`: store the row, then decide again.
  * - `plan`: take the slot, or go on in it when `cause` is `interrupted`.
  */
@@ -106,7 +108,7 @@ function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const again = Date.parse(optedInAt.value);
   if (Number.isNaN(again) || again <= row.optedAt.getTime()) return keepAs(row);
   const consent = mayBuild({ ...facts, plannedDigest: { ok: true, value: null } });
-  if (consent.code === "unread") return say("wait", CODES.unread, consent.reason);
+  if (consent.code === "unread") return unreadWait(input, CODES.unread, consent.reason);
   if (consent.outcome !== "go") return keepAs(row);
   if (partAtWork(row, input.rows))
     return say(
@@ -143,12 +145,36 @@ function causeOf(row: BuildItem, outdated: boolean): PlanCause | null {
   }
 }
 
-/** Whether it is this issue's turn. Another issue that cannot be read does not hold up the rest. */
+/** How long an issue with an unread fact stays out of the order before the next look. */
+export const UNREAD_LOOK_MS = 5 * 60_000;
+
+/** A wait for a fact, with the time of the next look. It never shortens a longer wait. */
+function unreadWait(input: DecideLookInput, code: string, sentence: string): LookDecision {
+  const soon = new Date(input.now.getTime() + UNREAD_LOOK_MS);
+  const set = input.row?.nextTryAt ?? null;
+  return { ...say("wait", code, sentence), at: set !== null && set > soon ? set : soon };
+}
+
+/** Whether a row could take the slot now. Any other one has no place in the order. */
+function wantsSlot({ row }: LookRow, now: Date): boolean {
+  return (
+    row.state !== "planning" &&
+    causeOf(row, false) !== null &&
+    row.held === null &&
+    (row.nextTryAt === null || row.nextTryAt <= now)
+  );
+}
+
+/** Whether it is this issue's turn. An issue that waits for something does not hold up the rest. */
 function turn(input: DecideLookInput, issue: number): LookDecision | null {
   if ((input.rows.find(({ row }) => row.issue === issue)?.rank ?? null) === null)
-    return say("wait", "build-rank-unread", "The place of the issue could not be read.");
+    return unreadWait(input, "build-rank-unread", "The place of the issue could not be read.");
   const ranked = rankBuilds(
-    input.rows.flatMap(({ rank }) => (rank === null ? [] : [rank])),
+    input.rows.flatMap((item) =>
+      item.rank !== null && (item.row.issue === issue || wantsSlot(item, input.now))
+        ? [item.rank]
+        : [],
+    ),
     input.order,
   );
   const mine = ranked.find(({ number }) => number === issue);
@@ -164,9 +190,14 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
       ...say("look at another", "build-not-next", "Another issue is first in line."),
       issue: first.number,
     };
+  const coming = input.rows.filter(
+    ({ row }) => row.issue !== issue && (row.state === "ready" || row.state === "building"),
+  ).length;
   const room = mayStartNext({
     maxOpenPrs: input.maxOpenPrs,
-    openCount: input.openCount,
+    openCount: input.openCount.ok
+      ? { ok: true, value: input.openCount.value + coming }
+      : input.openCount,
     building: input.slotTaken,
   });
   return room.start ? null : say("wait", "build-no-room", room.reason);
@@ -181,7 +212,7 @@ export function decideLook(input: DecideLookInput): LookDecision {
   const { issue, row } = input;
   if (!input.enabled) return say("ignore", CODES.off, "Building is off for this repository.");
   if (issue.kind === "unread")
-    return say("wait", "issue-unreadable", "The issue could not be read.");
+    return unreadWait(input, "issue-unreadable", "The issue could not be read.");
   if (issue.kind === "pull")
     return say("ignore", "issue-is-pull", "This number is a pull request.");
   // A pull request that is being opened or is open belongs to the steps after the build.
@@ -193,7 +224,7 @@ export function decideLook(input: DecideLookInput): LookDecision {
   if (issue.kind === "absent") {
     // Without the repository, a 404 only says that the access is lost.
     if (!issue.repositoryReadable.ok || !issue.repositoryReadable.value)
-      return say("wait", "issue-unreadable", "The issue could not be read.");
+      return unreadWait(input, "issue-unreadable", "The issue could not be read.");
     return gone("issue-absent", "The issue is gone, and its repository can be read.");
   }
   if (issue.state === "closed") return gone(CODES.closed, "The issue is closed.");
@@ -206,7 +237,7 @@ export function decideLook(input: DecideLookInput): LookDecision {
   if (consent.code !== "go" && !outdated) {
     const code = CODES[consent.code];
     if (consent.outcome === "stopped") return say("stop", code, consent.reason);
-    if (consent.code === "unread") return say("wait", code, consent.reason);
+    if (consent.code === "unread") return unreadWait(input, code, consent.reason);
     return gone(code, consent.reason);
   }
   if (row === null)

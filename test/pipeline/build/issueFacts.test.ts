@@ -132,6 +132,12 @@ describe("issueFacts", () => {
     assert.doesNotMatch(text, /Old noise|Changed by nobody/u);
   });
 
+  it("says that a comment was cut, when the source kept only its beginning", async () => {
+    // The source keeps 4000 characters and the prompt shows fewer, so its own mark always applies.
+    const text = k({ value: "x".repeat(4_000), truncated: true });
+    assert.match(await promptOf({ comments: [comment({ text })] }), /TRUNCATED: \d+ characters/u);
+  });
+
   it("does not plan without a comment that could not be read", async () => {
     assert.equal(await promptOf({ comments: [comment({ authorId: u() })] }), "unread");
     assert.equal(await promptOf({ comments: [comment({ edited: u() })] }), "unread");
