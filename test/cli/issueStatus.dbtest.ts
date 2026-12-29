@@ -36,6 +36,12 @@ async function readerSql(role: string, schema: string): Promise<string> {
     .replaceAll(/\bhail_read\b/gu, schema);
 }
 
+/** What a reader of these repositories on the default code host may see. */
+const seen = (...slugs: string[]) => ({
+  defaultForge: "main",
+  list: slugs.map((slug) => ({ forge: "main", slug })),
+});
+
 describe("issue status reader", () => {
   const id = randomBytes(5).toString("hex");
   const role = `hail_reader_${id}`;
@@ -135,8 +141,8 @@ describe("issue status reader", () => {
   });
 
   it("filters by what the asker may see, and finds a finished issue by its number", async () => {
-    assert.equal((await both({ repos: ["octo-org/gadgets"] })).issueTotal, 1);
-    assert.equal((await both({ repos: [] })).issueTotal, 0);
+    assert.equal((await both({ repos: seen("octo-org/gadgets") })).issueTotal, 1);
+    assert.equal((await both({ repos: seen() })).issueTotal, 0);
     const one = { repo: "Octo-Org/Widgets", number: 16 };
     const done = await both({ repos: null, threadKey: "octo-org/widgets#16", issue: one });
     assert.equal(done.issues.length, 2, "the same name on two code hosts");
@@ -145,7 +151,13 @@ describe("issue status reader", () => {
       there.issues.map(({ facts }) => facts.forge),
       ["other"],
     );
-    assert.equal((await both({ repos: ["octo-org/gadgets"], issue: one })).issueTotal, 0);
+    assert.equal((await both({ repos: seen("octo-org/gadgets"), issue: one })).issueTotal, 0);
+    const mine = await both({ repos: seen("Octo-Org/Widgets"), issue: one });
+    assert.deepEqual(
+      mine.issues.map(({ facts }) => facts.forge),
+      ["main"],
+      "the same name on another code host is another repository",
+    );
   });
 
   it("is enough for the report to a website, and each view has only its own repositories", async () => {

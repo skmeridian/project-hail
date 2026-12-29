@@ -1,9 +1,9 @@
-import type { Db } from "./db.js";
+import type { Db, Queryable } from "./db.js";
 import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
 import type { CommandWords, Status, StatusFacts, StatusState } from "./status.js";
 import { PRESENCE_ALIVE_MS } from "./workerPresence.js";
 import { readIssueStatuses } from "./issueStatusRead.js";
-import type { IssueStatusEntry } from "./issueStatusRead.js";
+import type { IssueStatusEntry, SeenRepos } from "./issueStatusRead.js";
 import type { IssueCommandWords, IssueStatusState } from "./issueStatus.js";
 
 /** The kinds of the pipeline's effects that a status rests on. Given by the caller, because core does not know them. */
@@ -23,12 +23,12 @@ export interface StatusEffects {
 /** Which pull requests to read. */
 export interface StatusFilter {
   /**
-   * The repositories the asker may see, in any letter case, applied in the SQL.
+   * The repositories the asker may see, applied in the SQL.
    * With a list, only pull requests that are opted in, switched off or merged by Hail are
    * found: anything else looks like one that does not exist. Null: the
    * operator, who may see all.
    */
-  readonly repos: readonly string[] | null;
+  readonly repos: SeenRepos | null;
   /** Only this repository of those, in any letter case. */
   readonly repo?: string;
   /** One pull request by its thread key, whatever its state. Omitted: the open ones that are opted in or switched off. */
@@ -199,7 +199,7 @@ FROM thread t
 LEFT JOIN LATERAL (SELECT shadow, opted_in_at FROM opt_in WHERE opt_in.thread_key = t.thread_key
   ORDER BY created_at DESC, shadow LIMIT 1) o ON true
 LEFT JOIN (${SWITCHED_OFF}) f ON f.thread_key = t.thread_key
-WHERE ($1::text[] IS NULL OR (lower(t.repo) = ANY ($1)
+WHERE ($1::text[] IS NULL OR (lower(t.repo || CASE t.forge WHEN '' THEN '' ELSE '@' || t.forge END) = ANY ($1)
        AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL OR EXISTS (SELECT 1 FROM effect e WHERE ${MERGED}))))
   AND ($8::text IS NULL OR lower(t.repo) = lower($8))
   AND CASE WHEN $2::text IS NULL THEN t.closed_at IS NULL AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL)
@@ -230,6 +230,50 @@ function versionsOf(value: unknown): readonly string[] {
 const revive = (key: string, value: unknown): unknown =>
   DATES.test(key) && typeof value === "string" ? new Date(value) : value;
 
+/** What one filter found, before it is judged. */
+interface Found {
+  readonly rows: readonly { readonly total: number; readonly facts: string }[];
+  readonly readAt: Date;
+  readonly issues: readonly IssueStatusEntry[];
+  readonly issueTotal: number;
+  readonly workers: WorkersSeen;
+}
+
+type CommandWordsOf = (repo: string) => CommandWords | null;
+type IssueWordsOf = (repo: string) => IssueCommandWords | null;
+
+/** The names of threads: a pull request on the default code host does not name it. */
+const keysOf = (repos: SeenRepos | null): string[] | null =>
+  repos?.list.map(({ forge, slug }) =>
+    (forge === repos.defaultForge ? slug : `${slug}@${forge}`).toLowerCase(),
+  ) ?? null;
+
+async function find(
+  tx: Queryable,
+  filter: StatusFilter,
+  effects: StatusEffects,
+  issueWordsOf: IssueWordsOf,
+): Promise<Found> {
+  const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
+  const read = await tx.query<{ total: number; facts: string }>(READ, [
+    ...[keysOf(filter.repos), filter.threadKey ?? null],
+    ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
+    ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused, effects.line],
+  ]);
+  const seen = await tx.query<Omit<WorkersSeen, "versions"> & { versions: unknown }>(WORKERS, [
+    PRESENCE_ALIVE_MS,
+  ]);
+  const [at, all] = [clock.rows[0]?.at, seen.rows[0]];
+  if (at === undefined || all === undefined) throw new Error("status: the database gave no time");
+  const { repos, repo, issue } = filter;
+  const which = issue ?? (repo === undefined ? {} : { repo });
+  const built = await readIssueStatuses(tx, { repos, ...which }, at, issueWordsOf);
+  return {
+    ...{ rows: read.rows, readAt: at, issues: built.entries, issueTotal: built.total },
+    workers: { ...all, versions: versionsOf(all.versions) },
+  };
+}
+
 /**
  * How the pull requests stand. The one way to ask, for the command line and
  * for anything else that answers a person.
@@ -245,32 +289,37 @@ export async function readStatus(
   filter: StatusFilter,
   effects: StatusEffects,
   /** The command words of a repository by its name; null when nobody can say. */
-  wordsOf: (repo: string) => CommandWords | null = () => null,
+  wordsOf: CommandWordsOf = () => null,
   /** Issue reply tags for the repository, or the documented defaults. */
-  issueWordsOf: (repo: string) => IssueCommandWords | null = () => null,
+  issueWordsOf: IssueWordsOf = () => null,
 ): Promise<StatusList> {
-  const { rows, readAt, workers, issues, issueTotal } = await db.transaction(async (tx) => {
+  const [list] = await readStatuses(db, [filter], effects, wordsOf, issueWordsOf);
+  if (list === undefined) throw new Error("status: one filter gives one answer");
+  return list;
+}
+
+/** {@link readStatus} for several askers, one answer for each and all from one moment. */
+export async function readStatuses(
+  db: Pick<Db, "transaction">,
+  filters: readonly StatusFilter[],
+  effects: StatusEffects,
+  wordsOf: CommandWordsOf = () => null,
+  issueWordsOf: IssueWordsOf = () => null,
+): Promise<StatusList[]> {
+  const found = await db.transaction(async (tx) => {
     // The first statement of the transaction, as Postgres asks for.
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
-    const read = await tx.query<{ total: number; facts: string }>(READ, [
-      ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.threadKey ?? null],
-      ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
-      ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused, effects.line],
-    ]);
-    const seen = await tx.query<Omit<WorkersSeen, "versions"> & { versions: unknown }>(WORKERS, [
-      PRESENCE_ALIVE_MS,
-    ]);
-    const [at, all] = [clock.rows[0]?.at, seen.rows[0]];
-    if (at === undefined || all === undefined) throw new Error("status: the database gave no time");
-    const { repos, repo, issue } = filter;
-    const which = issue ?? (repo === undefined ? {} : { repo });
-    const built = await readIssueStatuses(tx, { repos, ...which }, at, issueWordsOf);
-    return {
-      ...{ rows: read.rows, readAt: at, issues: built.entries, issueTotal: built.total },
-      workers: { ...all, versions: versionsOf(all.versions) },
-    };
+    const all: Found[] = [];
+    for (const filter of filters) all.push(await find(tx, filter, effects, issueWordsOf));
+    return all;
   });
+  return found.map((one) => judged(one, wordsOf));
+}
+
+function judged(
+  { rows, readAt, workers, issues, issueTotal }: Found,
+  wordsOf: CommandWordsOf,
+): StatusList {
   const workerRunning = workers.lastSign === null ? null : workers.running > 0;
   const entries = rows.map((row): StatusEntry => {
     // The shape is that of the statement above, which names every key.

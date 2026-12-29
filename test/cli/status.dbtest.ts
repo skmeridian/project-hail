@@ -70,15 +70,16 @@ describe("hail status against Postgres", () => {
   type Json = Record<string, unknown> & { pullRequests: Record<string, unknown>[] };
   const json = async (...argv: string[]) => JSON.parse((await hail("--json", ...argv)).out) as Json;
 
-  const thread = async (pr: number, over: { repo?: string; shadow?: boolean | null } = {}) => {
+  const thread = async (
+    pr: number,
+    over: { repo?: string; forge?: string; shadow?: boolean | null } = {},
+  ) => {
     const repo = over.repo ?? REPO;
-    const key = `${repo}#${String(pr)}`;
+    const forge = over.forge ?? "";
+    const key = `${repo}#${String(pr)}${forge === "" ? "" : `@${forge}`}`;
     await sql(
-      "INSERT INTO thread (thread_key, repo, pr, head_sha) VALUES ($1, $2, $3, $4)",
-      key,
-      repo,
-      pr,
-      HEAD,
+      "INSERT INTO thread (thread_key, repo, pr, head_sha, forge) VALUES ($1, $2, $3, $4, $5)",
+      ...[key, repo, pr, HEAD, forge],
     );
     if (over.shadow !== null) {
       await sql(
@@ -467,7 +468,7 @@ describe("hail status against Postgres", () => {
     const quiet = await thread(3, { shadow: null });
     const ask = async (threadKey?: string) => {
       const filter = {
-        repos: ["Octo-Org/Widgets"],
+        repos: { defaultForge: "main", list: [{ forge: "main", slug: "Octo-Org/Widgets" }] },
         ...(threadKey === undefined ? {} : { threadKey }),
       };
       const { entries, total, counts } = await readStatus(scratch.db, filter, EFFECTS);
@@ -477,6 +478,9 @@ describe("hail status against Postgres", () => {
     const absent = await ask(`${REPO}#999`);
     assert.deepEqual(await ask(other), absent);
     assert.deepEqual(await ask(quiet), absent, "it never asked for Hail");
+    const elsewhere = await thread(4, { forge: "other" });
+    assert.deepEqual((await ask()).keys, [mine], "the same name on another code host");
+    assert.deepEqual(await ask(elsewhere), absent);
     assert.deepEqual(Object.keys((await json(quiet)).pullRequests[0] ?? {}), [
       ...["pr", "state", "mode", "whoActs", "cause", "causeCode", "certainty", "since"],
     ]);

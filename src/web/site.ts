@@ -1,0 +1,376 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
+import { html } from "../util/html.js";
+import { receive } from "./receive.js";
+import { STATUS_PAGE_CSP } from "./statusPageStyle.js";
+import { statusPage } from "./statusPage.js";
+import { MAX_BYTES, parseEnvelope } from "./wire.js";
+import type { Envelope } from "./wire.js";
+import type { StatusSnapshot } from "../core/statusSnapshot.js";
+
+const SIGNIN_COOKIE = "__Host-hail-signin";
+const SESSION_COOKIE = "__Host-hail";
+const SESSION_MS = 12 * 60 * 60_000;
+const SIGNIN_MS = 10 * 60_000;
+const RETAIN_MS = 24 * 60 * 60_000;
+const HTML = { "content-type": "text/html; charset=utf-8" };
+const LOGIN_FAILED = "Sign-in could not be completed. Please try again.";
+
+export interface Stored {
+  readonly raw: string;
+  readonly readAt: Date;
+  readonly arrivedAt: Date;
+}
+
+export interface SiteSettings {
+  readonly origin?: string;
+  readonly pushSecrets?: readonly string[];
+  readonly sessionSecret?: string;
+  readonly githubClientId?: string;
+  readonly githubClientSecret?: string;
+}
+
+export interface SiteRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly body?: Uint8Array;
+}
+
+export interface SiteResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string | readonly string[]>>;
+  readonly body: string | Uint8Array;
+}
+
+export interface SitePorts {
+  readonly settings: SiteSettings;
+  readonly now: () => Date;
+  readonly transact: <T>(
+    decide: (stored: Stored | null) => { readonly next?: Stored; readonly result: T },
+  ) => Promise<T>;
+  readonly consumeSignin: (state: string, expiresAt: number) => Promise<boolean>;
+  readonly viewFor: (envelope: Envelope, accountId: string) => Promise<StatusSnapshot | null>;
+  readonly fetch: (
+    url: string,
+    init: {
+      readonly method: string;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly body?: string;
+    },
+  ) => Promise<{ readonly ok: boolean; readonly json: () => Promise<unknown> }>;
+  readonly log: (event: string, fields?: Readonly<Record<string, string | number>>) => void;
+}
+
+function constantEqual(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function mac(secret: string, purpose: string, fields: string): string {
+  return createHmac("sha256", secret).update(`${purpose}\n${fields}`).digest("hex");
+}
+
+function cookieValue(
+  headers: Readonly<Record<string, string | undefined>>,
+  name: string,
+): string | null {
+  const cookie = headers["cookie"];
+  if (cookie === undefined) return null;
+  for (const part of cookie.split(";")) {
+    const at = part.indexOf("=");
+    if (at >= 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
+  }
+  return null;
+}
+
+function response(
+  status: number,
+  body = "",
+  extra: Readonly<Record<string, string | readonly string[]>> = {},
+): SiteResponse {
+  return {
+    status,
+    body,
+    headers: {
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      // Not "no-referrer": with that a browser sends the sign-out form with the origin "null".
+      "referrer-policy": "same-origin",
+      "x-robots-tag": "noindex",
+      "content-security-policy": STATUS_PAGE_CSP,
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      ...extra,
+    },
+  };
+}
+
+function page(content: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Hail status</title></head><body><main>${content}</main></body></html>`;
+}
+
+function cookie(name: string, value: string, age: number): string {
+  return `${name}=${value}; Max-Age=${String(age)}; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+
+function clearCookie(name: string): string {
+  return cookie(name, "", 0);
+}
+
+function validOrigin(origin: string | undefined): URL | null {
+  if (origin === undefined) return null;
+  try {
+    const url = new URL(origin);
+    return url.protocol === "https:" && url.origin === origin ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function missing(settings: SiteSettings, route: string): string[] {
+  const names: string[] = [];
+  if (route === "/snapshot") {
+    if (!(settings.pushSecrets?.some((item) => item.length >= 32) ?? false))
+      names.push("HAIL_WEBSITE_PUSH_SECRET");
+  } else {
+    if (validOrigin(settings.origin) === null) names.push("HAIL_WEBSITE_ORIGIN");
+    if (settings.sessionSecret === undefined || settings.sessionSecret.length < 32)
+      names.push("HAIL_WEBSITE_SESSION_SECRET");
+    if (settings.githubClientId === undefined) names.push("HAIL_WEBSITE_GITHUB_CLIENT_ID");
+    if (settings.githubClientSecret === undefined) names.push("HAIL_WEBSITE_GITHUB_CLIENT_SECRET");
+  }
+  return names;
+}
+
+function parseSession(token: string | null, secret: string, now: Date): string | null {
+  if (token === null) return null;
+  const fields = token.split(".");
+  if (fields.length !== 4) return null;
+  const [account, issuedRaw, expiresRaw, signature] = fields;
+  if (
+    account === undefined ||
+    issuedRaw === undefined ||
+    expiresRaw === undefined ||
+    signature === undefined ||
+    !/^\d{1,20}$/u.test(account)
+  )
+    return null;
+  const issued = Number(issuedRaw);
+  const expires = Number(expiresRaw);
+  if (
+    !Number.isSafeInteger(issued) ||
+    !Number.isSafeInteger(expires) ||
+    expires - issued !== SESSION_MS ||
+    issued > now.getTime() ||
+    expires <= now.getTime()
+  )
+    return null;
+  return constantEqual(
+    signature,
+    mac(secret, "hail-session-v1", `${account}.${issuedRaw}.${expiresRaw}`),
+  )
+    ? account
+    : null;
+}
+
+function issueSession(account: string, secret: string, now: Date): string {
+  const issued = String(now.getTime());
+  const expires = String(now.getTime() + SESSION_MS);
+  const fields = `${account}.${issued}.${expires}`;
+  return `${fields}.${mac(secret, "hail-session-v1", fields)}`;
+}
+
+/** The HTTP-independent site. Platform objects are mapped by the deploy adapter. */
+export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<SiteResponse> {
+  return async (request) => {
+    const { method, path } = request;
+    if (!["/snapshot", "/", "/sign-in", "/callback", "/sign-out"].includes(path))
+      return response(404);
+    const expected = path === "/snapshot" ? "PUT" : path === "/sign-out" ? "POST" : "GET";
+    if (method !== expected && !(method === "HEAD" && expected === "GET"))
+      return response(405, "", { allow: expected === "GET" ? "GET, HEAD" : expected });
+    const absent = missing(ports.settings, path);
+    if (absent.length > 0)
+      return response(
+        503,
+        path === "/" ? `Missing settings: ${absent.join(", ")}` : "",
+        path === "/callback" ? { "set-cookie": clearCookie(SIGNIN_COOKIE) } : {},
+      );
+    const secret = ports.settings.sessionSecret ?? "";
+    const now = ports.now();
+    if (path === "/snapshot") {
+      const raw = request.body ?? new Uint8Array();
+      if (raw.byteLength > MAX_BYTES) {
+        ports.log("site.report.refused", { status: 413 });
+        return response(413);
+      }
+      const result = await ports.transact((stored) => {
+        const fresh =
+          stored !== null && now.getTime() - stored.arrivedAt.getTime() < RETAIN_MS ? stored : null;
+        const verdict = receive({
+          raw,
+          headers: {
+            time: request.headers["x-hail-time"] ?? "",
+            signature: request.headers["x-hail-signature"] ?? "",
+          },
+          secrets: (ports.settings.pushSecrets ?? []).filter((item) => item.length >= 32),
+          now,
+          stored: fresh,
+        });
+        if (verdict.kind === "refused") return { result: verdict.status };
+        const next = {
+          raw: new TextDecoder().decode(raw),
+          readAt: verdict.envelope.readAt,
+          arrivedAt: verdict.arrivedAt,
+        };
+        return { next, result: 204 };
+      });
+      ports.log(
+        result === 204 ? "site.report.stored" : "site.report.refused",
+        result === 204 ? undefined : { status: result },
+      );
+      return response(result);
+    }
+    if (path === "/sign-in") {
+      const state = randomBytes(32).toString("base64url");
+      const verifier = randomBytes(32).toString("base64url");
+      const fields = `${state}.${verifier}.${String(now.getTime() + SIGNIN_MS)}`;
+      const encoded = `${fields}.${mac(secret, "hail-signin-v1", fields)}`;
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const query = new URLSearchParams({
+        client_id: ports.settings.githubClientId ?? "",
+        redirect_uri: `${ports.settings.origin}/callback`,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      });
+      return response(302, "", {
+        location: `https://github.com/login/oauth/authorize?${query.toString()}`,
+        "set-cookie": cookie(SIGNIN_COOKIE, encoded, 600),
+      });
+    }
+    if (path === "/callback") {
+      const clear = { "set-cookie": clearCookie(SIGNIN_COOKIE) };
+      try {
+        const url = new URL(`${ports.settings.origin}/callback?${request.headers["query"] ?? ""}`);
+        const state = url.searchParams.get("state");
+        const code = url.searchParams.get("code");
+        const token = cookieValue(request.headers, SIGNIN_COOKIE);
+        const bits = token?.split(".") ?? [];
+        if (
+          bits.length !== 4 ||
+          bits[0] === undefined ||
+          bits[1] === undefined ||
+          bits[2] === undefined ||
+          bits[3] === undefined ||
+          state === null ||
+          code === null
+        )
+          throw new Error("refused");
+        const fields = `${bits[0]}.${bits[1]}.${bits[2]}`;
+        if (
+          !constantEqual(state, bits[0]) ||
+          !constantEqual(bits[3], mac(secret, "hail-signin-v1", fields)) ||
+          Number(bits[2]) <= now.getTime()
+        )
+          throw new Error("refused");
+        if (!(await ports.consumeSignin(bits[0], Number(bits[2])))) throw new Error("refused");
+        const tokenReply = await ports.fetch("https://github.com/login/oauth/access_token", {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            "user-agent": "hail-status-site",
+          },
+          body: JSON.stringify({
+            client_id: ports.settings.githubClientId,
+            client_secret: ports.settings.githubClientSecret,
+            code,
+            redirect_uri: `${ports.settings.origin}/callback`,
+            code_verifier: bits[1],
+          }),
+        });
+        const tokenJson: unknown = await tokenReply.json();
+        if (
+          !tokenReply.ok ||
+          typeof tokenJson !== "object" ||
+          tokenJson === null ||
+          !("access_token" in tokenJson) ||
+          typeof tokenJson.access_token !== "string"
+        )
+          throw new Error("refused");
+        const accessToken = tokenJson.access_token;
+        const userReply = await ports.fetch("https://api.github.com/user", {
+          method: "GET",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            accept: "application/vnd.github+json",
+            // GitHub refuses a request without one, and the platform sends none of its own.
+            "user-agent": "hail-status-site",
+          },
+        });
+        const userJson: unknown = await userReply.json();
+        if (
+          !userReply.ok ||
+          typeof userJson !== "object" ||
+          userJson === null ||
+          !("id" in userJson) ||
+          typeof userJson.id !== "number" ||
+          !Number.isSafeInteger(userJson.id) ||
+          userJson.id < 0
+        )
+          throw new Error("refused");
+        ports.log("site.signin.done");
+        return response(302, "", {
+          location: "/",
+          "set-cookie": [
+            clearCookie(SIGNIN_COOKIE),
+            cookie(SESSION_COOKIE, issueSession(String(userJson.id), secret, now), 43200),
+          ],
+        });
+      } catch {
+        ports.log("site.signin.failed");
+        return response(400, page(LOGIN_FAILED), { ...HTML, ...clear });
+      }
+    }
+    if (path === "/sign-out") {
+      if (request.headers["origin"] !== ports.settings.origin) return response(403, "");
+      return response(303, "", { location: "/", "set-cookie": clearCookie(SESSION_COOKIE) });
+    }
+    const account = parseSession(cookieValue(request.headers, SESSION_COOKIE), secret, now);
+    if (account === null)
+      return response(200, page('<p><a href="/sign-in">Sign in with GitHub</a></p>'), {
+        "content-type": "text/html; charset=utf-8",
+      });
+    const stored = await ports.transact((value) => ({
+      result:
+        value !== null && now.getTime() - value.arrivedAt.getTime() < RETAIN_MS ? value : null,
+    }));
+    if (stored === null)
+      return response(200, page("<p>No report has arrived.</p>"), {
+        "content-type": "text/html; charset=utf-8",
+      });
+    const parsed = parseEnvelope(stored.raw);
+    if (!parsed.ok)
+      return response(200, page("<p>No report has arrived.</p>"), {
+        "content-type": "text/html; charset=utf-8",
+      });
+    const snapshot = await ports.viewFor(parsed.envelope, account);
+    if (snapshot === null)
+      return response(403, page(` <p>This account has no view.</p><p>Account: ${account}</p>`), {
+        "content-type": "text/html; charset=utf-8",
+      });
+    const footer = html`<form method="post" action="/sign-out">
+      <button type="submit">Sign out</button>
+    </form>`;
+    const body = statusPage(snapshot, { now, arrivedAt: stored.arrivedAt, footer });
+    return response(200, body, {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": STATUS_PAGE_CSP.replace(
+        "form-action 'none'",
+        "form-action 'self'",
+      ),
+    });
+  };
+}

@@ -1,6 +1,7 @@
 import { loadConfig } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
-import { readStatus } from "../../core/statusRead.js";
+import type { SeenRepos } from "../../core/issueStatusRead.js";
+import { readStatuses } from "../../core/statusRead.js";
 import type { StatusList } from "../../core/statusRead.js";
 import { snapshotOf } from "../../core/statusSnapshot.js";
 import { fitEnvelope, parseEnvelope } from "../../web/wire.js";
@@ -21,11 +22,12 @@ const TIMEOUT_MS = 20_000;
 const MAX_CLOCK_GAP_MS = 5 * 60_000;
 
 /** The repositories one reader entry may see: those Hail serves now, and never "no filter". */
-function reposFor(config: HailConfig, wanted: "all" | readonly string[]): string[] {
+function reposFor(config: HailConfig, wanted: "all" | readonly string[]): SeenRepos {
   const names = wanted === "all" ? null : new Set(wanted.map((name) => name.toLowerCase()));
-  return Object.entries(config.repos)
+  const list = Object.entries(config.repos)
     .filter(([slug, { enabled }]) => enabled && (names === null || names.has(slug.toLowerCase())))
-    .map(([slug]) => slug);
+    .map(([slug, { forge }]) => ({ forge, slug }));
+  return { defaultForge: config.default_forge, list };
 }
 
 type Made =
@@ -98,12 +100,15 @@ export const publishStatusCommand: Command = {
       try {
         // Started by hand nothing else ends a read that hangs.
         await db.query("SET statement_timeout = 10000");
+        // All views together, so that the send still fits into the time the service gives.
+        await db.query("SET transaction_timeout = 30000");
         const { words, issueWords } = statusWords(config);
-        for (const { accounts, repos } of push.readers) {
-          const filter = { repos: reposFor(config, repos) };
-          const list = await readStatus(db, filter, STATUS_EFFECTS, words, issueWords);
-          views.push({ readers: accounts, list });
-        }
+        const filters = push.readers.map(({ repos }) => ({ repos: reposFor(config, repos) }));
+        const lists = await readStatuses(db, filters, STATUS_EFFECTS, words, issueWords);
+        push.readers.forEach(({ accounts }, at) => {
+          const list = lists[at];
+          if (list !== undefined) views.push({ readers: accounts, list });
+        });
       } finally {
         await db.close().catch(() => undefined);
       }
@@ -112,7 +117,7 @@ export const publishStatusCommand: Command = {
     }
 
     const everySeconds = parseDuration(push.every) / 1000;
-    // The earliest: no part of the report is older than it says.
+    // All views are from one moment, so of two reports that overlap the later one is newer in every part.
     const readAt = new Date(Math.min(...views.map(({ list }) => list.readAt.getTime())));
     const envelopeWith = (most: number): Envelope => ({
       ...{ schema: 1, readAt, everySeconds },

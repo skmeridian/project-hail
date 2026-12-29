@@ -197,9 +197,10 @@ export function statusPage(
     readonly title?: string;
     /** When the snapshot came in from another machine, by the clock of this one. Its age counts from then. */
     readonly arrivedAt?: Date;
+    readonly footer?: Markup;
   },
 ): string {
-  const { now, title = "Hail", repo, arrivedAt } = options;
+  const { now, title = "Hail", repo, arrivedAt, footer } = options;
   const reportedAt = arrivedAt ?? snapshot.readAt;
   const age = now.getTime() - reportedAt.getTime();
   const read = moment(reportedAt, now);
@@ -230,7 +231,7 @@ export function statusPage(
           <h1>${title}</h1>
           ${alive}
         </header>
-        ${content}
+        ${content} ${footer === undefined ? null : html`<footer>${footer}</footer>`}
       </body>
     </html> `.toString();
 }

@@ -9,7 +9,10 @@
     "test/web/wire.test.ts",
     "test/web/signature.test.ts",
     "test/web/receive.test.ts",
+    "test/web/site.test.ts",
+    "deploy/cloudflare/worker.ts",
     "test/util/html.test.ts"
   ],
-  "limits": "Pure code only: nothing sends, persists or serves an envelope or page. The parser and signature/receive decisions have unit coverage, but there is no hosting receiver, reader authentication, HTTP integration, key storage or end-to-end transport evidence. Each view must be assembled by Hail for its readers; the receiver does not filter foreign repositories. The page still has no titles, entry history, usage, place in line or controls."
+  "limits": "The Cloudflare worker and HTTP-independent site are unit-tested with fake platform ports. It was tried once by hand in the local simulator with invented data. The worker has never been uploaded and no request has gone to Cloudflare or GitHub. Each view is assembled by Hail for its readers; the receiver chooses the matching account view. The page still has no titles, entry history, usage or place in line.",
+  "covers": ["deploy:cloudflare"]
 }

@@ -147,7 +147,7 @@ Must be `1`. A file without it, or with a version this build does not know, is r
 
 ## `website`
 
-Optional. Without `website.push` nothing is sent anywhere. The program that receives the report is not built yet.
+Optional. Without `website.push` nothing is sent anywhere. A Cloudflare Worker receiver exists in `deploy/cloudflare`; it has not been uploaded or run there.
 
 ```yaml
 website:
