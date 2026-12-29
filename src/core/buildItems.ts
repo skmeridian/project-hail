@@ -420,7 +420,8 @@ export function hashIssueText(title: string, body: string): string {
     .digest("hex");
 }
 
-function unixLines(text: string): string {
+/** Convert CRLF and lone CR to the same LF form before a text digest. */
+export function unixLines(text: string): string {
   return text.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n");
 }
 

@@ -16,6 +16,8 @@
 | `judgePlan.ts`       | Premise, then build, wait, split, ask, propose, question, or stop for a protected path                  |
 | `validatePlan.ts`    | Evidence quotes at the pinned base, confined paths, protected paths, and size bounds                    |
 | `decidePlan.ts`      | Validates a plan, adds host concerns, and maps the existing plan ruling to an issue-row result          |
+| `issueReply.ts`      | Reads issue command lines with the shared Markdown scanner and judges trusted replies to a question     |
+| `issueNoticeText.ts` | Renders bounded question, stop and done notices, plus short approval-command replies                    |
 | `planFiles.ts`       | Reads the files a plan names from the code host, at the commit it was made for                          |
 | `concerns.ts`        | Rules first, then the agent's questions. Full concerns are stored separately from shortened notice text |
 | `judgeProof.ts`      | Whether a named test proves the change, is exempt by file type, or is not proven here                   |
