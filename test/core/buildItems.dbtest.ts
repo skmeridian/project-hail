@@ -4,7 +4,7 @@ import { after, before, describe, it } from "node:test";
 import type { SqlParam } from "../../src/core/db.js";
 import type { Queryable } from "../../src/core/resourcesPg.js";
 import { createPgBuildItemStore } from "../../src/core/buildItemsPg.js";
-import { leavePlanning } from "../../src/core/buildSlot.js";
+import { leaveSlot } from "../../src/core/buildSlot.js";
 import { runBuildItemContract } from "./buildItems.contract.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 import { formatIssueThreadKey } from "../../src/util/threadKey.js";
@@ -28,6 +28,22 @@ describe("postgres build items", () => {
 
   it("follows the store contract", async () => {
     await runBuildItemContract(createPgBuildItemStore(db.db));
+  });
+
+  it("allows at most one planning or building row per repository", async () => {
+    const store = createPgBuildItemStore(db.db);
+    const first = {
+      forge: "github",
+      repoId: "one-slot-repo",
+      repo: "octo-org/widgets",
+      issue: 301,
+    };
+    const second = { ...first, issue: 302 };
+    assert.deepEqual(await store.insert({ ...first, state: "waiting" }), { outcome: "inserted" });
+    assert.deepEqual(await store.insert({ ...second, state: "waiting" }), { outcome: "inserted" });
+    assert.equal(await store.compareAndSet(first, "waiting", 0, "planning"), true);
+    assert.equal(await store.compareAndSet(first, "planning", 1, "building"), true);
+    assert.equal(await store.compareAndSet(second, "waiting", 0, "planning"), false);
   });
 
   it("deletes eligible parts with or without their parent, and keeps a parent with a live part", async () => {
@@ -99,7 +115,8 @@ describe("postgres build items", () => {
 
     // The job cannot be queued: the row stays where it was.
     await assert.rejects(
-      leavePlanning(db.db, {
+      leaveSlot(db.db, {
+        from: "planning",
         key: row(1),
         revision: 1,
         to: "ready",
@@ -109,7 +126,8 @@ describe("postgres build items", () => {
     );
     // Nor can a job that does not say which repository it counts for.
     await assert.rejects(
-      leavePlanning(db.db, {
+      leaveSlot(db.db, {
+        from: "planning",
         key: row(1),
         revision: 1,
         to: "ready",
@@ -122,16 +140,22 @@ describe("postgres build items", () => {
     assert.deepEqual(await queued(), []);
 
     // A late answer: nothing moves and nothing is queued.
-    const late = { key: row(1), to: "ready" as const, next: look(2), enqueueId: "slot-b" };
-    assert.equal(await leavePlanning(db.db, { ...late, revision: 0 }), false);
+    const late = {
+      key: row(1),
+      from: "planning" as const,
+      to: "ready" as const,
+      next: look(2),
+      enqueueId: "slot-b",
+    };
+    assert.equal(await leaveSlot(db.db, { ...late, revision: 0 }), false);
     assert.deepEqual(await queued(), []);
 
     assert.equal(await store.compareAndSet(row(2), "waiting", 0, "planning"), false);
-    assert.equal(await leavePlanning(db.db, { ...late, revision: 1 }), true);
+    assert.equal(await leaveSlot(db.db, { ...late, revision: 1 }), true);
     assert.deepEqual(await queued(), ["slot-look-2"]);
     assert.equal(await store.compareAndSet(row(2), "waiting", 0, "planning"), true);
     // Said twice: the row has moved on, and there is still one job.
-    assert.equal(await leavePlanning(db.db, { ...late, revision: 1 }), false);
+    assert.equal(await leaveSlot(db.db, { ...late, revision: 1 }), false);
     assert.deepEqual(await queued(), ["slot-look-2"]);
   });
 });

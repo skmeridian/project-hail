@@ -172,12 +172,16 @@ async function move(
 ): Promise<boolean> {
   const { scope, ctx } = look;
   await ctx.heartbeat();
-  if (row.state !== "planning" || to === "planning") {
+  if (
+    (row.state !== "planning" && row.state !== "building") ||
+    to === "planning" ||
+    to === "building"
+  ) {
     return scope.planning.items.compareAndSet(scope.key, row.state, row.revision, to, patch);
   }
   const { id, attempts } = ctx.job;
-  return scope.planning.leavePlanning({
-    ...{ key: scope.key, revision: row.revision, to, patch, next },
+  return scope.planning.leaveSlot({
+    ...{ key: scope.key, revision: row.revision, from: row.state, to, patch, next },
     enqueueId: `${id}:${String(attempts)}:${String(row.revision)}`,
   });
 }
@@ -223,6 +227,12 @@ async function tell(look: Look, reason: string): Promise<void> {
       : {}),
   });
 }
+
+/** What a real end leaves of a build. */
+const NO_BUILD = {
+  ...{ turnsBegun: 0, runsLost: 0, buildTurn: null, buildBase: null },
+  ...{ result: null, resultFacts: null },
+} as const;
 
 const isEnd = (state: BuildItemState): boolean =>
   state === "question" || state === "stopped" || state === "done";
@@ -272,16 +282,17 @@ async function wait(
   const kept = code === "build-retry-later" ? row.unreadWaitAt : null;
   const since = missing ? (row.unreadWaitAt ?? now) : kept;
   // What a person was asked, or that a plan is ready, stays the reason of the row.
-  const own = row.state === "waiting" || row.state === "planning";
+  const own = row.state === "waiting" || row.state === "planning" || row.state === "building";
   const patch: BuildItemPatch = {
     ...(own ? { reason: code } : {}),
     ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
   };
-  const slot = row.state === "planning";
+  const slot = row.state === "planning" || row.state === "building";
+  const destination = row.state === "building" ? "ready" : "waiting";
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
   const next = at === undefined && !slot ? null : another(look, question);
-  if (!(await move(look, row, slot ? "waiting" : row.state, patch, next))) return movedOn(look);
+  if (!(await move(look, row, slot ? destination : row.state, patch, next))) return movedOn(look);
   if (missing && now.getTime() - (since ?? now).getTime() >= scope.build.unreadWaitMs) {
     await tell(look, code);
   }
@@ -308,7 +319,13 @@ async function stop(
       unnoted === null
         ? {}
         : { ruling: { concerns: concernsOf(row).map((item) => ({ ...item })), unnoted } };
-    const patch = { reason: code, nextTryAt: null, unreadWaitAt: null, ...left };
+    const patch = {
+      reason: code,
+      nextTryAt: null,
+      unreadWaitAt: null,
+      ...NO_BUILD,
+      ...left,
+    };
     if (!(await move(look, row, "stopped", patch, next))) return movedOn(look);
   }
   await tell(look, code);
@@ -442,7 +459,11 @@ async function plan(
     return wait(look, question, row, { kind: "wait", code: "build-base-unread", sentence, at });
   }
   if (row.state !== "planning") {
-    const patch = { reason: "build-plan", nextTryAt: null };
+    const patch = {
+      reason: "build-plan",
+      nextTryAt: null,
+      ...NO_BUILD,
+    };
     if (!(await move(look, row, "planning", patch))) return movedOn(look);
     look.counted = true;
   }
@@ -761,6 +782,23 @@ async function carryOut(
     }
     case "wait":
       return wait(look, question, row, decision);
+    case "ask": {
+      if (row === null) return movedOn(look);
+      const patch: BuildItemPatch = {
+        ...{ reason: code, nextTryAt: null, unreadWaitAt: null, ...NO_BUILD },
+        ...{ acceptedCommentId: null, acceptedTextDigest: null },
+        // Only what is written after this question answers it, and it is said each time.
+        ...{ questionCommentId: null, questionAt: null },
+        notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
+      };
+      if (!(await move(look, row, "question", patch, another(look, question))))
+        return movedOn(look);
+      await tell(look, code);
+      return done(ctx, code, sentence);
+    }
+    case "build":
+      // Nothing builds yet: the plan stays as it is.
+      return keep(look, row, "build-ready", "The plan is ready to be built.");
     case "stop":
       return stop(look, question, row, decision);
     case "insert":
@@ -808,7 +846,10 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
     let question = await questionOf(scope, look.reading, row, false);
     look.question = question;
     let decision = decideLook(question.input);
-    if (decision.kind === "plan" && decision.cause !== "interrupted") {
+    if (
+      (decision.kind === "plan" && decision.cause !== "interrupted") ||
+      decision.kind === "build"
+    ) {
       look.question = question = await questionOf(scope, look.reading, row, true);
       decision = decideLook(question.input);
     }

@@ -11,6 +11,26 @@ import { fakeRunner } from "./agentFakes.js";
 import { BASE, BUILD, LABELLED, MINUTE, PLAN, setup, slug } from "./buildLookFixture.js";
 
 describe("a look at a labelled issue", () => {
+  it("moves exhausted build turns to a question and tells the person once", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12, {
+      state: "ready",
+      turnsBegun: 3,
+      planNumber: 1,
+      planDigest: "a".repeat(64),
+    });
+    const ended = await s.look();
+    const row = await s.row(12);
+    assert.deepEqual(
+      [ended.reason, row.state, row.reason],
+      ["build-turns-spent", "question", "build-turns-spent"],
+    );
+    assert.deepEqual([row.turnsBegun, row.runsLost, row.buildTurn], [0, 0, null]);
+    assert.equal(s.said.length, 1);
+    const comments = s.w.host.peekComments({ kind: "issue", repo: s.repo, number: 12 });
+    assert.match(comments[0]?.body ?? "", /bot:answer/u);
+  });
   it("stores the issue, plans it and leaves the plan ready, with the slot free", async () => {
     const s = await setup();
     s.issue(12);

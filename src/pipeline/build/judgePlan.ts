@@ -127,8 +127,7 @@ export function judgePlanOnBaseMove(facts: PlanBaseFacts): PlanBaseRuling {
   if (facts.replans >= facts.maxReplans)
     return {
       outcome: "keep",
-      reason:
-        "The replan limit is reached, so the build runs on the base the last plan was made for and the check before push handles the move.",
+      reason: "The replan limit is reached, so the plan stands and the build runs on the tip.",
     };
   if (filesChanged) {
     return {

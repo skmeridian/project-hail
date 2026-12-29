@@ -43,6 +43,7 @@ const ISSUE: IssueFacts = {
   ...{ updatedAt: NOW, nextTryAt: null, questionAt: null, planNumber: 0, pullNumber: null },
   ...{ parentIssue: null, part: null, parts: [], waitsFor: null, attempts: 0, round: 1 },
   ...{ held: false, job: null, agent: null },
+  hasBuildResult: false,
 };
 
 describe("skills/hail-status", () => {

@@ -8,7 +8,7 @@
  * agent executor); nothing here names a concrete implementation.
  */
 import type { BuildItemStore } from "../../core/buildItems.js";
-import type { LeavePlanning } from "../../core/buildSlot.js";
+import type { LeaveSlot } from "../../core/buildSlot.js";
 import type { ConcernRules } from "../build/concerns.js";
 import type { PlanRules } from "../build/judgePlan.js";
 import type { BuildOrder } from "../build/rankBuilds.js";
@@ -332,8 +332,8 @@ export interface PlanningPorts {
   buildFor(repo: RepoRef): BuildSettings | null;
   /** What Hail remembers about each issue. */
   readonly items: Pick<BuildItemStore, "get" | "insert" | "compareAndSet" | "list">;
-  /** Moves an issue out of `planning` and queues the next look, both or neither. */
-  leavePlanning(input: LeavePlanning): Promise<boolean>;
+  /** Moves an issue out of its planning or building slot and queues the next look, both or neither. */
+  leaveSlot(input: LeaveSlot): Promise<boolean>;
 }
 
 /** What building an issue needs. No handler uses it yet. */

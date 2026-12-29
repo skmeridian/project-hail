@@ -57,9 +57,15 @@ const row = (state: BuildItem["state"] = "waiting", over: Partial<BuildItem> = {
   pullState: null,
   result: null,
   resultAt: null,
+  resultFacts: null,
   placeWaitAt: null,
   badAnswers: 0,
   planTurn: null,
+  turnsBegun: 0,
+  runsLost: 0,
+  replans: 0,
+  buildTurn: null,
+  buildBase: null,
   round: 1,
   pullHistory: [],
   questionCommentId: null,
@@ -121,6 +127,45 @@ const STATES: Record<BuildItem["state"], true> = {
 };
 
 describe("decideLook", () => {
+  it("rechecks every current fact for ready and interrupted building rows", () => {
+    const building = row("building");
+    const ready = row("ready");
+    const cases: readonly [string, Partial<DecideLookInput>, string][] = [
+      ["closed", { issue: { kind: "issue", number: 7, state: "closed" } }, "issue-closed"],
+      ["label", { facts: { ...facts, labelOn: yes(false) } }, "build-label-gone"],
+      ["parent", { facts: { ...facts, parentConsent: { ok: false } } }, "issue-facts-unread"],
+      ["hold", { row: { ...ready, held: "needs-person" } }, "build-held"],
+      [
+        "unread pull facts",
+        { facts: { ...facts, openPullRequest: { ok: false } } },
+        "issue-facts-unread",
+      ],
+      ["outdated text", { facts: { ...facts, plannedDigest: yes("b".repeat(64)) } }, "build-plan"],
+      [
+        "existing pull",
+        { facts: { ...facts, openPullRequest: yes({ state: "open", number: 19 }) } },
+        "build-has-pull-request",
+      ],
+    ];
+    for (const [name, over, code] of cases) {
+      assert.equal(look({ row: ready, ...over }).code, code, `ready: ${name}`);
+      assert.equal(look({ row: building, ...over }).code, code, `building: ${name}`);
+    }
+    assert.equal(look({ row: ready }).kind, "build");
+    assert.deepEqual(look({ row: building }), {
+      ...{ kind: "build", code: "build-start", cause: "interrupted" },
+      sentence: "It is this issue's turn to be built.",
+    });
+    assert.equal(
+      look({
+        row: {
+          ...building,
+          result: { commit: "a".repeat(40), base: "b".repeat(40), planDigest: DIGEST },
+        },
+      }).kind,
+      "keep",
+    );
+  });
   it("stores nothing for an issue nobody opted in", () => {
     const at = (over: Partial<DecideLookInput>) => look({ row: null, ...over }).kind;
     assert.equal(at({ enabled: false }), "ignore");
@@ -252,10 +297,10 @@ describe("decideLook", () => {
     assert.equal(cause({ row: row("waiting", { planNumber: 1 }) }), "again");
     assert.equal(cause({ row: row("question") }), "keep");
     assert.equal(cause({ row: row("question", { acceptedCommentId: "99" }) }), "answered");
-    assert.equal(cause({ row: row("ready") }), "keep");
+    assert.equal(cause({ row: row("ready") }), "build");
     assert.equal(cause({ row: row("ready"), facts: planned }), "text changed");
     assert.equal(cause({ row: row("split"), facts: planned }), "keep");
-    assert.equal(cause({ row: row("building"), facts: planned }), "keep");
+    assert.equal(cause({ row: row("building"), facts: planned }), "text changed");
     // The run that held the slot is gone; its own row must not lock it out.
     assert.equal(cause({ row: row("planning"), slotTaken: yes(true) }), "interrupted");
   });
@@ -279,6 +324,20 @@ describe("decideLook", () => {
     assert.equal(look({ row: row("waiting", { nextTryAt: NOW }) }).kind, "plan");
   });
 
+  it("asks after three lost runs or begun turns, but not when the text changed", () => {
+    assert.deepEqual(kindAndCode(look({ row: row("ready", { runsLost: 3 }) })), [
+      "ask",
+      "build-runs-lost",
+    ]);
+    assert.deepEqual(kindAndCode(look({ row: row("ready", { turnsBegun: 3 }) })), [
+      "ask",
+      "build-turns-spent",
+    ]);
+    const changed = { ...facts, plannedDigest: yes("b".repeat(64)) };
+    const spent = row("ready", { runsLost: 3, turnsBegun: 3 });
+    assert.equal(look({ row: spent, facts: changed }).kind, "plan");
+  });
+
   it("goes by the order, and one unreadable issue does not hold up the rest", () => {
     const ahead = other({}, place(3, "2025-12-01T00:00:00Z"));
     const decided = look({}, [ahead]);
@@ -293,7 +352,13 @@ describe("decideLook", () => {
     const old = place(3, "2025-12-01T00:00:00Z");
     for (const state of Object.keys(STATES) as BuildItem["state"][]) {
       const decided = look({}, [other({ state }, old)]);
-      assert.equal(decided.kind, state === "waiting" ? "look at another" : "plan", state);
+      assert.equal(
+        decided.kind,
+        state === "waiting" || state === "ready" || state === "building"
+          ? "look at another"
+          : "plan",
+        state,
+      );
     }
     const kind = (over: Partial<BuildItem>) => look({}, [other(over, old)]).kind;
     assert.equal(kind({ state: "question", acceptedCommentId: "99" }), "look at another");
@@ -316,8 +381,8 @@ describe("decideLook", () => {
   it("counts the coming pull requests of other issues, not its own", () => {
     const ready = { row: row("ready"), facts: planned, maxOpenPrs: 1 };
     assert.equal(look(ready).kind, "plan");
-    assert.equal(look(ready, [other({ state: "ready" })]).kind, "wait");
-    assert.equal(look(ready, [other({ state: "building" })]).kind, "wait");
+    assert.equal(look(ready, [other({ state: "ready" })]).kind, "look at another");
+    assert.equal(look(ready, [other({ state: "building" })]).kind, "look at another");
     assert.equal(look({ ...ready, openCount: yes(1) }).kind, "wait");
   });
 
@@ -329,7 +394,7 @@ describe("decideLook", () => {
 
   it("has an answer for every state of a row", () => {
     for (const state of Object.keys(STATES) as BuildItem["state"][]) {
-      assert.ok(["keep", "plan"].includes(look({ row: row(state) }).kind), state);
+      assert.ok(["keep", "plan", "build"].includes(look({ row: row(state) }).kind), state);
     }
   });
 });

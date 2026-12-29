@@ -27,6 +27,7 @@ const entry = (over: Partial<IssueFacts>) => {
     ...{ questionAt: new Date("2026-12-29T11:30:00Z"), planNumber: 2, pullNumber: null },
     ...{ parentIssue: null, part: null, parts: [], waitsFor: null, attempts: 1, round: 1 },
     ...{ held: false, job: null, agent: null },
+    hasBuildResult: false,
     ...over,
   };
   return { facts, status: issueStatusOf(facts, NOW) };

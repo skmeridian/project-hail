@@ -12,6 +12,7 @@ import type {
   BuildPullState,
   BuildRepo,
   BuildResult,
+  BuildResultFacts,
 } from "./buildItems.js";
 import {
   assertBuildKey,
@@ -33,9 +34,10 @@ import {
 
 const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opted_at, text_hash, text_hash_at, plan,
             plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
-            bad_answers, plan_turn, plan_turn_at, pull_number, branch, marker, attempts, parent_issue, part, waits_for,
+            bad_answers, plan_turn, plan_turn_at, turns_begun, runs_lost, replans, build_turn, build_base,
+            pull_number, branch, marker, attempts, parent_issue, part, waits_for,
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
-            completion, pull_state, result, result_at, place_wait_at, round, pull_history,
+            completion, pull_state, result, result_at, result_facts, place_wait_at, round, pull_history,
             question_comment_id, question_at, notices, next_try_at, issue_state, issue_read_at, revision,
             created_at, updated_at
      FROM build_item`;
@@ -82,6 +84,12 @@ interface Row {
   readonly bad_answers: number;
   readonly plan_turn: string | null;
   readonly plan_turn_at: Date | string | null;
+  readonly turns_begun: number;
+  readonly runs_lost: number;
+  readonly replans: number;
+  readonly build_turn: unknown;
+  readonly build_base: string | null;
+  readonly result_facts: unknown;
   readonly round: number;
   readonly pull_history: number[];
   readonly question_comment_id: string | null;
@@ -171,6 +179,59 @@ function resultOf(
   return { result, resultAt: asDate(at) };
 }
 
+function resultFactsOf(value: unknown): BuildResultFacts | null {
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(parsed)) return null;
+  const strings = (items: unknown): items is string[] =>
+    Array.isArray(items) && items.every((item) => typeof item === "string");
+  const tests = parsed["tests"];
+  const proof = parsed["proof"];
+  const holds = parsed["holds"];
+  if (
+    typeof parsed["summary"] !== "string" ||
+    !strings(parsed["leftOut"]) ||
+    !Array.isArray(tests) ||
+    tests.some(
+      (item) =>
+        !isRecord(item) || typeof item["file"] !== "string" || typeof item["name"] !== "string",
+    ) ||
+    (proof !== null &&
+      (!isRecord(proof) ||
+        typeof proof["outcome"] !== "string" ||
+        typeof proof["reason"] !== "string")) ||
+    !Array.isArray(holds) ||
+    holds.some(
+      (item) =>
+        !isRecord(item) || typeof item["kind"] !== "string" || typeof item["text"] !== "string",
+    ) ||
+    !strings(parsed["rules"])
+  )
+    return null;
+  return parsed as unknown as BuildResultFacts;
+}
+
+function buildTurnOf(value: unknown): BuildItem["buildTurn"] {
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(parsed) || typeof parsed["of"] !== "string" || typeof parsed["at"] !== "string")
+    return null;
+  const at = new Date(parsed["at"]);
+  return Number.isNaN(at.getTime()) ? null : { of: parsed["of"], at };
+}
+
 function parseJson(value: string): unknown {
   try {
     return JSON.parse(value) as unknown;
@@ -215,12 +276,18 @@ function asRow(row: Row): BuildItem {
     pullState: pullStateOf(row.pull_state),
     result: saved.result,
     resultAt: saved.resultAt,
+    resultFacts: resultFactsOf(row.result_facts),
     placeWaitAt: optionalDate(row.place_wait_at),
     badAnswers: row.bad_answers,
     planTurn:
       row.plan_turn === null || row.plan_turn_at === null
         ? null
         : { of: row.plan_turn, at: asDate(row.plan_turn_at) },
+    turnsBegun: row.turns_begun,
+    runsLost: row.runs_lost,
+    replans: row.replans,
+    buildTurn: buildTurnOf(row.build_turn),
+    buildBase: row.build_base,
     round: row.round,
     pullHistory: row.pull_history,
     questionCommentId: row.question_comment_id,
@@ -315,6 +382,19 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
     add(params, sets, "plan_turn", write.planTurn?.of ?? null);
     add(params, sets, "plan_turn_at", write.planTurn?.at ?? null);
   }
+  if (patch.turnsBegun !== undefined) add(params, sets, "turns_begun", write.turnsBegun);
+  if (patch.runsLost !== undefined) add(params, sets, "runs_lost", write.runsLost);
+  if (patch.replans !== undefined) add(params, sets, "replans", write.replans);
+  if (patch.buildTurn !== undefined) {
+    add(
+      params,
+      sets,
+      "build_turn",
+      write.buildTurn === null ? null : JSON.stringify(write.buildTurn),
+      "::jsonb",
+    );
+  }
+  if (patch.buildBase !== undefined) add(params, sets, "build_base", write.buildBase);
   if (patch.pullNumber !== undefined) add(params, sets, "pull_number", write.pullNumber);
   if (patch.branch !== undefined) add(params, sets, "branch", write.branch);
   if (patch.marker !== undefined) add(params, sets, "marker", write.marker);
@@ -341,6 +421,14 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
     add(params, sets, "result", resultParam(write.result), "::jsonb");
     add(params, sets, "result_at", write.resultAt);
   }
+  if (patch.resultFacts !== undefined)
+    add(
+      params,
+      sets,
+      "result_facts",
+      write.resultFacts === null ? null : JSON.stringify(write.resultFacts),
+      "::jsonb",
+    );
   if (patch.placeWaitAt !== undefined) add(params, sets, "place_wait_at", write.placeWaitAt);
   if (patch.round !== undefined) add(params, sets, "round", write.round);
   if (patch.pullHistory !== undefined) add(params, sets, "pull_history", write.pullHistory);
@@ -379,14 +467,16 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
            completion, pull_state, result, result_at, place_wait_at,
            text_hash_at, round, pull_history, question_comment_id, question_at,
            notices, next_try_at, issue_state, issue_read_at,
-           plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at
+           plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
+           turns_begun, runs_lost, replans, build_turn, result_facts, build_base
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
            $11, $12, $13, $14, $15, $16, $17,
            $18, $19, $20, $21, $22, $23, $24,
            $25, $26, $27::jsonb, $28, $29,
            $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38,
-           $39, $40, $41, $42::jsonb, $43, $44, $45::jsonb, $46
+           $39, $40, $41, $42::jsonb, $43, $44, $45::jsonb, $46,
+           $47, $48, $49, $50::jsonb, $51::jsonb, $52
          )
          ON CONFLICT DO NOTHING
          RETURNING issue`,
@@ -437,6 +527,12 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
           write.acceptedTextDigest,
           JSON.stringify(write.parts),
           write.unreadWaitAt,
+          write.turnsBegun,
+          write.runsLost,
+          write.replans,
+          write.buildTurn === null ? null : JSON.stringify(write.buildTurn),
+          write.resultFacts === null ? null : JSON.stringify(write.resultFacts),
+          write.buildBase,
         ],
       );
       if (result.rows.length === 1) return { outcome: "inserted" };
@@ -452,6 +548,14 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
         );
         const partIssue = existingPart.rows[0]?.issue;
         if (partIssue !== undefined) return { outcome: "part-exists", issue: partIssue };
+      }
+      if (write.state === "building") {
+        const active = await db.query<{ readonly issue: number }>(
+          "SELECT issue FROM build_item WHERE forge = $1 AND repo_id = $2 AND state IN ('planning', 'building')",
+          [row.forge, row.repoId],
+        );
+        if (active.rows.length > 0)
+          throw new TypeError("build item: the repository already has a build slot");
       }
       throw new Error("build item insert conflict could not be identified");
     },

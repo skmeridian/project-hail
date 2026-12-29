@@ -38,6 +38,7 @@ const issueFacts = {
   forge: "github",
   repo: "octo-org/widgets",
   issue: 13,
+  hasBuildResult: false,
   state: "question",
   reason: "build-question",
   optedAt: now,

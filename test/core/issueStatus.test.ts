@@ -15,6 +15,7 @@ export const factsOf = (over: Partial<IssueFacts> = {}): IssueFacts => ({
   ...{ optedAt: LABELLED, updatedAt: CHANGED, nextTryAt: null, questionAt: null },
   ...{ planNumber: 0, pullNumber: null, parentIssue: null, part: null, parts: [] },
   ...{ waitsFor: null, attempts: 0, round: 1, held: false, job: null, agent: null },
+  hasBuildResult: false,
   ...over,
 });
 const job = (over: Partial<NonNullable<IssueFacts["job"]>> = {}): IssueFacts["job"] => ({
@@ -75,6 +76,20 @@ describe("how an issue stands", () => {
     const room = say({ reason: "build-no-room", nextTryAt: ago(-5), job: CLAIMED });
     assert.deepEqual([room.state, room.who], ["waiting", "nobody"], "a look is no work on it");
     assert.deepEqual(say({ reason: "build-no-room", nextTryAt: ago(-5) }).nextLookAt, ago(-5));
+  });
+
+  it("shows a saved build result as next to open, and a ready plan in line", () => {
+    const saved = say({
+      state: "building",
+      reason: "build-saved",
+      hasBuildResult: true,
+      job: CLAIMED,
+    });
+    assert.deepEqual(
+      [saved.state, saved.cause, saved.doing],
+      ["queued", "The build result is saved. Hail opens its pull request next.", null],
+    );
+    assert.equal(say({ state: "ready", reason: "build-ready" }).state, "queued");
   });
 
   it("names the part in front only while that is what it waits for", () => {

@@ -127,9 +127,9 @@ export async function setup(
       },
     }),
     items,
-    leavePlanning: async (input) => {
+    leaveSlot: async (input) => {
       const moved = await items.compareAndSet(
-        ...([input.key, "planning", input.revision, input.to, input.patch] as const),
+        ...([input.key, input.from, input.revision, input.to, input.patch] as const),
       );
       if (moved && input.next !== null) next.push(input.next);
       return moved;
