@@ -2,7 +2,7 @@ import type { IssueRef, RepoRef } from "./domain.js";
 
 /**
  * A fact the host stated, or one it did not. `known: false` means unread.
- * It is never an empty list, a false, or nobody. Nothing calls this yet.
+ * It is never an empty list, a false, or nobody.
  */
 export type Known<T> = { readonly known: true; readonly value: T } | { readonly known: false };
 
@@ -20,6 +20,8 @@ export interface IssueSummary {
   readonly repoId: string | null;
   readonly number: number;
   readonly title: string;
+  /** Last host update time when the listing reports it. */
+  readonly updatedAt?: string;
   /** Absent in the payload is unread. A JSON null is a known empty body. */
   readonly body: Known<string>;
   readonly state: "open" | "closed";
@@ -110,7 +112,7 @@ export interface IssueReadOptions {
 /**
  * What the builder needs to read about an issue. Optional: present only when
  * {@link ForgeCapabilities.issueSource} is true. Part writes stay on `IssueParts`.
- * Nothing in Hail calls this yet.
+ * Used by the build look when issue intake is enabled.
  */
 export interface IssueSource {
   listOpen(repo: RepoRef, query: IssueListQuery): Promise<IssuePage>;

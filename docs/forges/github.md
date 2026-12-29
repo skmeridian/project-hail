@@ -68,7 +68,7 @@ The token for "Checks: write" is asked for apart from the one for all other writ
 
 `GET /rate_limit` needs no permission. Classic personal access tokens need the `repo` scope for private repositories (`public_repo` for public ones). Fine-grained tokens use the same permission names as Apps.
 
-Webhook events to subscribe to: `issue_comment`, `issues`, `pull_request`, `pull_request_review`, `push`, `check_suite`, `workflow_run`. `issues` is dropped until intake is on. Nothing calls that path yet.
+Webhook events to subscribe to: `issue_comment`, `issues`, `pull_request`, `pull_request_review`, `push`, `check_suite`, `workflow_run`. Plain issue lifecycle events (`issues`) and issue comments become a `run.build-look` hint only when `BUILD_LOOK_INTAKE` is enabled; it remains off. Pull request comments continue through the existing command/review path.
 
 ## Read operations
 
@@ -207,7 +207,7 @@ The other hosts do not report who last edited a description, so there a `Spec:` 
 
 ### Issue reads for a future builder
 
-Nothing calls these yet, and they were not run live. The open-issue list and the comment list are one page (`per_page` is the caller's bound, at most 100). The label and title event timeline is filtered in GraphQL and read to the end, up to 10 pages of 100 events. Comments do not count toward that limit. A missing fact is unknown, never "no".
+The build look reads these paths, but intake remains off and they were not run live. The open-issue list and the comment list are one page (`per_page` is the caller's bound, at most 100). The label and title event timeline is filtered in GraphQL and read to the end, up to 10 pages of 100 events. Comments do not count toward that limit. A missing fact is unknown, never "no".
 
 - `GET /repos/{owner}/{repo}/issues` with `state=open` and `labels` ([list repository issues](https://docs.github.com/rest/issues/issues#list-repository-issues)). The list also returns pull requests; those are left out. A `Link` `rel=next` becomes a page number on the same origin. No `Link` header means the host said this is the last page. Permission: Issues.
 - `GET /repos/{owner}/{repo}/issues/{issue_number}` ([get an issue](https://docs.github.com/rest/issues/issues#get-an-issue)). `404` is absent. An object with `pull_request` is a pull request, not an issue.

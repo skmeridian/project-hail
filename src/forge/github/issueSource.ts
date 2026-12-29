@@ -18,7 +18,7 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
  * appliers unread. The body editor, one page of body edits, and the
  * editors of the comments that were read come from one GraphQL query. An issue nobody
  * edited is its author, at creation. "Blocked by" stays unread: nothing here
- * states it. Nothing calls this yet.
+ * states it.
  *
  * `GET /repos/{owner}/{repo}/issues` also returns pull requests; they are left out.
  * A rate limit or a transient GraphQL failure fails the read. Any other
@@ -160,6 +160,7 @@ function stateOf(record: JsonRecord): "open" | "closed" {
 function summaryOf(record: JsonRecord, repoId: string | null): IssueSummary {
   const number = record["number"];
   const title = record["title"];
+  const updatedAt = stamp(record, "updated_at");
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
     fail('an integer at "number"');
   }
@@ -168,6 +169,7 @@ function summaryOf(record: JsonRecord, repoId: string | null): IssueSummary {
     repoId,
     number,
     title,
+    ...(updatedAt === null ? {} : { updatedAt }),
     body: bodyOf(record),
     state: stateOf(record),
     labels: labelsOf(record),
@@ -687,7 +689,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
         const data = await api.graphql(
           EDITORS_QUERY,
           { owner, name, number, comments: commentNodes },
-          { repo: issue.repo },
+          { repo: issue.repo, allowMissingCommentNodes: true },
         );
         editors = parseEditors(data);
       } catch (err) {

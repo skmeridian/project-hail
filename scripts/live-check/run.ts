@@ -84,8 +84,12 @@ async function tryWrites(
     } catch (error) {
       io.write(`Nothing is pushed, as it could not be prepared (${kindOf(error)})`);
     }
-    const real = await runSteps(STEPS, all, stopped);
-    const rows = compare(STEPS, real, await runSteps(STEPS, fakeRun()));
+    const steps =
+      context.issueReadNumber === undefined
+        ? STEPS.filter(({ what }) => what !== "read an issue and comment editors by node id")
+        : STEPS;
+    const real = await runSteps(steps, all, stopped);
+    const rows = compare(steps, real, await runSteps(steps, fakeRun()));
     io.write(formatTable(rows));
     for (const line of [...(await describeAuthors(all)), ...all.notes]) io.write(line);
     for (const line of gitGate.refused) io.write(`refused before it was started: ${line}`);
@@ -121,10 +125,12 @@ async function writeAndClean(
   gate.openWrites();
   try {
     if (mode === "write") {
+      const issueReadNumber = positiveIssueNumber(io.env["HAIL_LIVE_CHECK_ISSUE_NUMBER"]);
       const context = {
         ...{ host, repo, bench: createBench(api, repo, defaultBranch, pacer, answers) },
-        ...{ selfId: String(selfId), hostCommits: new Map(), notes: [] },
+        ...{ selfId: String(selfId), hostCommits: new Map<string, string>(), notes: [] },
         ...{ run, defaultBranch, pause: () => io.clock.sleep(PAUSE_MS) },
+        ...(issueReadNumber === undefined ? {} : { issueReadNumber }),
       };
       good = await tryWrites(io, gate, live, context, () => stopped);
     }
@@ -145,6 +151,12 @@ async function writeAndClean(
     good &&= cleaned.failed.length === 0;
   }
   return good;
+}
+
+function positiveIssueNumber(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9][0-9]{0,9}$/u.test(value)) return undefined;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number <= 2_147_483_647 ? number : undefined;
 }
 
 /**

@@ -45,7 +45,7 @@
 | `editHistory.ts`     | Last editors of body and title; when and by whom a label was last applied; who last requested a reviewer           |
 | `pacing.ts`          | Serial, spaced writes per identity and back-off after a secondary rate limit                                       |
 | `host.ts`            | `createGitHubCodeHost`: the assembled `CodeHost` and its capabilities                                              |
-| `issueSource.ts`     | Issue reads: body edit history, every title rename, and the GraphQL editors. Nothing calls them yet                |
+| `issueSource.ts`     | Issue reads: body edit history, every title rename, and the GraphQL editors, used by the build look                |
 | `issueParts.ts`      | Create, find, link and close parts of an issue, without editing a person's text. Not called yet. Not run on GitHub |
 | `ghCli.ts`           | Optional operator-token source that runs `gh auth token`; a credential source, never the transport                 |
 | `verify.ts`          | Live read-only verification of every read path (`scripts/verify-github.mjs`)                                       |
@@ -66,7 +66,7 @@ Subscribe the webhook (content type `application/json`) to exactly the events in
 | `check_suite`         | `completed`                                                                     | `check_suite`    | `<repository>:check_suite:<head commit>`  |
 | `workflow_run`        | `completed`                                                                     | `workflow_run`   | `<repository>:workflow_run:<head commit>` |
 
-While `BUILD_LOOK_INTAKE` is off, an `issues` event parses to `null` and is not enqueued: no handler exists yet, and nothing calls the issue read. Everything else, including `ping`, parses to `null`. The native action is always kept in the event, so a handler can tell `ready_for_review` from `opened` and `enqueued` from `dequeued`.
+While `BUILD_LOOK_INTAKE` is off, issue lifecycle and plain-issue comment events parse to `null` and are not enqueued. When enabled, they enqueue `run.build-look`; Hail's own issue comments are ignored by stable account id, and pull request comments retain their existing `comment` events. Everything else, including `ping`, parses to `null`.
 
 An event whose sender is one of the configured `selfAccountIds` or `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves. Prefer account ids: a login can be renamed. A signature, event or delivery header sent more than once is refused.
 

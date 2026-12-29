@@ -17,6 +17,7 @@ import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
 import type { LookDecision, PlanCause } from "../build/decideLook.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
+import { rankBuilds } from "../build/rankBuilds.js";
 import { maintains } from "../build/facts.js";
 import { createPlanFileReader } from "../build/planFiles.js";
 import { planPaths, readPlanFiles } from "../build/validatePlan.js";
@@ -773,7 +774,17 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       decision = decideLook(question.input);
     }
     if (writeModeOf(scope.host, scope.repo) !== "live") {
-      ctx.log.event("build.shadow", { would: decision.kind, reason: decision.code });
+      const rankItem = question.facts.rank;
+      const rank =
+        rankItem !== null &&
+        question.input.rows.every(({ row: other }) => other.issue === scope.key.issue)
+          ? rankBuilds([rankItem], question.input.order)[0]?.place
+          : undefined;
+      ctx.log.event("build.shadow", {
+        would: decision.kind,
+        reason: decision.code,
+        ...(rank === undefined ? {} : { rank }),
+      });
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
     const step = await carryOut(look, question, row, decision);

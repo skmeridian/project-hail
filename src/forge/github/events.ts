@@ -159,30 +159,41 @@ function accountOf(body: unknown, preferred?: string): { author: string; authorI
 }
 
 function issueComment(ctx: Context): NormalisedEvent | null {
-  if (ctx.action !== "created" && ctx.action !== "edited") return null;
+  if (ctx.action !== "created" && ctx.action !== "edited" && ctx.action !== "deleted") return null;
   const body = ctx.input.body;
   // `issue.pull_request` is present exactly when the issue is a pull request.
   // Hail acts only on pull requests; comments on plain issues are not jobs.
-  if (at(body, "issue.pull_request") === undefined || at(body, "issue.pull_request") === null) {
-    return null;
-  }
-  const commentId = String(reqInt(body, "comment.id", WHAT));
-  return threadEvent(
-    ctx,
-    "comment",
-    reqInt(body, "issue.number", WHAT),
-    compact({
+  if (at(body, "issue.pull_request") !== undefined && at(body, "issue.pull_request") !== null) {
+    if (ctx.action === "deleted") return null;
+    const commentId = String(reqInt(body, "comment.id", WHAT));
+    return threadEvent(
+      ctx,
+      "comment",
+      reqInt(body, "issue.number", WHAT),
+      compact({
+        commentId,
+        editVersion:
+          optString(body, "comment.updated_at", WHAT) ??
+          optString(body, "comment.created_at", WHAT),
+        ...accountOf(body, "comment.user"),
+        body: reqString(body, "comment.body", WHAT),
+      }),
       commentId,
-      // The same field the comments API reports, so a polled copy has the same version.
-      editVersion:
-        optString(body, "comment.updated_at", WHAT) ?? optString(body, "comment.created_at", WHAT),
-      // The author of the text, not the account that edited it: `comment.user`
-      // is null for a deleted account, then the sender is the best hint.
-      ...accountOf(body, "comment.user"),
-      body: reqString(body, "comment.body", WHAT),
-    }),
-    commentId,
-  );
+    );
+  }
+  if (ctx.input.buildLook !== true && BUILD_LOOK_INTAKE !== true) return null;
+  const senderId = optInt(body, "sender.id", WHAT);
+  if (senderId !== undefined && ctx.input.selfAccountIds?.has(String(senderId)) === true)
+    return null;
+  return issueLookEvent({
+    intake: ctx.input.buildLook ?? BUILD_LOOK_INTAKE,
+    deliveryId: ctx.input.deliveryId,
+    event: ctx.input.event,
+    action: ctx.action,
+    repo: ctx.repo,
+    defaultForgeId: ctx.input.defaultForgeId,
+    issue: reqInt(body, "issue.number", WHAT),
+  });
 }
 
 const ISSUE_LOOK_ACTIONS: ReadonlySet<string> = new Set([
@@ -191,6 +202,8 @@ const ISSUE_LOOK_ACTIONS: ReadonlySet<string> = new Set([
   "edited",
   "closed",
   "reopened",
+  "deleted",
+  "transferred",
 ]);
 
 function issues(ctx: Context): NormalisedEvent | null {
