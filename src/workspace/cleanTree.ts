@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
+import { shareAgentTree } from "./agentTree.js";
 import type { Clock, ResourceTracker } from "../core/types.js";
 import { CHECKOUT_OF } from "../core/types.js";
 import { assertSealed } from "./agentRepo.js";
@@ -31,6 +32,8 @@ export interface CleanTreeDeps {
   readonly tracker: ResourceTracker;
   readonly clock: Pick<Clock, "now">;
   readonly hostname: string;
+  /** Set when commands run as another user: it gets the files, and never the folder that holds them. */
+  readonly runAs?: { readonly user: string };
 }
 
 /** The files of one commit, in a directory no agent has seen. */
@@ -217,7 +220,9 @@ export async function withCleanTree<T>(
     left = true;
   };
   try {
-    for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
+    // Not writable for a group whatever the umask is: an agent user must not swap what is in it.
+    await mkdir(root, { recursive: true, mode: 0o750 });
+    for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true, mode: 0o750 });
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const at = {
       cwd: dirs.hostDir,
@@ -239,6 +244,7 @@ export async function withCleanTree<T>(
       workTree: dirs.repoDir,
     });
     await assertInside(dirs.repoDir, links);
+    if (deps.runAs !== undefined) await shareAgentTree(dirs.repoDir);
     return await use({ ...dirs, overlaid, leave });
   } finally {
     let gone = false;

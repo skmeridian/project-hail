@@ -48,6 +48,13 @@ export interface ChildEnvInput {
   readonly gitSafety: GitSafetyFiles;
   /** Whether the repository's git hooks may run. Default `off`. See {@link AgentGitHooks}. */
   readonly agentGitHooks?: AgentGitHooks;
+  /**
+   * The agent user's home, for a subscription sign-in. API-key mode ignores
+   * it, so a key never lands in that home. Linux only.
+   */
+  readonly signInHome?: string;
+  /** This checkout only, so git accepts a tree owned by hail. Never `*`. */
+  readonly safeDirectory?: string;
 }
 
 /** The environment to start a child with, and the names that were refused (names only, never values). */
@@ -231,6 +238,13 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
   const ownKeys = new Set((auth.apiKeyEnv ?? []).map(fold));
   const stripped = new Set(plan.strip.map(fold));
   if (auth.mode === "subscription") for (const name of ownKeys) stripped.add(name);
+  const signIn =
+    input.signInHome !== undefined &&
+    auth.mode === "subscription" &&
+    !windows &&
+    path.isAbsolute(input.signInHome);
+  // The host's own CLI config must not follow the child into the agent user's home.
+  if (signIn && auth.configHomeEnv !== undefined) stripped.add(fold(auth.configHomeEnv));
   const forbidden = (name: string): boolean =>
     FORBIDDEN_NAMES.has(name.toUpperCase()) ||
     FORBIDDEN_PATTERN.test(name) ||
@@ -316,12 +330,21 @@ export function buildChildEnv(input: ChildEnvInput): ChildEnv {
     else put(name, value);
   }
 
+  if (signIn && input.signInHome !== undefined) {
+    const home = input.signInHome;
+    put("HOME", home);
+    put("XDG_CONFIG_HOME", path.join(home, ".config"));
+    put("XDG_DATA_HOME", path.join(home, ".local", "share"));
+    put("XDG_STATE_HOME", path.join(home, ".local", "state"));
+  }
   // Last, and from one place: the git safety block. Its names are forbidden to everyone above,
   // so nothing of the kind can be in `out`; the sweep makes that hold even if a rule above changes.
   for (const [key, { name }] of [...out]) {
     if (isGitSafetyName(name)) out.delete(key);
   }
-  for (const [name, value] of Object.entries(gitSafetyEnv(input.gitSafety, input.agentGitHooks))) {
+  for (const [name, value] of Object.entries(
+    gitSafetyEnv(input.gitSafety, input.agentGitHooks, input.safeDirectory),
+  )) {
     put(name, value);
   }
 

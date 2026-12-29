@@ -57,7 +57,7 @@ export function createFixSetup(
       scratchDir: path.join(workspace.tempDir, "setup"),
       hostDir: path.join(workspace.hostDir, "setup"),
     };
-    const env = await commandEnv(options, dirs);
+    const env = await commandEnv(options, { ...dirs, checkout: workspace.path });
     let left = false;
     const obstacle = await prepare(setup, async (command) => ({
       end: await runHostCommand(options, command, {
