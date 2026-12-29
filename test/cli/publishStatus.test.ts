@@ -7,6 +7,7 @@ import {
   ENV_WEBSITE_PUSH_SECRET,
 } from "../../src/cli/commands/publishStatus.js";
 import { ENV_READ_DATABASE_URL } from "../../src/cli/commands/status.js";
+import { parseEnvelope } from "../../src/web/wire.js";
 import { receive } from "../../src/web/receive.js";
 import { HAIL_SIGNATURE_HEADER, HAIL_TIME_HEADER } from "../../src/web/signature.js";
 import type { CliContext } from "../../src/cli/commands.js";
@@ -18,7 +19,23 @@ const minimal = readFileSync(new URL("../../examples/minimal.yaml", import.meta.
 const config = `${minimal.replace("repos:\n  octo-org/widgets:", "repos:\n  octo-org/gadgets: { mode: off }\n  octo-org/widgets:")}\nwebsite:\n  push:\n    url: https://status.example.com/snapshot\n    every: 2m\n    readers:\n      - accounts: ["1001"]\n        repos: all\n      - accounts: ["1002"]\n        repos: [octo-org/gadgets]\n`;
 const secret = "invented-test-secret-with-more-than-32-characters";
 
-function dbFake(reads: { count: number; filters: unknown[] } = { count: 0, filters: [] }): Db {
+/** A pull request whose number the website does not take. */
+const BAD_ROW = {
+  ...{
+    threadKey: "octo-org/widgets#1",
+    repo: "octo-org/widgets",
+    number: -1,
+    head: "a".repeat(40),
+  },
+  ...{ closedAt: null, shadow: false, optedInAt: "2026-01-01T00:00:00Z", job: null, agent: null },
+  ...{ wait: null, stop: null, gate: null, decision: null, lastJob: null, holds: null, off: null },
+  ...{ reviews: [], done: [], polled: null },
+};
+
+function dbFake(
+  reads: { count: number; filters: unknown[] } = { count: 0, filters: [] },
+  row?: object,
+): Db {
   const query = <R extends object>(
     sql: string,
     params: readonly (
@@ -46,6 +63,11 @@ function dbFake(reads: { count: number; filters: unknown[] } = { count: 0, filte
     if (sql.includes("FROM thread t")) {
       reads.count += 1;
       reads.filters.push(params[0]);
+      if (row !== undefined)
+        return Promise.resolve({
+          rows: [{ total: 1, facts: JSON.stringify(row) } as R],
+          rowCount: 1,
+        });
     }
     return Promise.resolve({ rows: [], rowCount: 0 });
   };
@@ -174,5 +196,61 @@ describe("hail publish-status", () => {
     });
     assert.equal(await publishStatusCommand.run(failed.context, args), 1);
     assert.equal(failed.err(), "hail: the website could not be reached\n");
+  });
+
+  it("says by how much the clock is wrong when the website refuses the signature", async () => {
+    const at = (date: string | null) =>
+      testContext({
+        env: { [ENV_READ_DATABASE_URL]: "reader-url", [ENV_WEBSITE_PUSH_SECRET]: secret },
+        clock: new FakeClock(new Date("2026-01-01T00:00:00.000Z")),
+        files: { readText: () => Promise.resolve(config), listFiles: () => Promise.resolve([]) },
+        connectDb: () => dbFake(),
+        fetch: () =>
+          Promise.resolve({
+            status: 401,
+            headers: {
+              forEach: (take: (value: string, name: string) => void) => {
+                if (date !== null) take(date, "Date");
+              },
+            },
+            text: () => assert.fail("response body must not be read"),
+          }),
+      });
+    for (const [date, text] of [
+      ["Wed, 31 Dec 2025 23:40:00 GMT", /clock is 20 minutes ahead of/u],
+      ["Thu, 01 Jan 2026 00:10:00 GMT", /clock is 10 minutes behind/u],
+      ["Thu, 01 Jan 2026 00:00:30 GMT", /the secrets differ$/mu],
+      ["nonsense", /secrets differ or the clocks/u],
+    ] as const) {
+      const ctx = at(date);
+      assert.equal(await publishStatusCommand.run(ctx.context, args), 1);
+      assert.match(ctx.err(), text);
+    }
+  });
+
+  it("goes without entries when one does not pass, says where, and still ends as failed", async () => {
+    let sent = "";
+    const ctx = testContext({
+      env: { [ENV_READ_DATABASE_URL]: "reader-url", [ENV_WEBSITE_PUSH_SECRET]: secret },
+      files: { readText: () => Promise.resolve(config), listFiles: () => Promise.resolve([]) },
+      connectDb: () => dbFake(undefined, BAD_ROW),
+      fetch: (_, init) => {
+        sent = init.body ?? "";
+        return Promise.resolve({
+          status: 200,
+          headers: { forEach: () => undefined },
+          text: () => assert.fail("response body must not be read"),
+        });
+      },
+    });
+    assert.equal(await publishStatusCommand.run(ctx.context, args), 1);
+    assert.match(ctx.err(), /own check at views\.0\.snapshot\.pullRequests\.entries\.0\.number/u);
+    const parsed = parseEnvelope(sent);
+    assert.ok(parsed.ok);
+    const [view] = parsed.envelope.views;
+    assert.deepEqual(
+      [view?.snapshot.pullRequests.shown, view?.snapshot.pullRequests.total],
+      [0, 1],
+    );
   });
 });

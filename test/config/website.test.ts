@@ -24,7 +24,9 @@ it("checks website reader ids, uniqueness, and configured repository names", () 
     ),
   );
   assert.equal(duplicate.ok, false);
-  assert.match(duplicate.problems.map(({ message }) => message).join(" "), /another reader entry/u);
+  assert.match(duplicate.problems.map(({ message }) => message).join(" "), /one view/u);
+  const twice = checkConfig(withPush('      - accounts: ["1001", "1001"]\n        repos: all\n'));
+  assert.equal(twice.ok, false);
   const missing = checkConfig(
     withPush('      - accounts: ["1001"]\n        repos: [octo-org/missing]\n'),
   );
