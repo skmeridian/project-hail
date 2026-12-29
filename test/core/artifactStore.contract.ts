@@ -80,5 +80,13 @@ export function artifactStoreContract(name: string, make: () => Promise<Artifact
       assert.equal((await store.latestOpen("octo-org/widgets#7"))?.id, "w1");
       assert.deepEqual(await store.read("w2"), PATCH); // still readable by the run that took it
     });
+
+    it("selects the newest untaken patch made against the requested base", async () => {
+      await store.save(work("w1"));
+      await store.save(work("w2", { baseSha: "bbb222", createdAt: at("2026-03-01T12:00:00Z") }));
+      await store.save(work("w3", { createdAt: at("2026-03-01T11:00:00Z") }));
+      assert.equal((await store.latestOpenOn("octo-org/widgets#7", "000aaa"))?.id, "w3");
+      assert.equal((await store.latestOpenOn("octo-org/widgets#7", "bbb222"))?.id, "w2");
+    });
   });
 }

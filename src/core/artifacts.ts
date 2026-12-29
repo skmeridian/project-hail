@@ -77,6 +77,8 @@ export interface ArtifactStore {
   save(work: NewPreservedWork): Promise<PreservedWorkEntry>;
   /** The newest patch of a thread that no run has taken yet, or `null`. Never a settled conflict. */
   latestOpen(threadKey: string): Promise<PreservedWorkEntry | null>;
+  /** The newest untaken patch for a thread made against exactly `baseSha`, or `null`. */
+  latestOpenOn(threadKey: string, baseSha: string): Promise<PreservedWorkEntry | null>;
   /** The patch bytes, or `null` when the entry is missing or fails its digest check. */
   read(id: string): Promise<Uint8Array | null>;
   /** Marks an entry as taken by a run. Returns `false` if it was already taken or is missing. */
@@ -236,6 +238,17 @@ export function createArtifactStore(
           WHERE thread_key = $1 AND taken_at IS NULL AND NOT starts_with(run_id, $2)
           ORDER BY created_at DESC, id DESC LIMIT 1`,
         [threadKey, SETTLED_CONFLICT_RUN],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toEntry(row);
+    },
+
+    async latestOpenOn(threadKey: string, baseSha: string): Promise<PreservedWorkEntry | null> {
+      const result = await db.query(
+        `SELECT ${COLUMNS} FROM preserved_work
+          WHERE thread_key = $1 AND base_sha = $2 AND taken_at IS NULL AND NOT starts_with(run_id, $3)
+          ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [threadKey, baseSha, SETTLED_CONFLICT_RUN],
       );
       const row = result.rows[0];
       return row === undefined ? null : toEntry(row);
