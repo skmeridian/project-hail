@@ -164,6 +164,17 @@ export interface BaseChanges {
   }[];
 }
 
+/**
+ * One file at one commit.
+ * `text` is a regular file. `absent` is a commit that can be read and has no
+ * such path. `unreadable` is a missing commit, a symlink, anything else that
+ * is not a regular file, a file over 1 MiB, or a file that is not text.
+ */
+export type FileAtCommit =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unreadable" };
+
 /** A new file of the pull request and the base's file that has its path, or its leading number in the same folder. Repository text: untrusted. */
 export interface TakenName {
   readonly path: string;
@@ -192,6 +203,26 @@ export interface Checkout {
   baseChanges(limits: BaseChangeLimits): Promise<BaseChanges | "unknown" | null>;
   /** The new files of this change whose name or number the base, read from the remote now, has given away. */
   takenNames(): Promise<readonly TakenName[]>;
+  /**
+   * One file at `commit`, read in the host's git directory, never from the
+   * agent's working tree. `absent` only when that commit can be read and has
+   * no such path. A missing commit, a symlink, anything that is not a regular
+   * file, a file over 1 MiB and a file that is not text are `unreadable`. A
+   * failure of git itself throws.
+   */
+  readAt(commit: string, path: string): Promise<FileAtCommit>;
+  /**
+   * The blob id of a regular file at `commit`, read the same way as
+   * {@link readAt}. Null when there is no regular file there or the commit
+   * cannot be read. A symlink is not followed. A failure of git itself throws.
+   */
+  blobAt(commit: string, path: string): Promise<string | null>;
+  /**
+   * The merge base of the pull request's head and the base branch's tip, the
+   * same base a diff is taken from. `"unknown"` when the two have no commit
+   * in common. Read from the host's git.
+   */
+  mergeBase(): Promise<string>;
   /** The checkout's row in the resource ledger. A process that runs in it is registered as depending on it. */
   readonly workspaceId: string;
   /**

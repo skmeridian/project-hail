@@ -2,6 +2,7 @@ import { z } from "zod";
 import { isValidRepoSlug } from "../../util/threadKey.js";
 import { authz } from "./access.js";
 import { account, agent, AGENT_ROLES, roles } from "./agents.js";
+import { build } from "./build.js";
 import { budgets, exhaustion } from "./budgets.js";
 import { checks, merge, queue, sync } from "./delivery.js";
 import { forge } from "./forges.js";
@@ -40,6 +41,7 @@ const repoSettingsShape = {
   roles,
   review,
   fix,
+  build,
   limits,
   external_review: externalReview,
   approval,

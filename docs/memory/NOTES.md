@@ -17,7 +17,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Current state
 
 - `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). A run from source reads git when it is there. `hail status` names each live worker's version from `worker_presence.version`. No migration.
-- `hail doctor` checks an installation and writes nothing. `hail doctor --quick` runs only the checks that say whether Hail is alive. `hail report` writes one local file and sends nothing.
+- `hail doctor` checks an installation and writes nothing. `hail doctor --quick` runs only the checks that say whether Hail is alive; it says nothing about events, because no time of a successful quiet poll is stored. `hail report` writes one local file and sends nothing.
 - The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
 - A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
 
@@ -25,6 +25,48 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - Confirm App post and checks permissions with a read that shows them, when one exists. Today those needs stay a warning.
 - Decide the adapter `home_cleanup` field before the janitor deletes anything in an agent home.
+
+---
+
+## 2026-12-28: The rules for building from an issue
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted, and its pure rules are in `src/pipeline/build`: who may start, the order, the plan and its approval, a split and its parts, the checks before a push, the proof, and closing. Nothing calls them, and every `build` setting still has no effect.
+- The pure decisions now cover parent consent and child closure, bounded replanning, unread fact waits, exact-digest approval checks, full concern storage with shortened display, and terminal part result states. `build.max_replans` and `build.unread_wait` are in configuration and generated schema.
+- Split dependency waits use the same exhaustive states as part rulings. Comment instructions require both a maintainer author and maintainer last editor. Saved blocked or too-large work uses `retention.preserved_work` and remains until a new round, issue closure or expiry.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
+## 2026-12-28: An unreadable decision stops
+
+### Current state
+
+- An answer the read-only decision cannot read is asked once more in the same checkout, inside its own time limit, and that second question is stored before it is asked ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Still unreadable, or out of time, one `decision-unanswered` notice is posted, nothing is pushed, and the fixer does not run. No decision fact is stored and the finding is not counted as told. A person's fix or retry command is the way past that notice. No capacity, a pause, or a refused ticket waits and is tried again. A readable "leave it" the host cannot prove is still "fix it".
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
+## 2026-12-28: The read-only decision runs before a fix
+
+### Current state
+
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines, whether the pull request added or changed the file, and when a finding could not be read. An answer carries when the finding, the Spec hash and the files match. The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A person's `bot:fix` or `bot:retry` skips that round and a decision stored before it is not used again; a later round may ask. When the step will ask, carry or stop, the pull request leaves the merge queue first.
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
 
 ---
 
@@ -425,8 +467,8 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
 
-## 2026-12-28: Build identity, watcher and backup review fixes
+## 2026-12-28: Issue build push decisions
 
-- SHA-1 and SHA-256 ids are accepted in build/version/report code; container builds accept `HAIL_BUILD_COMMIT` and tracked dirty builds are marked `+changed`.
-- Watcher child deadlines, bounded stdout, alert environment allowlisting and injectable state transitions are implemented. Backup mode, libpq parameters, stale partial cleanup and completion-marker checks are implemented.
-- Verification here is limited by unavailable pnpm download, unavailable loopback networking, and no Postgres service. The requested full checks still need a working local pnpm and database environment.
+- `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
+- Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
+- Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.

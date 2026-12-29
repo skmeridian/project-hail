@@ -1610,6 +1610,35 @@ test("several no-change answers share one notice without losing a finding", asyn
   assert.equal(w.agents.calls.length, 1);
 });
 
+test("a decision notice gives up the reason first and keeps that the file was added", () => {
+  const reason = "y".repeat(400);
+  const lines = "Keep this header exactly as the upstream copy has it. Leave the rest of the line.";
+  const text = noChangeWhy(
+    [
+      {
+        finding: "F1",
+        ground: "not-ours",
+        source: "vendor/header.js",
+        reason,
+        lines,
+        quote: "QUOTE-ONLY-MARKER that is not the lines",
+        byDecision: true,
+        newHere: true,
+        changedHere: true,
+      },
+    ],
+    [],
+    400,
+  );
+  assert.ok(text.length <= 400);
+  assert.equal(text.includes(reason), false);
+  assert.equal(text.includes("QUOTE-ONLY-MARKER"), false);
+  assert.match(text, /Leave the rest of the line/u);
+  assert.match(text, /Added by this pull request\./u);
+  assert.match(text, /F1/u);
+  assert.match(text, /vendor\/header\.js/u);
+});
+
 test("a no-change notice that cannot name every finding ends with how many remain", () => {
   const facts = [1, 2, 3, 4, 5, 6].map((n) => ({
     finding: `F${String(n)}`,
