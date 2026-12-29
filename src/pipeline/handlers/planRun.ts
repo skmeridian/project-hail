@@ -1,5 +1,7 @@
 /** One read-only planner run, with durable answer recovery and bounded repair. */
 import { createHash } from "node:crypto";
+import { MAX_PLAN_ANSWER_BYTES } from "../../core/planAnswers.js";
+import { storable } from "../../util/storable.js";
 import type { PlanAnswer } from "../types.js";
 import { parsePlan } from "../protocol/build.js";
 import { repairPrompt } from "./reviewPrompt.js";
@@ -43,7 +45,9 @@ export function planRunId(input: {
 
 export type PlanRunResult =
   | { readonly kind: "plan"; readonly plan: PlanAnswer; readonly raw: string }
-  | { readonly kind: "no-usable-answer"; readonly reason: string; readonly raw: string | null }
+  | { readonly kind: "no-usable-answer"; readonly reason: string; readonly raw: string }
+  /** The agent crashed or ran out of time. Not stored: the next attempt is a real one, and the caller counts it. */
+  | { readonly kind: "failed"; readonly reason: string }
   | { readonly kind: "stopped"; readonly reason: PlanStop }
   /** No agent may run: the budget, or an agent that may not work here. Not stored: a person changes it. */
   | { readonly kind: "refused"; readonly refusal: TicketRefusal }
@@ -74,12 +78,11 @@ export class PlanStoppedError extends Error {
 
 /** A paid answer as it was stored. */
 export interface StoredPlanAnswer {
-  readonly raw: string | null;
+  readonly raw: string;
   /** The nonce the stored answer was asked with; a later attempt has another one. */
   readonly nonce: string;
   /** Whether the one repair was used on this answer. */
   readonly repaired: boolean;
-  readonly failure?: string;
 }
 
 export interface PlanRunPorts {
@@ -107,7 +110,24 @@ export interface PlanRunPorts {
   readonly prompt: string;
 }
 
-const noAnswer = (reason: string, raw: string | null): PlanEnding => ({
+/**
+ * The answer as it is stored, and as every attempt reads it: Postgres refuses
+ * some characters, and a text over its limit keeps its end, where the result is.
+ */
+function kept(text: string): string {
+  // No character of a string takes more than three bytes.
+  return storable(text.slice(-Math.floor(MAX_PLAN_ANSWER_BYTES / 3)));
+}
+
+const failed = ({
+  reason,
+  transient,
+}: Extract<PlanTurn, { readonly kind: "failed" }>): PlanRunResult => ({
+  kind: transient ? "interrupted" : "failed",
+  reason,
+});
+
+const noAnswer = (reason: string, raw: string): PlanEnding => ({
   kind: "no-usable-answer",
   reason,
   raw,
@@ -116,7 +136,8 @@ const noAnswer = (reason: string, raw: string | null): PlanEnding => ({
 /**
  * Runs once per run id; an invalid first result gets only the existing one
  * repair turn. The consent is read before every return of a plan, also one
- * from an earlier attempt. A refusal and an interruption are not stored.
+ * from an earlier attempt. Only an answer is
+ * stored: a refusal, an interruption and a failure are not.
  *
  * The run id names the question, not the attempt: issue, round, base commit
  * and text digest. The caller limits the attempts and waits between them.
@@ -146,40 +167,25 @@ async function planOnce(runId: string, ports: PlanRunPorts): Promise<PlanRunResu
   const prior = await ports.stored(runId);
   if (prior?.final !== undefined) return prior.final;
   if (prior !== null) {
-    const { raw, failure, repaired } = prior;
-    const parsed = raw === null ? null : parsePlan(raw, { nonce: prior.nonce });
+    const { raw, repaired } = prior;
+    const parsed = parsePlan(raw, { nonce: prior.nonce });
+    if (parsed.ok) return end({ kind: "plan", plan: parsed.value, raw });
     // An answer whose repair never ran is asked again: its checkout went with the old attempt.
-    if (parsed === null || parsed.ok || repaired) {
-      return end(
-        parsed?.ok === true && raw !== null
-          ? { kind: "plan", plan: parsed.value, raw }
-          : noAnswer(parsed?.ok === false ? parsed.why : (failure ?? "no-answer"), raw),
-      );
-    }
+    if (repaired) return end(noAnswer(parsed.why, raw));
   }
   const first = await ports.ask(ports.prompt);
   if (first.kind === "refused") return first;
-  if (first.kind === "failed") {
-    const { reason } = first;
-    if (first.transient) return { kind: "interrupted", reason };
-    await ports.storeRaw(runId, { raw: null, nonce, repaired: false, failure: reason });
-    return end(noAnswer(reason, null));
-  }
+  if (first.kind === "failed") return failed(first);
   // The raw answer is durable first, so a retry never asks the model again.
-  let raw = first.text;
+  let raw = kept(first.text);
   await ports.storeRaw(runId, { raw, nonce, repaired: false });
   await goOn();
   let parsed = parsePlan(raw, { nonce });
   if (!parsed.ok) {
     const second = await ports.ask(repairPrompt(parsed, nonce, raw));
     if (second.kind === "refused") return second;
-    if (second.kind === "failed") {
-      const { reason } = second;
-      if (second.transient) return { kind: "interrupted", reason };
-      await ports.storeRaw(runId, { raw, nonce, repaired: true, failure: reason });
-      return end(noAnswer(reason, raw));
-    }
-    raw = second.text;
+    if (second.kind === "failed") return failed(second);
+    raw = kept(second.text);
     await ports.storeRaw(runId, { raw, nonce, repaired: true });
     await goOn();
     parsed = parsePlan(raw, { nonce });

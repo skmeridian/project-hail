@@ -142,39 +142,48 @@ test("asks again when the repair of an answer never ran, and not when it did", a
   assert.equal(used.prompts.length, 2);
 });
 
-test("does not end the plan for a failure that says nothing about the issue", async () => {
+test("stores no ending without an answer, so the next attempt is a real one", async () => {
   let transient = true;
   const setup = ports({
     ask: () => Promise.resolve({ kind: "failed", reason: "idle", transient }),
   });
   assert.equal((await runPlan("limited", setup.value)).kind, "interrupted");
   transient = false;
-  assert.equal((await runPlan("limited", setup.value)).kind, "no-usable-answer");
-  assert.equal((await runPlan("limited", setup.value)).kind, "no-usable-answer");
-  assert.equal(setup.prompts.length, 2);
+  const crashed = { kind: "failed", reason: "idle" };
+  assert.deepEqual(await runPlan("limited", setup.value), crashed);
+  assert.deepEqual(await runPlan("limited", setup.value), crashed);
+  assert.equal(setup.prompts.length, 3);
 });
 
-test("a failed repair keeps the paid answer, and ends the question only when it is lasting", async () => {
-  const failing = (transient: boolean) => {
+test("a repair that failed ends nothing, and the next answer replaces the one before", async () => {
+  for (const transient of [true, false]) {
     let asked = 0;
-    return ports({
+    const { value } = ports({
       ask: () => {
         asked += 1;
         return Promise.resolve(
-          asked === 1
-            ? { kind: "answer", text: "unreadable" }
-            : { kind: "failed", reason: "timeout", transient },
+          asked === 2
+            ? { kind: "failed", reason: "timeout", transient }
+            : { kind: "answer", text: asked === 1 ? "unreadable" : raw() },
         );
       },
-    }).value;
-  };
-  const passing = failing(true);
-  assert.deepEqual(await runPlan("r", passing), { kind: "interrupted", reason: "timeout" });
-  assert.equal((await passing.stored("r"))?.final, undefined);
-  const lasting = failing(false);
-  const ended = { kind: "no-usable-answer", reason: "timeout", raw: "unreadable" };
-  assert.deepEqual(await runPlan("r", lasting), ended);
-  assert.deepEqual((await lasting.stored("r"))?.final, ended);
+    });
+    const kind = transient ? "interrupted" : "failed";
+    assert.deepEqual(await runPlan("r", value), { kind, reason: "timeout" });
+    assert.equal((await value.stored("r"))?.final, undefined);
+    assert.equal((await runPlan("r", value)).kind, "plan");
+    assert.equal((await value.stored("r"))?.raw, raw());
+  }
+});
+
+test("keeps and reads the same text, without what the database refuses and within its limit", async () => {
+  const setup = ports({ ask: says(`${"é\0".repeat(700_000)}\n${raw("Make\ud800 it.")}`) });
+  const result = await runPlan("odd", setup.value);
+  assert.equal(result.kind, "plan");
+  const stored = (await setup.value.stored("odd"))?.raw ?? "";
+  assert.equal(result.kind === "plan" && result.raw, stored);
+  assert.ok(Buffer.byteLength(stored) <= 1024 * 1024);
+  assert.doesNotMatch(stored, /\0/u);
 });
 
 test("a refusal is not stored, so the same question is asked once an agent may run", async () => {

@@ -46,6 +46,15 @@ describe("postgres plan answers", () => {
       }),
       RangeError,
     );
+    const of = { forge: "github", repoId: "plan-answer-repo", issue: 71 };
+    const again = { runId: "run-plan-71", nonce: "planner_test_nonce_2", raw: "a later answer" };
+    await answers.store({ ...again, ...of, repaired: true });
+    assert.deepEqual(await answers.get("run-plan-71"), { ...again, repaired: true });
+    await assert.rejects(answers.store({ ...again, ...of, issue: 72, repaired: true }));
+    await answers.store({ ...again, ...of, repaired: true, final: { kind: "plan" } });
+    const late = { ...again, nonce: "planner_test_nonce_3", raw: "too late" };
+    await assert.rejects(answers.store({ ...late, ...of, repaired: false }), /identity/u);
+    assert.equal((await answers.get("run-plan-71"))?.raw, "a later answer");
     await db.db.query(
       "DELETE FROM build_item WHERE forge = 'github' AND repo_id = 'plan-answer-repo' AND issue = 71",
     );

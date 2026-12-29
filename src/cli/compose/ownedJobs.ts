@@ -71,7 +71,8 @@ const DROPPED_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
  * starts without the repository.
  *
  * An event about a whole repository (a check at a commit, a push) is held to
- * the same rule. A job that names neither goes on.
+ * the same rule. A job that names neither goes on, except one of an issue: it
+ * always has a repository, so without a readable one it ends.
  */
 export function ownedOrNotNow(
   deps: OwnedJobsDeps,
@@ -81,7 +82,13 @@ export function ownedOrNotNow(
   return async (claimed) => {
     const { job } = claimed;
     const repo = repoOfJob(job, deps.defaultForgeId);
-    if (repo === null) return null;
+    if (repo === null) {
+      if (!job.threadKey.startsWith("issue:")) return null;
+      // Its repository is unknown, so nobody can say whether it is this instance's to work on.
+      deps.log.event("ownership.no-repository.warn", { job_id: job.id, kind: job.kind });
+      const summary = "the job of an issue does not name its repository";
+      return { kind: "ignored", reason: "issue-repository-unknown", summary };
+    }
     let reason: string | null;
     try {
       const decision = await deps.decide(repo, job);

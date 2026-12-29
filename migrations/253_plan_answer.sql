@@ -3,15 +3,14 @@
 CREATE TABLE IF NOT EXISTS plan_answer (
   run_id text PRIMARY KEY,
   nonce text NOT NULL,
-  raw_answer text,
+  raw_answer text NOT NULL,
   repaired boolean NOT NULL DEFAULT false,
-  failure text,
   final jsonb,
   forge text NOT NULL,
   repo_id text NOT NULL,
   issue integer NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT plan_answer_raw_size CHECK (raw_answer IS NULL OR octet_length(raw_answer) <= 1048576),
+  CONSTRAINT plan_answer_raw_size CHECK (octet_length(raw_answer) <= 1048576),
   CONSTRAINT plan_answer_issue_fk FOREIGN KEY (forge, repo_id, issue)
     REFERENCES build_item (forge, repo_id, issue) ON DELETE CASCADE
 );

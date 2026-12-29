@@ -47,6 +47,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "issue-closed": "The issue is closed.",
   "issue-facts-unread": "Something about the issue could not be read, so Hail looks again.",
   "issue-is-pull": "This number is a pull request, not an issue.",
+  "issue-repository-unknown": "The job of an issue does not name its repository.",
   "issue-unreadable": "The issue could not be read, so Hail looks again.",
   "account-busy": "Hail waits for a free place in the account of the AI agent.",
   "all-carried": "Hail looked at every open pull request, and none had lost its work.",

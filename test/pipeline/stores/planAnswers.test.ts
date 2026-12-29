@@ -12,10 +12,9 @@ function store() {
   const rows = new Map<string, PlanAnswerRow>();
   const answers = {
     get: (id: string) => Promise.resolve(rows.get(id) ?? null),
-    store: ({ runId, nonce, raw, repaired, failure, final }: PlanAnswerRow) => {
+    store: ({ runId, nonce, raw, repaired, final }: PlanAnswerRow) => {
       rows.set(runId, {
         ...{ runId, nonce, raw, repaired },
-        ...(failure === undefined ? {} : { failure }),
         ...(final === undefined ? {} : { final }),
       });
       return Promise.resolve();
@@ -32,12 +31,13 @@ describe("the planner's stored answers", () => {
     await of.storeFinal("a", { kind: "plan", plan: parsed as never, raw });
     const back = (await of.stored("a"))?.final;
     assert.equal(back?.kind === "plan" && back.plan.change, "Make the change.");
-    await of.storeRaw("b", { raw: null, nonce, repaired: false, failure: "timeout" });
-    await of.storeFinal("b", { kind: "no-usable-answer", reason: "timeout", raw: null });
+    await of.storeRaw("b", { raw: "no result", nonce, repaired: true });
+    const ending = { kind: "no-usable-answer", reason: "no-block", raw: "no result" } as const;
+    await of.storeFinal("b", ending);
     assert.deepEqual(await of.stored("b"), {
-      ...{ raw: null, nonce, repaired: false, failure: "timeout" },
-      final: { kind: "no-usable-answer", reason: "timeout", raw: null },
+      ...{ raw: "no result", nonce, repaired: true, final: ending },
     });
+    await assert.rejects(of.storeFinal("b", { ...ending, raw: "another answer" }));
   });
 
   it("do not trust an ending that does not fit its answer", async () => {
