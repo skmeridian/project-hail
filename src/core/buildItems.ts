@@ -189,6 +189,8 @@ export interface BuildItem extends BuildItemKey {
   readonly buildTurn: PlanTurnUse | null;
   /** The commit the build began on, until it comes to an end. */
   readonly buildBase: string | null;
+  /** Since when the host cannot say whether the build is good. */
+  readonly uncheckedSince: Date | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -259,6 +261,7 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly replans?: number;
   readonly buildTurn?: PlanTurnUse | null;
   readonly buildBase?: string | null;
+  readonly uncheckedSince?: Date | null;
   readonly parentIssue?: number | null;
   readonly part?: number | null;
   readonly waitsFor?: number | null;
@@ -307,6 +310,7 @@ export interface BuildItemPatch {
   readonly replans?: number;
   readonly buildTurn?: PlanTurnUse | null;
   readonly buildBase?: string | null;
+  readonly uncheckedSince?: Date | null;
   readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -358,6 +362,7 @@ export function nextBuildRound(
     replans: 0,
     buildTurn: null,
     buildBase: null,
+    uncheckedSince: null,
     failure: null,
     plan: null,
     planDigest: null,
@@ -409,6 +414,8 @@ export interface BuildItemWrite {
   readonly buildTurn: PlanTurnUse | null;
   /** The commit the build began on, until it comes to an end. */
   readonly buildBase: string | null;
+  /** Since when the host cannot say whether the build is good. */
+  readonly uncheckedSince: Date | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -966,6 +973,7 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
     checkText(patch.buildTurn?.of ?? null, "build turn");
     checkTime(patch.buildTurn?.at ?? null, "build turn time");
   }
+  if (patch.uncheckedSince !== undefined) checkTime(patch.uncheckedSince, "unchecked time");
   if (typeof patch.buildBase === "string" && !isFullCommitId(patch.buildBase))
     throw new TypeError("build item: build base must be a full commit id");
   if (patch.resultFacts !== undefined && patch.resultFacts !== null)
@@ -1093,6 +1101,7 @@ function checkBuildMemory(write: BuildItemWrite): void {
   }
   checkText(write.buildTurn?.of ?? null, "build turn");
   checkTime(write.buildTurn?.at ?? null, "build turn time");
+  checkTime(write.uncheckedSince, "unchecked time");
   if (write.buildBase !== null && !isFullCommitId(write.buildBase))
     throw new TypeError("build item: build base must be a full commit id");
   if (write.resultFacts !== null) checkResultFacts(write.resultFacts);
@@ -1128,6 +1137,7 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     replans: row.replans ?? 0,
     buildTurn: row.buildTurn ?? null,
     buildBase: row.buildBase ?? null,
+    uncheckedSince: row.uncheckedSince ?? null,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
     marker: row.marker ?? null,
@@ -1216,6 +1226,7 @@ export function normaliseTransition(
     replans: kept(patch.replans, current.replans),
     buildTurn: kept(patch.buildTurn, current.buildTurn),
     buildBase: kept(patch.buildBase, current.buildBase),
+    uncheckedSince: kept(patch.uncheckedSince, current.uncheckedSince),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
     marker: kept(patch.marker, current.marker),

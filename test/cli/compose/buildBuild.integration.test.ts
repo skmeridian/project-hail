@@ -130,6 +130,8 @@ it("runs and saves a real build checkout, then resumes its kept work after a cra
                   approval: null,
                   planDigest: request.planDigest,
                   planText: "Add the widget.",
+                  labels: () => Promise.resolve({ ok: true, value: [] }),
+                  isTestFile: () => true,
                   neverDocumentation: [],
                   maxChangedLines: 100,
                   signal: request.signal,

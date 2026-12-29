@@ -124,6 +124,10 @@ function action(input: IssueNoticeInput): string[] {
     ];
   }
   if (input.state === "stopped") {
+    if (input.reason === "build-no-change-partial")
+      return [
+        `Hail changed nothing. To have the rest built, write in the issue what is left to do, then remove the ${name(input.labelName, 100)} label and set it again. Close the issue if nothing is.`,
+      ];
     return [
       `A maintainer can remove the ${name(input.labelName, 100)} label and set it again to start a new round.`,
     ];
@@ -207,6 +211,15 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
     for (const left of resultFacts.leftOut.slice(0, 5))
       lines.push(">", `> Left out: ${field(left, tags, 300)}`);
   }
+  const rules = input.state === "stopped" ? (resultFacts?.rules ?? []) : [];
+  if (rules.length > 0)
+    lines.push(
+      "",
+      `Rules: ${rules
+        .slice(0, 5)
+        .map((rule) => name(rule, 60))
+        .join(", ")}.`,
+    );
   const prefix = lines.join("\n");
   const ending = action(input).join("\n");
   const available = MAX_NOTICE - ending.length - 2;

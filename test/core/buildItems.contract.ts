@@ -290,6 +290,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     replans: 2,
     buildTurn: { of: "beta", at },
     buildBase: "c".repeat(64),
+    uncheckedSince: at,
     resultFacts: {
       summary: "Changed a widget.",
       leftOut: ["docs/guide.md"],
@@ -309,6 +310,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(asked?.replans, 2);
   assert.deepEqual(asked?.buildTurn, memory.buildTurn);
   assert.equal(asked?.buildBase, memory.buildBase);
+  assert.deepEqual(asked?.uncheckedSince, at);
   assert.deepEqual(asked?.resultFacts, memory.resultFacts);
   await assert.rejects(
     store.compareAndSet(last, "waiting", asked?.revision ?? 0, "waiting", {
@@ -330,6 +332,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.deepEqual([later?.badAnswers, later?.planTurn], [0, memory.planTurn]);
   assert.deepEqual(
     [
+      later?.uncheckedSince,
       later?.buildBase,
       later?.turnsBegun,
       later?.runsLost,
@@ -337,7 +340,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
       later?.buildTurn,
       later?.resultFacts,
     ],
-    [null, 0, 0, 0, null, null],
+    [null, null, 0, 0, 0, null, null],
   );
   // What Postgres would refuse is refused by every store.
   for (const change of ["a\0b", "a\ud800b"]) {

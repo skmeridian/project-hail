@@ -296,6 +296,9 @@ export function decideLook(input: DecideLookInput): LookDecision {
     return say("insert", "build-opted-in", "A maintainer asked Hail to build this issue.");
 
   const cause = causeOf(row, outdated);
+  // A saved build gives its place to others while a person holds the issue.
+  if (row.state === "building" && row.held !== null)
+    return say("wait", "build-held", "The issue is on hold.");
   if (cause === null) return keepAs(row);
   if (row.held !== null) return say("wait", "build-held", "The issue is on hold.");
   if ((row.failure?.run ?? 0) >= 2)

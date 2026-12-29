@@ -84,8 +84,8 @@ describe("a look at a labelled issue", () => {
     assert.equal(row.planDigest?.length, 64);
     assert.equal((row.plan as { change?: string }).change, "Make the change.");
     assert.deepEqual([s.checkouts, s.said], [{ made: 1, left: 1 }, []]);
-    // Nothing waits for it, so another look changes nothing and pays for nothing.
-    assert.equal((await s.look()).reason, "build-ready");
+    // Its build is next, and this repository names no agent for it.
+    assert.equal((await s.look()).reason, "build-no-agent");
     assert.equal(s.runs(), 1);
   });
 
@@ -410,7 +410,7 @@ describe("a next try that has come", () => {
     const s = await setup();
     const past = new Date(s.w.clock.now().getTime() - MINUTE);
     for (const number of [11, 12, 13]) s.issue(number);
-    await s.stands(11, { state: "ready", nextTryAt: past });
+    await s.stands(11, { state: "question", nextTryAt: past });
     await s.look(11);
     assert.equal((await s.row(11)).nextTryAt, null, "kept");
     const labels = known(["bot:build", "P0"]);

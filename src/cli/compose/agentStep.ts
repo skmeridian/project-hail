@@ -30,6 +30,8 @@ import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
 import { leaveSlot } from "../../core/buildSlot.js";
 import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
 import { buildAnswerStore } from "../../pipeline/stores/buildAnswers.js";
+import { pathMatcher } from "../../workspace/glob.js";
+import { scanPushFor } from "./scans.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
@@ -593,6 +595,14 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
             maxChangedLines: (repo) => {
               const found = repoOf(repo);
               return found?.limits.pr.max_changed_lines.max ?? 0;
+            },
+            maxReplans: (repo) => repoOf(repo)?.build.max_replans ?? 0,
+            isTestFile: (repo, file) => pathMatcher(repoOf(repo)?.fix.test_paths ?? [])(file),
+            scanPush: (repo, diff) => {
+              const found = repoOf(repo);
+              if (found === null || found === undefined)
+                throw new Error("a build belongs to a configured repository");
+              return scanPushFor(found.security)(diff);
             },
           },
         }

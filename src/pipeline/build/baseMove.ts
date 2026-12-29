@@ -18,6 +18,8 @@ export function changedPlanFiles(
     const file = now.get(old.path);
     if (file === undefined || file.kind === "unreadable" || old.kind === "unreadable")
       return { ok: false };
+    if ([old, file].some(({ kind, text }) => kind === "text" && text === undefined))
+      return { ok: false };
     const same = file.kind === old.kind && file.text === old.text && file.confined === old.confined;
     if (!same) changed.push(old.path);
   }

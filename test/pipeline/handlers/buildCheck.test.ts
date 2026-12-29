@@ -18,6 +18,8 @@ interface Given {
   readonly paths?: readonly string[] | null;
   readonly added?: readonly string[];
   readonly shortened?: readonly string[];
+  /** Tests that are outside of `fix.test_paths`. */
+  readonly unguarded?: readonly string[];
   readonly checks?: CheckRun;
   readonly runs?: Readonly<Record<string, readonly [TestRun, TestRun]>>;
   readonly text?: string | null;
@@ -50,6 +52,7 @@ function ports(given: Given = {}) {
           }),
         ),
     },
+    isTestFile: (file) => !(given.unguarded ?? []).includes(file),
     changed: (commit) =>
       seen(
         "changed",
@@ -145,6 +148,16 @@ describe("the host's checks of a built commit", () => {
         text: "It changes only tests and takes lines out of one. (test/widget.test.ts)",
       },
     ]);
+    // A skip added there is seen by nobody else. A new file has nothing to skip.
+    const outside = await ask({ paths, unguarded: paths });
+    assert.ok(outside.result.kind === "good");
+    assert.deepEqual(
+      outside.result.holds.map(({ kind }) => kind),
+      ["concern"],
+    );
+    const fresh = await ask({ paths, unguarded: paths, added: paths });
+    assert.ok(fresh.result.kind === "good");
+    assert.deepEqual(fresh.result.holds, []);
     const proven = await ask({ paths: [...paths, "src/widget.ts"], shortened: paths });
     assert.ok(proven.result.kind === "good");
     assert.deepEqual(proven.result.holds, [], "a test proves this one");

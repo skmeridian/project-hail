@@ -34,7 +34,7 @@ import {
 
 const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opted_at, text_hash, text_hash_at, plan,
             plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
-            bad_answers, plan_turn, plan_turn_at, turns_begun, runs_lost, replans, build_turn, build_base,
+            bad_answers, plan_turn, plan_turn_at, turns_begun, runs_lost, replans, build_turn, build_base, unchecked_since,
             pull_number, branch, marker, attempts, parent_issue, part, waits_for,
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
             completion, pull_state, result, result_at, result_facts, place_wait_at, round, pull_history,
@@ -89,6 +89,7 @@ interface Row {
   readonly replans: number;
   readonly build_turn: unknown;
   readonly build_base: string | null;
+  readonly unchecked_since: Date | string | null;
   readonly result_facts: unknown;
   readonly round: number;
   readonly pull_history: number[];
@@ -288,6 +289,7 @@ function asRow(row: Row): BuildItem {
     replans: row.replans,
     buildTurn: buildTurnOf(row.build_turn),
     buildBase: row.build_base,
+    uncheckedSince: optionalDate(row.unchecked_since),
     round: row.round,
     pullHistory: row.pull_history,
     questionCommentId: row.question_comment_id,
@@ -395,6 +397,8 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
     );
   }
   if (patch.buildBase !== undefined) add(params, sets, "build_base", write.buildBase);
+  if (patch.uncheckedSince !== undefined)
+    add(params, sets, "unchecked_since", write.uncheckedSince);
   if (patch.pullNumber !== undefined) add(params, sets, "pull_number", write.pullNumber);
   if (patch.branch !== undefined) add(params, sets, "branch", write.branch);
   if (patch.marker !== undefined) add(params, sets, "marker", write.marker);
@@ -468,7 +472,7 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
            text_hash_at, round, pull_history, question_comment_id, question_at,
            notices, next_try_at, issue_state, issue_read_at,
            plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
-           turns_begun, runs_lost, replans, build_turn, result_facts, build_base
+           turns_begun, runs_lost, replans, build_turn, result_facts, build_base, unchecked_since
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
            $11, $12, $13, $14, $15, $16, $17,
@@ -476,7 +480,7 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
            $25, $26, $27::jsonb, $28, $29,
            $30, $31, $32, $33, $34, $35::jsonb, $36, $37, $38,
            $39, $40, $41, $42::jsonb, $43, $44, $45::jsonb, $46,
-           $47, $48, $49, $50::jsonb, $51::jsonb, $52
+           $47, $48, $49, $50::jsonb, $51::jsonb, $52, $53
          )
          ON CONFLICT DO NOTHING
          RETURNING issue`,
@@ -533,6 +537,7 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
           write.buildTurn === null ? null : JSON.stringify(write.buildTurn),
           write.resultFacts === null ? null : JSON.stringify(write.resultFacts),
           write.buildBase,
+          write.uncheckedSince,
         ],
       );
       if (result.rows.length === 1) return { outcome: "inserted" };
