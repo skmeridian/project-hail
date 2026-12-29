@@ -303,7 +303,7 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
   return {
     get,
 
-    async insert(row: BuildItemInsert): Promise<boolean> {
+    async insert(row: BuildItemInsert) {
       const write = normaliseInsert(row);
       const result = await db.query(
         `INSERT INTO build_item (
@@ -363,12 +363,21 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
           write.issueReadAt,
         ],
       );
-      if (result.rows.length === 1) return true;
-      await db.query(
-        "UPDATE build_item SET repo = $3 WHERE forge = $1 AND repo_id = $2 AND issue = $4",
-        [row.forge, row.repoId, row.repo, row.issue],
+      if (result.rows.length === 1) return { outcome: "inserted" };
+      const existingIssue = await db.query<{ readonly issue: number }>(
+        "SELECT issue FROM build_item WHERE forge = $1 AND repo_id = $2 AND issue = $3",
+        [row.forge, row.repoId, row.issue],
       );
-      return false;
+      if (existingIssue.rows.length > 0) return { outcome: "issue-exists" };
+      if (write.parentIssue !== null && write.part !== null) {
+        const existingPart = await db.query<{ readonly issue: number }>(
+          "SELECT issue FROM build_item WHERE forge = $1 AND repo_id = $2 AND parent_issue = $3 AND part = $4",
+          [row.forge, row.repoId, write.parentIssue, write.part],
+        );
+        const partIssue = existingPart.rows[0]?.issue;
+        if (partIssue !== undefined) return { outcome: "part-exists", issue: partIssue };
+      }
+      throw new Error("build item insert conflict could not be identified");
     },
 
     async compareAndSet(

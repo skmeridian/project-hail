@@ -370,6 +370,7 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   refused: "Hail did not repeat a fix that had failed.",
   "recorded-pull-missing":
     "The code host no longer shows the pull request Hail recorded for this issue.",
+  "result-missing": "Hail has no saved build result to push for this issue.",
   "repeated-finding": "The same finding came back after it was fixed.",
   "requeue-limit": "A step was put off too many times, and Hail gave up.",
   "retries-exhausted": "A step failed after every retry.",

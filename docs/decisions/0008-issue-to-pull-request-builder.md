@@ -72,6 +72,7 @@ One result block, validated by a schema, as for every other role. It holds the o
 - A limit on open pull requests that Hail created, per repository (proposed: 3), counting builds in flight. At the limit, an opted-in issue waits. If the count cannot be read, nothing starts.
 - A second opt-in of an issue that already has an open pull request does nothing and says so.
 - Each new opt-in label time after a finished or stopped build starts a new round; its round number is stored, appears in the branch and (from round 2) in the marker, and starts fresh attempts and failures, while earlier pull request numbers remain in row history for notices. A pull request from an earlier round is not the pull request for the current issue build.
+- When a deleted row is recreated, its first round is one above the highest matching round found in host branch names or markers on pull requests authored by Hail; unread host evidence means wait.
 
 ### Budgets and notices
 

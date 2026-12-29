@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { BuildItemState, BuildPullState } from "../../src/core/buildItems.js";
+import type { BuildItemState } from "../../src/core/buildItems.js";
 import type { OptInEditor, TextEdit, TextHistory } from "../../src/core/buildItems.js";
 import {
   countOpenByHail,
@@ -9,8 +9,6 @@ import {
   mayDeleteBuildItem,
   nextBuildRound,
   optInStands,
-  parentDone,
-  partMayStart,
 } from "../../src/core/buildItems.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules } from "../../src/core/retention.js";
 import { MemoryBuildItemStore } from "../fakes/memoryBuildItems.js";
@@ -56,28 +54,19 @@ describe("build items", () => {
       ),
       false,
     );
-    assert.equal(
-      mayDeleteBuildItem(
-        { state: "done", updatedAt: new Date(0), issueState: "closed", parentIssue: 7 },
-        now,
-        180,
-      ),
-      false,
-    );
-    assert.equal(
-      mayDeleteBuildItem(
-        {
-          state: "done",
-          updatedAt: new Date(0),
-          issueState: "closed",
-          parentIssue: 7,
-          parentFinished: true,
-        },
-        now,
-        180,
-      ),
-      true,
-    );
+    const part = { state: "done", updatedAt: new Date(0), ...closed, parentIssue: 7 };
+    const cases: readonly [Parameters<typeof mayDeleteBuildItem>[0], boolean][] = [
+      [part, false],
+      [{ ...part, parent: null }, true],
+      [{ ...part, parent: { state: "done", issueState: "closed" } }, true],
+      [{ ...part, parent: { state: "stopped", issueState: "closed" } }, true],
+      [{ ...part, parent: { state: "waiting", issueState: "open" } }, false],
+      [{ ...part, parent: { state: "stopped", issueState: "open" } }, false],
+      [{ ...part, parent: { state: "done", issueState: null } }, false],
+      [{ state: "done", updatedAt: new Date(0), ...closed, hasPartRows: true }, false],
+    ];
+    for (const [row, expected] of cases)
+      assert.equal(mayDeleteBuildItem(row, now, 180), expected, JSON.stringify(row));
     for (const state of ["waiting", "planning", "question", "building", "opening", "open"]) {
       assert.equal(
         mayDeleteBuildItem({ state, updatedAt: new Date(0), ...closed }, now, 180),
@@ -318,42 +307,6 @@ describe("build items", () => {
     assert.deepEqual(stands({ stored: "nope" }), { outcome: "unknown" });
     assert.deepEqual(stands({ labelAt: null }), { outcome: "unknown" });
     assert.deepEqual(stands({ labelAt: new Date(Number.NaN) }), { outcome: "unknown" });
-  });
-
-  it("starts a part only after the earlier one merged, and stops the rest once", () => {
-    assert.deepEqual(partMayStart(1, null, false), { action: "start" });
-    assert.deepEqual(partMayStart(2, null, false), { action: "wait" });
-    assert.deepEqual(partMayStart(2, { state: "stopped", pullState: "merged" }, false), {
-      action: "start",
-    });
-    assert.deepEqual(partMayStart(2, { state: "stopped", pullState: "closed" }, false), {
-      action: "stop",
-      notice: true,
-    });
-    assert.deepEqual(partMayStart(2, { state: "stopped", pullState: null }, true), {
-      action: "stop",
-      notice: false,
-    });
-    assert.deepEqual(partMayStart(2, { state: "open", pullState: "closed" }, false), {
-      action: "stop",
-      notice: true,
-    });
-    assert.deepEqual(partMayStart(2, { state: "building", pullState: "open" }, false), {
-      action: "wait",
-    });
-    assert.deepEqual(partMayStart(2, { state: "done", pullState: null }, false), {
-      action: "wait",
-    });
-    assert.throws(() => partMayStart(0, null, false), TypeError);
-    const merged = (part: number, pullState: BuildPullState | null = "merged") => ({
-      part,
-      pullState,
-    });
-    assert.equal(parentDone([merged(2), merged(1)]), true);
-    assert.equal(parentDone([]), false);
-    assert.equal(parentDone([merged(1), merged(3)]), false);
-    assert.equal(parentDone([merged(1), merged(1)]), false);
-    assert.equal(parentDone([merged(1, "open"), merged(2)]), false);
   });
 
   it("counts an unlisted opening row, and an unreadable list as unknown", () => {

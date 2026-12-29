@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
 import { createPgBuildItemStore } from "../../src/core/buildItemsPg.js";
 import { runBuildItemContract } from "./buildItems.contract.js";
+import { DEFAULT_RETENTION_DAYS, retentionRules, runRetention } from "../../src/core/retention.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
@@ -22,5 +24,43 @@ describe("postgres build items", () => {
 
   it("follows the store contract", async () => {
     await runBuildItemContract(createPgBuildItemStore(db.db));
+  });
+
+  it("deletes eligible parts with or without their parent, and keeps a parent with a live part", async () => {
+    const old = "now() - interval '3 years'";
+    const insert = (
+      issue: number,
+      state: string,
+      parent: number | null,
+      part: number | null,
+      issueState: string,
+    ) =>
+      db.db.query(
+        `INSERT INTO build_item (forge, repo_id, repo, issue, state, parent_issue, part, issue_state, issue_read_at, updated_at)
+         VALUES ('github', 'retention-repo', 'octo-org/widgets', $1, $2, $3, $4, $5, now(), ${old})`,
+        [issue, state, parent, part, issueState],
+      );
+    await insert(101, "stopped", null, null, "closed");
+    await insert(102, "waiting", 101, 1, "open");
+    await insert(103, "done", 101, 2, "closed");
+    await insert(104, "done", 999, 1, "closed");
+    await insert(105, "stopped", null, null, "closed");
+    await insert(106, "done", 105, 1, "closed");
+    // A finished part stays while its parent is still at work, whatever its age.
+    await insert(110, "waiting", null, null, "open");
+    await insert(111, "done", 110, 1, "closed");
+    const rules = retentionRules(DEFAULT_RETENTION_DAYS);
+    const first = await runRetention(db.db, rules, { now: () => new Date() });
+    assert.equal(first.find((result) => result.table === "build_item")?.rows, 3);
+    const kept = await db.db.query<{ readonly issue: number }>(
+      "SELECT issue FROM build_item WHERE repo_id = 'retention-repo' ORDER BY issue",
+    );
+    assert.deepEqual(
+      kept.rows,
+      [101, 102, 105, 110, 111].map((issue) => ({ issue })),
+    );
+    const second = await runRetention(db.db, rules, { now: () => new Date() });
+    assert.equal(second.find((result) => result.table === "build_item")?.rows, 1);
+    await db.db.query("DELETE FROM build_item WHERE repo_id = 'retention-repo'");
   });
 });

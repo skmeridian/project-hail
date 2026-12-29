@@ -10,6 +10,6 @@
     "test/core/buildItems.test.ts",
     "test/core/buildItems.contract.ts"
   ],
-  "limits": "The memory store and pure rules are unit-tested. The Postgres contract was not run here. Nothing in the pipeline calls the store. Rows follow immutable repository id through a rename. Compare-and-set matches state and revision; repository, parent and part have a unique index. Issue state columns exist for retention, but no caller updates them yet, so finished rows remain retained while the issue state is unknown. Migration 250 was edited before any release.",
+  "limits": "The memory store and pure rules are unit-tested. The Postgres contract and the retention of parts and parents are tested against a real database. Nothing in the pipeline calls the store. Rows follow immutable repository id through a rename. Compare-and-set matches state and revision and refreshes the repository name; insert reports issue and parent/part conflicts separately. A finished part stays until its parent is finished too; its row goes before the parent's. Migration 250 was edited before any release.",
   "covers": []
 }

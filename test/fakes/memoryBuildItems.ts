@@ -1,6 +1,7 @@
 import type {
   BuildItem,
   BuildItemInsert,
+  BuildItemInsertResult,
   BuildItemKey,
   BuildItemPatch,
   BuildItemState,
@@ -40,26 +41,26 @@ export class MemoryBuildItemStore implements BuildItemStore {
     });
   }
 
-  insert(row: BuildItemInsert): Promise<boolean> {
+  insert(row: BuildItemInsert): Promise<BuildItemInsertResult> {
     return asPromise(() => {
       const write = normaliseInsert(row);
       const id = MemoryBuildItemStore.id(row);
       const current = this.rows.get(id);
       if (current !== undefined) {
-        this.rows.set(id, clone({ ...current, repo: row.repo }));
-        return false;
+        return { outcome: "issue-exists" };
       }
-      if (
-        write.parentIssue !== null &&
-        [...this.rows.values()].some(
-          (existing) =>
-            existing.forge === row.forge &&
-            existing.repoId === row.repoId &&
-            existing.parentIssue === write.parentIssue &&
-            existing.part === write.part,
-        )
-      ) {
-        return false;
+      const part =
+        write.parentIssue === null
+          ? undefined
+          : [...this.rows.values()].find(
+              (existing) =>
+                existing.forge === row.forge &&
+                existing.repoId === row.repoId &&
+                existing.parentIssue === write.parentIssue &&
+                existing.part === write.part,
+            );
+      if (write.parentIssue !== null && write.part !== null && part !== undefined) {
+        return { outcome: "part-exists", issue: part.issue };
       }
       const at = this.now();
       this.rows.set(
@@ -75,7 +76,7 @@ export class MemoryBuildItemStore implements BuildItemStore {
           updatedAt: at,
         }),
       );
-      return true;
+      return { outcome: "inserted" };
     });
   }
 

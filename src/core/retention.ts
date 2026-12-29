@@ -236,6 +236,8 @@ function sooner(a: number | null, b: number | null): number | null {
   return Math.min(a, b);
 }
 
+const FINISHED = BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ");
+
 /**
  * The per-table rules. Agent runs come before jobs so that a run row never
  * outlives the job row it refers to by more than one pass.
@@ -377,7 +379,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "build_item",
       timeColumn: "updated_at",
-      where: `state IN (${BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ")}) AND issue_state = 'closed' AND (parent_issue IS NULL OR EXISTS (SELECT 1 FROM build_item parent WHERE parent.forge = build_item.forge AND parent.repo_id = build_item.repo_id AND parent.issue = build_item.parent_issue AND parent.state = 'done'))`,
+      where: `state IN (${FINISHED}) AND issue_state = 'closed' AND NOT EXISTS (SELECT 1 FROM build_item other WHERE other.forge = build_item.forge AND other.repo_id = build_item.repo_id AND (other.parent_issue = build_item.issue OR (other.issue = build_item.parent_issue AND (other.state NOT IN (${FINISHED}) OR other.issue_state IS DISTINCT FROM 'closed'))))`,
       keepDays: days.buildItem,
     },
   ];
