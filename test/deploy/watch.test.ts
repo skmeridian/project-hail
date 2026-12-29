@@ -336,8 +336,8 @@ describe("doctor watcher", () => {
     state = null;
     code = 124;
     assert.equal((await flow()).send, "none");
-    // Saved once before the alerts, and again after each look that had one.
-    assert.equal(writes, 13);
+    // Saved once before the alerts, and again after each look that had one; never over a file that could not be read.
+    assert.equal(writes, 11);
   });
 
   it("alerts by doctor problem id after two looks, repeats daily, and reports each recovery", async () => {
@@ -443,6 +443,7 @@ describe("doctor watcher", () => {
     ]) {
       let sent = 0;
       let signs = 0;
+      let written = 0;
       const flow = await watchOnce({
         doctor: () => Promise.resolve({ code: 1, stdout: JSON.stringify(problem) }),
         readState: () => (reads ? Promise.resolve(null) : Promise.reject(new Error("read"))),
@@ -450,7 +451,10 @@ describe("doctor watcher", () => {
           sent += 1;
           return Promise.resolve(alerts === true);
         },
-        writeState: () => (writes ? Promise.resolve() : Promise.reject(new Error("disk full"))),
+        writeState: () => {
+          written += 1;
+          return writes === true ? Promise.resolve() : Promise.reject(new Error("disk full"));
+        },
         now: () => 1_000,
         signOfLife: () => {
           signs += 1;
@@ -460,7 +464,20 @@ describe("doctor watcher", () => {
       assert.equal(sent, 1);
       assert.equal(signs, alerts === true ? 1 : 0);
       assert.equal(flow.ok, false);
+      if (reads !== true) assert.equal(written, 0, "an unreadable file is not replaced");
     }
+    const open = { entries: { disk: { looks: 3, lastMessageAt: 1_000 } } };
+    const level = (name: string) =>
+      decideDoctor(
+        open,
+        {
+          code: 0,
+          stdout: JSON.stringify({ checks: [{ id: "disk", level: name, detail: "low" }] }),
+        },
+        2_000,
+      ).messages[0]?.text;
+    assert.match(level("ok") ?? "", /disk recovered/u);
+    assert.match(level("warning") ?? "", /disk is no longer urgent, but not right yet: low/u);
   });
 
   it("repeats when the last message lies in the future, and closes what one plain line covers", () => {

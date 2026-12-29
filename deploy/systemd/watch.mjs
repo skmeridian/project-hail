@@ -171,7 +171,10 @@ export function decideDoctor(state, result, now, remembers = true) {
     messages.push({
       id,
       kind: "recovery",
-      text: `hail watch: ${check.id}${aboutText(check)} recovered\n`,
+      text:
+        check.level === "ok"
+          ? `hail watch: ${check.id}${aboutText(check)} recovered\n`
+          : `hail watch: ${check.id}${aboutText(check)} is no longer urgent, but not right yet: ${String(check.detail ?? "see hail doctor")}\n`,
     });
   }
   for (const [id, check] of current) {
@@ -333,8 +336,9 @@ export async function watchOnce(io) {
       () => true,
       () => false,
     );
-  let stored = await store();
-  if (!stored || stateUnreadable) next = decideDoctor(state, result, now, false);
+  // A file that is there but cannot be read is left alone: it still knows what is open.
+  let stored = !stateUnreadable && (await store());
+  if (!stored) next = decideDoctor(state, result, now, false);
   let delivered = true;
   for (const message of next.messages) {
     const sent = await io.alert(message.kind, message.text).catch(() => false);
@@ -345,7 +349,7 @@ export async function watchOnce(io) {
       if (entry !== undefined) next.state.entries[message.id] = { ...entry, lastMessageAt: now };
     }
   }
-  if (next.messages.length > 0) stored = (await store()) && stored;
+  if (next.messages.length > 0 && !stateUnreadable) stored = (await store()) && stored;
   // The sign is the only other way to notice that alerts do not get out.
   if (parsed.readable && delivered && io.signOfLife !== undefined)
     await io.signOfLife(SIGN_OF_LIFE_TEXT).catch(() => false);
@@ -423,7 +427,7 @@ async function main() {
         : "hail watch: the alert command failed",
     );
   if (flow.stateUnreadable) console.error("hail watch: the watch state could not be read");
-  if (!flow.stored) console.error("hail watch: the watch state could not be written");
+  else if (!flow.stored) console.error("hail watch: the watch state could not be written");
   process.exitCode = 1;
 }
 
