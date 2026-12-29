@@ -22,6 +22,7 @@ const plan = {
   concerns: [],
 };
 const base = (changes: Partial<IssueNoticeInput> = {}): IssueNoticeInput => ({
+  parentIssue: null,
   reason: "build-plan-approval",
   state: "question",
   planNumber: 1,
