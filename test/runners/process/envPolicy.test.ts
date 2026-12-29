@@ -38,6 +38,45 @@ function build(plan: Partial<ChildEnvPlan>, auth: RunnerAuth, platform: NodeJS.P
 }
 
 describe("buildChildEnv", () => {
+  it("puts a subscription in the agent user's home and does not copy the host config home", () => {
+    const home = "/home/hail-agent";
+    const { env } = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "subscription", configHomeEnv: "WIDGET_HOME" },
+      hostEnv,
+      platform: "linux",
+      dirs,
+      gitSafety,
+      signInHome: home,
+    });
+    assert.equal(env["HOME"], home);
+    assert.equal(env["XDG_CONFIG_HOME"], path.join(home, ".config"));
+    assert.equal(env["WIDGET_HOME"], undefined);
+    assert.equal(env["TMPDIR"]?.startsWith(home), false);
+  });
+
+  it("keeps an api key out of the agent sign-in home", () => {
+    const { env } = buildChildEnv({
+      plan: NO_PLAN,
+      auth: { mode: "api-key", apiKeyEnv: ["WIDGET_API_KEY"] },
+      hostEnv,
+      platform: "linux",
+      dirs,
+      gitSafety,
+      signInHome: "/home/hail-agent",
+    });
+    assert.equal(env["HOME"], dirs.home);
+    assert.equal(env["WIDGET_API_KEY"], "widget-key-value");
+  });
+
+  it("names safe.directory only when one checkout is given", () => {
+    const checkout = "/srv/hail/work/repo";
+    const plain = gitSafetyEnv(gitSafety);
+    const named = gitSafetyEnv(gitSafety, "off", checkout);
+    assert.equal(Object.values(plain).includes(checkout), false);
+    assert.equal(Object.values(named).includes(checkout), true);
+  });
+
   it("is an allowlist: unnamed host variables never reach the child", () => {
     const { env } = build({}, { mode: "api-key" });
     assert.equal(env["PATH"], "/usr/bin");

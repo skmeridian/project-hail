@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { GitRunner, GitRunOptions } from "./git.js";
+import { readRegular } from "./plainFile.js";
 
 /**
  * How a repository names its objects. It is fixed when the repository is made,
@@ -26,7 +26,7 @@ export function formatConfig(format: ObjectFormat): { version: 0 | 1; lines: rea
  * is what git takes it for.
  */
 export async function readObjectFormat(gitDir: string): Promise<ObjectFormat> {
-  const config = await readFile(path.join(gitDir, "config"), "utf8").catch(() => "");
+  const config = (await readRegular(path.join(gitDir, "config"), 1024 * 1024)) ?? "";
   return /^\s*objectformat\s*=\s*"?sha256"?\s*$/imu.test(config) ? "sha256" : "sha1";
 }
 
