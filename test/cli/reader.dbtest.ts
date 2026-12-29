@@ -181,6 +181,12 @@ describe("the reader account", () => {
       assert.equal(await shown(), JSON.stringify([{ version }]));
     }
     await run("UPDATE worker_presence SET version = $1", HIDDEN);
+    await run(
+      `INSERT INTO build_item (forge, repo_id, repo, issue, state, reason, opted_by, plan, ruling, branch, marker, parts)
+       VALUES ('main', '4711', 'octo-org/widgets', 12, 'waiting', $1, $1, $2::jsonb, $2::jsonb, $1, $1, $3::jsonb)`,
+      ...[HIDDEN, JSON.stringify({ text: HIDDEN })],
+      JSON.stringify([{ number: 1, round: 1, issue: HIDDEN, title: HIDDEN, done: false }]),
+    );
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.notEqual(text, "[]", view);
@@ -196,7 +202,8 @@ describe("the reader account", () => {
         EXIT_OK,
         err(),
       );
-      const { access, pullRequests } = JSON.parse(out()) as Record<string, unknown>;
+      const { access, pullRequests, issues } = JSON.parse(out()) as Record<string, unknown>;
+      assert.equal(Array.isArray(issues) && issues.length, 1);
       return { access, pullRequests, err: err() };
     };
     const full = await ask({ HAIL_DATABASE_URL: testDatabaseUrl() }, scratch.schema);
