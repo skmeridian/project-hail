@@ -152,6 +152,14 @@ describe("status page", () => {
     assert.doesNotMatch(at(61), /A fixed sentence|Hail is running|works on nothing/u);
   });
 
+  it("calls a report that comes seldom late only after two were missed", () => {
+    const seldom = { ...snapshot([ENTRY]), everySeconds: 1800 };
+    const at = (minutes: number): string => words(statusPage(seldom, { now: after(minutes) }));
+    assert.match(at(75), /Hail is running/u);
+    assert.match(at(76), /may be out of date.*A fixed sentence\./u);
+    assert.match(at(151), /How things stand now is not known/u);
+  });
+
   it("uses the receiver arrival time for age, even when readAt is fresh", () => {
     const oldArrival = after(-61);
     const text = words(statusPage(snapshot([ENTRY]), { now: AT, arrivedAt: oldArrival }));

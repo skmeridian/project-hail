@@ -12,8 +12,8 @@
 
 version: 1
 
-# Optional one-shot website status publication. The receiving program is not
-# included yet; these invented values only demonstrate the configuration.
+# Optional one-shot website status publication. The receiver is in
+# deploy/cloudflare and has never been uploaded there.
 website:
   push:
     url: https://status.example.com/snapshot

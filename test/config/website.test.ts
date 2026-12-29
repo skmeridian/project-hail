@@ -29,6 +29,11 @@ it("checks website reader ids, uniqueness, and configured repository names", () 
   assert.equal(twice.ok, false);
   const often = withPush('      - accounts: ["1001"]\n        repos: all\n').replace("2m", "1m");
   assert.equal(checkConfig(often).ok, false, "more often than the timer");
+  const broken = withPush('      - accounts: ["1001"]\n        repos: all\n').replace(
+    "2m",
+    "120001ms",
+  );
+  assert.equal(checkConfig(broken).ok, false, "the report holds whole seconds");
   const missing = checkConfig(
     withPush('      - accounts: ["1001"]\n        repos: [octo-org/missing]\n'),
   );
