@@ -37,16 +37,39 @@ export interface BuildFacts {
   >;
 }
 
+export type BuildCode =
+  | "go"
+  | "off"
+  | "closed"
+  | "label-gone"
+  | "not-opted-in"
+  | "parent-gone"
+  | "not-a-part"
+  | "text-changed"
+  | "plan-outdated"
+  | "has-pull-request"
+  | "unread";
+
 /** Whether a build may go on. `stopped` means an opt-in was withdrawn. */
 export interface BuildRuling {
   readonly outcome: "go" | "not yet" | "stopped";
+  /** Which rule spoke. A caller branches on it, never on the sentence. */
+  readonly code: BuildCode;
   /** Plain words. No title, description or label text. */
   readonly reason: string;
 }
 
-const notYet = (reason: string): BuildRuling => ({ outcome: "not yet", reason });
-const stopped = (reason: string): BuildRuling => ({ outcome: "stopped", reason });
-const go = (reason: string): BuildRuling => ({ outcome: "go", reason });
+const notYet = (reason: string, code: BuildCode = "unread"): BuildRuling => ({
+  outcome: "not yet",
+  code,
+  reason,
+});
+const stopped = (reason: string, code: BuildCode): BuildRuling => ({
+  outcome: "stopped",
+  code,
+  reason,
+});
+const go = (reason: string): BuildRuling => ({ outcome: "go", code: "go", reason });
 
 /**
  * Whether this issue may be built. Unreadable facts wait. A root issue needs
@@ -54,23 +77,24 @@ const go = (reason: string): BuildRuling => ({ outcome: "go", reason });
  * creator id plus marker. The opt-in binds to the title and body digest.
  */
 export function mayBuild(facts: BuildFacts): BuildRuling {
-  if (facts.enabled !== true) return notYet("Building is off for this repository.");
+  if (facts.enabled !== true) return notYet("Building is off for this repository.", "off");
   if (!facts.open.ok) return notYet("The issue could not be read.");
-  if (!facts.open.value) return notYet("The issue is not open.");
+  if (!facts.open.value) return notYet("The issue is not open.", "closed");
   if (!facts.parentConsent.ok) return notYet("The parent's opt-in could not be read.");
   if (!facts.openPullRequest.ok || facts.openPullRequest.value === "unread")
     return notYet("Whether this issue has a pull request could not be read.");
   if (!facts.labelOn.ok) return notYet("The build label could not be read.");
-  if (!facts.labelOn.value) return notYet("The build label is not on the issue.");
-  if (
-    facts.parentConsent.value === null &&
-    (!facts.appliedBy.ok || !maintains(facts.appliedBy.value))
-  )
-    return notYet("The build label was not set by a maintainer.");
+  if (!facts.labelOn.value) return notYet("The build label is not on the issue.", "label-gone");
+  if (facts.parentConsent.value === null) {
+    if (!facts.appliedBy.ok) return notYet("Who set the build label could not be read.");
+    if (!maintains(facts.appliedBy.value))
+      return notYet("The build label was not set by a maintainer.", "not-opted-in");
+  }
   if (facts.parentConsent.value !== null) {
     if (!facts.parentConsent.value.labelOn && facts.openPullRequest.value === "none")
       return stopped(
         "The parent opt-in was removed, so this child stops until it has a pull request.",
+        "parent-gone",
       );
     if (!maintains(facts.parentConsent.value.appliedBy))
       return notYet("The maintainer recorded with the parent opt-in could not be read.");
@@ -79,11 +103,14 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
       facts.parentConsent.value.childMarker === "" ||
       facts.parentConsent.value.childMarker !== facts.parentConsent.value.parentMarker
     )
-      return stopped("The child was not created by Hail with the parent's marker.");
+      return stopped("The child was not created by Hail with the parent's marker.", "not-a-part");
   }
   if (!facts.optInHistory.ok) return notYet("The issue edit history could not be read.");
   if (facts.optInHistory.value.state === "needs-label")
-    return stopped("The issue text changed after opt-in, so a new label is needed.");
+    return stopped(
+      "The issue text changed after opt-in, so a new label is needed.",
+      "text-changed",
+    );
   if (
     !facts.digest.ok ||
     !isDigest(facts.digest.value) ||
@@ -92,16 +119,24 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
   )
     return stopped(
       "The issue text is not the text the opt-in stands for, so a new label is needed.",
+      "text-changed",
+    );
+  // Before the plan's age: an open pull request leaves nothing to plan again.
+  const pullRequest = facts.openPullRequest.value;
+  if (typeof pullRequest === "object")
+    return stopped(
+      `This issue already has open pull request #${String(pullRequest.number)}.`,
+      "has-pull-request",
     );
   if (
     !facts.plannedDigest.ok ||
     (facts.plannedDigest.value !== null &&
       (!isDigest(facts.plannedDigest.value) || facts.plannedDigest.value !== facts.digest.value))
   )
-    return notYet("A maintainer changed the issue text after planning, so the plan is made again.");
-  const pullRequest = facts.openPullRequest.value;
-  if (typeof pullRequest === "object")
-    return stopped(`This issue already has open pull request #${String(pullRequest.number)}.`);
+    return notYet(
+      "A maintainer changed the issue text after planning, so the plan is made again.",
+      "plan-outdated",
+    );
   return go("The complete edit history shows that the opt-in stands for this issue text.");
 }
 

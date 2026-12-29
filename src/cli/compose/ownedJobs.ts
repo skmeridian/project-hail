@@ -3,7 +3,7 @@ import { REPOSITORY_NOT_LISTED, RepositoryNotListedError } from "../../core/type
 import type { ClaimedJob, ClassifiedError, Job, Logger, Outcome } from "../../core/types.js";
 import type { OwnershipFence } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
+import { repoOfJob } from "./jobRepo.js";
 
 /**
  * "Not now" for a job whose repository this instance does not hold at the
@@ -71,7 +71,8 @@ const DROPPED_WAIT_MS = 14 * 24 * 60 * 60 * 1000;
  * starts without the repository.
  *
  * An event about a whole repository (a check at a commit, a push) is held to
- * the same rule. A job that names neither goes on.
+ * the same rule. A job that names neither goes on, except one of an issue: it
+ * always has a repository, so without a readable one it ends.
  */
 export function ownedOrNotNow(
   deps: OwnedJobsDeps,
@@ -80,10 +81,14 @@ export function ownedOrNotNow(
   const droppedSince = new Map<string, number>();
   return async (claimed) => {
     const { job } = claimed;
-    const repo =
-      prRefFromThreadKey(job.threadKey, deps.defaultForgeId)?.repo ??
-      repoRefFromKey(job.threadKey, deps.defaultForgeId);
-    if (repo === null) return null;
+    const repo = repoOfJob(job, deps.defaultForgeId);
+    if (repo === null) {
+      if (!job.threadKey.startsWith("issue:")) return null;
+      // Its repository is unknown, so nobody can say whether it is this instance's to work on.
+      deps.log.event("ownership.no-repository.warn", { job_id: job.id, kind: job.kind });
+      const summary = "the job of an issue does not name its repository";
+      return { kind: "ignored", reason: "issue-repository-unknown", summary };
+    }
     let reason: string | null;
     try {
       const decision = await deps.decide(repo, job);

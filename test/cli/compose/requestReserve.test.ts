@@ -7,6 +7,7 @@ import { parseConfig } from "../../../src/config/parse.js";
 import type { JobKind } from "../../../src/core/types.js";
 import { RateLimited } from "../../../src/forge/types.js";
 import type { ForgeRegistry, RateBudget } from "../../../src/forge/types.js";
+import { formatIssueThreadKey } from "../../../src/util/threadKey.js";
 import { minimal } from "../../config/fixtures.js";
 import { claimedJob } from "../../core/support.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
@@ -34,7 +35,7 @@ describe("the requests kept for finishing what was begun", () => {
     const forges: ForgeRegistry = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
     return { host, log, reserve: requestReserve(parseConfig(minimal()), forges, log) };
   };
-  const job = (kind: JobKind) => ({ kind, threadKey: "octo-org/widgets#7" });
+  const job = (kind: JobKind) => ({ kind, threadKey: "octo-org/widgets#7", payload: {} });
   const untilReset = (err: unknown): boolean =>
     err instanceof RateLimited && err.resetAt.getTime() === RESET.getTime();
 
@@ -43,6 +44,11 @@ describe("the requests kept for finishing what was begun", () => {
     for (const kind of ["run.internal-review", "run.external-review", "run.fixer"] as const) {
       await assert.rejects(reserve.beforeJob(job(kind)), untilReset, kind);
     }
+    const issue = {
+      ...{ kind: "run.build-look" as const, threadKey: formatIssueThreadKey("main", "4711", 12) },
+      payload: { repoKey: "octo-org/widgets" },
+    };
+    await assert.rejects(reserve.beforeJob(issue), untilReset, "work on an issue");
     await assert.rejects(reserve.beforePoll(repo), untilReset);
     for (const kind of ["run.merge", "run.notice", "run.scan", "comment"] as const) {
       await reserve.beforeJob(job(kind));
