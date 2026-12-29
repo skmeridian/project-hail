@@ -19,6 +19,13 @@ export const BUILD_LOOK_KIND = "run.build-look" as const satisfies JobKind;
 /** Typed boolean, not a literal, so the off gate is not a dead branch. */
 export const BUILD_LOOK_INTAKE: boolean = false;
 
+export class MissingIssueRepositoryId extends Error {
+  constructor() {
+    super("issue repository id is missing");
+    this.name = "MissingIssueRepositoryId";
+  }
+}
+
 export interface IssueLookInput {
   /** When false, the event is dropped and nothing is enqueued. */
   readonly intake: boolean;
@@ -37,7 +44,7 @@ export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
   if (!input.intake) return null;
   // The row must follow the repository through a rename. A slug cannot stand
   // in for a missing immutable id, so an unidentifiable issue is unreadable.
-  if (input.repo.id === undefined || input.repo.id === "") return null;
+  if (input.repo.id === undefined || input.repo.id === "") throw new MissingIssueRepositoryId();
   if (!Number.isSafeInteger(input.issue) || input.issue <= 0) {
     throw new TypeError("issue number must be a positive integer");
   }

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { BUILD_LOOK_INTAKE, issueLookEvent } from "../../src/forge/issueLook.js";
+import {
+  BUILD_LOOK_INTAKE,
+  issueLookEvent,
+  MissingIssueRepositoryId,
+} from "../../src/forge/issueLook.js";
 import { normaliseGitHubEvent } from "../../src/forge/github/events.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
 import { createGitHubWebhookSource } from "../../src/forge/github/webhook.js";
@@ -56,17 +60,18 @@ describe("issue intake", () => {
   });
 
   it("does not queue an issue when the immutable repository id is unknown", () => {
-    assert.equal(
-      issueLookEvent({
-        intake: true,
-        deliveryId: "delivery-1",
-        event: "poll",
-        action: "labeled",
-        repo: { forgeId: "github", slug: "octo-org/widgets" },
-        defaultForgeId: "github",
-        issue: 7,
-      }),
-      null,
+    assert.throws(
+      () =>
+        issueLookEvent({
+          intake: true,
+          deliveryId: "delivery-1",
+          event: "poll",
+          action: "labeled",
+          repo: { forgeId: "github", slug: "octo-org/widgets" },
+          defaultForgeId: "github",
+          issue: 7,
+        }),
+      MissingIssueRepositoryId,
     );
   });
 

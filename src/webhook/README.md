@@ -42,7 +42,7 @@ A `503` is safe to send again (GitHub does so only when somebody asks it to): in
 
 The handler also answers `GET /health` with a plain `200`, so a serverless host can route a liveness check to the same function. It has no database state to report there.
 
-Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `repo.unconfigured.warn` (the repository is not served), `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`.
+Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `repo.unconfigured.warn` (the repository is not served), `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`. An issue event with no immutable repository id logs `issue.repository_id.missing` instead, without issue text.
 
 ## The HTTP server
 
