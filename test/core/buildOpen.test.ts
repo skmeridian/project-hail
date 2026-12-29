@@ -263,6 +263,16 @@ describe("opening an issue pull request", () => {
       { known: true, round: 5 },
     );
     assert.throws(() => firstBuildRound({ known: false }, 0), TypeError);
+    assert.deepEqual(
+      firstBuildRound(
+        yes({
+          branches: ["hail/issue-7-round-2", "hail/issue-7-round-99999999999999999999"],
+          pulls: [],
+        }),
+        7,
+      ),
+      { known: true, round: 3 },
+    );
     assert.deepEqual(firstBuildRound({ known: false }, 7), { known: false });
     assert.deepEqual(
       firstBuildRound(
