@@ -69,7 +69,7 @@ describe("a look at a labelled issue", () => {
     const asked: (string | undefined)[] = [];
     const s = await setup();
     s.issue(12);
-    const { mayAct } = s.w.deps;
+    const mayAct = s.w.deps.mayAct.bind(s.w.deps);
     // The name still leads to the lease of the old repository. Only the id shows that it is not this one.
     Object.assign(s.w.deps, {
       mayAct: (repo: RepoRef) => {
