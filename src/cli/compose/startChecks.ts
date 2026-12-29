@@ -18,6 +18,7 @@ import {
   homeFromPasswd,
   parseProbeReport,
   runAsRefusal,
+  ownNodePath,
   shippedLauncherPath,
   sudoersRule,
 } from "../../runners/process/runAs.js";
@@ -331,6 +332,8 @@ export interface RunAsCheckOptions {
   ) => Promise<{ readonly code: number | null; readonly stdout: string }>;
   readonly launcherExists?: () => Promise<boolean>;
   readonly fileExists?: (file: string) => Promise<boolean>;
+  /** The worker's process id: the agent user must not read its environment. */
+  readonly pid: number;
   readonly hailUser?: string;
   readonly nodePath?: string;
   readonly launcherPath?: string;
@@ -369,7 +372,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
         "this way. Take workspace.run_as out, or run the worker on Linux.",
     );
   }
-  const nodePath = options.nodePath ?? process.execPath;
+  const nodePath = options.nodePath ?? ownNodePath();
   const launcherPath = options.launcherPath ?? shippedLauncherPath();
   const hailUser = options.hailUser ?? userInfo().username;
   const rule = sudoersRule(hailUser, runAs.user, nodePath, launcherPath);
@@ -418,7 +421,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   const passwd = options.passwdText ?? (await readFile("/etc/passwd", "utf8").catch(() => ""));
   const hailHome = homeFromPasswd(passwd, hailUser);
   if (hailHome !== null) paths.push(hailHome);
-  paths.push(`/proc/${process.pid}/environ`);
+  paths.push(`/proc/${String(options.pid)}/environ`);
   for (const line of passwd.split(/\r?\n/u)) {
     const user = line.split(":", 1)[0];
     if (user === undefined || user === hailUser || user === runAs.user) continue;

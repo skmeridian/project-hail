@@ -31,6 +31,8 @@ const FIXED: readonly string[] = [
   "http.sslVerify=true",
   "core.attributesFile=/dev/null",
   "http.followRedirects=false",
+  "core.pager=cat",
+  "core.sshCommand=",
 ].flatMap((setting) => ["-c", setting]);
 
 /** The commands of one checkout, one commit by the host and one push that talk to nobody. */

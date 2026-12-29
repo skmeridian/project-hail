@@ -54,6 +54,11 @@ export function sudoArgv(
 }
 
 /** The launcher tsc emits beside this module. Under tsx that file is not there until a build. */
+/** The node program that runs Hail, which is also the one the sudoers rule names. */
+export function ownNodePath(): string {
+  return process.execPath;
+}
+
 export function shippedLauncherPath(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), "runAsLauncher.js");
 }

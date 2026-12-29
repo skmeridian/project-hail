@@ -49,7 +49,7 @@ export async function callRunAs(input: {
       child.stdin?.destroy();
     }
     resolveExit?.(null);
-  }, input.timeoutMs ?? 10_000);
+  }, input.timeoutMs ?? 30_000);
   const code = await new Promise<number | null>((resolve) => {
     resolveExit = resolve;
     child.on("error", () => resolve(null));

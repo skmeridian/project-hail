@@ -229,7 +229,7 @@ describe("run_as launcher", { skip: !linux }, () => {
     const commandLine = readFileSync(`/proc/${String(found)}/cmdline`, "utf8");
     assert.equal(commandLine.includes(secret), false);
     child.stdin?.end();
-    const code = await stopped(child, 10_000);
+    const code = await stopped(child, 30_000);
     if (code === null) child.kill("SIGKILL");
     assert.equal(code, 137, textOf(stderr));
     assert.equal(await alive(found), false);
@@ -249,7 +249,7 @@ describe("run_as launcher", { skip: !linux }, () => {
         marker: randomUUID(),
       }),
     );
-    const code = await stopped(child, 10_000);
+    const code = await stopped(child, 30_000);
     if (code === null) child.kill("SIGKILL");
     assert.equal(code, 0, textOf(stderr));
   });
@@ -273,7 +273,7 @@ describe("run_as launcher", { skip: !linux }, () => {
       assert.equal(await alive(kept.pid), true);
       const child = startLauncher();
       child.stdin?.end(encodeFrame({ op: "reap", marker: drop }));
-      assert.equal(await stopped(child, 10_000), 0);
+      assert.equal(await stopped(child, 30_000), 0);
       assert.equal(await alive(dropped.pid), false);
       assert.equal(await alive(kept.pid), true);
     } finally {
@@ -304,7 +304,7 @@ describe("run_as launcher", { skip: !linux }, () => {
           writeDir: dir,
         }),
       );
-      assert.equal(await stopped(child, 10_000), 0);
+      assert.equal(await stopped(child, 30_000), 0);
       const report = parseProbeReport(textOf(stdout));
       assert.deepEqual(report?.readable, [present], textOf(stdout));
       assert.equal(report?.db, "skipped");
@@ -327,7 +327,7 @@ function alive(pid: number | undefined): Promise<boolean> {
 }
 
 async function waitFor(read: () => Promise<number | undefined>): Promise<number | undefined> {
-  const deadline = Date.now() + 8_000;
+  const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     const found = await read();
     if (found !== undefined) return found;

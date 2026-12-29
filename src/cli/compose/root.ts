@@ -214,6 +214,7 @@ export async function composeWorker(
     capabilities: options.capabilities,
     warn: options.warn,
     platform: runtime.platform,
+    pid: runtime.pid,
     env: runtime.env,
     ...(options.configOrigin === undefined ? {} : { configOrigin: options.configOrigin }),
   });
