@@ -22,6 +22,14 @@ export const GONE_MS = 5 * 60_000;
 export const REOPEN_LOOK_MS = 6 * 60 * 60_000;
 const REOPEN_FOR_MS = 14 * 24 * 60 * 60_000;
 
+/** What the consent of a pull request says about a change by somebody else. */
+export interface ForeignChange {
+  readonly head: string;
+  readonly by: string | null;
+  /** Of Hail's own wording. */
+  readonly detail: string;
+}
+
 /** What the look at the issue lends to this work. */
 export interface FollowSteps {
   /** Writes the row from the revision that was read. False: it has moved on. */
@@ -31,7 +39,7 @@ export interface FollowSteps {
   /** Says a stored reason on the issue, once a round. */
   tell(reason: string): Promise<void>;
   /** Says on the pull request that somebody else changed its branch, once per head. */
-  changed(pull: PullRequest): Promise<void>;
+  changed(pull: PullRequest, by: ForeignChange): Promise<void>;
 }
 
 /** Null: the row has moved on. */
@@ -114,10 +122,29 @@ export async function followPull(
     const { to, code, sentence, patch } = await mergedEnd(scope, row, pull);
     return finish(to, code, sentence, patch);
   }
-  // Only this look can say it: a job of the pull request itself writes nothing without consent.
-  const consent = await scope.deps.readConsent(pull.ref);
-  if (consent.ownBuild === true && consent.reason === "foreign-commit") await steps.changed(pull);
+  await sayForeign(scope, steps, pull);
   return goesOn(scope, steps, row);
+}
+
+/** Says it when somebody else changed the branch. A job of the pull request itself writes nothing without consent. */
+async function sayForeign(scope: BuildScope, steps: FollowSteps, pull: PullRequest): Promise<void> {
+  const { foreign, detail = "" } = await scope.deps.readConsent(pull.ref);
+  // The head that was judged: another one may have arrived since `pull` was read.
+  if (foreign !== undefined) await steps.changed(pull, { ...foreign, detail });
+}
+
+/**
+ * The same for a build that has ended while its pull request is open: there a
+ * person can still set the label, and has to hear why it does not count.
+ */
+export async function lookAtEnded(
+  scope: BuildScope,
+  steps: FollowSteps,
+  row: BuildItem,
+): Promise<void> {
+  if (row.state !== "stopped" || row.pullNumber === null) return;
+  const pull = await readPull(scope, row.pullNumber);
+  if (pull?.state === "open") await sayForeign(scope, steps, pull);
 }
 
 /** What a merge means for the build, wherever it is seen: only one into the default branch is the end that was wanted. */

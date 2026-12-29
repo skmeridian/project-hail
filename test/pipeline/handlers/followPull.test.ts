@@ -354,12 +354,16 @@ describe("following the pull request of a build", () => {
     const run = async (dieAt: number, after: boolean) => {
       const t = await opened();
       let reason: ConsentReason = "foreign-commit";
+      const judged = (): string => t.host.peekPr(t.ref).headSha;
       Object.assign(t.s.w.deps, {
         readConsent: () =>
           Promise.resolve({
             ...{ mode: "label", granted: false, authorTrusted: true, ownBuild: true, reason },
+            ...(reason === "foreign-commit" ? { foreign: { head: judged(), by: "7044" } } : {}),
+            detail: "an account that may not opt in changed the branch",
           }),
       });
+      t.host.addAccount({ id: "7044", login: "stranger" });
       Object.assign(t.life, { dieAt, after });
       t.s.w.clock.advance(31 * MINUTE);
       await t.s.look();
@@ -370,6 +374,7 @@ describe("following the pull request of a build", () => {
       const at = `write ${String(dieAt)}, ${String(after)}`;
       assert.equal(told().length, 1, at);
       assert.match(told()[0] ?? "", /take the label `bot` off and set it again/u);
+      assert.match(told()[0] ?? "", /The account is `stranger` \(id `7044`\)\./u);
       assert.deepEqual([t.said(), (await t.s.row(12)).state], [[], "open"], at);
       const [comment] = t.host.peekComments({ kind: "pr", ...t.ref });
       assert.deepEqual(
@@ -390,6 +395,58 @@ describe("following the pull request of a build", () => {
     assert.ok(writes > 1);
     for (let dieAt = 1; dieAt <= writes; dieAt += 1)
       for (const after of [true, false]) await run(dieAt, after);
+  });
+
+  /** A consent that names a change by somebody else at `head`. */
+  const foreignAt = (t: Opened, head: string, by: string | null) => {
+    const decision = {
+      ...{ mode: "label", granted: false, authorTrusted: true, ownBuild: true },
+      ...{ reason: "foreign-commit", foreign: { head, by } },
+      detail: "a change of the branch names no account",
+    };
+    Object.assign(t.s.w.deps, { readConsent: () => Promise.resolve(decision) });
+  };
+  const told = (t: Opened): string[] =>
+    t.host.peekComments({ kind: "pr", ...t.ref }).map(({ body }) => body);
+
+  it("names the head that the consent was judged at, and says when nobody is named", async () => {
+    const t = await opened();
+    foreignAt(t, "e".repeat(40), null);
+    await t.goesOn(1);
+    const [text = "", ...more] = told(t);
+    assert.deepEqual(more, []);
+    assert.match(
+      text,
+      /at e{12}: a change of the branch names no account\. The code host names nobody/u,
+    );
+    const said = await toldChanges(t.s.w.deps.effects, `octo-org/widgets#${String(NUMBER)}`);
+    assert.deepEqual(
+      said.map(({ head }) => head),
+      ["e".repeat(40)],
+    );
+  });
+
+  it("comes at once with the event, also when the build has ended or building is off", async () => {
+    for (const state of ["open", "stopped"] as const) {
+      for (const enabled of [true, false]) {
+        const t = await opened({}, { enabled });
+        if (state === "stopped") {
+          const row = await t.s.row(12);
+          const patch = { reason: "build-opening-expired", nextTryAt: null };
+          await t.s.items.compareAndSet(t.s.key(12), "open", row.revision, "stopped", patch);
+        }
+        foreignAt(t, COMMIT, "7044");
+        const [look, ...others] = await t.event("pr.labeled");
+        const at = `${state}, ${String(enabled)}`;
+        assert.ok(look !== undefined, at);
+        assert.deepEqual(others, [], at);
+        await t.s.look();
+        await t.s.look();
+        assert.equal(told(t).length, 1, at);
+        assert.match(told(t)[0] ?? "", /one whose name Hail could not read \(id `7044`\)/u);
+        assert.equal((await t.s.row(12)).state, state, at);
+      }
+    }
   });
 
   it("does not bring back a split that ended because of the closing", async () => {

@@ -116,7 +116,8 @@ export type OwnHistory =
   /** Whether these accounts may opt in decides. */
   | { readonly kind: "ask"; readonly accounts: readonly string[] }
   | { readonly kind: "late" }
-  | { readonly kind: "foreign"; readonly detail: string };
+  /** `by` is the account id behind the change; null when nobody can be named. */
+  | { readonly kind: "foreign"; readonly detail: string; readonly by: string | null };
 
 const CUT_OFF = "the changes of the branch are not complete";
 const GAP = "the changes of the branch do not follow one another";
@@ -144,13 +145,13 @@ export function judgeOwnHistory(
     // What lies below is covered as well, whatever the list says about it.
     if (seen.has(change.after)) break;
     const id = change.actorId ?? "";
-    if (id === "") return { kind: "foreign", detail: NOBODY };
+    if (id === "") return { kind: "foreign", detail: NOBODY, by: null };
     if (!selfIds.includes(id)) accounts.add(id);
-    else if (!recorded.has(change.after)) return { kind: "foreign", detail: NO_RECORD };
+    else if (!recorded.has(change.after)) return { kind: "foreign", detail: NO_RECORD, by: id };
     if (change.kind === "created") break;
     const older = history.changes[index + 1];
-    if (older === undefined) return { kind: "foreign", detail: CUT_OFF };
-    if (change.before !== older.after) return { kind: "foreign", detail: GAP };
+    if (older === undefined) return { kind: "foreign", detail: CUT_OFF, by: null };
+    if (change.before !== older.after) return { kind: "foreign", detail: GAP, by: null };
   }
   return accounts.size === 0 ? { kind: "ok" } : { kind: "ask", accounts: [...accounts] };
 }

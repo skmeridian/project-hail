@@ -265,9 +265,10 @@ async function readOwnConsent(
   const { at } = optIn;
   const granted = (): Promise<ConsentDecision> => unlessStopped(deps, pr, decided("granted"), at);
   // A stop says more than a foreign push: a person asked for it.
-  const foreign = async (detail: string): Promise<ConsentDecision> => {
+  const foreign = async (detail: string, by: string | null): Promise<ConsentDecision> => {
     const decision = await granted();
-    return decision.granted ? decided("foreign-commit", detail) : decision;
+    if (!decision.granted) return decision;
+    return { ...decided("foreign-commit", detail), foreign: { head: pull.headSha, by } };
   };
   try {
     if (!(await allowed(optIn.actor))) {
@@ -285,10 +286,10 @@ async function readOwnConsent(
     if (verdict.kind === "late") {
       return decided("unreadable", "the changes of the branch do not reach its head yet", MOVED);
     }
-    if (verdict.kind === "foreign") return await foreign(verdict.detail);
+    if (verdict.kind === "foreign") return await foreign(verdict.detail, verdict.by);
     for (const id of verdict.kind === "ask" ? verdict.accounts : []) {
       if (!(await allowed({ login: "", id }))) {
-        return await foreign("an account that may not opt in changed the branch");
+        return await foreign("an account that may not opt in changed the branch", id);
       }
     }
   } catch (err) {

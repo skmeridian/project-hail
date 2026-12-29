@@ -132,6 +132,21 @@ test("an agent that only ran the repair turn counts as an author too", async () 
   assert.deepEqual(row?.detail?.["runners"], ["alpha", "beta"]);
 });
 
+test("who built the change does not review it after somebody else fixed it", async () => {
+  const three = [...TWO, fakeRunner("gamma")];
+  const w = world({ runners: three, roleRunners: ["alpha"], failover: ["beta", "gamma"] });
+  const build = { runners: ["beta"], startHead: w.head(), commits: [w.head()], build: true };
+  await w.effects.reserve(THREAD, FIX_AUTHOR_EFFECT, w.head());
+  await w.effects.confirm(THREAD, FIX_AUTHOR_EFFECT, w.head(), build);
+  w.agents.script(reviewed("changes"));
+  w.agents.script(fixed);
+  await review(w);
+  await fix(w);
+  w.agents.script(reviewed("pass"));
+  await review(w);
+  assert.deepEqual(ranOn(w), ["alpha", "alpha", "gamma"]);
+});
+
 test("with one agent the review stops with one notice that says what to change", async () => {
   const w = await afterFix({});
   const outcome = await review(w);

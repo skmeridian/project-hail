@@ -13,6 +13,7 @@ import type { PlanAnswer } from "../types.js";
 import type { BuildReading, BuildScope } from "./buildFacts.js";
 import { ownershipLost } from "./common.js";
 import type { ToldChange } from "../consent/ownBuild.js";
+import type { ForeignChange } from "./followPull.js";
 import type { HandlerDeps } from "./deps.js";
 import { effect, EffectUnsettledError, markDone, SHADOW_FLAG } from "./effect.js";
 import { requireAbsent } from "./postAbsent.js";
@@ -160,6 +161,13 @@ export async function toldChanges(
   });
 }
 
+/** The account behind a change, as text that mentions nobody. The name only helps a person; the id is the fact. */
+async function accountName({ host, repo }: BuildScope, id: string): Promise<string> {
+  const account = await host.identity.account?.(id, repo).catch(() => null);
+  const login = (account?.login ?? "").replace(/[^\w.[\]-]/gu, "").slice(0, 80);
+  return `The account is ${login === "" ? "one whose name Hail could not read" : `\`${login}\``} (id \`${id.replace(/[^\w=-]/gu, "")}\`)`;
+}
+
 /**
  * Says on the pull request, once per head, that its branch was changed by
  * somebody whose word does not count, and what a person can do. Hail does
@@ -168,7 +176,8 @@ export async function toldChanges(
 export async function sayChanged(
   scope: BuildScope,
   ctx: HandlerContext,
-  { ref, headSha }: PullRequest,
+  { ref }: PullRequest,
+  { head: headSha, by, detail }: ForeignChange,
 ): Promise<void> {
   const { consent } = scope.settings;
   const how =
@@ -178,8 +187,9 @@ export async function sayChanged(
         ? `write \`${consent.on}\``
         : null;
   const people = mentionsOf(scope);
+  const who = by === null ? "The code host names nobody for it" : await accountName(scope, by);
   const text = [
-    `Hail stopped working on this pull request at ${headSha.slice(0, 12)}: the branch was changed by an account that may not opt pull requests in, or in a way Hail has no record of.`,
+    `Hail stopped working on this pull request at ${headSha.slice(0, 12)}: ${detail}. ${who}.`,
     how === null
       ? "Undo that change, or close this pull request and set the label on the issue again."
       : `Look at the change first. If it is good, ${how}. That needs a person who may opt pull requests in, and it covers the branch up to that commit.`,

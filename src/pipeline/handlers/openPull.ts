@@ -291,7 +291,8 @@ async function recordBuild(scope: BuildScope, row: BuildItem, pull: PullRequest)
   const runners = builders.length > 0 ? [...builders] : ["unknown"];
   // It is only a note: when it was begun, it may be finished.
   const probe = () => Promise.resolve({ happened: true as const, value: undefined });
-  await markDone(scope.deps, scope, key, { runners, startHead: base, commits: [commit] }, probe);
+  const detail = { runners, startHead: base, commits: [commit], build: true };
+  await markDone(scope.deps, scope, key, detail, probe);
 }
 
 /**

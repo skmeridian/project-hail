@@ -21,7 +21,7 @@ import { readPr } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { logIgnoredSpec, withIgnoredSpecNote } from "./ignoredSpec.js";
 import { agentStepDeps } from "./ports.js";
-import { authorsOf } from "./fixAuthor.js";
+import { authorsOf, buildersOf } from "./fixAuthor.js";
 import { waitNotices } from "./pausedNotice.js";
 import { finishLostRound } from "./fixRecovery.js";
 import type { BaseChanges, StepHandler, TakenName } from "./ports.js";
@@ -251,7 +251,14 @@ export function createReviewHandler(kit: HandlerDeps): StepHandler {
     }
 
     const authors =
-      settings.distinctFromFixer === "off" ? [] : await authorsOf(deps, threadKey, headSha);
+      settings.distinctFromFixer === "off"
+        ? []
+        : [
+            ...new Set([
+              ...(await authorsOf(deps, threadKey, headSha)),
+              ...(await buildersOf(deps, threadKey)),
+            ]),
+          ];
     const nonce = deps.newNonce();
     const base = await readReviewedBase(scope, pull, diff, log);
     const instructions = await deps.instructionsFor(pull);

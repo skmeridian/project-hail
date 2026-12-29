@@ -18,11 +18,11 @@ The person who opted the issue in has opted the pull request in too. This holds 
 - No `off` stands. It is always newer than the opt-in of the issue, so only a person's own opt-in after it lifts it.
 - Every change of the branch since it was created was made by Hail and is on record, or by an account that may opt in. Who a commit names as its author says nothing.
 
-When somebody else changed the branch, Hail does nothing on the pull request but say so, once for each head. A person who may opt in can accept the change by opting in again after that comment. That covers the branch up to the head that the comment names. Whatever was pushed later is judged by itself, also when it arrived before the label.
+When somebody else changed the branch, Hail does nothing on the pull request but say so, once for each head, with the account that made the newest change it does not accept. A person who may opt in can accept the change by opting in again after that comment. That covers the branch up to the head that the comment names. Whatever was pushed later is judged by itself, also when it arrived before the label.
 
 Hail's own account gets no role from this. Its pull request is not trusted text: the configuration in its checkout is not used, and it cannot approve, command or lift a hold. The person who opted the issue in may approve it like anybody else.
 
-The agent that built the change is recorded as its author, so `review.distinct_from_fixer` keeps it from reviewing its own work.
+The agents that built the change are recorded as its authors. `review.distinct_from_fixer` keeps them from reviewing the pull request for as long as it is open, also after another agent fixed something: almost all of the change stays theirs.
 
 ## Consequences
 

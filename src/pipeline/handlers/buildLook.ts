@@ -35,7 +35,7 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
-import { endedByClosing, followPull, reopenLookAt, reopenPull } from "./followPull.js";
+import { endedByClosing, followPull, lookAtEnded, reopenLookAt, reopenPull } from "./followPull.js";
 import type { FollowSteps } from "./followPull.js";
 import { beginOpening, openPull } from "./openPull.js";
 import type { OpenSteps } from "./openPull.js";
@@ -100,7 +100,9 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
     // What has begun on the code host is still brought to its end.
     const key = { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug };
     const row = await planning.items.get({ ...key, issue: thread.number });
-    if (row === null || !(isBegun(row) || endedByClosing(row) || owesWord(row))) return off();
+    // One that has ended with a pull request: a person may have set the label on that.
+    const known = row !== null && row.state === "stopped" && row.pullNumber !== null;
+    if (row === null || !(isBegun(row) || known || owesWord(row))) return off();
   }
   const denied = ({ notNow }: { readonly notNow?: boolean }): Outcome => {
     if (notNow === true) throw ownershipLost();
@@ -926,6 +928,7 @@ async function carryOut(
   const { code, sentence } = decision;
   switch (decision.kind) {
     case "ignore":
+      if (row !== null) await lookAtEnded(scope, followSteps(look), row);
       if (row !== null && endedByClosing(row)) {
         const step = await reopened(look, row);
         if (step !== "no") return step;
@@ -937,6 +940,7 @@ async function carryOut(
         ? movedOn(look)
         : followed(look, await followPull(scope, followSteps(look), row));
     case "keep": {
+      if (row !== null) await lookAtEnded(scope, followSteps(look), row);
       if (row !== null && endedByClosing(row)) {
         const step = await reopened(look, row);
         if (step !== "no") return step;
@@ -1008,9 +1012,9 @@ const followSteps = (look: Look): FollowSteps => ({
     });
   },
   tell: (reason) => tell(look, reason),
-  changed: async (pull) => {
+  changed: async (pull, by) => {
     await look.ctx.heartbeat();
-    await sayChanged(look.scope, look.ctx, pull);
+    await sayChanged(look.scope, look.ctx, pull, by);
   },
 });
 

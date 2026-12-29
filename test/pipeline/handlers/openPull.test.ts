@@ -168,7 +168,13 @@ async function assertMayGoOn(t: Saved, name: string): Promise<void> {
   const recorded = await deps.effects.list("fix-author", { threadKey });
   assert.deepEqual(
     recorded.map(({ key, state, detail }) => [key, state, detail]),
-    [[COMMIT, "confirmed", { runners: ["agent-a"], startHead: BASE, commits: [COMMIT] }]],
+    [
+      [
+        COMMIT,
+        "confirmed",
+        { runners: ["agent-a"], startHead: BASE, commits: [COMMIT], build: true },
+      ],
+    ],
     name,
   );
   const at = "2026-01-02T09:00:00Z";

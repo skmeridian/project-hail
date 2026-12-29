@@ -51,6 +51,13 @@ export interface ConsentDecision {
   readonly listedBot?: true;
   /** Hail built the pull request from an issue. Set on every decision about it. */
   readonly ownBuild?: true;
+  /**
+   * Set with `ownBuild` and the reason `foreign-commit`: the head that was
+   * judged, and the account id behind the newest change that the opt-in does
+   * not allow. Null: the code host named nobody, or the list of changes
+   * itself cannot be followed; `detail` says which.
+   */
+  readonly foreign?: { readonly head: string; readonly by: string | null };
   readonly reason: ConsentReason;
   /** Host-written detail for logs. Never contains untrusted text. */
   readonly detail?: string;

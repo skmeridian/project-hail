@@ -174,10 +174,8 @@ describe("consent on a pull request that Hail built", () => {
     assert.equal(await reasonOf(byRole), "foreign-commit");
     assert.equal(await reasonOf({ ...byRole, roles: ["1777"] }), "granted");
     assert.equal(await reasonOf({ ...byRole, roles: "throw" }), "unreadable");
-    assert.equal(
-      await reasonOf(at(FOREIGN, change(BUILT, FOREIGN, undefined, 10))),
-      "foreign-commit",
-    );
+    const nobody = await decide(at(FOREIGN, change(BUILT, FOREIGN, undefined, 10)));
+    assert.deepEqual([nobody.reason, nobody.foreign?.by], ["foreign-commit", null]);
     // A record that was damaged says nothing about whose the commit is.
     const damaged = record(BUILT, { detail: { commits: "all" } });
     assert.equal(await reasonOf({ records: [damaged] }), "unreadable");
@@ -189,7 +187,9 @@ describe("consent on a pull request that Hail built", () => {
       records: [record(BUILT), record(FIXED)],
       changes: [change(FOREIGN, FIXED, HAIL, 11), change(BUILT, FOREIGN, "1666", 10), CREATED],
     };
-    assert.equal(await reasonOf(world), "foreign-commit");
+    const { reason, foreign } = await decide(world);
+    assert.equal(reason, "foreign-commit");
+    assert.deepEqual(foreign, { head: FIXED, by: "1666" }, "who pushed, at the head that was read");
   });
 
   it("lets a person's label cover the head that the notice before it named, and nothing after", async () => {
