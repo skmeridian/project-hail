@@ -34,6 +34,7 @@ export interface SnapshotEntry {
     readonly forThisHead: boolean;
     readonly at: Date;
   }[];
+  /** A whole sentence that says what a person can do. */
   readonly command: string | null;
   readonly kind: "pull-request" | "issue";
   /** Of a pull request: whether Hail only looks. Null: an issue, or not known. */
@@ -88,9 +89,23 @@ function reviewSource(source: string): SnapshotEntry["reviews"][number]["source"
 const reviewVerdict = (verdict: string): SnapshotEntry["reviews"][number]["verdict"] =>
   verdict === "pass" || verdict === "changes" ? verdict : "other";
 
-/** What a person can do. It holds a word that the repository chose, so its length and signs are looked at. */
-const plainCommand = (command: string | null): string | null =>
-  command === null || command.length > 300 || /\p{C}/u.test(command) ? null : command;
+/** A word of a fixed sentence, or a command word that looks like one. */
+const PLAIN_WORD = /^[(<]?[a-z0-9/][a-z0-9:._/'-]{0,63}[)>,:]?$/iu;
+/** What stands there when the repository chose a command word that is not plain. */
+const SEE_NOTICE = "use the command in Hail's notice";
+
+/**
+ * What a person can do. It holds a word that the repository chose, which can
+ * be any text without a space. So only words of a narrow shape get out.
+ */
+function plainCommand(command: string | null): string | null {
+  if (command === null) return null;
+  return command.split(" ").every((part) => PLAIN_WORD.test(part)) ? command : SEE_NOTICE;
+}
+
+/** The most reviews and parts of one entry. */
+const MOST_REVIEWS = 10;
+const MOST_PARTS = 20;
 
 /** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. */
 export function workerStateOf({
@@ -126,7 +141,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     since: status.since,
     next: status.next?.at ?? null,
     doingSince: status.doing === null ? null : (facts.agent?.startedAt ?? null),
-    reviews: facts.reviews.map(({ source, verdict, head, at }) => ({
+    reviews: facts.reviews.slice(0, MOST_REVIEWS).map(({ source, verdict, head, at }) => ({
       source: reviewSource(source),
       verdict: reviewVerdict(verdict),
       forThisHead: head === facts.head,
@@ -154,14 +169,18 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     next: status.nextLookAt,
     doingSince: status.doing === null ? null : (facts.agent?.startedAt ?? null),
     reviews: [],
-    command: plainCommand(status.command),
+    command: plainCommand(
+      status.command === null ? null : `comment on the issue: ${status.command}`,
+    ),
     kind: "issue",
     shadow: null,
     waitsFor: status.waitsFor,
     pullRequest: facts.pullNumber,
     parent: facts.parentIssue,
     part: facts.part,
-    parts: facts.parts.map(({ number, issue, done }) => ({ number, issue, done })),
+    parts: facts.parts
+      .slice(0, MOST_PARTS)
+      .map(({ number, issue, done }) => ({ number, issue, done })),
   }));
   const counts = (
     states: readonly string[],

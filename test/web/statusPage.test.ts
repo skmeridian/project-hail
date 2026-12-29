@@ -121,6 +121,8 @@ describe("status page", () => {
     assert.doesNotMatch(words(one), /#77 /u);
     assert.match(one, /href="\?repo=octo-org%2Fwidgets" aria-current="page"/u);
     assert.match(words(page(both, "octo-org")), /Nothing of this repository is on this page\./u);
+    const cut = words(statusPage(snapshot(both, 3), { now: AT, repo: "octo-org" }));
+    assert.match(cut, /There is more that it does not show\./u);
   });
 
   it("says how many entries are missing", () => {
@@ -135,11 +137,6 @@ describe("status page", () => {
     assert.match(at(0), /Nothing waits for a person\./u);
     assert.doesNotMatch(at(1), /Nothing waits/u);
     assert.match(at(1), /Nothing of what this page shows waits for a person\./u);
-  });
-
-  it("tells for an issue where the words are to be written", () => {
-    const text = words(page([{ ...ISSUE, state: "needs-answer", command: "bot:answer" }]));
-    assert.match(text, /What to do comment on the issue: bot:answer/u);
   });
 
   it("marks an old snapshot, and shows no entry and no worker of one that is too old", () => {

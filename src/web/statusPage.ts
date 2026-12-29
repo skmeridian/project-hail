@@ -103,12 +103,6 @@ function reviewsOf({ reviews }: SnapshotEntry): string | null {
   return now.map(({ source, verdict }) => `${source}: ${VERDICTS[verdict]}`).join("; ");
 }
 
-/** For a pull request the snapshot has the whole sentence, for an issue only the words. */
-function todoOf({ kind, command }: SnapshotEntry): Markup | string | null {
-  if (command === null || kind === "pull-request") return command;
-  return html`comment on the issue: <code>${command}</code>`;
-}
-
 function card(entry: SnapshotEntry, now: Date): Markup {
   const [group, words] = STATES[entry.state];
   const kind = entry.kind === "issue" ? "Issue" : "Pull request";
@@ -122,7 +116,7 @@ function card(entry: SnapshotEntry, now: Date): Markup {
     row("Waits for", entry.waitsFor === null ? null : `issue #${String(entry.waitsFor)}`),
     row("Part", parent === null ? null : `${String(part ?? "?")} of issue #${String(parent)}`),
     row("Parts", partsOf(entry)),
-    row("What to do", todoOf(entry)),
+    row("What to do", entry.command),
   ];
   return html`<li class="card ${group}">
     <h3>${entry.repository}#${entry.number}</h3>
@@ -181,7 +175,7 @@ function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Marku
   const more =
     missing > 0 ? html`<p class="note">${missing} more are not shown on this page.</p>` : null;
   const none = html`<p>
-    ${chosen === null ? "Hail works on nothing now." : "Nothing of this repository is on this page."}
+    ${chosen === null ? "Hail works on nothing now." : missing > 0 ? "Nothing of this repository is among what this page shows. There is more that it does not show." : "Nothing of this repository is on this page."}
   </p>`;
   return html`${filter(repositories, chosen)}
     <main>

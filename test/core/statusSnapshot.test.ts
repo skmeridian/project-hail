@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { snapshotOf } from "../../src/core/statusSnapshot.js";
 import type { StatusList } from "../../src/core/statusRead.js";
@@ -130,7 +131,7 @@ describe("status snapshot", () => {
           commandLine["state"],
           commandLine["whoActs"],
           commandLine["cause"],
-          commandLine["command"],
+          `comment on the issue: ${String(commandLine["command"])}`,
         ],
       );
     }
@@ -195,7 +196,7 @@ describe("status snapshot", () => {
     const issueDirect = issueStatusOf(issueFacts, now);
     assert.deepEqual(
       [issue.state, issue.who, issue.cause, issue.command],
-      [issueDirect.state, issueDirect.who, issueDirect.cause, issueDirect.command],
+      [issueDirect.state, issueDirect.who, issueDirect.cause, "comment on the issue: bot:answer"],
     );
   });
 
@@ -264,9 +265,38 @@ describe("status snapshot", () => {
       assert.equal(text.includes("launch"), false, code);
       assert.match(text, /"code":"[^"]*budget/u);
     }
-    assert.equal(of("hold", "comment: go").pullRequests.entries[0]?.command, "comment: go");
-    for (const strange of ["x".repeat(301), "a\u202eb"]) {
-      assert.equal(of("hold", strange).pullRequests.entries[0]?.command, null);
+    const said = (command: string) => of("hold", command).pullRequests.entries[0]?.command;
+    for (const word of ["bot:unhold", "/unhold", "team.bot/unhold_now-2"]) {
+      assert.equal(
+        said(`comment on the pull request: ${word}`),
+        `comment on the pull request: ${word}`,
+      );
+    }
+    for (const word of ["x".repeat(66), "a\u202eb", "\u00e4rger", "a&b", "https://a.example?x=1"]) {
+      assert.equal(
+        said(`comment on the pull request: ${word}`),
+        "use the command in Hail's notice",
+      );
+    }
+  });
+
+  it("lets every sentence of `hail status` out as it is", () => {
+    const source = readFileSync(new URL("../../src/core/status.ts", import.meta.url), "utf8");
+    const from = source.indexOf("const RETRY =");
+    const block = source.slice(
+      from,
+      source.indexOf("\n}", source.indexOf("function commandForStop")),
+    );
+    const sentences = [...block.matchAll(/(?:return|[=?:])\s"([^"\n]* [^"\n]*)"/gu)].map(
+      ([, text = ""]) => text.replace(/\{\w+\}/u, "bot:word"),
+    );
+    assert.ok(sentences.length >= 9);
+    const first = list().entries[0];
+    assert.ok(first);
+    for (const command of [...sentences, "merge it on the code host"]) {
+      const entry = { ...first, status: { ...first.status, state: "needs-you" as const, command } };
+      const result = snapshotOf({ ...list(), entries: [entry] }, { everySeconds: 30 });
+      assert.equal(result.pullRequests.entries[0]?.command, command);
     }
   });
 
