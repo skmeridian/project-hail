@@ -112,13 +112,19 @@ function partAtWork(
   });
 }
 
-/** How often a new label looks whether the parts of the earlier split are finished. */
+/** How often a finished issue is looked at again: for parts still at work, or a label time that is unread. */
 export const PARTS_LOOK_MS = 30 * 60_000;
 
 /** A finished row changes only through a label a maintainer set after it was opted in. */
 function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const { optedInAt, facts } = input;
-  if (!optedInAt.ok || row.optedAt === null) return keepAs(row);
+  if (row.optedAt === null) return keepAs(row);
+  // It may be a new label. Taken as none, the issue would lose its next look and the label with it.
+  if (!optedInAt.ok)
+    return {
+      ...say("wait", CODES.unread, "The time of the build label could not be read."),
+      at: new Date(input.now.getTime() + PARTS_LOOK_MS),
+    };
   const again = Date.parse(optedInAt.value);
   if (Number.isNaN(again) || again <= row.optedAt.getTime()) return keepAs(row);
   const consent = mayBuild({ ...facts, plannedDigest: { ok: true, value: null } });

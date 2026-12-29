@@ -83,13 +83,27 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
     return ignore(ctx, EVENT, "build-unsupported", "the code host cannot be asked about issues");
   }
   // The name may belong to another repository by now. The id is the one the issue was stored under.
-  if ((await host.repo.stableId(repo)) !== thread.repoId) {
-    return ignore(ctx, EVENT, "issue-repository-moved", "the name belongs to another repository");
-  }
-  return {
+  const scope: BuildScope = {
     ...{ deps, planning, host, repo, settings, build, now: () => ctx.clock.now() },
     key: { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug, issue: thread.number },
   };
+  if ((await host.repo.stableId(repo)) !== thread.repoId) {
+    if (writeModeOf(host, repo) === "live") await putOff(scope, ctx);
+    return ignore(ctx, EVENT, "issue-repository-moved", "the name belongs to another repository");
+  }
+  return scope;
+}
+
+/** Nothing can be done about this issue now. Its row is not asked for again before a while. */
+async function putOff(scope: BuildScope, ctx: HandlerContext): Promise<void> {
+  const row = await scope.planning.items.get(scope.key);
+  if (row === null) return;
+  const now = scope.now();
+  const due = row.nextTryAt !== null && row.nextTryAt <= now;
+  const planning = row.state === "planning";
+  if (!planning && !due && !wantsSlot({ row }, now)) return;
+  const look: Look = { ...NOTHING_READ, scope, ctx };
+  await move(look, row, planning ? "waiting" : row.state, { nextTryAt: after(now, REFUSED_MS) });
 }
 
 /** One look: what was read, and what this job already did about it. */
@@ -110,6 +124,8 @@ const UNREAD: BuildReading = {
   ...{ read: null, repositoryReadable: { ok: false }, pulls: null },
   roleOf: () => Promise.resolve({ ok: false }),
 };
+
+const NOTHING_READ = { reading: UNREAD, counted: false, asked: false, question: null } as const;
 
 /** Null: a row was written, so decide again. */
 type Step = OutcomeWithFollowUps | null;
@@ -211,7 +227,10 @@ async function wait(
     return done(ctx, code, sentence, again);
   }
   const now = scope.now();
-  const since = isUnread(code) ? (row.unreadWaitAt ?? now) : null;
+  const missing = isUnread(code);
+  // A try that is not due yet read nothing new, so a wait for a fact that began before it goes on.
+  const kept = code === "build-retry-later" ? row.unreadWaitAt : null;
+  const since = missing ? (row.unreadWaitAt ?? now) : kept;
   // What a person was asked, or that a plan is ready, stays the reason of the row.
   const own = row.state === "waiting" || row.state === "planning";
   const patch: BuildItemPatch = {
@@ -223,7 +242,7 @@ async function wait(
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
   const next = at === undefined && !slot ? null : another(look, question);
   if (!(await move(look, row, slot ? "waiting" : row.state, patch, next))) return movedOn(look);
-  if (since !== null && now.getTime() - since.getTime() >= scope.build.unreadWaitMs) {
+  if (missing && now.getTime() - (since ?? now).getTime() >= scope.build.unreadWaitMs) {
     await tell(look, code);
   }
   return done(ctx, code, sentence, slot ? null : next);
@@ -481,7 +500,9 @@ async function setAside(look: Look, error: unknown): Promise<void> {
     return;
   }
   const now = scope.now();
-  if (!planning && !wantsSlot({ row }, now)) return;
+  // One whose next try has come would be asked for again and again, whatever its state is.
+  const due = row.nextTryAt !== null && row.nextTryAt <= now;
+  if (!planning && !due && !wantsSlot({ row }, now)) return;
   const nextTryAt = after(now, RETRY_MS * (row.attempts + 1));
   const next = look.question === null ? null : another(look, look.question);
   if (planning && counted && retryClass === "fatal") {
@@ -653,11 +674,12 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
 export const buildLookHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx);
   if ("summary" in scope) return scope;
-  const look: Look = { scope, ctx, reading: UNREAD, counted: false, asked: false, question: null };
+  const look: Look = { ...NOTHING_READ, scope, ctx };
   try {
     look.reading = await readBuild(scope);
     return await visit(look);
   } catch (error) {
+    if (writeModeOf(scope.host, scope.repo) !== "live") throw error;
     // The first error is the one to report, also when the row cannot be written either.
     const { issue } = scope.key;
     await setAside(look, error).catch(() => {
