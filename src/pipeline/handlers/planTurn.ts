@@ -140,7 +140,6 @@ export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
       await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
     };
     try {
-      await options.onTurn(ticket.turnOf);
       checkout ??= await options.checkouts.acquire({
         ...{ repo, threadKey: job.threadKey, jobId: job.id },
         ...{ branch: options.branch, commit: baseCommit, signal: ctx.signal },
@@ -152,6 +151,12 @@ export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
     if (checkout === null) {
       await giveBack();
       return { kind: "failed", reason: "base-moved", transient: true };
+    }
+    try {
+      await options.onTurn(ticket.turnOf);
+    } catch (error) {
+      await giveBack();
+      throw error;
     }
     const run: TurnRun = {
       prompt,

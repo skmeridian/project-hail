@@ -211,6 +211,11 @@ describe("a look at a labelled issue", () => {
     const job = buildLookJob(s.repo, "another-id", 12, s.repo.forgeId);
     assert.equal((await s.w.run(job)).job.outcome?.reason, "issue-repository-moved");
     assert.equal(s.runs(), 0);
+    const moved = { ...s.key(12), repoId: "another-id" };
+    const opted = { optedAt: new Date(LABELLED), optedBy: "u-mona" };
+    await s.items.insert({ ...moved, state: "waiting", ...opted, nextTryAt: s.w.clock.now() });
+    await s.w.run(job);
+    assert.ok(((await s.items.get(moved))?.nextTryAt ?? 0) > s.w.clock.now(), "it is put off");
   });
 
   it("asks a person once when the plan has a question, and says a new plan's question again", async () => {
@@ -278,6 +283,34 @@ describe("the line of issues", () => {
     s.w.host.addPr({ number: 40, body: "Fixes #12." });
     assert.equal((await s.look()).reason, "build-has-pull-request");
     assert.deepEqual([(await s.row(12)).state, s.runs()], ["stopped", 0]);
+  });
+});
+
+describe("a next try that has come", () => {
+  it("is used up by the look, whether the issue is kept, waits or is not first", async () => {
+    const s = await setup();
+    const past = new Date(s.w.clock.now().getTime() - MINUTE);
+    for (const number of [11, 12, 13]) s.issue(number);
+    await s.stands(11, { state: "ready", nextTryAt: past });
+    await s.look(11);
+    assert.equal((await s.row(11)).nextTryAt, null, "kept");
+    const labels = known(["bot:build", "P0"]);
+    const applied = known(
+      ["bot:build", "P0"].map((label) => ({
+        ...{ label, accountId: known("u-mona"), at: known(LABELLED) },
+      })),
+    );
+    s.issue(13, { labels, applied });
+    await s.stands(12, { nextTryAt: past });
+    await s.stands(13);
+    assert.equal((await s.look(12)).reason, "build-not-next");
+    assert.equal((await s.row(12)).nextTryAt, null, "not first");
+    const full = await setup({ maxOpenPrs: 1 });
+    for (const number of [11, 12]) full.issue(number);
+    await full.stands(11, { state: "building" });
+    await full.stands(12, { nextTryAt: past });
+    assert.equal((await full.look(12)).reason, "build-no-room");
+    assert.equal((await full.row(12)).nextTryAt, null, "waits for room");
   });
 });
 
@@ -370,6 +403,90 @@ describe("a planner that does not come to a plan", () => {
     const row = await s.row(12);
     assert.deepEqual([row.state, row.attempts, row.failure], ["waiting", 0, null]);
     assert.ok(row.nextTryAt !== null && row.nextTryAt > s.w.clock.now());
+  });
+
+  it("comes back by itself when the first look at an issue fails for good", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.w.host.fail("prs.list", new Error("nothing can read this"));
+    const { reason, queued } = await s.look();
+    assert.deepEqual([reason, queued[0]?.["issue"]], ["build-look-failed", 12]);
+    assert.equal(await s.items.get(s.key(12)), null);
+  });
+
+  it("says once that an error before planning lasts, and counts nothing", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12);
+    s.w.host.fail("repo.branchHead", new Error("nothing can read this"));
+    for (let look = 0; look < 9; look += 1) {
+      assert.equal((await s.look()).result, "failed");
+      s.w.clock.advance(11 * MINUTE);
+    }
+    assert.deepEqual(
+      [(await s.row(12)).attempts, s.said.map(({ reason }) => reason)],
+      [0, ["issue-facts-unread"]],
+    );
+  });
+
+  it("says it once although the queue tries again before the next try is due", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12);
+    s.w.host.fail("repo.branchHead", "transient", { times: 1000 });
+    for (let look = 0; look < 100; look += 1) {
+      await s.look();
+      s.w.clock.advance(45_000);
+    }
+    assert.deepEqual(
+      [(await s.row(12)).attempts, s.said.map(({ reason }) => reason)],
+      [0, ["issue-facts-unread"]],
+    );
+  });
+
+  it("writes nothing about an error in shadow mode", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.w.mode = "shadow";
+    s.w.host.fail("prs.list", new Error("nothing can read this"));
+    assert.deepEqual([(await s.look()).result, await s.items.get(s.key(12))], ["failed", null]);
+    await s.stands(12);
+    const { revision } = await s.row(12);
+    assert.equal((await s.look()).result, "failed");
+    assert.equal((await s.row(12)).revision, revision);
+  });
+
+  it("puts off every row whose next try has come, whatever its state, when the look fails", async () => {
+    for (const state of ["stopped", "done", "ready", "split", "open"] as const) {
+      const s = await setup();
+      s.issue(12);
+      await s.stands(12, { state, nextTryAt: s.w.clock.now() });
+      s.w.host.fail("prs.list", new Error("nothing can read this"));
+      await s.look();
+      const row = await s.row(12);
+      assert.equal(row.state, state);
+      assert.ok(row.nextTryAt !== null && row.nextTryAt > s.w.clock.now(), state);
+    }
+  });
+
+  it("counts a paid run that ends in an error that passes", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.answers(PLAN);
+    s.w.host.fail("repo.fileAt", "transient");
+    assert.equal((await s.look()).result, "retry");
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.attempts, row.failure], ["waiting", 1, null]);
+  });
+
+  it("a row that is kept waits for nothing", async () => {
+    const s = await setup();
+    s.issue(12);
+    const past = new Date(s.w.clock.now().getTime() - MINUTE);
+    await s.stands(12, { state: "stopped", nextTryAt: past, unreadWaitAt: past });
+    await s.look();
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.nextTryAt, row.unreadWaitAt], ["stopped", null, null]);
   });
 
   it("knows after a crash whose turn was used", async () => {

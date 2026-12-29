@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+
+import { ownershipWriteFence } from "../../src/core/ownershipFence.js";
+import { PgJobStore } from "../../src/core/queue.js";
+import { runTick } from "../../src/core/tick.js";
+import { createBuildLookTask, dueIssues } from "../../src/pipeline/buildLookTask.js";
+import { openTestDb } from "../core/support/testDb.js";
+import type { TestDb } from "../core/support/testDb.js";
+import { FakeClock } from "../fakes/clock.js";
+import { MemoryLogger } from "../fakes/logger.js";
+
+const WIDGETS = { ref: { forgeId: "main", slug: "octo-org/widgets" }, maxOpenPrs: 2 };
+const GADGETS = { ref: { forgeId: "main", slug: "octo-org/gadgets" }, maxOpenPrs: 2 };
+
+describe("the regular look at issues that wait", () => {
+  let scratch: TestDb;
+  before(async () => {
+    scratch = await openTestDb();
+  });
+  after(async () => {
+    await scratch.close();
+  });
+  beforeEach(async () => {
+    await scratch.db.query("TRUNCATE build_item, job, delivery CASCADE");
+  });
+
+  /** An issue; `tryIn` is the minutes until its next try. */
+  const item = async (
+    issue: number,
+    state: string,
+    more: {
+      readonly repo?: string;
+      readonly repoId?: string;
+      readonly tryIn?: number;
+      readonly held?: string;
+      readonly answered?: boolean;
+    } = {},
+  ) => {
+    const { repo = "octo-org/widgets", repoId = "4711", tryIn, held, answered } = more;
+    await scratch.db.query(
+      `INSERT INTO build_item (forge, repo_id, repo, issue, state, held, next_try_at,
+                               accepted_comment_id, accepted_text_digest, branch, marker)
+       VALUES ('main', $1, $2, $3, $4, $5, now() + make_interval(mins => $6), $7, $8, 'b', 'm')`,
+      [
+        ...[repoId, repo, issue, state, held ?? null, tryIn ?? null],
+        ...(answered === true ? ["77", "d".repeat(64)] : [null, null]),
+      ],
+    );
+  };
+  /** A look at an issue, finished so many minutes ago or in another state. */
+  const look = async (issue: number, minutes: number | "queued" | "claimed", repoId = "4711") => {
+    const key = `issue:main@${repoId}#${String(issue)}`;
+    const state = typeof minutes === "number" ? "done" : minutes;
+    await scratch.db.query(
+      `INSERT INTO job (kind, thread_key, dedupe_key, payload, state, finished_at)
+       VALUES ('run.build-look', $1, $1 || ':run.build-look', '{}', $2, now() - make_interval(mins => $3))`,
+      [key, state, typeof minutes === "number" ? minutes : null],
+    );
+  };
+  const due = async (repos = [WIDGETS, GADGETS]) =>
+    (await dueIssues(scratch.db, repos)).map(({ issue }) => issue);
+
+  it("asks for one issue per repository when the slot is free, the longest unseen first", async () => {
+    await item(1, "waiting");
+    await look(1, 5);
+    await item(2, "waiting");
+    await look(2, 50);
+    await item(3, "waiting", { held: "by-person" });
+    await item(4, "question");
+    await item(5, "stopped");
+    await item(6, "done");
+    await item(7, "waiting", { tryIn: 30 });
+    await item(8, "question", { repo: "Octo-Org/Gadgets", repoId: "4712", answered: true });
+    assert.deepEqual(await due(), [8, 2]);
+    assert.deepEqual(await due([WIDGETS]), [2]);
+    assert.deepEqual(await due([]), []);
+  });
+
+  it("asks for nothing new while the slot is taken, the cap is reached or a look runs", async () => {
+    await item(1, "waiting");
+    await item(2, "ready");
+    assert.deepEqual(await due(), [1]);
+    await item(3, "open");
+    assert.deepEqual(await due(), [], "ready and open fill the two places");
+    await scratch.db.query("UPDATE build_item SET state = 'done' WHERE issue = 3");
+    await item(4, "planning");
+    await look(4, "claimed");
+    assert.deepEqual(await due(), []);
+    await scratch.db.query("DELETE FROM build_item WHERE issue = 4");
+    await look(2, "queued");
+    assert.deepEqual(await due(), []);
+  });
+
+  it("takes up an issue left in planning without a job, before anything else", async () => {
+    await item(1, "waiting", { tryIn: -5 });
+    await item(2, "planning");
+    await look(2, 3);
+    assert.deepEqual(await due(), [2, 1]);
+  });
+
+  it("asks for every issue whose next try has come, whatever it waits for", async () => {
+    await item(1, "waiting", { tryIn: -5 });
+    await item(2, "ready", { tryIn: -5 });
+    await item(3, "question", { tryIn: -5 });
+    await item(4, "waiting", { tryIn: 5 });
+    // A new label on it waits for the parts of its earlier split.
+    await item(5, "stopped", { tryIn: -5 });
+    await item(6, "stopped");
+    assert.deepEqual(await due(), [1, 2, 3, 5]);
+  });
+
+  it("queues each look once, also when two runs meet", async () => {
+    await item(1, "planning");
+    const jobs = new PgJobStore(scratch.db, {
+      ...{ fence: ownershipWriteFence(() => null), onExhausted: () => [] },
+    });
+    const task = createBuildLookTask({
+      ...{ due: () => dueIssues(scratch.db, [WIDGETS]), jobs, defaultForgeId: "main" },
+    });
+    const run = (clock: FakeClock) =>
+      runTick([task], {
+        ...{ capabilities: new Set(), clock, log: new MemoryLogger() },
+        signal: new AbortController().signal,
+      });
+    const clock = new FakeClock();
+    const first = await run(clock);
+    clock.advance(1000);
+    await run(clock);
+    assert.equal(first.tasks[0]?.counts?.["queued"], 1);
+    const { rows } = await scratch.db.query<{ thread_key: string; payload: unknown }>(
+      "SELECT thread_key, payload FROM job",
+    );
+    assert.deepEqual(rows, [
+      {
+        thread_key: "issue:main@4711#1",
+        payload: { issue: 1, repoKey: "octo-org/widgets" },
+      },
+    ]);
+  });
+});
