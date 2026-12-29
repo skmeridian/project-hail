@@ -25,11 +25,13 @@ describe("the files of a plan on a moved base", () => {
 
   it("never takes a file that could not be read as unchanged", () => {
     const unread: PlanFileFact = { path: "src/widget.ts", kind: "unreadable", confined: true };
+    const bare: PlanFileFact = { path: file().path, kind: "text", confined: true };
     for (const [before, tip] of [
       [[unread], [unread]],
       [[file()], [unread]],
       [[unread], [file()]],
       [[file()], []],
+      [[bare], [bare]],
       [[], [file()]],
     ] as const) {
       assert.deepEqual(changedPlanFiles(before, tip), { ok: false });

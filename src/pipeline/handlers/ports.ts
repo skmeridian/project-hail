@@ -41,7 +41,7 @@ import type { StepKey } from "../stepBudget.js";
 import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { PlanRunPorts } from "./planRun.js";
 import type { BaseCheckoutPort } from "./planTurn.js";
-import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { FixCheckout, FixCheckoutPort, FixSettings, PushScan } from "./fixPorts.js";
 import type { BuildCheckoutPort } from "./buildPorts.js";
 import type { BuildAnswerStore } from "../stores/buildAnswers.js";
 import type { ResolvePorts, SyncStepPorts } from "./syncPorts.js";
@@ -336,7 +336,7 @@ export interface PlanningPorts {
   leaveSlot(input: LeaveSlot): Promise<boolean>;
 }
 
-/** What building an issue needs. No handler uses it yet. */
+/** What building an issue needs. */
 export interface BuildingPorts {
   settingsFor(repo: RepoRef): RoleSettings | null;
   readonly checkouts: BuildCheckoutPort;
@@ -344,6 +344,12 @@ export interface BuildingPorts {
   /** `build.corrections`: how often the agent may correct a build that the checks refused. */
   corrections(repo: RepoRef): number;
   maxChangedLines(repo: RepoRef): number;
+  /** `build.max_replans`: how often a moved base may cause a new plan in one round. */
+  maxReplans(repo: RepoRef): number;
+  /** Whether the push policy guards the file as a test. */
+  isTestFile(repo: RepoRef, path: string): boolean;
+  /** The secret scan of everything a build adds. */
+  scanPush(repo: RepoRef, diff: string): PushScan;
 }
 
 /** The `build` section of one repository, resolved. */

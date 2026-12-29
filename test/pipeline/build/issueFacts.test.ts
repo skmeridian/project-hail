@@ -218,6 +218,8 @@ describe("issueFacts", () => {
         replans: 0,
         buildTurn: null,
         buildBase: null,
+        uncheckedSince: null,
+        uncheckedTries: 0,
         round: 1,
         pullHistory: [],
         questionCommentId: null,

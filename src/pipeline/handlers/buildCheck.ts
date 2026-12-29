@@ -8,8 +8,8 @@ import type { BuildCorrection } from "./issuePrompt.js";
 
 /**
  * Why the pull request is to be opened on hold. Only a person lifts a
- * `concern`. The others say nothing against the change: they are over when the required checks of the pull request are green on the base as it is
- * then. The text is for people, never for a log.
+ * `concern`. The others say nothing against the change: they are over
+ * when the required checks of the pull request are green on the base as it is then. The text is for people, never for a log.
  */
 export interface BuildHold {
   readonly kind: "concern" | "red-base" | "known-failures" | "not-proven";
@@ -42,6 +42,8 @@ export interface BuildCheckPorts {
   readonly changed: (commit: string) => Promise<ChangedPaths | null>;
   /** Concerns about the changed files that the approved plan did not name. A protected path is refused by `judge`. */
   readonly holds: (paths: readonly string[]) => Promise<readonly BuildHold[]>;
+  /** Whether the push policy guards the file as a test. */
+  readonly isTestFile: (path: string) => boolean;
   readonly surroundings: (paths: readonly string[]) => Promise<ProofSurroundings>;
   /** The text of a file at the commit. Null: it is not a file there, or too large to read. */
   readonly textAt: (path: string, commit: string) => Promise<string | null>;
@@ -181,14 +183,19 @@ export async function checkBuild(
   const later: BuildHold[] =
     proof.outcome === "not proven here" ? [{ kind: "not-proven", text: proof.reason }] : [];
   // Nothing shows that such a change is right, and it may have taken a test away.
-  const cut: BuildHold[] =
-    proof.outcome === "exempt" && proof.class === "tests" && changed.shortened.length > 0
-      ? [
-          {
-            kind: "concern",
-            text: `It changes only tests and takes lines out of one. (${changed.shortened.slice(0, 3).join(", ")})`,
-          },
-        ]
-      : [];
+  const cut: BuildHold[] = [];
+  if (proof.outcome === "exempt" && proof.class === "tests") {
+    // The push policy looks for a skipped test only in the files that it takes for tests.
+    const unguarded = changed.paths.filter(
+      (path) => !changed.added.includes(path) && !ports.isTestFile(path),
+    );
+    const said = (text: string, paths: readonly string[]): BuildHold => ({
+      ...{ kind: "concern", text: `${text} (${paths.slice(0, 3).join(", ")})` },
+    });
+    if (changed.shortened.length > 0)
+      cut.push(said("It changes only tests and takes lines out of one.", changed.shortened));
+    else if (unguarded.length > 0)
+      cut.push(said("It changes only tests, and one is outside fix.test_paths.", unguarded));
+  }
   return { kind: "good", proof, holds: [...holds, ...cut, ...checks.holds, ...later] };
 }

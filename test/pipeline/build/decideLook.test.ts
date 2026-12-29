@@ -66,6 +66,8 @@ const row = (state: BuildItem["state"] = "waiting", over: Partial<BuildItem> = {
   replans: 0,
   buildTurn: null,
   buildBase: null,
+  uncheckedSince: null,
+  uncheckedTries: 0,
   round: 1,
   pullHistory: [],
   questionCommentId: null,
@@ -388,6 +390,27 @@ describe("decideLook", () => {
     assert.equal(look(ready, [other({ state: "ready" })]).kind, "look at another");
     assert.equal(look(ready, [other({ state: "building" })]).kind, "wait");
     assert.equal(look({ ...ready, openCount: yes(1) }).kind, "wait");
+    // Two that are ready do not lock each other out.
+    const behind = other({ state: "ready" }, place(9));
+    assert.equal(look({ ...ready, maxOpenPrs: 1 }, [behind]).kind, "plan");
+    assert.equal(look({ row: row("waiting"), maxOpenPrs: 1 }, [behind]).code, "build-no-room");
+  });
+
+  it("lets a ready issue go before a waiting one that has no place", () => {
+    const first = place(3);
+    const last = place(9);
+    const both = (maxOpenPrs: number, open: number) => {
+      const more = { maxOpenPrs, openCount: yes(open), facts: planned };
+      const waiting = look({ row: row("waiting"), ...more }, [other({ state: "ready" }, last)]);
+      const ready = look({ row: row("ready"), ...more }, [other({ state: "waiting" }, first)]);
+      return [waiting.code, ready.kind];
+    };
+    assert.deepEqual(both(1, 0), ["build-no-room", "plan"]);
+    assert.deepEqual(both(2, 1), ["build-no-room", "plan"]);
+    // With a place for both the order decides.
+    const [waiting, ready] = both(2, 0);
+    assert.notEqual(waiting, "build-no-room");
+    assert.equal(ready, "look at another");
   });
 
   it("does not plan a changed issue that has an open pull request", () => {
