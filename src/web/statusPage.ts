@@ -191,11 +191,18 @@ function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Marku
  */
 export function statusPage(
   snapshot: StatusSnapshot,
-  options: { readonly now: Date; readonly repo?: string; readonly title?: string },
+  options: {
+    readonly now: Date;
+    readonly repo?: string;
+    readonly title?: string;
+    /** When the snapshot came in from another machine, by the clock of this one. Its age counts from then. */
+    readonly arrivedAt?: Date;
+  },
 ): string {
-  const { now, title = "Hail", repo } = options;
-  const age = now.getTime() - snapshot.readAt.getTime();
-  const read = moment(snapshot.readAt, now);
+  const { now, title = "Hail", repo, arrivedAt } = options;
+  const reportedAt = arrivedAt ?? snapshot.readAt;
+  const age = now.getTime() - reportedAt.getTime();
+  const read = moment(reportedAt, now);
   const useless = age > USELESS_MS || age < -AHEAD_MS;
   const alive = useless
     ? html`<p class="warning">
@@ -206,7 +213,9 @@ export function statusPage(
       ? html`<p class="warning">
           <strong>This may be out of date.</strong> Hail last reported ${read}.
         </p>`
-      : html`<p>${WORKER[snapshot.worker.state]} Read ${read}.</p>`;
+      : html`<p>
+          ${WORKER[snapshot.worker.state]} ${arrivedAt === undefined ? "Read" : "Reported"} ${read}.
+        </p>`;
   const content = useless ? html`<main></main>` : body(snapshot, repo ?? null, now);
   return html`<!doctype html>
     <html lang="en">
