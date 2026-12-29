@@ -124,6 +124,43 @@ describe("GitHubApi: GraphQL", () => {
     );
   });
 
+  it("keeps partial data when a deleted comment node is the only NOT_FOUND error", async () => {
+    const { api, transport } = setup();
+    const answer = { editors: { issue: { id: "issue-1" }, comments: [null] } };
+    transport.onGraphql("viewer", () => ({
+      json: {
+        data: answer,
+        errors: [{ type: "NOT_FOUND", path: ["nodes", 0], message: "deleted comment" }],
+      },
+    }));
+    assert.deepEqual(
+      await api.graphql("query { viewer { login } }", {}, { allowMissingCommentNodes: true }),
+      answer,
+    );
+  });
+
+  it("does not ignore a NOT_FOUND inside a node that exists", async () => {
+    const { api, transport } = setup();
+    transport.onGraphql("viewer", () => ({
+      json: { data: {}, errors: [{ type: "NOT_FOUND", path: ["nodes", 0, "editor"] }] },
+    }));
+    await assert.rejects(
+      api.graphql("query { viewer { login } }", {}, { allowMissingCommentNodes: true }),
+      (error) => isHostError(error, "not_found"),
+    );
+  });
+
+  it("does not ignore a NOT_FOUND outside nodes or any other error", async () => {
+    const { api, transport } = setup();
+    transport.onGraphql("viewer", () => ({
+      json: { data: { viewer: null }, errors: [{ type: "NOT_FOUND", path: ["repository"] }] },
+    }));
+    await assert.rejects(
+      api.graphql("query { viewer { login } }", {}, { allowMissingCommentNodes: true }),
+      (error) => isHostError(error, "not_found"),
+    );
+  });
+
   it("maps error types to host error kinds", async () => {
     for (const [type, kind] of [
       ["FORBIDDEN", "forbidden"],

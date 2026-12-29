@@ -47,9 +47,9 @@ export interface CodeHost {
   readonly labels?: Labels;
   /** Needed only by the planned issue-to-pull-request builder. */
   readonly issues?: Issues;
-  /** Reads an issue for that builder. Nothing calls it yet. Present when `issueSource` is set. */
+  /** Reads an issue for the builder. Present when `issueSource` is set. */
   readonly issueSource?: IssueSource;
-  /** Creates the parts of an issue. Nothing calls it yet. Present when `issueParts` is set. */
+  /** Creates the parts of an issue. Present when `issueParts` is set. */
   readonly issueParts?: IssueParts;
   readonly branchSync?: BranchSync;
   readonly graph?: RepoGraph;

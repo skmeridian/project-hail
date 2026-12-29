@@ -75,8 +75,16 @@ describe("issue intake", () => {
     );
   });
 
-  it("turns labelled, unlabelled, edited, closed and reopened into one job per issue", () => {
-    const actions = ["labeled", "unlabeled", "edited", "closed", "reopened"] as const;
+  it("turns issue lifecycle actions into one job per issue", () => {
+    const actions = [
+      "labeled",
+      "unlabeled",
+      "edited",
+      "closed",
+      "reopened",
+      "deleted",
+      "transferred",
+    ] as const;
     const keys = actions.map((action) => {
       const event = normaliseGitHubEvent({
         event: "issues",
@@ -95,7 +103,7 @@ describe("issue intake", () => {
     });
     assert.deepEqual(
       keys,
-      Array.from({ length: 5 }, () => "issue:github@1#7:run.build-look"),
+      Array.from({ length: actions.length }, () => "issue:github@1#7:run.build-look"),
     );
     const labeled = normaliseGitHubEvent({
       event: "issues",
@@ -141,6 +149,65 @@ describe("issue intake", () => {
     );
   });
 
+  it("looks at plain issue comments of every action, but not own comments or pull comments", () => {
+    const comment = (action: string, pull = false) => ({
+      action,
+      issue: {
+        number: 7,
+        ...(pull ? { pull_request: { url: "https://forge.example/pull/7" } } : {}),
+      },
+      repository,
+      sender: { login: "alice", id: 11 },
+      comment: { id: 9, body: "plain text" },
+    });
+    for (const action of ["created", "edited", "deleted"]) {
+      const event = normaliseGitHubEvent({
+        event: "issue_comment",
+        deliveryId: action,
+        body: comment(action),
+        forgeId: "github",
+        defaultForgeId: "github",
+        buildLook: true,
+      });
+      assert.equal(event?.kind, "run.build-look");
+      assert.equal(event?.payload.issue, 7);
+      assert.equal(event?.payload.body, undefined);
+    }
+    assert.equal(
+      normaliseGitHubEvent({
+        event: "issue_comment",
+        deliveryId: "self",
+        body: comment("created"),
+        forgeId: "github",
+        defaultForgeId: "github",
+        selfAccountIds: new Set(["11"]),
+        buildLook: true,
+      }),
+      null,
+    );
+    assert.equal(
+      normaliseGitHubEvent({
+        event: "issue_comment",
+        deliveryId: "pull",
+        body: comment("created", true),
+        forgeId: "github",
+        defaultForgeId: "github",
+        buildLook: true,
+      })?.kind,
+      "comment",
+    );
+    assert.equal(
+      normaliseGitHubEvent({
+        event: "issue_comment",
+        deliveryId: "off",
+        body: comment("created"),
+        forgeId: "github",
+        defaultForgeId: "github",
+      }),
+      null,
+    );
+  });
+
   it("keeps an unread fact unread in the memory fake", async () => {
     const source = new MemoryIssueSource();
     source.put(
@@ -150,6 +217,7 @@ describe("issue intake", () => {
         issue: {
           repoId: repo.id,
           number: 7,
+          authorId: known("7001"),
           title: "Widgets stick",
           body: unread(),
           state: "open",

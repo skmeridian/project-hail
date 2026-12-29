@@ -13,6 +13,7 @@ const stranger: AccountRole = { accountId: "23", role: "contributor" };
 function view(over: Partial<IssueView> = {}): IssueView {
   return {
     repoId: "42",
+    authorId: k("17"),
     number: 7,
     title: "Fix the widget",
     body: k("It is broken."),
@@ -159,6 +160,7 @@ describe("issueFacts", () => {
           parentOpen: { ok: true, value: true },
           parentLabelOn: { ok: true, value: true },
           parentLabelBy: { ok: true, value: maintainer },
+          labels: { ok: true, value: [] },
           parentMarker: "parent-marker",
           childCreatorId: { ok: true, value: creator },
           childMarker: { ok: true, value: "parent-marker" },
@@ -229,6 +231,7 @@ describe("issueFacts", () => {
         parentOpen: { ok: true, value: true },
         parentLabelOn: { ok: true, value: true },
         parentLabelBy: { ok: true, value: maintainer },
+        labels: { ok: true, value: [] },
         parentMarker: "marker",
         childCreatorId: { ok: true, value: "hail" },
         childMarker: { ok: true, value: "marker" },
@@ -251,6 +254,7 @@ describe("issueFacts", () => {
         parentOpen: { ok: false },
         parentLabelOn: { ok: true, value: true },
         parentLabelBy: { ok: true, value: maintainer },
+        labels: { ok: true, value: [] },
         parentMarker: "parent-marker",
         childCreatorId: { ok: true, value: "hail" },
         childMarker: { ok: true, value: "parent-marker" },

@@ -13,10 +13,12 @@ import {
   formatIssueThreadKey,
   parseIssueThreadKey,
 } from "../../util/threadKey.js";
-import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
+import { decideLook, finished, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
 import type { LookDecision, PlanCause } from "../build/decideLook.js";
+import { partsOfRound } from "../build/splitProgress.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
+import { rankBuilds } from "../build/rankBuilds.js";
 import { maintains } from "../build/facts.js";
 import { createPlanFileReader } from "../build/planFiles.js";
 import { planPaths, readPlanFiles } from "../build/validatePlan.js";
@@ -32,6 +34,7 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
+import { splitWork, unnotedPart } from "./splitWork.js";
 import { agentStepDeps } from "./ports.js";
 import type { HandlerFactory } from "./registry.js";
 
@@ -127,6 +130,7 @@ interface Look {
 const UNREAD: BuildReading = {
   ...{ read: null, repositoryReadable: { ok: false }, pulls: null },
   roleOf: () => Promise.resolve({ ok: false }),
+  issueOf: () => Promise.resolve(null),
 };
 
 const NOTHING_READ = { reading: UNREAD, counted: false, asked: false, question: null } as const;
@@ -176,12 +180,19 @@ async function move(
 const movedOn = ({ scope, ctx }: Look): Step =>
   done(ctx, "build-row-moved", "The issue changed meanwhile.", lookAt(scope, scope.key.issue));
 
+/** Why a part ended when its parent, or a part before it, did. That is said on the parent only. */
+const SAID_ON_PARENT: ReadonlySet<string> = new Set([
+  ...["build-parent-closed", "build-parent-gone", "build-parent-not-opted-in"],
+  "build-part-stopped",
+]);
+
 /** Says a stored reason on the issue once. The row notes it only afterwards; the effect ledger keeps a crash from repeating it. */
 async function tell(look: Look, reason: string): Promise<void> {
   const { scope, ctx } = look;
   const row = await scope.planning.items.get(scope.key);
   if (row === null) return;
   const { round, state, notices } = row;
+  if (row.parentIssue !== null && SAID_ON_PARENT.has(reason)) return;
   if (notices.some((said) => said.reason === reason && said.round === round)) return;
   await ctx.heartbeat();
   // An issue that is gone takes no comment.
@@ -287,11 +298,20 @@ async function stop(
     await ctx.heartbeat();
     await scope.planning.items.insert({ ...scope.key, state: "stopped", reason: code, ...opted });
   } else {
-    const patch = { reason: code, nextTryAt: null, unreadWaitAt: null };
+    const unnoted = row.state === "split" ? await unnotedPart(scope, row) : null;
+    const left =
+      unnoted === null
+        ? {}
+        : { ruling: { concerns: concernsOf(row).map((item) => ({ ...item })), unnoted } };
+    const patch = { reason: code, nextTryAt: null, unreadWaitAt: null, ...left };
     if (!(await move(look, row, "stopped", patch, next))) return movedOn(look);
   }
   await tell(look, code);
-  return done(ctx, code, sentence, row?.state === "planning" ? null : next);
+  // The parts stand on this issue's label, and nothing else tells them.
+  const parts = row === null ? [] : partsOfRound(row).filter((part) => !part.done);
+  const looks = parts.flatMap(({ issue }) => (issue === null ? [] : [lookAt(scope, issue)]));
+  const said = done(ctx, code, sentence, row?.state === "planning" ? null : next);
+  return said === null ? null : { ...said, followUps: [...(said.followUps ?? []), ...looks] };
 }
 
 /** What a row keeps of the label it was opted in with, or null when its time could not be read. */
@@ -361,7 +381,9 @@ function stopCheck({ scope }: Look, textDigest: string, digestOf: DigestOf) {
     if (read === null) return null;
     if (read.kind !== "issue" || read.issue.state === "closed") return "closed";
     const { facts, textDigest: now } = (await digestOf(reading, row)).facts;
-    if (facts.labelOn.ok && !facts.labelOn.value) return "label-gone";
+    const parent = facts.parentConsent.ok ? facts.parentConsent.value : undefined;
+    if (parent === null && facts.labelOn.ok && !facts.labelOn.value) return "label-gone";
+    if (parent && !(parent.open && parent.labelOn)) return "label-gone";
     return now.ok && now.value !== textDigest ? "text-changed" : null;
   };
 }
@@ -647,7 +669,8 @@ async function rule(
       ...{ code, concerns: covered.map((item) => ({ ...item })) },
       ...(asked && approvedBy !== null ? { askedAfter: approvedBy } : {}),
     },
-    ...{ failure: null, nextTryAt: null, unreadWaitAt: null },
+    // Nobody outside tells of a new split, so the regular look finds it although this job dies.
+    ...{ failure: null, nextTryAt: state === "split" ? scope.now() : null, unreadWaitAt: null },
     ...{ questionCommentId: null, questionAt: null },
     // Each plan has its own question, so the same reason is said again for a new one.
     notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
@@ -656,7 +679,7 @@ async function rule(
   const next = another(look, question);
   if (!(await move(look, row, state, patch, next))) return movedOn(look);
   if (isEnd(state)) await tell(look, code);
-  return done(ctx, code, sentence);
+  return done(ctx, code, sentence, state === "split" ? lookAt(scope, scope.key.issue) : null);
 }
 
 /** The concerns a stored plan had when its question was asked. */
@@ -760,6 +783,18 @@ async function carryOut(
   }
 }
 
+/** The parts of a split are created and followed; see `splitWork`. */
+async function followSplit(look: Look): Promise<Step> {
+  const { scope, ctx } = look;
+  const { code, sentence, next } = await splitWork(scope, ctx, {
+    move: (row, to, patch) => move(look, row, to, patch),
+    tell: (reason) => tell(look, reason),
+    look: (issue) => lookAt(scope, issue),
+  });
+  ctx.log.event(EVENT, { reason: code });
+  return { kind: "done", summary: sentence, reason: code, followUps: [...next] };
+}
+
 /** Decides and carries out until the job is over. */
 async function visit(look: Look): Promise<OutcomeWithFollowUps> {
   const { scope, ctx } = look;
@@ -773,11 +808,31 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       decision = decideLook(question.input);
     }
     if (writeModeOf(scope.host, scope.repo) !== "live") {
-      ctx.log.event("build.shadow", { would: decision.kind, reason: decision.code });
+      const rankItem = question.facts.rank;
+      const rank =
+        rankItem !== null &&
+        question.input.rows.every(({ row: other }) => other.issue === scope.key.issue)
+          ? rankBuilds([rankItem], question.input.order)[0]?.place
+          : undefined;
+      ctx.log.event("build.shadow", {
+        would: decision.kind,
+        reason: decision.code,
+        ...(rank === undefined ? {} : { rank }),
+      });
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
-    const step = await carryOut(look, question, row, decision);
-    if (step !== null) return step;
+    const step =
+      row?.state === "split" && decision.kind === "keep"
+        ? await followSplit(look)
+        : await carryOut(look, question, row, decision);
+    if (step !== null) {
+      const parent = row?.parentIssue ?? null;
+      const ended = parent === null ? null : await scope.planning.items.get(scope.key);
+      // The parent decides what comes after a part, so it hears of the end of each.
+      if (parent !== null && ended !== null && finished(ended) && row !== null && !finished(row))
+        return { ...step, followUps: [...(step.followUps ?? []), lookAt(scope, parent)] };
+      return step;
+    }
   }
   const row = await scope.planning.items.get(scope.key);
   if (row?.state === "planning") await move(look, row, "waiting", { reason: "build-paused" });

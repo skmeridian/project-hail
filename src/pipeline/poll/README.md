@@ -2,6 +2,8 @@
 
 **Responsibility:** polling ingest. Compare a repository's pull request listing with what the previous poll saw and turn the difference into the same `NormalisedEvent`s, with the same dedupe keys, that webhooks produce. It is the forge-neutral baseline for an installation without inbound webhooks and a safety net beside them.
 
+Issues have a task of their own, `build.issue-poll:<forge>`, without a cursor. It runs at the forge's polling interval, or every 15 minutes when polling is off, and only while the intake is on. It lists the open issues with the build label (at most 5,000), and asks for a look at each one that is new or that changed since its last look began. An unfinished issue that is missing from a complete list gets a look, too; a list that was cut short says nothing about what is missing. A part of a split carries no label, so it is looked at every 30 minutes. One run asks for at most 50 looks per repository, those that waited longest first. It costs one read of the repository, one per 100 listed issues, and one database query. The comment of a look causes one more look, which writes nothing.
+
 **Run by:** a running worker when it is due, `hail tick`, and `hail poll --once`. Each has one task per polled forge (`ingest.poll:<forge>`), so every forge keeps its own `polling.interval`. The caller can pass `claimRepo`: a repository that another process is polling is then left out of the pass (`poll.repo.busy`). It can also pass `heldId`: a repository whose name is held for confirmation is read once, for a cursor to start from, and then left out (`poll.repo.held`) until it is confirmed. The cursor waits, so the next poll finds what happened meanwhile.
 
 **Allowed dependencies:** `src/core` (types and the database boundary), `src/forge` (types), `src/pipeline/types`, `src/util`.
@@ -15,6 +17,7 @@
 | `pgCursorStore.ts` | `PgPollCursorStore`: the cursors in Postgres (`migrations/141_poll_cursor.sql`), compare-and-set on the revision |
 | `task.ts`          | IO shells: `observeRepo`, `pollRepo`, and `createPollTask` (tick task `ingest.poll`)                             |
 | `unseen.ts`        | `createUnseenTask` (tick task `threads.unseen`): asks about open pull requests that were silent for a day        |
+| `issuePoll.ts`     | `decideIssuePoll`, bounded issue listing, row/last-look SQL, and the separate `build.issue-poll` task            |
 
 ## Events and keys
 

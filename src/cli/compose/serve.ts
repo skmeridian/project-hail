@@ -3,6 +3,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable } from "../../core/db.js";
 import { isRepoIdKnown } from "../../core/repoNames.js";
 import { createGitHubWebhookSource } from "../../forge/github/index.js";
+import { BUILD_LOOK_INTAKE } from "../../forge/issueLook.js";
 import type { WebhookSource } from "../../forge/types.js";
 import { createWebhookHandler } from "../../webhook/handler.js";
 import { createHealthMonitor } from "../../webhook/health.js";
@@ -68,6 +69,7 @@ export async function composeWebhookSources(
         secrets: accepted,
         selfLogins: forge.bot_login === undefined ? [] : [forge.bot_login],
         selfAccountIds: [forge.bot_id],
+        buildLook: BUILD_LOOK_INTAKE,
       }),
     );
   }

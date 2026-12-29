@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { polledRepos } from "../../src/cli/compose/scheduled.js";
+import { issuePollTasksOf, polledRepos } from "../../src/cli/compose/scheduled.js";
 import { EXIT_FAILURE, runCli } from "../../src/cli/run.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { minimal } from "../config/fixtures.js";
+import type { Db } from "../../src/core/db.js";
+import { FakeCodeHost } from "../fakes/fakeCodeHost.js";
+import { MemoryIssueSource } from "../fakes/memoryIssueSource.js";
+import { MemoryLogger } from "../fakes/logger.js";
 import { FakeConfigFiles } from "../fakes/configFiles.js";
 import { testContext } from "./support.js";
 
@@ -60,5 +64,40 @@ describe("polledRepos", () => {
         .sort(),
       ["octo-org/gadgets", "octo-org/widgets"],
     );
+  });
+});
+
+describe("issuePollTasksOf", () => {
+  const forge = (polling: object) => ({
+    ...{ kind: "github", auth: { type: "token", token: "${secret:bot}" }, bot_id: "4000" },
+    ...{ webhook: { enabled: true, secret: "${secret:hook}" }, polling },
+  });
+  const tasks = (intake: boolean | undefined, polling: object) => {
+    const config = parseConfig(
+      minimal({
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_HOOK" },
+        forges: { main: forge(polling) },
+        repos: {
+          "octo-org/widgets": { build: { enabled: true } },
+          "octo-org/gadgets": { build: { enabled: true } },
+          "octo-org/docs": {},
+        },
+      }),
+    );
+    const host = new FakeCodeHost({ issueSource: new MemoryIssueSource() });
+    const forges = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    const base = { forges, db: null as unknown as Db, log: new MemoryLogger() };
+    return issuePollTasksOf(config, base, intake).map(({ task, everyMs }) => [
+      task.id,
+      everyMs / 60_000,
+    ]);
+  };
+
+  it("is one task per code host, at its polling pace, and none while the intake is off", () => {
+    assert.deepEqual(tasks(undefined, { enabled: false }), []);
+    assert.deepEqual(tasks(true, { enabled: false }), [["build.issue-poll:main", 15]]);
+    assert.deepEqual(tasks(true, { enabled: true, interval: "2m" }), [
+      ["build.issue-poll:main", 2],
+    ]);
   });
 });

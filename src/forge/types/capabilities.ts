@@ -86,13 +86,13 @@ export interface ForgeCapabilities {
   readonly branchSync: boolean;
   /**
    * Issues can be read: an open list by label, and one issue with its editors,
-   * label appliers and comments. Nothing calls it yet. Without it the builder
+   * label appliers and comments. The build look handler reads it. Without it the builder
    * cannot be turned on.
    */
   readonly issueSource: boolean;
   /**
    * The parts of an issue can be created, found by a marker, linked to the
-   * parent and closed. Nothing calls it yet. Without it those parts are not created.
+   * parent and closed. The split handler calls create and link only for stored split rows.
    */
   readonly issueParts: boolean;
 }
