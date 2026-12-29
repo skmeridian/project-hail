@@ -1,1 +1,1 @@
-Add tested read-only planner prompt, run recovery, and pinned-base plan validation helpers. The planner remains unwired.
+Added: a tested prompt, run and check for a read-only issue planner. Nothing runs it yet.
