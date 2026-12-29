@@ -56,10 +56,12 @@ export interface LabelTouch {
 
 export interface IssueCommentView {
   readonly id: string;
-  readonly authorId: Known<string>;
+  /** Known null means the host reports a deleted account; unread is separate. */
+  readonly authorId: Known<string | null>;
   /** True when the host says the comment was edited. The editor may still be unread. */
   readonly edited: Known<boolean>;
-  readonly editorId: Known<string>;
+  /** Known null means the host reports a deleted account; unread is separate. */
+  readonly editorId: Known<string | null>;
   readonly editedAt: Known<string>;
   readonly createdAt: Known<string>;
   readonly text: Known<{ readonly value: string; readonly truncated: boolean }>;

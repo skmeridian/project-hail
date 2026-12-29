@@ -244,7 +244,7 @@ describe("GitHub issue reads", () => {
       known: true,
       value: [{ label: "hail", accountId: { known: false }, at: { known: false } }],
     });
-    assert.deepEqual(read.issue.comments[0]?.authorId, { known: false });
+    assert.deepEqual(read.issue.comments[0]?.authorId, { known: true, value: null });
     assert.deepEqual(read.issue.comments[0]?.edited, { known: true, value: false });
     assert.deepEqual(read.issue.comments[0]?.editedAt, { known: false });
     assert.deepEqual(read.issue.comments[0]?.createdAt, {
@@ -252,6 +252,66 @@ describe("GitHub issue reads", () => {
       value: "2026-12-01T02:00:00Z",
     });
     assert.deepEqual(read.issue.comments[0]?.text, { known: false });
+  });
+
+  it("keeps a deleted comment author and editor as known null accounts", async () => {
+    const transport = new StubTransport();
+    const base = `/repos/octo-org/widgets/issues/7`;
+    transport.on("GET", base, { json: issue });
+    transport.on("GET", `${base}/timeline?per_page=100`, { json: [] });
+    transport.on("GET", `${base}/comments?per_page=30`, {
+      json: [
+        {
+          id: 17,
+          user: null,
+          body: "A comment",
+          created_at: "2026-12-01T02:00:00Z",
+          updated_at: "2026-12-01T03:00:00Z",
+        },
+        {
+          id: 18,
+          user: { login: "octocat" },
+          body: "Another one",
+          created_at: "2026-12-01T02:00:00Z",
+          updated_at: "2026-12-01T03:00:00Z",
+        },
+      ],
+    });
+    transport.onGraphql("lastEditedAt", () =>
+      data({
+        repository: {
+          issue: {
+            lastEditedAt: null,
+            author: user(11),
+            editor: null,
+            comments: {
+              nodes: [
+                {
+                  fullDatabaseId: "17",
+                  lastEditedAt: "2026-12-01T03:00:00Z",
+                  author: { __typename: "User", login: "ghost", databaseId: null },
+                  editor: null,
+                },
+                {
+                  fullDatabaseId: "18",
+                  lastEditedAt: "2026-12-01T03:00:00Z",
+                  author: user(11),
+                  editor: { __typename: "User", login: "octocat" },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    );
+    const result = await source(transport).read({ repo, number: 7 });
+    assert.equal(result.kind, "issue");
+    if (result.kind !== "issue") return;
+    assert.deepEqual(result.issue.comments[0]?.authorId, { known: true, value: null });
+    assert.deepEqual(result.issue.comments[0]?.editorId, { known: true, value: null });
+    // An account without an id is not an answer, so it is not a deleted one.
+    assert.deepEqual(result.issue.comments[1]?.authorId, { known: false });
+    assert.deepEqual(result.issue.comments[1]?.editorId, { known: false });
   });
 
   it("bounds comment text and marks when the planner brief was cut", async () => {

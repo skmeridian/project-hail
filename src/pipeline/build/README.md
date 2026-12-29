@@ -2,12 +2,14 @@
 
 **Responsibility:** pure rules for turning an opted-in issue into a pull request. Nothing calls them.
 
-**Allowed dependencies:** `matchesGlob` from `../aiSkip.ts` and Node crypto for stable hashes of long paths. Callers pass plain facts. This folder does not import configuration.
+**Allowed dependencies:** `matchesGlob` from `../aiSkip.ts` and Node crypto for stable hashes of long paths. `issueFacts.ts` and `decideLook.ts` also read types and `optInStands` from `src/core/buildItems.ts` and types from `src/forge`. Callers pass plain facts. This folder does not import configuration.
 
 | File                 | What it holds                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------- |
 | `facts.ts`           | A fact that was read or was not, and whether an account is a maintainer                                 |
 | `mayBuild.ts`        | Whether one issue may be built, bound to the digest of the title and the body                           |
+| `issueFacts.ts`      | One issue as read from the host, turned into the facts the rules take; unread stays unread              |
+| `decideLook.ts`      | One look at an issue: ignore, keep, wait, stop, store, start a new round, look at another, or plan      |
 | `brief.ts`           | Which comments are instructions from a maintainer author and maintainer last editor                     |
 | `rankBuilds.ts`      | The order of opted-in issues, and which part states unblock, wait or stop dependent parts               |
 | `mayStartNext.ts`    | One build at a time, under the cap on open pull requests                                                |

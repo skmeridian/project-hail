@@ -117,6 +117,18 @@ function account(record: JsonRecord, key: "user" | "actor"): Known<string> {
   return known(String(id));
 }
 
+/** A comment's null user is GitHub's deleted account, not a failed issue read. */
+function commentAccount(record: JsonRecord): Known<string | null> {
+  if (!("user" in record)) return unread();
+  if (record["user"] === null) return known(null);
+  const user = record["user"];
+  if (!isRecord(user)) fail('an object or null at "user"');
+  if (user["login"] === "ghost") return known(null);
+  const id = user["id"];
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return unread();
+  return known(String(id));
+}
+
 function bodyOf(record: JsonRecord): Known<string> {
   if (!("body" in record)) return unread();
   const body = record["body"];
@@ -255,7 +267,7 @@ function commentsOf(items: readonly unknown[]): IssueCommentView[] {
       created === null || updated === null ? unread() : known(created !== updated);
     return {
       id: String(id),
-      authorId: account(item, "user"),
+      authorId: commentAccount(item),
       edited,
       editorId: unread(),
       editedAt: edited.known && edited.value && updated !== null ? known(updated) : unread(),
@@ -394,9 +406,16 @@ function timelineMarks(nodes: readonly unknown[]): Mark[] | null {
 interface CommentEdit {
   readonly id: string;
   readonly edited: boolean;
-  readonly authorId: string | null;
-  readonly editorId: string | null;
+  readonly authorId: Known<string | null>;
+  readonly editorId: Known<string | null>;
   readonly editedAt: string | null;
+}
+
+/** Null is the host's answer for a deleted account. Any other shape without an id is unread. */
+function commentActor(value: unknown): Known<string | null> {
+  if (value === null || (isRecord(value) && value["login"] === "ghost")) return known(null);
+  const id = accountId(value);
+  return id === null ? unread() : known(id);
 }
 
 interface ParsedEditors {
@@ -439,8 +458,8 @@ function parseCommentEdits(issue: JsonRecord): readonly CommentEdit[] {
       return {
         id,
         edited: false,
-        authorId: accountId(node["author"]),
-        editorId: null,
+        authorId: commentActor(node["author"]),
+        editorId: unread(),
         editedAt: null,
       };
     }
@@ -450,8 +469,8 @@ function parseCommentEdits(issue: JsonRecord): readonly CommentEdit[] {
     return {
       id,
       edited: true,
-      authorId: accountId(node["author"]),
-      editorId: accountId(editor),
+      authorId: commentActor(node["author"]),
+      editorId: commentActor(editor),
       editedAt,
     };
   });
@@ -538,14 +557,14 @@ function withEditors(
       return {
         ...comment,
         edited: known(false),
-        editorId: edit.authorId === null ? unread() : known(edit.authorId),
+        editorId: edit.authorId,
         editedAt: unread(),
       };
     }
     return {
       ...comment,
       edited: known(true),
-      editorId: edit.editorId === null ? unread() : known(edit.editorId),
+      editorId: edit.editorId,
       editedAt: edit.editedAt === null ? unread() : known(edit.editedAt),
     };
   });

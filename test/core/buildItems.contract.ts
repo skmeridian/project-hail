@@ -52,6 +52,22 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(row?.order, null);
   assert.equal(row?.failure, null);
   assert.equal(row?.optedAt?.getTime(), optedAt.getTime());
+  assert.deepEqual(
+    (await store.list(key)).map(({ issue }) => issue),
+    [key.issue],
+  );
+  const sameRepoSecond = { ...key, issue: 70 };
+  const sameRepoThird = { ...key, issue: 71 };
+  assert.deepEqual(await store.insert({ ...sameRepoSecond, state: "waiting" }), {
+    outcome: "inserted",
+  });
+  assert.deepEqual(await store.insert({ ...sameRepoThird, state: "waiting" }), {
+    outcome: "inserted",
+  });
+  assert.deepEqual(
+    (await store.list(key)).map(({ issue }) => issue),
+    [7, 70, 71],
+  );
 
   const [left, right] = await Promise.all([
     store.compareAndSet(key, "waiting", 0, "planning"),

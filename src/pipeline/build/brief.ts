@@ -15,6 +15,13 @@ export interface BriefComment {
   readonly included: boolean;
 }
 
+/** A comment with what the prompt shows of it. */
+export interface PlanComment extends BriefComment {
+  readonly text: string;
+  readonly at: string;
+  readonly authorId: string;
+}
+
 /**
  * Which comments may be instructions. A comment counts only from a
  * maintainer. Maintainer comments left out are named, by id.

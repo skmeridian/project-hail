@@ -1,15 +1,9 @@
 /** Prompt assembly for the read-only issue planner. */
 import { commentBrief } from "../build/brief.js";
-import type { BriefComment } from "../build/brief.js";
+import type { PlanComment } from "../build/brief.js";
 import type { RenderedPrompt } from "../prompts.js";
 import { renderPlanPrompt } from "./issuePrompt.js";
 import type { IssueBrief, PlanPromptInput } from "./issuePrompt.js";
-
-export interface PlanComment extends BriefComment {
-  readonly text: string;
-  readonly at: string;
-  readonly authorId: string;
-}
 
 export interface PlanPromptRequest extends Omit<PlanPromptInput, "issue"> {
   readonly issue: Omit<IssueBrief, "comments"> & { readonly comments: readonly PlanComment[] };
