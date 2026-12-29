@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import { userInfo } from "node:os";
 import path from "node:path";
 
@@ -339,6 +339,8 @@ export interface RunAsCheckOptions {
   ) => Promise<{ readonly code: number | null; readonly stdout: string }>;
   readonly launcherExists?: () => Promise<boolean>;
   readonly fileExists?: (file: string) => Promise<boolean>;
+  /** Follows every link in a path. Replaced in tests. */
+  readonly realPath?: (file: string) => Promise<string>;
   /** The worker's process id: the agent user must not read its environment. */
   readonly pid: number;
   readonly hailUser?: string;
@@ -516,17 +518,29 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
     );
     return;
   }
-  const writeDir = config.workspace.root;
+  // The worker works in the real folder, so that is the one to look at when a root is a link.
+  const real = options.realPath ?? ((file: string) => realpath(file));
+  const roots: { readonly named: string; readonly real: string }[] = [];
+  for (const root of [config.workspace.root, config.workspace.host_root]) {
+    if (root === undefined) continue;
+    const named = path.resolve(root);
+    const found = await real(named).catch(() => null);
+    if (found === null) {
+      fail(
+        `the folder ${named} could not be looked up. Create it, and let the worker's user read it`,
+      );
+      return;
+    }
+    roots.push({ named, real: found });
+  }
+  const writeDir = config.workspace.root === undefined ? undefined : roots[0]?.real;
   const installPaths = new Set<string>();
-  // Whoever can write a folder above the work or host root can put another in its place.
-  const roots = [config.workspace.root, config.workspace.host_root].filter(
-    (root) => root !== undefined,
-  );
-  for (const from of [
-    nodePath,
-    launcherPath,
-    ...roots.map((root) => path.dirname(path.resolve(root))),
-  ]) {
+  // Whoever can write a folder above a root, or above a link to it, can put another in its place.
+  const above = roots.flatMap(({ named, real: found }) => [
+    path.dirname(named),
+    path.dirname(found),
+  ]);
+  for (const from of [nodePath, launcherPath, ...above]) {
     let parent = path.resolve(from);
     while (parent !== path.dirname(parent)) {
       installPaths.add(parent);
@@ -538,9 +552,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
     paths,
     workerCgroup: await readFile("/proc/self/cgroup", "utf8").then(controlGroupOf, () => null),
     installPaths: [...installPaths],
-    ...(writeDir !== undefined && path.isAbsolute(path.resolve(writeDir))
-      ? { writeDir: path.resolve(writeDir) }
-      : {}),
+    ...(writeDir === undefined ? {} : { writeDir }),
     ...(database === null ? {} : { db: database }),
   };
   const probe =

@@ -31,7 +31,7 @@ export interface IssueFactsInput {
   readonly view: IssueView | { readonly kind: "unread" };
   readonly row: BuildItem | null;
   readonly roleOf: (accountId: string) => Promise<Read<AccountRole>>;
-  readonly hailAccountId: string;
+  readonly hailAccountIds: readonly string[];
   readonly settings: IssueBuildSettings;
   readonly parent: ParentBuildFacts | null;
   readonly openPullRequest: BuildFacts["openPullRequest"];
@@ -62,12 +62,16 @@ function timeOf(value: Known<string>): Date | null {
   return Number.isNaN(time.getTime()) ? null : time;
 }
 
+/** Stands for the author of a comment whose account is gone. It has the form of an id, and no account has it. */
+const NO_ACCOUNT = "0";
+
 type RoleOf = (accountId: string | null) => Promise<Read<AccountRole>>;
 
 async function commentsOf(view: IssueView, role: RoleOf): Promise<Read<readonly PlanComment[]>> {
   if (!view.commentsNext.known || view.commentsNext.value !== null) return unread();
   const comments: PlanComment[] = [];
-  for (const { id, authorId, edited, editorId, createdAt, text } of view.comments) {
+  for (const { id, authorId, edited, editorId, createdAt, text, minimized } of view.comments) {
+    if (minimized.known && minimized.value) continue;
     if (!text.known || !createdAt.known) return unread();
     const lastEditor: PlanComment["lastEditor"] =
       edited.known && !edited.value
@@ -80,7 +84,7 @@ async function commentsOf(view: IssueView, role: RoleOf): Promise<Read<readonly 
       by: authorId.known ? await role(authorId.value) : unread(),
       lastEditor,
       included: true,
-      authorId: (authorId.known ? authorId.value : null) ?? "nobody",
+      authorId: (authorId.known ? authorId.value : null) ?? NO_ACCOUNT,
       at: createdAt.value,
       text: text.value.value,
     });
@@ -196,7 +200,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
             readonly open: boolean;
             readonly appliedBy: AccountRole;
             readonly childCreatorId: string;
-            readonly hailAccountId: string;
+            readonly hailAccountIds: readonly string[];
             readonly childMarker: string;
             readonly parentMarker: string;
           } | null>()
@@ -205,7 +209,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
             open: input.parent.parentOpen.value,
             appliedBy: input.parent.parentLabelBy.value,
             childCreatorId: input.parent.childCreatorId.value,
-            hailAccountId: input.hailAccountId,
+            hailAccountIds: input.hailAccountIds,
             childMarker: input.parent.childMarker.value,
             parentMarker: input.parent.parentMarker,
           });

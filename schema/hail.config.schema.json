@@ -1103,6 +1103,7 @@
         "retry": { "default": "bot:retry", "$ref": "#/$defs/__schema53" },
         "extend": { "default": "bot:extend", "$ref": "#/$defs/__schema53" },
         "approve": { "default": "bot:approve", "$ref": "#/$defs/__schema53" },
+        "answer": { "default": "bot:answer", "$ref": "#/$defs/__schema53" },
         "waive": { "default": "bot:waive", "$ref": "#/$defs/__schema53" },
         "hold": { "default": "bot:hold-merge", "$ref": "#/$defs/__schema53" },
         "default_hold_words": { "default": true, "type": "boolean" },

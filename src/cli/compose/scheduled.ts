@@ -27,6 +27,12 @@ import {
   clearToMerge,
   createClearLookTask,
 } from "../../pipeline/clearLookTask.js";
+import {
+  BUILD_LOOK_EVERY_MS,
+  createBuildLookTask,
+  dueIssues,
+  knownRepos,
+} from "../../pipeline/buildLookTask.js";
 import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
@@ -165,6 +171,30 @@ export function clearLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
   ];
 }
 
+/** The regular look at issues that wait, in live repositories that build. */
+export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  const modeOf = writeModeFor(config);
+  const repos = servedRefs(config).flatMap((ref) => {
+    const build = config.repos[ref.slug]?.build;
+    return build?.enabled === true && modeOf(ref) === "live"
+      ? [{ ref, maxOpenPrs: build.max_open_prs }]
+      : [];
+  });
+  if (repos.length === 0) return [];
+  return [
+    createBuildLookTask({
+      due: async () => {
+        const idOf = async (ref: RepoRef) =>
+          (await forges.get(ref.forgeId).repo.stableId?.(ref)) ?? null;
+        const { known, unread } = await knownRepos(repos, idOf);
+        return { issues: await dueIssues(db, known), unread };
+      },
+      jobs: ingestQueueOf(config, db),
+      defaultForgeId: forges.defaultForgeId,
+    }),
+  ];
+}
+
 /**
  * The right to poll a repository, held as a lock in Postgres, so that every
  * process that polls shares it. The schema is part of the key: two
@@ -285,6 +315,7 @@ export async function runScheduled(
     ...reconcileTasksOf(config, base),
     ...holdReminderTasksOf(config, base),
     ...clearLookTasksOf(config, base),
+    ...buildLookTasksOf(config, base),
     retentionTaskOf(config, base),
   ]);
 }
@@ -302,6 +333,7 @@ export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] 
     ...reconcileTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...clearLookTasksOf(config, base).map((task) => ({ task, everyMs: CLEAR_LOOK_EVERY_MS })),
+    ...buildLookTasksOf(config, base).map((task) => ({ task, everyMs: BUILD_LOOK_EVERY_MS })),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];
 }

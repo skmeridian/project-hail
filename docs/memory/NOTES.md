@@ -26,6 +26,21 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - WSL checks share one `/proc/mounts` selector and ignore only the read-only 9p graphics-driver mount. Run-as startup notices use a per-run nonce hidden from the program; a missing start notice is a launch failure. Files opened for checkout sharing are rechecked by owner, link count, device and inode before chmod. Account-dependent lifecycle coverage remains for a host with `HAIL_TEST_RUN_AS` configured.
 
+---
+
+## 2026-12-28: Hail asks on the issue and reads the answer
+
+State:
+
+- `issueTalk.ts` posts each notice on the issue once per reason, round and plan, through the effect ledger. A question names the plan, its concerns and the command that answers it. The row keeps the comment's id and time; only later comments answer it.
+- A maintainer's `bot:approve` approves exactly the stored plan: the rules run again on the same base with that approval, and no agent runs. From the second plan on the number is needed. `bot:answer` (new, `commands.answer`) makes a new plan. The author's and the last editor's roles are read by account id; a comment that cannot be read makes the issue wait.
+- A split that is only proposed (`build.oversized: propose`) stays a proposal: no approval starts it, `ask` is for that.
+- A comment whose author's account is gone no longer keeps an issue from being planned.
+- An issue that takes no comment (gone, locked) is only logged (`build.notice-refused`).
+- The regular look finds issues by the id of their repository, asked for at each run, so a rename does not lose them.
+
+Next: the parts of a split, then the intake.
+
 ## 2026-12-28: An issue can be looked at and planned, and nothing starts it
 
 ### Current state
@@ -33,13 +48,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - `run.build-look` has a handler (`buildLook.ts`). It reads the issue, stores its row, finds out whose turn it is, plans, and leaves the row `ready`, `split`, `question`, `done` or `stopped`. The intake is still off (`BUILD_LOOK_INTAKE`), so no job of this kind exists.
 - After a run everything is read and decided again before its plan is used. A text that changed meanwhile gets a new plan.
 - Attempts count only real runs: a crash or a time-out of the agent, an answer that cannot be used, and a worker that died. A pause, a refusal and an agent that is not available do not count.
+- The regular look (`build.look`, every 5 minutes) asks for a look at each issue whose next try has come, at a row left in `planning` without a job, and at one issue per repository when one could be planned now.
 - Notices go through `IssueNoticePort`, which only logs. The row notes a notice after it was said.
 - GitHub's issue history has account ids only. The permission lookup finds the login of an id first.
 
 ### Next steps
 
-- The regular look (tick): start a due issue when the slot is free, and take up a row that stayed in `planning`.
-- Notices, answers and approvals as comments on the issue. Then the parts of a split, then the intake.
+- The place in line in the shadow log line: it needs the list of labelled issues, so it comes with the intake.
 - Not decided here: which round number an issue gets when its old row was deleted but its branch still exists. The step that names the branch has to look.
 
 ---

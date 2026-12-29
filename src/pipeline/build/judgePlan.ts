@@ -29,7 +29,10 @@ export interface PlanFacts {
   readonly evidence: Read<PremiseEvidence>;
   /** The issue is unclear or contradicts itself. */
   readonly unclear: Read<boolean>;
-  /** The issue needs money, art or another approval the repository's rules demand. */
+  /**
+   * The issue still needs money, art or another approval the repository's rules
+   * demand. What a maintainer approved with exactly this plan does not count.
+   */
   readonly needsApproval: Read<boolean>;
   /** The plan itself has a question. */
   readonly question: Read<boolean>;
@@ -316,8 +319,7 @@ export function judgePlan(facts: PlanFacts, rules: PlanRules): PlanRuling {
   if (facts.unclear.value) return question("The issue is unclear or contradicts itself.");
   if (!facts.needsApproval.ok)
     return question("Whether the issue needs an approval could not be read.");
-  if (facts.needsApproval.value && !approvedPlan(facts))
-    return question("The issue needs money, art or another approval.");
+  if (facts.needsApproval.value) return question("The issue needs money, art or another approval.");
   if (!facts.question.ok) return question("Whether the plan has a question could not be read.");
   if (facts.question.value) return question("The plan has a question.");
   if (!facts.protectedPath.ok) {

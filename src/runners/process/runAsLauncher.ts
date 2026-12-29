@@ -20,17 +20,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, read, writeSync } from "node:fs";
-import {
-  access,
-  chmod,
-  open,
-  readdir,
-  readFile,
-  lstat,
-  readlink,
-  stat,
-  unlink,
-} from "node:fs/promises";
+import { access, chmod, open, readdir, readFile, lstat, readlink, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
 
@@ -484,7 +474,8 @@ async function canRead(file: string): Promise<boolean> {
 
 /** Looks at the work root as the agent user. */
 async function probeWorkRoot(dir: string): Promise<WorkRootProbe> {
-  const info = await stat(dir).catch(() => null);
+  // A link is refused: what it leads to is not what was looked at.
+  const info = await lstat(dir).catch(() => null);
   if (info?.isDirectory() !== true) return "closed";
   // An owner can give itself the right to write at any time.
   if (info.uid === process.getuid?.() || (await canWrite(dir))) return "writable";
@@ -726,8 +717,9 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       parentInfo.uid !== process.getuid?.();
     if (!stickyOwnedByOther && (await canWrite(parent))) writableInstallPaths.push(parent);
     const info = await lstat(target).catch(() => null);
-    // Only the owner of an entry can replace it in a folder like /tmp.
-    if (info !== null && (info.mode & 0o1000) !== 0 && info.uid !== process.getuid?.()) continue;
+    // In a folder like /tmp only the owner of an entry can replace it. On a file the bit means nothing.
+    const sticky = info?.isDirectory() === true && (info.mode & 0o1000) !== 0;
+    if (sticky && info.uid !== process.getuid?.()) continue;
     try {
       await access(target, constants.W_OK);
       writableInstallPaths.push(target);

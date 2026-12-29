@@ -165,7 +165,7 @@ describe("decideLook", () => {
       labelOn: true,
       appliedBy: { accountId: "17", role: "maintainer" as const },
       childCreatorId: "hail",
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       childMarker: "parent-marker",
       parentMarker: "parent-marker",
     };
@@ -217,6 +217,8 @@ describe("decideLook", () => {
     const started = again();
     assert.ok(started.kind === "new round");
     assert.equal(started.round, 3);
+    const unreadTime = again({ optedInAt: { ok: false } });
+    assert.deepEqual([unreadTime.kind, unreadTime.code], ["wait", "issue-facts-unread"]);
     assert.equal(again({ optedInAt: yes("2026-01-01T00:00:00Z") }).kind, "keep");
     const stranger = yes({ accountId: "23", role: "contributor" as const });
     assert.equal(again({ facts: { ...planned, appliedBy: stranger } }).kind, "keep");

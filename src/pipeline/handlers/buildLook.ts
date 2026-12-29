@@ -13,8 +13,9 @@ import {
   formatIssueThreadKey,
   parseIssueThreadKey,
 } from "../../util/threadKey.js";
-import { decideLook, wantsSlot } from "../build/decideLook.js";
+import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
 import type { LookDecision, PlanCause } from "../build/decideLook.js";
+import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
 import { maintains } from "../build/facts.js";
 import { createPlanFileReader } from "../build/planFiles.js";
@@ -25,6 +26,8 @@ import { questionOf, readBuild } from "./buildFacts.js";
 import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
+import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
@@ -83,13 +86,28 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
     return ignore(ctx, EVENT, "build-unsupported", "the code host cannot be asked about issues");
   }
   // The name may belong to another repository by now. The id is the one the issue was stored under.
-  if ((await host.repo.stableId(repo)) !== thread.repoId) {
-    return ignore(ctx, EVENT, "issue-repository-moved", "the name belongs to another repository");
-  }
-  return {
-    ...{ deps, planning, host, repo, settings, build, now: () => ctx.clock.now() },
+  const scope: BuildScope = {
+    ...{ deps, planning, host, repo, settings, build, epoch: grant.epoch },
+    now: () => ctx.clock.now(),
     key: { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug, issue: thread.number },
   };
+  if ((await host.repo.stableId(repo)) !== thread.repoId) {
+    if (writeModeOf(host, repo) === "live") await putOff(scope, ctx);
+    return ignore(ctx, EVENT, "issue-repository-moved", "the name belongs to another repository");
+  }
+  return scope;
+}
+
+/** Nothing can be done about this issue now. Its row is not asked for again before a while. */
+async function putOff(scope: BuildScope, ctx: HandlerContext): Promise<void> {
+  const row = await scope.planning.items.get(scope.key);
+  if (row === null) return;
+  const now = scope.now();
+  const due = row.nextTryAt !== null && row.nextTryAt <= now;
+  const planning = row.state === "planning";
+  if (!planning && !due && !wantsSlot({ row }, now)) return;
+  const look: Look = { ...NOTHING_READ, scope, ctx };
+  await move(look, row, planning ? "waiting" : row.state, { nextTryAt: after(now, REFUSED_MS) });
 }
 
 /** One look: what was read, and what this job already did about it. */
@@ -99,6 +117,8 @@ interface Look {
   reading: BuildReading;
   /** The run that held the slot was counted as an attempt, or is this job's own. */
   counted: boolean;
+  /** This job started an agent, so its error was paid for. */
+  asked: boolean;
   /** The newest question that was put to the rules. */
   question: BuildQuestion | null;
 }
@@ -108,6 +128,8 @@ const UNREAD: BuildReading = {
   ...{ read: null, repositoryReadable: { ok: false }, pulls: null },
   roleOf: () => Promise.resolve({ ok: false }),
 };
+
+const NOTHING_READ = { reading: UNREAD, counted: false, asked: false, question: null } as const;
 
 /** Null: a row was written, so decide again. */
 type Step = OutcomeWithFollowUps | null;
@@ -154,16 +176,36 @@ async function move(
 const movedOn = ({ scope, ctx }: Look): Step =>
   done(ctx, "build-row-moved", "The issue changed meanwhile.", lookAt(scope, scope.key.issue));
 
-/** Says a stored reason on the issue once. The row notes it only afterwards, so a crash repeats it. */
+/** Says a stored reason on the issue once. The row notes it only afterwards; the effect ledger keeps a crash from repeating it. */
 async function tell(look: Look, reason: string): Promise<void> {
   const { scope, ctx } = look;
   const row = await scope.planning.items.get(scope.key);
   if (row === null) return;
-  const { round, planNumber, state, notices } = row;
+  const { round, state, notices } = row;
   if (notices.some((said) => said.reason === reason && said.round === round)) return;
   await ctx.heartbeat();
-  await scope.planning.notices.say({ key: scope.key, round, planNumber, state, reason });
-  await move(look, row, state, { notices: [...notices, { reason, round }].slice(-50) });
+  // An issue that is gone takes no comment.
+  let said: PostedComment | null = null;
+  try {
+    if (reason !== "issue-absent") said = await sayOnIssue(scope, ctx, row, reason);
+  } catch (error) {
+    // When the queue gives up, the regular look says it: nobody else would ever hear of it.
+    if (!isLeaseNotHeld(error)) {
+      const nextTryAt = row.nextTryAt ?? after(scope.now(), RETRY_MS);
+      await move(look, row, state, { nextTryAt });
+    }
+    throw error;
+  }
+  await move(look, row, state, {
+    notices: [...notices, { reason, round }].slice(-50),
+    // Only what is written after this comment answers it.
+    ...(state === "question" && reason === row.reason
+      ? {
+          questionCommentId: said?.id ?? null,
+          questionAt: said === null ? null : new Date(said.at),
+        }
+      : {}),
+  });
 }
 
 const isEnd = (state: BuildItemState): boolean =>
@@ -174,12 +216,22 @@ async function keep(look: Look, row: BuildItem | null, code: string, said: strin
   if (row !== null) {
     const { read } = reading;
     const state = read?.kind === "issue" ? read.issue.state : null;
-    if (state !== null && state !== row.issueState) {
-      await move(look, row, row.state, { issueState: state, issueReadAt: scope.now() });
+    const waited = row.nextTryAt !== null || row.unreadWaitAt !== null;
+    if ((state !== null && state !== row.issueState) || waited) {
+      await move(look, row, row.state, {
+        ...(state === null ? {} : { issueState: state, issueReadAt: scope.now() }),
+        // Everything was read, so nothing is waited for: a time left here would be due for ever.
+        ...{ nextTryAt: null, unreadWaitAt: null },
+      });
     }
     if (isEnd(row.state) && row.reason !== null) await tell(look, row.reason);
   }
   return done(ctx, code, said);
+}
+
+/** A next try that has come is done with this look. Left in the row, the regular look would ask again for ever. */
+function tried(row: BuildItem, now: Date): BuildItemPatch | null {
+  return row.nextTryAt !== null && row.nextTryAt <= now ? { nextTryAt: null } : null;
 }
 
 /** A code of a wait for a fact, which has a limit of its own. */
@@ -199,19 +251,22 @@ async function wait(
     return done(ctx, code, sentence, again);
   }
   const now = scope.now();
-  const since = isUnread(code) ? (row.unreadWaitAt ?? now) : null;
+  const missing = isUnread(code);
+  // A try that is not due yet read nothing new, so a wait for a fact that began before it goes on.
+  const kept = code === "build-retry-later" ? row.unreadWaitAt : null;
+  const since = missing ? (row.unreadWaitAt ?? now) : kept;
   // What a person was asked, or that a plan is ready, stays the reason of the row.
   const own = row.state === "waiting" || row.state === "planning";
   const patch: BuildItemPatch = {
     ...(own ? { reason: code } : {}),
-    ...(at === undefined ? {} : { nextTryAt: at }),
+    ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
   };
   const slot = row.state === "planning";
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
   const next = at === undefined && !slot ? null : another(look, question);
   if (!(await move(look, row, slot ? "waiting" : row.state, patch, next))) return movedOn(look);
-  if (since !== null && now.getTime() - since.getTime() >= scope.build.unreadWaitMs) {
+  if (missing && now.getTime() - (since ?? now).getTime() >= scope.build.unreadWaitMs) {
     await tell(look, code);
   }
   return done(ctx, code, sentence, slot ? null : next);
@@ -287,12 +342,13 @@ function planTurns({ input }: BuildQuestion): string[] {
     .map((turn) => turn.of);
 }
 
-/** Notes whose turn it is before the agent starts. A row that left the slot meanwhile keeps its own. */
+/** Notes whose turn it is, right before the agent starts. A row that left the slot meanwhile keeps its own. */
 async function noteTurn(look: Look, turnOf: string): Promise<void> {
   const { key, planning, now } = look.scope;
   const row = await planning.items.get(key);
-  if (row?.state === "planning")
-    await move(look, row, "planning", { planTurn: { of: turnOf, at: now() } });
+  const patch = { planTurn: { of: turnOf, at: now() }, unreadWaitAt: null };
+  if (row?.state === "planning") await move(look, row, "planning", patch);
+  look.asked = true;
 }
 
 /** Why a running planner should end now. What cannot be read ends nothing. */
@@ -359,15 +415,16 @@ async function plan(
     return wait(look, question, row, { kind: "wait", code: "build-base-unread", sentence, at });
   }
   if (row.state !== "planning") {
-    const patch = { reason: "build-plan", nextTryAt: null, unreadWaitAt: null };
+    const patch = { reason: "build-plan", nextTryAt: null };
     if (!(await move(look, row, "planning", patch))) return movedOn(look);
     look.counted = true;
   }
   if ((await planning.items.get(key))?.state !== "planning") return movedOn(look);
   const answerId = cause === "answered" || row.planNumber > 0 ? row.acceptedCommentId : null;
+  const answer = commentDigest(look.reading, answerId);
   const runId = planRunId({
     ...{ forge: key.forge, repoId: key.repoId, issue: key.issue, round: row.round },
-    ...{ base, textDigest: textDigest.value, answerId },
+    ...{ base, textDigest: textDigest.value, answerId, answerDigest: answer },
     badAnswers: row.badAnswers,
   });
   const checkStop = stopCheck(look, textDigest.value, (reading, now) =>
@@ -390,8 +447,9 @@ async function plan(
   if (held?.state !== "planning") return movedOn(look);
   const now = await questionOf(scope, look.reading, held, false);
   if (decideLook(now.input).kind !== "plan") return null;
-  if (!now.facts.textDigest.ok || now.facts.textDigest.value !== textDigest.value) {
-    const patch = { reason: "build-text-changed" };
+  const sameText = now.facts.textDigest.ok && now.facts.textDigest.value === textDigest.value;
+  if (!sameText || commentDigest(look.reading, answerId) !== answer) {
+    const patch = { reason: "build-text-changed", unreadWaitAt: null };
     return (await move(look, held, "waiting", patch)) ? null : movedOn(look);
   }
   const used = { base, textDigest: textDigest.value };
@@ -423,19 +481,24 @@ async function settle(
       return failed(look, question, row, "build-planner-failed");
     case "interrupted": {
       // It says nothing about the issue, so it is no attempt.
-      const patch = { reason: "build-planner-interrupted", nextTryAt: later(RETRY_MS) };
+      const patch = {
+        ...{ reason: "build-planner-interrupted", nextTryAt: later(RETRY_MS) },
+        unreadWaitAt: null,
+      };
       return (await move(look, row, "waiting", patch, next)) ? null : movedOn(look);
     }
     case "refused": {
       const reason = result.refusal.kind === "budget" ? "build-no-budget" : "build-no-agent";
-      const patch = { reason, nextTryAt: later(REFUSED_MS) };
+      const patch = { reason, nextTryAt: later(REFUSED_MS), unreadWaitAt: null };
       if (!(await move(look, row, "waiting", patch))) return movedOn(look);
       await tell(look, reason);
       return done(look.ctx, reason, "No agent may plan now.");
     }
     case "stopped":
       // The reason was over again at the read after the run: the slot goes back and the line decides.
-      return (await move(look, row, "waiting", { reason: "build-plan" })) ? null : movedOn(look);
+      return (await move(look, row, "waiting", { reason: "build-plan", unreadWaitAt: null }))
+        ? null
+        : movedOn(look);
   }
 }
 
@@ -447,7 +510,9 @@ async function settle(
  * - A pause and a rate limit say nothing about the issue: only the slot goes back.
  * - An error that a repetition cannot cure, in this job's own planning, is a
  *   failure like any other: the second one in a row stops the issue with a notice.
- * - A run whose worker died was an attempt, whatever went wrong while it was looked at.
+ * - A run whose worker died was an attempt, whatever went wrong while it was
+ *   looked at, and so is one that was paid for in this job. Otherwise a new base
+ *   commit between two tries would pay for another one without end.
  */
 async function setAside(look: Look, error: unknown): Promise<void> {
   if (isLeaseNotHeld(error)) return;
@@ -460,23 +525,31 @@ async function setAside(look: Look, error: unknown): Promise<void> {
     if (planning && counted) await move(look, row, "waiting", { reason: "build-paused" });
     return;
   }
-  if (!planning && !wantsSlot({ row }, scope.now())) return;
-  const nextTryAt = after(scope.now(), RETRY_MS * (row.attempts + 1));
-  if (!planning) {
-    await move(look, row, row.state, { nextTryAt });
-    return;
-  }
+  const now = scope.now();
+  // One whose next try has come would be asked for again and again, whatever its state is.
+  const due = row.nextTryAt !== null && row.nextTryAt <= now;
+  if (!planning && !due && !wantsSlot({ row }, now)) return;
+  const nextTryAt = after(now, RETRY_MS * (row.attempts + 1));
   const next = look.question === null ? null : another(look, look.question);
-  if (counted && retryClass === "fatal") {
+  if (planning && counted && retryClass === "fatal") {
     const reason = "build-look-failed";
     const run = row.failure?.reason === reason ? row.failure.run + 1 : 1;
-    const failure = { reason, run };
-    const patch = { reason, failure, attempts: row.attempts + 1, nextTryAt };
+    const patch = { reason, failure: { reason, run }, attempts: row.attempts + 1 };
+    await move(look, row, "waiting", { ...patch, nextTryAt, unreadWaitAt: null }, next);
+    return;
+  }
+  if (planning && (!counted || look.asked)) {
+    const patch = { reason: "build-paused", attempts: row.attempts + 1, nextTryAt };
     await move(look, row, "waiting", patch, next);
     return;
   }
-  const attempts = row.attempts + (counted ? 0 : 1);
-  await move(look, row, "waiting", { reason: "build-paused", attempts, nextTryAt }, next);
+  // Something could not be read. As for every such wait, a person hears of it when it lasts.
+  const unreadWaitAt = row.unreadWaitAt ?? now;
+  const patch = { ...(planning ? { reason: "build-paused" } : {}), nextTryAt, unreadWaitAt };
+  await move(look, row, planning ? "waiting" : row.state, patch, next);
+  if (now.getTime() - unreadWaitAt.getTime() >= scope.build.unreadWaitMs) {
+    await tell(look, "issue-facts-unread");
+  }
 }
 
 /** A real attempt that failed. The next decision says whether there is another one. */
@@ -490,11 +563,15 @@ async function failed(
   const run = row.failure?.reason === reason ? row.failure.run + 1 : 1;
   const nextTryAt = after(look.scope.now(), RETRY_MS * attempts);
   const badAnswers = row.badAnswers + (ANSWER_FAILURES.has(reason) ? 1 : 0);
-  const patch = { reason, attempts, badAnswers, failure: { reason, run }, nextTryAt };
+  const patch = {
+    ...{ reason, attempts, badAnswers, failure: { reason, run }, nextTryAt },
+    unreadWaitAt: null,
+  };
   const next = another(look, question);
   return (await move(look, row, "waiting", patch, next)) ? null : movedOn(look);
 }
 
+/** Stores a new plan with its number, and what the rules make of it. */
 async function land(
   look: Look,
   question: BuildQuestion,
@@ -502,36 +579,76 @@ async function land(
   answer: PlanAnswer,
   { base, textDigest }: UsedFor,
 ): Promise<Step> {
-  const { scope, ctx } = look;
-  const { host, repo, build } = scope;
   const stored = JSON.parse(JSON.stringify(answer)) as JsonValue;
   const digest = buildPlanDigest({
     ...{ answer: stored, base, issueTextDigest: textDigest, round: row.round },
   });
+  if (Buffer.byteLength(JSON.stringify(stored), "utf8") > MAX_STORED_PLAN) {
+    return failed(look, question, row, "build-plan-unusable");
+  }
+  return rule(look, question, row, {
+    ...{ answer, base, digest, approval: null },
+    patch: {
+      ...{ plan: stored, planNumber: row.planNumber + 1, planDigest: digest, planBase: base },
+      ...{ textHash: textDigest, textHashAt: look.scope.now() },
+      // An answer went into this plan. Its own question is a new one.
+      ...{ acceptedCommentId: null, acceptedTextDigest: null },
+    },
+  });
+}
+
+/** The rules' word on a plan, new or approved, and the state that follows from it. */
+async function rule(
+  look: Look,
+  question: BuildQuestion,
+  row: BuildItem,
+  plan: {
+    readonly answer: PlanAnswer;
+    readonly base: string;
+    readonly digest: string;
+    readonly approval: PlanApproval | null;
+    readonly patch: BuildItemPatch;
+  },
+): Promise<Step> {
+  const { scope, ctx } = look;
+  const { host, repo, build } = scope;
+  const { answer, base, digest, approval } = plan;
   const { read } = look.reading;
   const issue = read?.kind === "issue" ? read.issue : null;
   const files = await readPlanFiles(createPlanFileReader(host, repo, base), planPaths(answer));
   const landing = decidePlan({
     ...{ plan: answer, files, protectedPaths: build.protectedPaths, concernRules: build.concerns },
     issueText: `${issue?.title ?? ""}\n${issue?.body.known === true ? issue.body.value : ""}`,
-    ...{ labels: question.facts.labels, planDigest: digest, rules: build.rules },
+    ...{ labels: question.facts.labels, planDigest: digest, rules: build.rules, approval },
     isPart: row.parentIssue !== null,
   });
-  const tooLong = Buffer.byteLength(JSON.stringify(stored), "utf8") > MAX_STORED_PLAN;
-  if (landing.kind === "unusable" || tooLong) {
-    return failed(look, question, row, "build-plan-unusable");
-  }
+  if (landing.kind === "unusable") return failed(look, question, row, "build-plan-unusable");
   const { state, code, sentence, concerns } = landing;
   const known = row.parts.length;
   const parts = answer.parts.map((_, index) => ({
     ...{ number: known + index + 1, round: row.round, issue: null },
     ...{ created: false, linked: false, done: false },
   }));
+  const approvedBy = plan.patch.acceptedCommentId ?? null;
+  // An approval of what is asked now covers what it covered before, too.
+  const old = approval?.concerns ?? [];
+  const added = concerns.filter(
+    (item) => !old.some(({ kind, text }) => kind === item.kind && text === item.text),
+  );
+  const asked = state === "question";
+  const covered = approval === null || asked ? [...old, ...added] : old;
   const patch: BuildItemPatch = {
-    ...{ reason: code, plan: stored, planNumber: row.planNumber + 1, planDigest: digest },
-    ...{ planBase: base, textHash: textDigest, textHashAt: scope.now() },
-    ruling: { code, concerns: concerns.map((item) => ({ ...item })) },
+    ...plan.patch,
+    // The reply did not settle it, so it is no answer: it must not cause a new plan.
+    ...(asked ? { acceptedCommentId: null, acceptedTextDigest: null } : {}),
+    reason: code,
+    // What an approval covers stays on record; the build compares it later.
+    ruling: {
+      ...{ code, concerns: covered.map((item) => ({ ...item })) },
+      ...(asked && approvedBy !== null ? { askedAfter: approvedBy } : {}),
+    },
     ...{ failure: null, nextTryAt: null, unreadWaitAt: null },
+    ...{ questionCommentId: null, questionAt: null },
     // Each plan has its own question, so the same reason is said again for a new one.
     notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
     ...(state === "split" ? { parts: [...row.parts, ...parts] } : {}),
@@ -540,6 +657,63 @@ async function land(
   if (!(await move(look, row, state, patch, next))) return movedOn(look);
   if (isEnd(state)) await tell(look, code);
   return done(ctx, code, sentence);
+}
+
+/** The concerns a stored plan had when its question was asked. */
+function concernsOf({ ruling }: BuildItem): PlanApproval["concerns"] {
+  const stored = ruling as { readonly concerns?: PlanApproval["concerns"] } | null;
+  return stored?.concerns ?? [];
+}
+
+/**
+ * Takes a maintainer's reply to the question of this row, if there is one.
+ *
+ * Invariants:
+ * - An approval is of exactly the stored plan: the same rules run again on the
+ *   same base with it. It never causes a new plan by itself.
+ * - An answer always does: it is one of the comments the planner is given.
+ * - What could not be read may be a reply, so the issue is looked at again.
+ *
+ * Null: nothing was replied, and the issue stays as it is.
+ */
+async function takeReply(
+  look: Look,
+  question: BuildQuestion,
+  row: BuildItem,
+): Promise<{ readonly step: Step } | null> {
+  const { scope, ctx, reading } = look;
+  const { read, roleOf } = reading;
+  if (row.state !== "question" || read?.kind !== "issue") return null;
+  const reply = await readReplies(scope, read.issue, row, roleOf, question.facts.textDigest);
+  switch (reply.kind) {
+    case "none":
+      return null;
+    case "unread": {
+      const at = after(scope.now(), UNREAD_LOOK_MS);
+      const sentence = "The replies could not all be read.";
+      const waiting = { kind: "wait" as const, code: "issue-facts-unread", sentence, at };
+      return { step: await wait(look, question, row, waiting) };
+    }
+    case "say":
+      await ctx.heartbeat();
+      await answerReply(scope, ctx, reply, row.planNumber);
+      return null;
+    case "answered": {
+      const patch = { acceptedCommentId: reply.commentId, acceptedTextDigest: reply.textDigest };
+      return { step: (await move(look, row, "question", patch)) ? null : movedOn(look) };
+    }
+    case "approved": {
+      const { plan, planBase, planDigest } = row;
+      if (plan === null || planBase === null || planDigest === null) return null;
+      const step = await rule(look, question, row, {
+        // Stored by `land` from an answer that passed the schema.
+        ...{ answer: plan as unknown as PlanAnswer, base: planBase, digest: planDigest },
+        approval: { digest: planDigest, concerns: concernsOf(row) },
+        patch: { acceptedCommentId: reply.commentId, acceptedTextDigest: reply.textDigest },
+      });
+      return { step };
+    }
+  }
 }
 
 async function carryOut(
@@ -553,8 +727,10 @@ async function carryOut(
   switch (decision.kind) {
     case "ignore":
       return ignore(ctx, EVENT, code, sentence);
-    case "keep":
-      return keep(look, row, code, sentence);
+    case "keep": {
+      const reply = row === null ? null : await takeReply(look, question, row);
+      return reply === null ? keep(look, row, code, sentence) : reply.step;
+    }
     case "wait":
       return wait(look, question, row, decision);
     case "stop":
@@ -563,7 +739,13 @@ async function carryOut(
     case "new round":
       return start(look, question, row, decision);
     case "look at another":
-      if (row !== null && row.reason !== code) await move(look, row, row.state, { reason: code });
+      if (
+        row !== null &&
+        (row.reason !== code || row.unreadWaitAt !== null || tried(row, scope.now()) !== null)
+      ) {
+        const patch = { reason: code, unreadWaitAt: null, ...tried(row, scope.now()) };
+        await move(look, row, row.state, patch);
+      }
       return done(ctx, code, sentence, lookAt(scope, decision.issue));
     case "plan": {
       if (row === null) return movedOn(look);
@@ -618,15 +800,23 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
 export const buildLookHandler: HandlerFactory = (deps) => async (ctx) => {
   const scope = await scopeOf(deps, ctx);
   if ("summary" in scope) return scope;
-  const look: Look = { scope, ctx, reading: UNREAD, counted: false, question: null };
+  const look: Look = { ...NOTHING_READ, scope, ctx };
   try {
     look.reading = await readBuild(scope);
     return await visit(look);
   } catch (error) {
+    if (writeModeOf(scope.host, scope.repo) !== "live") throw error;
     // The first error is the one to report, also when the row cannot be written either.
+    const { issue } = scope.key;
     await setAside(look, error).catch(() => {
-      ctx.log.event("build.look-unsaved", { issue: scope.key.issue });
+      ctx.log.event("build.look-unsaved", { issue });
     });
-    throw error;
+    const row = await scope.planning.items.get(scope.key).catch(() => undefined);
+    if (row !== null || classifyError(error).retryClass !== "fatal") throw error;
+    // No row remembers the issue, so the job itself comes back. A failed one would lose the label.
+    ctx.log.event("build.look-error", { issue, error: error instanceof Error ? error.name : "" });
+    const again = { ...lookAt(scope, issue), availableAt: after(scope.now(), REFUSED_MS) };
+    const summary = "The look failed and is repeated later.";
+    return { kind: "done", summary, reason: "build-look-failed", followUps: [again] };
   }
 };
