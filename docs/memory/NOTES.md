@@ -12,6 +12,21 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issues that may be built are remembered
+
+### Current state
+
+- `build_item` has one row per issue, keyed by the code host and its immutable repository id, so a rename keeps the row and another repository taking the old name does not inherit it. Nothing calls it yet.
+- Each new opt-in after a finished or stopped build is a new round: fresh attempts, its own branch and marker, the earlier pull request number kept.
+- A finished row goes after 180 days only when its issue is known to be closed. A part waits for its parent to be finished, and its row goes before the parent's.
+- `decidePullStart` in `src/core/buildOpen.ts` decides what to do after a crash. It gets every candidate, leaves out strangers' pull requests, and never pushes without a saved result commit.
+
+### Next steps
+
+- The handler that plans an issue, and with it the callers of these rows.
+
+---
+
 ## 2026-12-28: The rules for building from an issue
 
 ### Current state

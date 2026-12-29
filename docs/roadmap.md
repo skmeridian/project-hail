@@ -114,6 +114,7 @@ A builder turns an opted-in issue into a pull request, which then enters the v0.
 | Item                                    | Status      | On `main`                                                                                                                                              |
 | --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Consent and trust rules for issues      | In progress | `mayBuild` in `src/pipeline/build`. Nothing calls it. Building is off until a repository switches it on.                                               |
+| What Hail remembers about an issue      | In progress | `build_item` (migration 250) and `decidePullStart`. Nothing calls them.                                                                                |
 | Order, the cap and the split            | In progress | `rankBuilds`, `mayStartNext`, `judgePlan`, `judgeBeforePush`, `judgeRun`, `concerns`, `judgeProof`, `mayClose` and `judgeAttempt`. Nothing calls them. |
 | Builder role and its result protocol    | Not started | The roles `plan` and `build`, each with its own agent, model and effort, are planned. They are not roles yet.                                          |
 | Pull request creation by the host       | Not started | Planned. The host does not create a pull request from an issue.                                                                                        |
