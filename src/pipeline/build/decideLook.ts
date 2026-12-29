@@ -206,6 +206,8 @@ function unreadWait(input: DecideLookInput, code: string, sentence: string): Loo
 export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
   return (
     row.state !== "planning" &&
+    // It has the slot already.
+    row.state !== "building" &&
     causeOf(row, false) !== null &&
     row.held === null &&
     (row.nextTryAt === null || row.nextTryAt <= now)

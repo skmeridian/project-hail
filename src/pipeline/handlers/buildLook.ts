@@ -172,16 +172,19 @@ async function move(
 ): Promise<boolean> {
   const { scope, ctx } = look;
   await ctx.heartbeat();
-  if (
-    (row.state !== "planning" && row.state !== "building") ||
-    to === "planning" ||
-    to === "building"
-  ) {
+  if (!holdsSlot(row) || to === "planning" || to === "building") {
     return scope.planning.items.compareAndSet(scope.key, row.state, row.revision, to, patch);
   }
   const { id, attempts } = ctx.job;
   return scope.planning.leaveSlot({
-    ...{ key: scope.key, revision: row.revision, from: row.state, to, patch, next },
+    ...{
+      key: scope.key,
+      revision: row.revision,
+      from: row.state === "building" ? "building" : "planning",
+      to,
+      patch,
+      next,
+    },
     enqueueId: `${id}:${String(attempts)}:${String(row.revision)}`,
   });
 }
@@ -228,11 +231,15 @@ async function tell(look: Look, reason: string): Promise<void> {
   });
 }
 
-/** What a real end leaves of a build. */
-const NO_BUILD = {
-  ...{ turnsBegun: 0, runsLost: 0, buildTurn: null, buildBase: null },
-  ...{ result: null, resultFacts: null },
+/** A new plan begins its build from nothing. */
+const NEW_BUILD = {
+  ...{ buildTurn: null, buildBase: null, result: null, resultFacts: null },
 } as const;
+/** What a real end leaves of a build: the limits count again from 0. */
+const NO_BUILD = { ...NEW_BUILD, turnsBegun: 0, runsLost: 0 } as const;
+
+/** Whether the row holds the one place of its repository. */
+const holdsSlot = ({ state }: BuildItem): boolean => state === "planning" || state === "building";
 
 const isEnd = (state: BuildItemState): boolean =>
   state === "question" || state === "stopped" || state === "done";
@@ -288,7 +295,7 @@ async function wait(
     ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
   };
-  const slot = row.state === "planning" || row.state === "building";
+  const slot = holdsSlot(row);
   const destination = row.state === "building" ? "ready" : "waiting";
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
   const next = at === undefined && !slot ? null : another(look, question);
@@ -332,7 +339,7 @@ async function stop(
   // The parts stand on this issue's label, and nothing else tells them.
   const parts = row === null ? [] : partsOfRound(row).filter((part) => !part.done);
   const looks = parts.flatMap(({ issue }) => (issue === null ? [] : [lookAt(scope, issue)]));
-  const said = done(ctx, code, sentence, row?.state === "planning" ? null : next);
+  const said = done(ctx, code, sentence, row !== null && holdsSlot(row) ? null : next);
   return said === null ? null : { ...said, followUps: [...(said.followUps ?? []), ...looks] };
 }
 
@@ -460,9 +467,9 @@ async function plan(
   }
   if (row.state !== "planning") {
     const patch = {
-      reason: "build-plan",
-      nextTryAt: null,
-      ...NO_BUILD,
+      ...{ reason: "build-plan", nextTryAt: null },
+      // Only a person's word begins the limits again. A base that moves all the time would lift them.
+      ...(cause === "text changed" || cause === "answered" ? NO_BUILD : NEW_BUILD),
     };
     if (!(await move(look, row, "planning", patch))) return movedOn(look);
     look.counted = true;
@@ -791,10 +798,10 @@ async function carryOut(
         ...{ questionCommentId: null, questionAt: null },
         notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
       };
-      if (!(await move(look, row, "question", patch, another(look, question))))
-        return movedOn(look);
+      const next = another(look, question);
+      if (!(await move(look, row, "question", patch, next))) return movedOn(look);
       await tell(look, code);
-      return done(ctx, code, sentence);
+      return done(ctx, code, sentence, holdsSlot(row) ? null : next);
     }
     case "build":
       // Nothing builds yet: the plan stays as it is.

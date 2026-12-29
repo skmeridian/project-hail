@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
-import { decideLook, UNREAD_LOOK_MS } from "../../../src/pipeline/build/decideLook.js";
+import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../../../src/pipeline/build/decideLook.js";
 import type {
   DecideLookInput,
   LookDecision,
@@ -324,6 +324,12 @@ describe("decideLook", () => {
     assert.equal(look({ row: row("waiting", { nextTryAt: NOW }) }).kind, "plan");
   });
 
+  it("gives a row that has the slot no place in the line", () => {
+    for (const state of ["planning", "building"] as const)
+      assert.equal(wantsSlot({ row: row(state) }, NOW), false, state);
+    assert.equal(wantsSlot({ row: row("ready") }, NOW), true);
+  });
+
   it("asks after three lost runs or begun turns, but not when the text changed", () => {
     assert.deepEqual(kindAndCode(look({ row: row("ready", { runsLost: 3 }) })), [
       "ask",
@@ -354,9 +360,7 @@ describe("decideLook", () => {
       const decided = look({}, [other({ state }, old)]);
       assert.equal(
         decided.kind,
-        state === "waiting" || state === "ready" || state === "building"
-          ? "look at another"
-          : "plan",
+        state === "waiting" || state === "ready" ? "look at another" : "plan",
         state,
       );
     }
@@ -382,7 +386,7 @@ describe("decideLook", () => {
     const ready = { row: row("ready"), facts: planned, maxOpenPrs: 1 };
     assert.equal(look(ready).kind, "plan");
     assert.equal(look(ready, [other({ state: "ready" })]).kind, "look at another");
-    assert.equal(look(ready, [other({ state: "building" })]).kind, "look at another");
+    assert.equal(look(ready, [other({ state: "building" })]).kind, "wait");
     assert.equal(look({ ...ready, openCount: yes(1) }).kind, "wait");
   });
 
