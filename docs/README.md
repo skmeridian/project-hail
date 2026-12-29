@@ -1,10 +1,12 @@
 # Documentation
 
-The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode unless a repository says `mode: live`, and the whole loop has run live in tests alone. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 a worker posted on GitHub for the first time: reviews, a notice and the answer to an `off`, on one pull request in a private repository made for that. No worker has pushed a fix or merged on a real code host. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
+The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hail worker` runs in shadow mode unless a repository says `mode: live`, and the whole loop has run live in tests alone. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. Many of these pages describe more than that, and say so. [status.md](status.md) says what is confirmed to work and on what evidence; [roadmap.md](roadmap.md) says what is planned.
 
 ## Start here
 
 - [try-shadow-mode.md](try-shadow-mode.md): **your first trial**, from nothing to the first result on one machine. Hail writes nothing to GitHub.
+- [setup.md](setup.md): **the permanent install**, from an empty Linux machine to a service that can go live on GitHub. The short trial stays on the page above.
+- [setup-more.md](setup-more.md): platform and deployment variants for the permanent install.
 - [HISTORY.md](HISTORY.md): where the project started, what the earlier system taught us, and why Hail is a redesign.
 - [architecture.md](architecture.md): components, data flow, stores, job lifecycle, invariants, trust model and extension points, as the contracts define them. `hail worker` connects them.
 - [concepts.md](concepts.md): the vocabulary (thread, head, round, consent, verdict, gate, notice and the rest).
@@ -61,4 +63,4 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [../test/README.md](../test/README.md): how the tests are organised.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
 
-An installation guide will be added with v0.1.
+[setup.md](setup.md) is the installation guide. The units in `deploy/systemd` ran in an empty container with systemd, not on a real host. A transient systemd unit did run a shadow poll; it is not those files.

@@ -45,6 +45,17 @@ export class FakeArtifactStore implements ArtifactStore {
     return Promise.resolve(open[0] ?? null);
   }
 
+  latestOpenOn(threadKey: string, baseSha: string): Promise<PreservedWorkEntry | null> {
+    const open = [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.threadKey === threadKey && entry.baseSha === baseSha && entry.takenAt === null,
+      )
+      .filter((entry) => !isSettledConflict(entry))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
+    return Promise.resolve(open[0] ?? null);
+  }
+
   read(id: string): Promise<Uint8Array | null> {
     const entry = this.entries.get(id);
     const patch = this.patches.get(id);

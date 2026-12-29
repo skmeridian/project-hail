@@ -284,19 +284,20 @@ EOF
 
 If the launcher cannot determine whether the agent account has a sudo rule of its own, startup refuses. Check with `sudo -n -l` as the agent user and remove any rule that lets it change identity.
 
-With the setting, a worker checks that the agent user cannot read the App key, config, environment file, or configured file-backed secrets (apart from credentials intentionally passed to an agent), and checks database authentication using the configured URL's user name without sending its password. It also requires `/proc/sys/fs/protected_hardlinks` to be `1` and a work root that the agent user can walk through but not write, with the setgid bit and a group both accounts are in. No folder above the work root or the host root may be writable for the agent user either. A live worker refuses on failure; shadow mode warns. Runs use umask `0002`; after the marked process group ends, the host asks the launcher to open group access on agent-owned files before it reads or removes them. The janitor repeats that operation before removing a stale workspace and leaves the row registered if it fails. Host Git never sweeps the tree for links; Git treats symlinks as entries, and Hail's own file reads use `plainFile.ts`.
+With the setting, a worker checks that the agent user cannot read the App key, config, environment file, or configured file-backed secrets (apart from credentials intentionally passed to an agent), and checks database authentication using the configured URL's user name without sending its password. It also requires `/proc/sys/fs/protected_hardlinks` to be `1` and a work root that the agent user can walk through but not write, with the setgid bit and a group both accounts are in. No folder above the work root or the host root may be writable for the agent user either. A worker refuses to start on failure, in shadow mode too. Runs use umask `0002`; after the marked process group ends, the host asks the launcher to open group access on agent-owned files before it reads or removes them. The janitor repeats that operation before removing a stale workspace and leaves the row registered if it fails. Host Git never sweeps the tree for links; Git treats symlinks as entries, and Hail's own file reads use `plainFile.ts`.
 
-Signing in an agent is optional. A subscription CLI keeps its sign-in in the agent user's home, and an API key is passed only to the agent that needs it, in the frame, not in that home and not on the command line. To sign in, a person can log in as the agent user with a key. `authorized_keys` is owned by root, so the agent cannot add a key. Password login is off.
+Signing in an agent is optional. A subscription CLI keeps its sign-in in a folder that belongs to the agent user, and an API key is passed only to the agent that needs it, in the frame, not in that folder and not on the command line. To sign in, a person can log in as the agent user with a key; the account then needs a login shell (`--shell /bin/bash`). Its key file belongs to root and is outside its home, so the agent cannot add a key. Password login is off.
 
 ```bash
-install -d -m 0755 -o root -g root /home/hail-agent/.ssh
-install -m 0644 -o root -g root /path/to/authorized_keys /home/hail-agent/.ssh/authorized_keys
+install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
+install -m 0644 -o root -g root /path/to/key.pub /etc/ssh/authorized_keys/hail-agent
 ```
 
-`sshd_config`:
+`/etc/ssh/sshd_config.d/hail-agent.conf`:
 
 ```
 Match User hail-agent
+  AuthorizedKeysFile /etc/ssh/authorized_keys/hail-agent
   AuthenticationMethods publickey
   PasswordAuthentication no
 ```
@@ -433,7 +434,7 @@ The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux,
 
 **The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.
 
-**The way out is isolation:** agents that run as another user of the system, or in a container, without the App's key, the address of the database and the other checkouts. Hail does not do that yet ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
+**The way out is isolation:** agents that run as another user of the system ([`workspace.run_as`](#running-as-another-user), Linux only), without the App's key and the address of the database. Two agents that run at the same time still share that user. A container for each run is not built ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
 
 ### Auth modes per adapter
 
@@ -487,7 +488,7 @@ A runner uses a bundled adapter by name, or carries a whole spec of its own. To 
 
 A new CLI needs no code: name a spec file as the agent's `adapter`, by its path relative to the configuration file. [`examples/adapters/grok.yaml`](../examples/adapters/grok.yaml) does this for the Grok command line. It is an example, not a bundled adapter.
 
-Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription, in the same way as the bundled adapters. Set `GROK_HOME` in the worker's environment.
+Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription, in the same way as the bundled adapters. On 2026-12-27 and 2026-12-28 a live worker used Grok on github.com. The version on those two days was not recorded. It reviewed, pushed fixes and answered review comments. Set `GROK_HOME` in the worker's environment. `grok login`, `codex login` and Claude's sign-in were done by a person in a terminal as the service user (`sudo -iu <user>`), with a link or code opened in a browser on another machine. Hail does not run those commands.
 
 **A trial that has only this CLI** ([try shadow mode](try-shadow-mode.md)). Copy the example to sit next to `hail.config.yaml` and set `adapter` to that file's name (`grok.yaml` when the copy is beside the config). `hail config check` includes the worker's start check. It does not look at `fix.enabled`. It does look up a program for every agent a role still names.
 
@@ -495,10 +496,10 @@ Tried on 2026-12-25 with version 1.0.116 on Linux, signed in with a subscription
 - **Reviews only.** Set `defaults.fix.enabled: false`. Leave `roles.fix` with `min_enforcement: sandboxed` and point its agents at this file (the `grok` program must be on `PATH`; the fixer is not started), or remove the `roles.fix` entry and any agent only it used. Do not leave `agents` empty. With the role removed, `accept_detection_only` is not required.
 - **`GROK_HOME`.** `hail config check --here` warns when it is unset and still accepts the file. Export it in the same shell as the worker, to the directory `grok login` uses. There is no default directory in this repository. The agent is started with an empty home, and the variable is passed through only when it is set.
 
-| Role   | Result                                                                                                                               |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Review | Works. The answer, the model and the token counts are read.                                                                          |
-| Fix    | **Fragile.** The one fix tried with the example's present rules worked, with a commit; every earlier write run ended with no answer. |
+| Role   | Result                                                                                                                                                                                                                                                              |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review | Works. The answer, the model and the token counts are read.                                                                                                                                                                                                         |
+| Fix    | **Fragile.** On 2026-12-25 the one fix tried with the example's present rules worked, with a commit; every earlier write run that day ended with no answer. A live worker later pushed fixes on 2026-12-27 and 2026-12-28. A refused command can still end the run. |
 
 - **One refused command ends the whole run.** Without a person to ask, Grok does not tell the agent "denied" and go on; it cancels the turn, exits with 0 and gives no answer. Hail counts that as a failed run and tries again. The example therefore tells the agent beforehand which commands exist. It cannot run the tests. Prefer another agent for the `fix` role.
 - Both profiles are declared `prompt-only`. The read-only run had read tools only, but it was never asked to write. In the write profile an edit under `.git` was denied by rule. The agent could read a file outside the checkout, and it could write one too until the allow rules were narrowed to the checkout; the narrower rules were not tested against such a write. By its documentation the write sandbox leaves the network open.

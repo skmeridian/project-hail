@@ -169,7 +169,12 @@ export function claimRig(): ClaimRig {
     const tracker = new MemoryResourceTracker();
     const ports = await composeCheckouts({
       ...{ ...roots, forges: { get: () => guarded }, tracker, clock: systemClock },
-      artifacts: { save: () => Promise.reject(new Error("no work is preserved here")) },
+      artifacts: {
+        save: () => Promise.reject(new Error("no work is preserved here")),
+        latestOpenOn: () => Promise.resolve(null),
+        read: () => Promise.resolve(null),
+        take: () => Promise.resolve(false),
+      },
       shadowCommits: {
         save: () => Promise.reject(new Error("no commit is stored here")),
         read: () => Promise.resolve(null),

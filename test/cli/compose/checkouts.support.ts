@@ -11,6 +11,7 @@ import type { CheckoutPorts, RunClaimedTest } from "../../../src/cli/compose/che
 import type { HostCommand } from "../../../src/cli/compose/hostCommands.js";
 import type { NewPreservedWork, PreservedWorkEntry } from "../../../src/core/artifacts.js";
 import type { ShadowChange, ShadowCommit } from "../../../src/core/shadowCommits.js";
+import { MemoryBuildResults } from "../../fakes/buildResults.js";
 import { guardWrites } from "../../../src/forge/writeGuard.js";
 import type { WriteMode } from "../../../src/forge/writeGuard.js";
 import type { ForgeRegistry, PullRequest } from "../../../src/forge/types.js";
@@ -18,6 +19,7 @@ import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import type { LockfileRegeneration } from "../../../src/workspace/types.js";
+import type { TestRuns, TestTarget } from "../../../src/cli/compose/claimTests.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { MemoryResourceTracker } from "../../fakes/resourceTracker.js";
@@ -52,6 +54,7 @@ export class CheckoutsRig {
   tracker = new MemoryTracker();
   saved: NewPreservedWork[] = [];
   kept: ShadowCommit[] = [];
+  results = new MemoryBuildResults();
   changes: (ShadowChange | null)[] = [];
   log = new MemoryLogger();
   exec = new RecordingExec();
@@ -82,7 +85,10 @@ export class CheckoutsRig {
     return ready(this.#roots, "roots");
   }
 
-  async compose(runClaimedTest?: RunClaimedTest): Promise<CheckoutPorts> {
+  async compose(
+    runClaimedTest?: RunClaimedTest,
+    testRuns?: (target: TestTarget) => TestRuns | null,
+  ): Promise<CheckoutPorts> {
     const guarded = guardWrites(this.host, () => this.mode, { log: new MemoryLogger() });
     const forges: Pick<ForgeRegistry, "get"> = { get: () => guarded };
     return composeCheckouts({
@@ -96,6 +102,25 @@ export class CheckoutsRig {
           const taken = { takenAt: null, takenBy: null };
           return Promise.resolve({ ...rest, ...taken, bytes: patch.length, sha256: "" });
         },
+        latestOpenOn: (threadKey, baseSha) => {
+          const work = [...this.saved]
+            .reverse()
+            .find((item) => item.threadKey === threadKey && item.baseSha === baseSha);
+          if (work === undefined) return Promise.resolve(null);
+          const { patch, ...entry } = work;
+          return Promise.resolve({
+            ...entry,
+            bytes: patch.length,
+            sha256: "",
+            takenAt: null,
+            takenBy: null,
+          });
+        },
+        read: (id) => {
+          const work = this.saved.find((item) => item.id === id);
+          return Promise.resolve(work === undefined ? null : new Uint8Array(work.patch));
+        },
+        take: () => Promise.resolve(true),
       },
       shadowCommits: {
         save: (_thread, commit, change) => {
@@ -106,6 +131,7 @@ export class CheckoutsRig {
         read: (_thread, sha) =>
           Promise.resolve(this.kept.find((commit) => commit.headSha === sha) ?? null),
       },
+      buildResults: this.results,
       clock: systemClock,
       log: this.log,
       hostname: "host-a",
@@ -125,6 +151,7 @@ export class CheckoutsRig {
         }),
       },
       ...(runClaimedTest === undefined ? {} : { runClaimedTest }),
+      ...(testRuns === undefined ? {} : { testRuns }),
     });
   }
 
@@ -192,6 +219,7 @@ export class CheckoutsRig {
     this.tracker = new MemoryTracker();
     this.saved = [];
     this.kept = [];
+    this.results = new MemoryBuildResults();
     this.changes = [];
     this.log = new MemoryLogger();
     this.exec = new RecordingExec();
