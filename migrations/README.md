@@ -104,6 +104,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `251_agent_run_effort.sql`       | Adds `agent_run.effort`: the effort a run was given, next to its model. Null on a row written before the column                                                                                   | `src/core/agentRunsPg.ts`                               |
 | `252_build_item_plan_memory.sql` | Adds durable numbered plan, accepted answer and split progress; permits `ready` and `split` and enforces one `planning` row per repository.                                                       | `src/core/buildItemsPg.ts`                              |
 | `253_plan_answer.sql`            | Stores the bounded raw and final planner answer by stable run id; follows the immutable build item and its retention.                                                                             | `src/core/planAnswers.ts`                               |
+| `255_build_result.sql`           | Stores checked build bundles by immutable issue, round and commit; verifies their digest and removes them with finished build items.                                                              | `src/core/buildResultsPg.ts`                            |
 
 ## Status
 

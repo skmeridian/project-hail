@@ -10,6 +10,7 @@ import { createBreakerStore } from "../../core/breakerStore.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { fullerDisk } from "../../core/diskGate.js";
 import { PgPlanAnswers } from "../../core/planAnswers.js";
+import { PgBuildResultStore } from "../../core/buildResultsPg.js";
 import { countLeftCheckouts } from "../../core/leftCheckouts.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
 import type { WriteFence } from "../../core/ownershipFence.js";
@@ -448,6 +449,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     ...{ forges, tracker, clock, log, hostname, hostEnv: env, identity },
     artifacts: createArtifactStore(db, { fence: input.fence }),
     shadowCommits: stores.shadowCommits,
+    buildResults: new PgBuildResultStore(db, { fence: input.fence }),
     maxPatchBytes: DEFAULT_MAX_PATCH_BYTES,
     ...(input.shared === undefined
       ? {}
