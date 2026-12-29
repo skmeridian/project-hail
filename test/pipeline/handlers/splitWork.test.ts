@@ -257,10 +257,9 @@ describe("an issue that was split", () => {
     await s.look();
     const held = await split(2, { held: "a-person" });
     assert.equal((await held.look()).reason, "build-held");
-    for (const { items, key } of [s, held]) {
-      const row = await items.get(key(12));
-      assert.deepEqual([row?.state, row?.revision], ["split", 0]);
-    }
+    assert.deepEqual([(await s.row(12)).state, (await s.row(12)).revision], ["split", 0]);
+    const next = (await held.row(12)).nextTryAt;
+    assert.ok(next !== null && next > held.w.clock.now(), "a hold is not due at every look");
     assert.deepEqual([children(s).length, children(held).length], [0, 0]);
   });
 });
@@ -318,6 +317,25 @@ describe("a part of a split", () => {
     assert.match(s.written().at(-1)?.body ?? "", /Part 1 stopped/u);
     await s.look(issueOf(s, 2));
     assert.equal(s.written(issueOf(s, 2)).length, 0);
+  });
+
+  it("whose row belongs to something else ends the split, also at a later look", async () => {
+    const s = await split(2);
+    await s.look();
+    const foreign = issueOf(s, 2);
+    const items = s.items as { -readonly [K in keyof typeof s.items]: (typeof s.items)[K] };
+    const get = items.get.bind(items);
+    items.get = async (key) => {
+      const row = await get(key);
+      return row !== null && key.issue === foreign
+        ? { ...row, parentIssue: null, part: null }
+        : row;
+    };
+    assert.equal((await s.look()).reason, "build-split");
+    assert.equal((await s.row(12)).state, "split");
+    await put(s, issueOf(s, 1), "done");
+    assert.equal((await s.look()).reason, "build-part-row-conflict");
+    assert.equal((await s.row(12)).state, "stopped");
   });
 
   it("that a person closed ends those behind it at once, and those before it go on", async () => {

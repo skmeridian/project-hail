@@ -214,7 +214,11 @@ export async function splitWork(
     const behind = partsOfRound(row).filter(({ number }) => number > part);
     for (const { issue } of behind) {
       const child = issue === null ? null : await items.get({ ...scope.key, issue });
-      if (child === null || ["done", "stopped", "opening", "open"].includes(child.state)) continue;
+      if (
+        child?.parentIssue !== row.issue ||
+        ["done", "stopped", "opening", "open"].includes(child.state)
+      )
+        continue;
       await ctx.heartbeat();
       const patch = { reason: "build-part-stopped", nextTryAt: null, unreadWaitAt: null };
       const key = { ...scope.key, issue: child.issue };
@@ -226,7 +230,11 @@ export async function splitWork(
 
   let row = await read();
   if (row === null) return moved();
-  if (row.held !== null) return end("build-held", "The issue is on hold.");
+  if (row.held !== null) {
+    // A time that stays in the past would be due at every regular look.
+    if (!(await steps.move(row, "split", { nextTryAt: later(scope, PARTS_MS) }))) return moved();
+    return end("build-held", "The issue is on hold.");
+  }
   if (host === undefined) {
     const sentence = "The code host cannot create the parts.";
     return finish(row, "question", "build-split-unsupported", sentence);
@@ -275,11 +283,12 @@ export async function splitWork(
         ...{ parentIssue: row.issue, part: number, waitsFor: before?.issue ?? null },
         ...{ optedBy: row.optedBy, optedAt: row.optedAt },
       });
-      const child = await items.get(key);
-      if (child?.parentIssue !== row.issue || child.part !== number) {
-        broken = { part: number, code: "build-part-row-conflict" };
-        break;
-      }
+    }
+    const child = await items.get(key);
+    // The row of another issue's part, or of an issue that was opted in by itself.
+    if (child !== null && (child.parentIssue !== row.issue || child.part !== number)) {
+      broken = { part: number, code: "build-part-row-conflict" };
+      break;
     }
     if (!part.linked) {
       await ctx.heartbeat();
