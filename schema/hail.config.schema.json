@@ -297,6 +297,7 @@
         "root": { "$ref": "#/$defs/__schema2" },
         "host_root": { "$ref": "#/$defs/__schema2" },
         "accept_detection_only": { "default": false, "type": "boolean" },
+        "accept_windows_access": { "default": false, "type": "boolean" },
         "run_as": {
           "type": "object",
           "properties": {

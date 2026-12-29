@@ -24,7 +24,10 @@ export interface ProcessControl {
   /** The identity of a live process, or null when no process has that pid. Rejects when that could not be read. */
   inspect(pid: number): Promise<ProcessIdentity | null>;
   /** Live processes stamped with `marker` (an environment tag, a working directory). Rejects when they could not be listed. */
-  findByMarker(marker: string): Promise<readonly ProcessIdentity[]>;
+  findByMarker(
+    marker: string,
+    directories?: readonly string[],
+  ): Promise<readonly ProcessIdentity[]>;
   /** Kills the process and everything it started. Resolves in a bounded time, also when it fails. */
   killTree(pid: number): Promise<void>;
   /**
@@ -32,7 +35,7 @@ export interface ProcessControl {
    * signal. Absent when every child runs as this user. A missing method is not
    * a failure.
    */
-  reapMarker?(marker: string): Promise<void>;
+  reapMarker?(marker: string, directories?: readonly string[]): Promise<void>;
 }
 
 /** The note of a ledger row that names the process that started this one: the worker. */
@@ -91,34 +94,60 @@ export function processRemover(control: ProcessControl): ResourceRemover {
     await control.killTree(pid);
     return (await control.inspect(pid))?.generation !== generation;
   };
-  const killMarked = async (marker: string, note: string): Promise<RemoveOutcome> => {
-    const found = await control.findByMarker(marker);
+  const directoriesOf = (resource: ResourceRecord): readonly string[] => {
+    const value = resource.meta["directories"];
+    if (!Array.isArray(value)) return [];
+    const directories: string[] = [];
+    for (const one of value as unknown[]) {
+      if (typeof one === "string" && one.startsWith("/")) directories.push(one);
+    }
+    return directories;
+  };
+  const killMarked = async (
+    marker: string,
+    note: string,
+    directories: readonly string[] = [],
+  ): Promise<RemoveOutcome> => {
+    const found = await control.findByMarker(marker, directories);
     let left = 0;
     for (const identity of found) if (!(await kill(identity))) left += 1;
     if (left > 0) return { removed: false, error: STILL_RUNNING };
     return { removed: true, note: found.length === 0 ? "no such process" : note };
   };
-  const reap = async (marker: string | undefined): Promise<void> => {
-    if (marker !== undefined && control.reapMarker !== undefined) await control.reapMarker(marker);
+  const reap = async (
+    marker: string | undefined,
+    directories: readonly string[],
+  ): Promise<void> => {
+    if (marker === undefined || control.reapMarker === undefined) return;
+    await control.reapMarker(marker, directories);
+    const left = await control.findByMarker(marker, directories);
+    if (left.length !== 0) {
+      await control.reapMarker(marker, directories);
+      if ((await control.findByMarker(marker, directories)).length !== 0) {
+        throw new Error(STILL_RUNNING);
+      }
+    }
   };
   return async (resource) => {
-    await reap(resource.marker);
+    const directories = directoriesOf(resource);
+    await reap(resource.marker, directories);
     if (resource.locator === "") {
       if (resource.marker === undefined) return { removed: true, note: "nothing to find" };
-      return killMarked(resource.marker, "found by marker and killed");
+      return killMarked(resource.marker, "found by marker and killed", directories);
     }
     const pid = Number(resource.locator);
     if (!Number.isSafeInteger(pid) || pid <= 0) {
       return { removed: false, error: "process locator is not a process id" };
     }
     if (resource.generation === undefined) {
-      if (resource.marker !== undefined) return killMarked(resource.marker, "killed by marker");
+      if (resource.marker !== undefined)
+        return killMarked(resource.marker, "killed by marker", directories);
       return { removed: true, note: "left alone: no generation to verify the process by" };
     }
     const live = await control.inspect(pid);
     if (live === null) {
       if (resource.marker !== undefined) {
-        return killMarked(resource.marker, "recorded process is gone");
+        return killMarked(resource.marker, "recorded process is gone", directories);
       }
       return { removed: true, note: "no such process" };
     }

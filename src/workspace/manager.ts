@@ -244,6 +244,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
       }
       let fromCache = false;
       if (!reused) {
+        await this.options.openAgentTree?.(dirs.agentDir);
         await removeTree(layout.root, dirs.agentDir);
         await removeTree(layout.hostRoot, dirs.hostDir);
         if (resourceId !== null) await tracker.release(resourceId);
@@ -322,6 +323,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
    */
   private async refresh(request: WorkspaceRequest, dirs: Dirs): Promise<void> {
     const { git, layout } = this.options;
+    await this.options.openAgentTree?.(dirs.agentDir);
     const repoDir = path.join(dirs.agentDir, "repo");
     const { hostDir } = dirs;
     const signal = request.signal === undefined ? {} : { signal: request.signal };

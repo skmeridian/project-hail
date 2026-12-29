@@ -93,6 +93,7 @@ export async function withTrackedProcess<T>(
   const meta = {
     ...(starter ? starterNote({ ...starter, pid: process.pid }) : {}),
     ...(spec.runAs === undefined ? {} : { runAs: spec.runAs.user }),
+    ...(spec.runAs === undefined ? {} : { directories: [spec.cwd, ...(spec.ownDirs ?? [])] }),
   };
   const record = await deps.ledger.registerIntent({
     kind: "process",

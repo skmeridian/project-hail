@@ -224,6 +224,19 @@ describe("run_as Linux integration", { skip: !available }, () => {
       mkdirSync(gitObjects, { recursive: true });
       writeFileSync(path.join(gitObjects, "cd"), "object");
       await shareHostObjects(hostRoot, path.join(hostRoot, "jobs", "one", "git"));
+      const secondObjects = path.join(hostRoot, "jobs", "two", "git", "objects");
+      mkdirSync(secondObjects, { recursive: true });
+      await shareHostObjects(hostRoot, path.join(hostRoot, "jobs", "two", "git"));
+      const firstObjectRead = await runCommand({
+        op: "run",
+        command: "cat",
+        args: [path.join(gitObjects, "cd")],
+        cwd: checkout,
+        env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
+        marker: `run-${process.pid}-first-object-read`,
+      });
+      assert.equal(firstObjectRead.code, 0, firstObjectRead.stderr);
+      assert.equal(firstObjectRead.stdout, "object");
       assert.equal(
         spawnSync("git", ["status", "--porcelain"], { cwd: checkout, encoding: "utf8" }).stdout,
         "",

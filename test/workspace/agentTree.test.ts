@@ -19,50 +19,57 @@ function temp(): string {
   return mkdtempSync(path.join(tmpdir(), "hail-tree-"));
 }
 
-describe("agent tree", () => {
-  it("leaves links alone while sharing an agent tree", async () => {
-    const dir = temp();
-    try {
-      writeFileSync(path.join(dir, "note"), "x");
-      writeFileSync(path.join(dir, "program"), "#!/bin/sh\ntrue\n");
-      chmodSync(path.join(dir, "program"), 0o750);
-      linkSync(path.join(dir, "note"), path.join(dir, "again"));
-      const beforeHardLinkMode = lstatSync(path.join(dir, "note")).mode & 0o777;
-      symlinkSync("note", path.join(dir, "link"));
-      await shareAgentTree(dir);
-      assert.equal(lstatSync(path.join(dir, "link")).isSymbolicLink(), true);
-      assert.equal(lstatSync(path.join(dir, "again")).nlink, 2);
-      assert.equal(lstatSync(path.join(dir, "note")).mode & 0o777, beforeHardLinkMode);
-      assert.equal(lstatSync(path.join(dir, "program")).mode & 0o111, 0o110);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+describe(
+  "agent tree",
+  { skip: process.platform === "win32" ? "POSIX ownership and mode bits" : false },
+  () => {
+    it("leaves links alone while sharing an agent tree", async () => {
+      const dir = temp();
+      try {
+        writeFileSync(path.join(dir, "note"), "x");
+        writeFileSync(path.join(dir, "program"), "#!/bin/sh\ntrue\n");
+        chmodSync(path.join(dir, "program"), 0o750);
+        linkSync(path.join(dir, "note"), path.join(dir, "again"));
+        const beforeHardLinkMode = lstatSync(path.join(dir, "note")).mode & 0o777;
+        symlinkSync("note", path.join(dir, "link"));
+        await shareAgentTree(dir);
+        assert.equal(lstatSync(path.join(dir, "link")).isSymbolicLink(), true);
+        assert.equal(lstatSync(path.join(dir, "again")).nlink, 2);
+        assert.equal(lstatSync(path.join(dir, "note")).mode & 0o777, beforeHardLinkMode);
+        assert.equal(lstatSync(path.join(dir, "program")).mode & 0o111, 0o110);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
 
-  it("shares a checkout with the group and opens only git objects beside it", async () => {
-    const dir = temp();
-    try {
-      const repo = path.join(dir, "work", "repo");
-      const objects = path.join(dir, "host", "jobs", "one", "git", "objects", "ab");
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(objects, { recursive: true });
-      writeFileSync(path.join(repo, "file"), "x");
-      writeFileSync(path.join(dir, "host", "jobs", "one", "git", "config"), "secret");
-      mkdirSync(path.join(dir, "host", "transcripts"), { recursive: true });
-      writeFileSync(path.join(objects, "cd"), "blob");
-      await shareAgentTree(repo);
-      await shareHostObjects(path.join(dir, "host"), path.join(dir, "host", "jobs", "one", "git"));
-      assert.equal(lstatSync(repo).mode & 0o7777, 0o2770);
-      assert.equal(lstatSync(path.join(repo, "file")).mode & 0o666, 0o660);
-      assert.equal(lstatSync(path.join(dir, "host")).mode & 0o007, 0o001);
-      assert.equal(lstatSync(path.join(dir, "host", "transcripts")).mode & 0o077, 0);
-      assert.equal(
-        lstatSync(path.join(dir, "host", "jobs", "one", "git", "config")).mode & 0o077,
-        0,
-      );
-      assert.equal(lstatSync(path.join(objects, "cd")).mode & 0o007, 0o004);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
+    it("shares a checkout with the group and opens only git objects beside it", async () => {
+      const dir = temp();
+      try {
+        const repo = path.join(dir, "work", "repo");
+        const objects = path.join(dir, "host", "jobs", "one", "git", "objects", "ab");
+        mkdirSync(repo, { recursive: true });
+        mkdirSync(objects, { recursive: true });
+        writeFileSync(path.join(repo, "file"), "x");
+        writeFileSync(path.join(dir, "host", "jobs", "one", "git", "config"), "secret");
+        mkdirSync(path.join(dir, "host", "transcripts"), { recursive: true });
+        writeFileSync(path.join(objects, "cd"), "blob");
+        await shareAgentTree(repo);
+        await shareHostObjects(
+          path.join(dir, "host"),
+          path.join(dir, "host", "jobs", "one", "git"),
+        );
+        assert.equal(lstatSync(repo).mode & 0o7777, 0o2770);
+        assert.equal(lstatSync(path.join(repo, "file")).mode & 0o666, 0o660);
+        assert.equal(lstatSync(path.join(dir, "host")).mode & 0o007, 0o001);
+        assert.equal(lstatSync(path.join(dir, "host", "transcripts")).mode & 0o077, 0);
+        assert.equal(
+          lstatSync(path.join(dir, "host", "jobs", "one", "git", "config")).mode & 0o077,
+          0,
+        );
+        assert.equal(lstatSync(path.join(objects, "cd")).mode & 0o007, 0o004);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);

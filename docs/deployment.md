@@ -447,3 +447,5 @@ Whatever the platform: secrets come from the platform's secret store at run time
 Hail does not reload code in place. Run the migration step, start workers of the new version, and let the old ones finish their current job and exit (a stop signal lets a worker complete or release its job; the unit and the agent manifest allow 130 minutes, more than the 2 hour default of `agents.*.timeout`). Ingest instances can be replaced at any time.
 
 While both versions run, a job of a kind that only the new one knows waits for a new worker; the old ones leave it alone. A waiting job of a kind that the new version no longer has is ended by the new one, and one that an old worker is running is left to it.
+
+The `hail-worker@agent` systemd run_as drop-in has not been tried under systemd yet; it is installed separately from the base unit and opens writes only to the agent home and configured workspace root (see `deploy/systemd/hail-worker-run-as.conf`).

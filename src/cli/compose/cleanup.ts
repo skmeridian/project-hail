@@ -192,8 +192,11 @@ function processControlFor(config: HailConfig): ProcessControl {
       ? {}
       : {
           runAs: {
-            call: async (op, marker) => {
-              const result = await callRunAs({ user, frame: { op, marker } });
+            call: async (op, marker, directories) => {
+              const result = await callRunAs({
+                user,
+                frame: { op, marker, ...(directories === undefined ? {} : { directories }) },
+              });
               return { code: result.code, stdout: result.stdout };
             },
           },

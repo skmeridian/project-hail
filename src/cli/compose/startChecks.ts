@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import path from "node:path";
@@ -17,12 +18,14 @@ import {
   databaseTarget,
   homeFromPasswd,
   parseProbeReport,
+  noNewPrivilegesSentence,
+  windowsAccessSentence,
   runAsRefusal,
   ownNodePath,
   shippedLauncherPath,
   sudoersRule,
 } from "../../runners/process/runAs.js";
-import type { RunAsProbe } from "../../runners/process/runAs.js";
+import type { RunAsProbe, WindowsAccessReport } from "../../runners/process/runAs.js";
 import type { Db } from "../../core/db.js";
 import { schemaStatus } from "../../core/migrate.js";
 import type { SchemaStatus } from "../../core/migrate.js";
@@ -290,6 +293,7 @@ function appKeyFiles(config: HailConfig): string[] {
  */
 const PRIVATE_PLACES: readonly string[] = [
   ...[".claude", ".codex", ".gemini", ".grok", ".config/opencode", ".ssh"],
+  ...[".pgpass", ".netrc", ".git-credentials", ".npmrc"],
   ...[".config/gh/hosts.yml", ".aws/credentials", ".azure/msal_token_cache.json"],
   ...[".config/gcloud/credentials.db", ".kube/config", ".docker/config.json"],
 ];
@@ -339,6 +343,54 @@ export interface RunAsCheckOptions {
   readonly launcherPath?: string;
   /** Replaces `/etc/passwd` for deterministic start-check tests. */
   readonly passwdText?: string;
+  readonly windowsAccess?: WindowsAccessReport;
+}
+
+async function localWindowsAccess(): Promise<WindowsAccessReport> {
+  const release = await readFile("/proc/sys/kernel/osrelease", "utf8").catch(() => "");
+  const wsl = release.toLowerCase().includes("microsoft");
+  if (!wsl) return { wsl: false, driveReadable: false, interopEnabled: false };
+  const mounts = await readFile("/proc/mounts", "utf8").catch(() => null);
+  let driveReadable: boolean | null = mounts === null ? null : false;
+  if (mounts !== null) {
+    for (const line of mounts.split(/\r?\n/u)) {
+      const fields = line.split(/\s+/u);
+      const mountPoint = fields[1]?.replaceAll("\\040", " ").replaceAll("\\011", "\t");
+      if ((fields[2] === "9p" || fields[2] === "drvfs") && mountPoint !== undefined) {
+        try {
+          await access(mountPoint, constants.R_OK | constants.X_OK);
+          driveReadable = true;
+        } catch (error) {
+          if (!(
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            ["EACCES", "ENOENT"].includes(String(error.code))
+          ))
+            driveReadable = null;
+        }
+      }
+    }
+  }
+  let interopEnabled: boolean | null = false;
+  for (const file of [
+    "/proc/sys/fs/binfmt_misc/WSLInterop",
+    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
+  ]) {
+    try {
+      interopEnabled = /^enabled\s*$/mu.test(await readFile(file, "utf8"));
+      break;
+    } catch (error) {
+      if (!(
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ))
+        interopEnabled = null;
+    }
+  }
+  return { wsl, driveReadable, interopEnabled };
 }
 
 function runsCode(capabilities: IsolationOptions["capabilities"]): boolean {
@@ -358,6 +410,15 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   if (!runsCode(options.capabilities)) return;
   const runAs = config.workspace.run_as;
   const live = liveWrites(config).length > 0;
+  if (runAs === undefined) {
+    const accessReport = options.windowsAccess ?? (await localWindowsAccess());
+    const windowsSentence = windowsAccessSentence(
+      accessReport,
+      config.workspace.accept_windows_access,
+    );
+    if (windowsSentence?.kind === "refuse") throw new ComposeError(windowsSentence.sentence);
+    if (windowsSentence?.kind === "warn") options.warn(`WARNING: ${windowsSentence.sentence}\n`);
+  }
   if (runAs === undefined) {
     if (!live) return;
     options.warn(
@@ -384,8 +445,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
     const text = withRule
       ? `${sentence} The sudoers rule for this machine is: ${ruleText}`
       : sentence;
-    if (live) throw new ComposeError(text);
-    options.warn(`WARNING: ${text}\n`);
+    throw new ComposeError(text);
   };
   const exists =
     options.launcherExists ??
@@ -418,7 +478,13 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   }
   const envFile = options.env["HAIL_ENV_FILE"] ?? DEFAULT_ENV_FILE;
   if (path.isAbsolute(envFile) && (await present(envFile))) paths.push(envFile);
-  const passwd = options.passwdText ?? (await readFile("/etc/passwd", "utf8").catch(() => ""));
+  const passwd = options.passwdText ?? (await readFile("/etc/passwd", "utf8").catch(() => null));
+  if (passwd === null || passwd.length === 0) {
+    fail(
+      "the worker could not read /etc/passwd, so it cannot check private home files. Restore read access and restart Hail",
+    );
+    return;
+  }
   const hailHome = homeFromPasswd(passwd, hailUser);
   if (hailHome !== null) paths.push(hailHome);
   paths.push(`/proc/${String(options.pid)}/environ`);
@@ -432,16 +498,25 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
     }
   }
   const database = databaseTarget(options.env[ENV_DATABASE_URL] ?? "");
-  if (live && options.env[ENV_DATABASE_URL] !== undefined && database === null) {
+  if (options.env[ENV_DATABASE_URL] !== undefined && database === null) {
     fail(
       `workspace.run_as is set and ${ENV_DATABASE_URL} is not a postgres URL this check can use.`,
     );
     return;
   }
   const writeDir = config.workspace.root;
+  const installPaths = new Set<string>();
+  for (const installed of [nodePath, launcherPath]) {
+    let parent = path.resolve(installed);
+    while (parent !== path.dirname(parent)) {
+      installPaths.add(parent);
+      parent = path.dirname(parent);
+    }
+  }
   const frame: RunAsProbe = {
     op: "probe",
     paths,
+    installPaths: [...installPaths],
     ...(writeDir !== undefined && path.isAbsolute(path.resolve(writeDir))
       ? { writeDir: path.resolve(writeDir) }
       : {}),
@@ -461,14 +536,32 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
     report = null;
   }
   if (report === null) {
+    const status = await readFile("/proc/self/status", "utf8").catch(() => "");
+    const serviceProblem = noNewPrivilegesSentence(status);
     fail(
-      "workspace.run_as could not be proved. sudo -n must run only the launcher, as that user.",
+      serviceProblem ??
+        "workspace.run_as could not be proved. sudo -n must run only the launcher, as that user.",
       true,
     );
     return;
   }
+  const windowsSentence = windowsAccessSentence(
+    {
+      wsl: report.wsl ?? false,
+      driveReadable: report.windowsDriveReadable ?? null,
+      interopEnabled: report.windowsInteropEnabled ?? null,
+    },
+    config.workspace.accept_windows_access,
+  );
+  if (windowsSentence?.kind === "refuse") fail(windowsSentence.sentence);
+  if (windowsSentence?.kind === "warn") options.warn(`WARNING: ${windowsSentence.sentence}\n`);
   const refusal = runAsRefusal(report);
   if (refusal !== null) fail(refusal);
+  if (report.sudoRule === "unknown") {
+    options.warn(
+      "WARNING: Hail could not tell whether the agent user has a sudo rule. Check `sudo -n -l` as that user; it must not be able to use sudo.\n",
+    );
+  }
   if ((report.unownedProcesses ?? 0) > 0) {
     options.warn(
       `WARNING: workspace.run_as found ${String(report.unownedProcesses)} process(es) of the agent account outside a known run; inspect them manually, Hail will not kill them.\n`,

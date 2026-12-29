@@ -68,6 +68,7 @@ export interface RunAsCommand {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string;
+  readonly directories?: readonly string[];
   readonly env: readonly (readonly [string, string])[];
   readonly stdin?: string;
   readonly marker: string;
@@ -76,12 +77,14 @@ export interface RunAsCommand {
 export interface RunAsMarker {
   readonly op: "reap" | "find";
   readonly marker: string;
+  readonly directories?: readonly string[];
 }
 
 export interface RunAsProbe {
   readonly op: "probe";
   readonly paths: readonly string[];
   readonly writeDir?: string;
+  readonly installPaths?: readonly string[];
   readonly db?: {
     readonly host: string;
     readonly port: number;
@@ -105,6 +108,33 @@ export interface ProbeReport {
   readonly writable: boolean | "skipped";
   readonly protectedHardlinks: boolean;
   readonly unownedProcesses?: number;
+  readonly dangerousGroups?: readonly string[];
+  readonly groupsKnown?: boolean;
+  readonly writableSockets?: readonly string[];
+  readonly sudoRule?: "allowed" | "denied" | "unknown";
+  readonly writableInstallPaths?: readonly string[];
+  readonly wsl?: boolean;
+  readonly windowsDriveReadable?: boolean | null;
+  readonly windowsInteropEnabled?: boolean | null;
+}
+
+export interface WindowsAccessReport {
+  readonly wsl: boolean;
+  readonly driveReadable: boolean | null;
+  readonly interopEnabled: boolean | null;
+}
+
+/** Pure WSL access decision shared by the run_as and same-user startup paths. */
+export function windowsAccessSentence(
+  report: WindowsAccessReport,
+  accepted: boolean,
+): { readonly kind: "refuse" | "warn"; readonly sentence: string } | null {
+  if (!report.wsl) return null;
+  const risk = report.driveReadable !== false || report.interopEnabled !== false;
+  if (!risk) return null;
+  const sentence =
+    "WSL lets agents read mounted Windows drives or start Windows programs. In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false and appendWindowsPath=false; to accept this access, set workspace.accept_windows_access to true";
+  return { kind: accepted ? "warn" : "refuse", sentence };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -116,10 +146,16 @@ function isPlain(value: unknown): value is string {
 }
 
 function parseRun(value: Record<string, unknown>): RunAsCommand | null {
-  const { command, args, cwd, env, stdin, marker } = value;
+  const { command, args, cwd, env, stdin, marker, directories } = value;
   if (!isPlain(command) || command.length === 0) return null;
   if (!isPlain(cwd) || !path.isAbsolute(cwd)) return null;
   if (!isPlain(marker) || !isRunMarker(marker)) return null;
+  if (
+    directories !== undefined &&
+    (!Array.isArray(directories) ||
+      !directories.every((one) => isPlain(one) && path.isAbsolute(one)))
+  )
+    return null;
   if (!Array.isArray(args) || !args.every(isPlain)) return null;
   if (!Array.isArray(env)) return null;
   const pairs: [string, string][] = [];
@@ -136,6 +172,7 @@ function parseRun(value: Record<string, unknown>): RunAsCommand | null {
     command,
     args,
     cwd,
+    ...(directories === undefined ? {} : { directories }),
     env: pairs,
     ...(stdin === undefined ? {} : { stdin }),
     marker,
@@ -143,11 +180,17 @@ function parseRun(value: Record<string, unknown>): RunAsCommand | null {
 }
 
 function parseProbe(value: Record<string, unknown>): RunAsProbe | null {
-  const { paths, writeDir, db } = value;
+  const { paths, writeDir, installPaths, db } = value;
   if (!Array.isArray(paths) || !paths.every((one) => isPlain(one) && path.isAbsolute(one))) {
     return null;
   }
   if (writeDir !== undefined && !(isPlain(writeDir) && path.isAbsolute(writeDir))) return null;
+  if (
+    installPaths !== undefined &&
+    (!Array.isArray(installPaths) ||
+      !installPaths.every((one) => isPlain(one) && path.isAbsolute(one)))
+  )
+    return null;
   let target: RunAsProbe["db"];
   if (db !== undefined) {
     if (!isRecord(db) || !isPlain(db["host"]) || !isPlain(db["database"])) return null;
@@ -161,6 +204,7 @@ function parseProbe(value: Record<string, unknown>): RunAsProbe | null {
     op: "probe",
     paths,
     ...(writeDir === undefined ? {} : { writeDir }),
+    ...(installPaths === undefined ? {} : { installPaths }),
     ...(target === undefined ? {} : { db: target }),
   };
 }
@@ -176,7 +220,14 @@ export function parseFrame(text: string): RunAsFrame | null {
   if (!isRecord(value)) return null;
   if (value["op"] === "reap" || value["op"] === "find") {
     const marker = value["marker"];
-    return isPlain(marker) && isRunMarker(marker) ? { op: value["op"], marker } : null;
+    const directories = value["directories"];
+    return isPlain(marker) &&
+      isRunMarker(marker) &&
+      (directories === undefined ||
+        (Array.isArray(directories) &&
+          directories.every((one) => isPlain(one) && path.isAbsolute(one))))
+      ? { op: value["op"], marker, ...(directories === undefined ? {} : { directories }) }
+      : null;
   }
   if (value["op"] === "probe") return parseProbe(value);
   if (value["op"] === "open") {
@@ -261,12 +312,70 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
   ) {
     return null;
   }
+  const dangerousGroups = value["dangerousGroups"];
+  const groupsKnown = value["groupsKnown"];
+  const writableSockets = value["writableSockets"];
+  const writableInstallPaths = value["writableInstallPaths"];
+  const sudoRule = value["sudoRule"];
+  const wsl = value["wsl"];
+  const windowsDriveReadable = value["windowsDriveReadable"];
+  const windowsInteropEnabled = value["windowsInteropEnabled"];
+  if (
+    dangerousGroups !== undefined &&
+    (!Array.isArray(dangerousGroups) || !dangerousGroups.every((one) => typeof one === "string"))
+  )
+    return null;
+  if (
+    writableSockets !== undefined &&
+    (!Array.isArray(writableSockets) || !writableSockets.every((one) => typeof one === "string"))
+  )
+    return null;
+  if (
+    writableInstallPaths !== undefined &&
+    (!Array.isArray(writableInstallPaths) ||
+      !writableInstallPaths.every((one) => typeof one === "string"))
+  )
+    return null;
+  if (
+    sudoRule !== undefined &&
+    sudoRule !== "allowed" &&
+    sudoRule !== "denied" &&
+    sudoRule !== "unknown"
+  )
+    return null;
+  if (wsl !== undefined && typeof wsl !== "boolean") return null;
+  if (
+    windowsDriveReadable !== undefined &&
+    windowsDriveReadable !== null &&
+    typeof windowsDriveReadable !== "boolean"
+  )
+    return null;
+  if (
+    windowsInteropEnabled !== undefined &&
+    windowsInteropEnabled !== null &&
+    typeof windowsInteropEnabled !== "boolean"
+  )
+    return null;
   return {
     readable: value["readable"],
     db,
     writable,
     protectedHardlinks: value["protectedHardlinks"],
     ...(typeof unownedProcesses === "number" ? { unownedProcesses } : {}),
+    ...(Array.isArray(dangerousGroups) ? { dangerousGroups } : {}),
+    ...(typeof groupsKnown === "boolean" ? { groupsKnown } : {}),
+    ...(Array.isArray(writableSockets) ? { writableSockets } : {}),
+    ...(Array.isArray(writableInstallPaths) ? { writableInstallPaths } : {}),
+    ...(sudoRule === "allowed" || sudoRule === "denied" || sudoRule === "unknown"
+      ? { sudoRule }
+      : {}),
+    ...(typeof wsl === "boolean" ? { wsl } : {}),
+    ...(windowsDriveReadable === null || typeof windowsDriveReadable === "boolean"
+      ? { windowsDriveReadable }
+      : {}),
+    ...(windowsInteropEnabled === null || typeof windowsInteropEnabled === "boolean"
+      ? { windowsInteropEnabled }
+      : {}),
   };
 }
 
@@ -276,6 +385,27 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
  * not connected.
  */
 export function runAsRefusal(report: ProbeReport): string | null {
+  if (report.groupsKnown === false) {
+    return "the agent user's group membership could not be checked. Restore read access to /etc/group and /proc/self/status before starting this worker";
+  }
+  const groups = report.dangerousGroups ?? [];
+  if (groups.length > 0) {
+    return `the agent user belongs to privileged group(s) ${groups.join(", ")}. Remove it from these groups before using workspace.run_as`;
+  }
+  const sockets = report.writableSockets ?? [];
+  if (sockets.length > 0) {
+    return `the agent user can write container socket(s) ${sockets.join(", ")}. Remove its access to these sockets before using workspace.run_as`;
+  }
+  if (report.sudoRule === "allowed") {
+    return "the agent user has a sudo rule of its own. Remove that rule so it cannot change identity";
+  }
+  const install = report.writableInstallPaths ?? [];
+  if (install.length > 0) {
+    return `the agent user can write Hail installation path(s) ${install.join(", ")}. Make these paths owned by the worker and not writable by the agent user`;
+  }
+  if (report.db === "unreachable") {
+    return "the database could not be checked from the agent user after retries. Restore database reachability and authentication before starting this worker";
+  }
   if (report.readable.length > 0) {
     return (
       `the agent can read ${report.readable.join(", ")}. ` +
@@ -298,6 +428,14 @@ export function runAsRefusal(report: ProbeReport): string | null {
   if (!report.protectedHardlinks)
     return "the kernel must set /proc/sys/fs/protected_hardlinks to 1";
   return null;
+}
+
+/** Why sudo cannot change identity when the service manager forbids it. */
+export function noNewPrivilegesSentence(status: string): string | null {
+  const value = /^NoNewPrivs:\s+([01])\s*$/mu.exec(status)?.[1];
+  return value === "1"
+    ? "systemd forbids sudo from changing user because NoNewPrivileges is active. Install deploy/systemd/hail-worker-run-as.conf in the hail-worker@agent.service.d directory and restart the agent worker"
+    : null;
 }
 
 /** Home directory from `/etc/passwd` text, or null. */

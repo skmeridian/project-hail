@@ -4,7 +4,8 @@
  * check passes for the host. The agent is let in by the group, not by a
  * second owner. Symlinks are never followed.
  */
-import { lstat, readdir, chmod } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, readdir, chmod, open } from "node:fs/promises";
 import path from "node:path";
 
 const DIR_MODE = 0o2770;
@@ -40,20 +41,45 @@ export async function shareAgentTree(root: string): Promise<void> {
   const info = await lstat(root).catch(() => null);
   if (info?.isDirectory() !== true) return;
   await walk(root, async (file, kind) => {
-    if (kind === "link") return;
+    if (kind === "link" || kind === "drop") return;
     if (kind === "dir") {
       const current = await lstat(file).catch(() => null);
-      if (current !== null && (current.mode & 0o7777) !== DIR_MODE) {
-        await chmod(file, DIR_MODE).catch(() => undefined);
-      }
+      if (current === null || current.uid !== process.getuid?.()) return;
+      await chmodNoFollow(file, DIR_MODE);
       return;
     }
     const current = await lstat(file).catch(() => null);
-    if (current === null || current.nlink !== 1) return;
+    if (current === null || current.uid !== process.getuid?.() || current.nlink !== 1) return;
     const executable = (current.mode & 0o0100) !== 0 ? 0o0010 : 0;
     const desired = (current.mode & 0o7000) | 0o660 | (current.mode & 0o0100) | executable;
-    if ((current.mode & 0o7777) !== desired) await chmod(file, desired).catch(() => undefined);
+    if ((current.mode & 0o7777) !== desired) await chmodNoFollow(file, desired);
   });
+}
+
+async function chmodNoFollow(file: string, mode: number): Promise<void> {
+  let handle;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    await handle.chmod(mode);
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      ["ENOENT", "ENOTDIR", "ELOOP", "ENXIO"].includes(String(error.code))
+    ) {
+      return;
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "EPERM") {
+      throw new Error(
+        `cannot share ${file}; systemd RestrictSUIDSGID may be blocking the setgid directory bit`,
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    await handle?.close();
+  }
 }
 
 function keptMode(mode: number, low: number): number {
@@ -67,7 +93,7 @@ async function traverseOnly(dir: string): Promise<void> {
   await chmod(dir, keptMode(info.mode, 0o001)).catch(() => undefined);
 }
 
-/** Every sibling the agent must not name, owner-only. Links are left untouched. */
+/** Makes siblings of the one path component private before opening the next component. */
 async function lockSiblings(dir: string, keep: string): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {

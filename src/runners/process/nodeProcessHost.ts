@@ -272,7 +272,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
           spec.runAs.sudo ?? "sudo",
           ["-n", "-u", spec.runAs.user, "--", nodePath, launcher],
           {
-            cwd: spec.cwd,
+            cwd: "/",
             env: { PATH: "/usr/bin:/bin", LANG: "C" },
             stdio: ["pipe", "pipe", "pipe"],
             detached: false,
@@ -287,6 +287,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
             command: start.file,
             args: [...start.args],
             cwd: spec.cwd,
+            directories: [spec.cwd, ...(spec.ownDirs ?? [])],
             env: Object.entries(start.env),
             ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
             marker,
@@ -343,6 +344,9 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       // The launcher's own notice is the host's business, not the child's output. It carries
       // this run's nonce, which the child never sees, so a child cannot fake it.
       if (!useJob || line !== jobNotice) {
+        if (spec.runAs !== undefined && line.startsWith("hail launcher: could not start ")) {
+          launchError = line;
+        }
         deliver(stderrListeners, line);
         return;
       }
@@ -473,7 +477,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       if (child.pid !== undefined && !killFailed) active.delete(child.pid);
       resolveExited({
         // A refused launch ran nothing; the launcher's own exit code is not the command's.
-        exitCode: launchError === JOB_REFUSED_ERROR ? null : exitCode,
+        exitCode: launchError === undefined ? exitCode : null,
         durationMs: clock.now().getTime() - startedAt,
         timedOut: reason === "timeout",
         idleKilled: reason === "idle",
@@ -509,14 +513,23 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       const cleanup = async (): Promise<void> => {
         if (killing !== null) await killing;
         if (pid === undefined) return;
-        await killer.killGroup(pid);
+        const directories: readonly string[] = [spec.cwd, ...(spec.ownDirs ?? [])];
+        if (spec.runAs === undefined) await killer.killGroup(pid);
         const rows = await look();
-        if (rows === null || descendants === null) return;
-        const strays = new Set(descendants.survivors(rows));
-        for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
-        await killer.killPids([...strays]);
         if (spec.runAs !== undefined) {
-          const directories: readonly string[] = [spec.cwd, ...(spec.ownDirs ?? [])];
+          const reaped = await callRunAs({
+            user: spec.runAs.user,
+            frame: { op: "reap", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
+            timeoutMs: 180_000,
+          }).catch(() => null);
+          const found = await callRunAs({
+            user: spec.runAs.user,
+            frame: { op: "find", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
+            timeoutMs: 30_000,
+          }).catch(() => null);
+          if (reaped?.code !== 0 || found?.code !== 0 || (found?.stdout.trim().length ?? 0) > 0) {
+            killFailed = true;
+          }
           if (
             (
               await callRunAs({
@@ -526,13 +539,22 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
               })
             ).code !== 0
           ) {
-            // Preserve a completed answer. Callers that need to inspect or
-            // mutate the tree perform their own checked open before doing so.
+            launchError = `workspace.run_as could not repair directory permissions under ${directories.join(", ")}; check systemd RestrictSUIDSGID and the run_as drop-in`;
+            killFailed = true;
           }
+        } else if (rows !== null && descendants !== null) {
+          const strays = new Set(descendants.survivors(rows));
+          for (const stray of await cwdStrays(rows, spec, startedAt)) strays.add(stray);
+          await killer.killPids([...strays]);
         }
       };
       void cleanup()
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          if (spec.runAs !== undefined) {
+            launchError = `workspace.run_as cleanup failed for ${spec.cwd}: ${describe(error)}`;
+            killFailed = true;
+          }
+        })
         .then(() => {
           cleaned = true;
           // A stray that survived everything can hold the pipes open; it must not block the run.

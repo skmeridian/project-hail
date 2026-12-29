@@ -22,6 +22,8 @@ export const workspace = z
      * turning it on is an explicit acceptance of that weaker guarantee.
      */
     accept_detection_only: z.boolean().default(false),
+    /** Accept that run_as processes may read mounted Windows files or start Windows programs under WSL. */
+    accept_windows_access: z.boolean().default(false),
     /**
      * Run agent processes, and every command that runs a pull request's code,
      * as this Linux user through `sudo -n -u`. Absent: they run as the worker,

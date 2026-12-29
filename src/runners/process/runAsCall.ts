@@ -27,6 +27,7 @@ export async function callRunAs(input: {
   if (file === undefined)
     return { code: null, stdout: "", stderr: "sudo is not configured", timedOut: false };
   const child = spawn(file, [...args], {
+    cwd: "/",
     env: { PATH: "/usr/bin:/bin", LANG: "C" },
     stdio: ["pipe", "pipe", "pipe"],
   });

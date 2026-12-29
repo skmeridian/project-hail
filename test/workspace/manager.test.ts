@@ -37,6 +37,7 @@ async function makeRig(
   name: string,
   policy: WorkspacePolicy,
   cacheEnabled: boolean,
+  openAgentTree?: (directory: string) => Promise<void>,
 ): Promise<Rig> {
   const workRoot = path.join(root.dir, name);
   const hostRoot = path.join(root.dir, `${name}-host`);
@@ -51,7 +52,12 @@ async function makeRig(
     ...shared,
     policy: { enabled: cacheEnabled, maxAgeMs: 0, ttlMs: 3_600_000 },
   });
-  const manager = new GitWorkspaceManager({ ...shared, cache, policy });
+  const manager = new GitWorkspaceManager({
+    ...shared,
+    cache,
+    policy,
+    ...(openAgentTree === undefined ? {} : { openAgentTree }),
+  });
   return { manager, cache, tracker, log, workRoot, hostRoot };
 }
 
@@ -417,6 +423,48 @@ describe("GitWorkspaceManager", () => {
     assert.notEqual(second.workspace.resourceId, row.id);
     assert.equal(second.workspace.reused, false);
     await second.release();
+  });
+
+  it("opens a kept tree before refresh and again before replacing a failed refresh", async () => {
+    const opened: { directory: string; existed: boolean }[] = [];
+    const rig = await makeRig(
+      root,
+      "kept-open-reuse-failed",
+      { mode: "per-thread", ttlMs: 60_000 },
+      false,
+      async (directory) => {
+        opened.push({ directory, existed: await pathExists(directory) });
+      },
+    );
+    const first = await rig.manager.acquire(request());
+    const oldPath = first.workspace.path;
+    await first.release();
+    opened.length = 0;
+    const originalRun = root.git.run.bind(root.git);
+    let failedRefresh = false;
+    root.git.run = async (args, options) => {
+      if (!failedRefresh && args[0] === "fetch") {
+        failedRefresh = true;
+        throw new Error("invented fetch failure");
+      }
+      return originalRun(args, options);
+    };
+    try {
+      const second = await rig.manager.acquire(request({ owner: { kind: "job", id: "job-2" } }));
+      try {
+        assert.equal(second.workspace.reused, false);
+        assert.equal(second.workspace.path, oldPath);
+        assert.deepEqual(opened, [
+          { directory: first.workspace.agentDir, existed: true },
+          { directory: first.workspace.agentDir, existed: true },
+          { directory: first.workspace.agentDir, existed: true },
+        ]);
+      } finally {
+        await second.release();
+      }
+    } finally {
+      root.git.run = originalRun;
+    }
   });
 
   it("trusts nothing left in a kept checkout's git directory between jobs", async () => {

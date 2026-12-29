@@ -68,6 +68,7 @@ An agent runs arbitrary tool calls in a workspace that contains attacker-influen
 - Agent processes get an allowlisted environment, not the host's. Arguments are passed as arrays; no shell command line is built from untrusted text.
 - The one secret an agent holds is its own model credential or signed-in session. That is the cost of running it at all. With `workspace.run_as` that session lives in the agent user's home, and an API key is handed only to the agent that needs it. The worker's App key, configuration and environment file are not readable by that user; the start check refuses live mode when they are.
 - Workspaces are ephemeral: created for a job and deleted after it. The checkout is group-writable by the agent user and stays owned by the worker, so the worker's git still accepts it. The host's git dir is not a place the agent can write.
+- Two simultaneous runs under the same agent account can read each other's environment (including model credentials), signal each other's processes and write each other's checkout. Set `jobs.concurrency: 1` for pull requests by people you do not trust. Cloud metadata endpoints can give any local user the machine's identity; block metadata access for the agent user with the cloud firewall or host network policy. Hail does not probe metadata over the network.
 
 ### Impersonating a trusted person or the bot
 

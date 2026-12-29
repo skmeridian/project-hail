@@ -27,7 +27,13 @@ cp -R dist src test node_modules "$test_root/"
 chmod -R a+rX "$test_root"
 launcher_path="$test_root/dist/runners/process/runAsLauncher.js"
 cleanup() {
+  sudo systemctl stop hail-run-as-test@agent.service >/dev/null 2>&1 || true
   rm -rf "$test_root"
+  sudo rm -f /etc/systemd/system/hail-run-as-test@.service
+  sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/run-as.conf
+  sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/override.conf
+  sudo rmdir /etc/systemd/system/hail-run-as-test@agent.service.d >/dev/null 2>&1 || true
+  sudo systemctl daemon-reload >/dev/null 2>&1 || true
   sudo rm -f /etc/sudoers.d/hail-run-as-test
   sudo userdel --remove "$agent_user" >/dev/null 2>&1 || true
   sudo userdel --remove "$worker_user" >/dev/null 2>&1 || true
@@ -52,4 +58,42 @@ cat "$test_log"
 if ! grep -Eq '^# pass [1-9][0-9]*$' "$test_log" || ! grep -Eq '^# skipped 0$' "$test_log"; then
   echo "throwaway run-as integration test was skipped or did not pass" >&2
   exit 1
+fi
+
+system_state=""
+if command -v systemctl >/dev/null; then
+  system_state="$(systemctl is-system-running 2>/dev/null || true)"
+fi
+if [[ "$system_state" != "running" && "$system_state" != "degraded" && "$system_state" != "starting" ]]; then
+  echo "systemd integration: skipped (systemd is not running)"
+else
+  unit_dir=/etc/systemd/system/hail-run-as-test@agent.service.d
+  sudo install -d -m 0755 "$unit_dir"
+  sudo install -m 0644 deploy/systemd/hail-worker@.service /etc/systemd/system/hail-run-as-test@.service
+  sudo install -m 0644 deploy/systemd/hail-worker-run-as.conf "$unit_dir/run-as.conf"
+  printf 'HAIL_TEST_RUN_AS=%s\nHOME=/home/%s\n' "$agent_user" "$worker_user" >"$test_root/worker.env"
+  sudo tee "$unit_dir/override.conf" >/dev/null <<EOF
+[Service]
+Type=oneshot
+Restart=no
+User=$worker_user
+Group=hailwork
+EnvironmentFile=$test_root/worker.env
+ExecStart=
+ExecStart=$node_path --import tsx --test --test-reporter=tap $test_root/test/runners/process/runAs.integration.test.ts
+ReadWritePaths=
+ReadWritePaths=/home/$agent_user $test_root
+EOF
+  sudo systemctl daemon-reload
+  if ! sudo systemctl start hail-run-as-test@agent.service; then
+    sudo journalctl -u hail-run-as-test@agent.service --no-pager >&2
+    exit 1
+  fi
+  sudo journalctl -u hail-run-as-test@agent.service --no-pager
+  result="$(sudo systemctl show hail-run-as-test@agent.service --property=Result --value)"
+  status="$(sudo systemctl show hail-run-as-test@agent.service --property=ExecMainStatus --value)"
+  if [[ "$result" != "success" || "$status" != "0" ]]; then
+    echo "systemd run_as integration failed: Result=$result ExecMainStatus=$status" >&2
+    exit 1
+  fi
 fi

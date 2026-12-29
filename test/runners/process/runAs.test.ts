@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +25,7 @@ import {
   encodeFrame,
   homeFromPasswd,
   isRunUser,
+  noNewPrivilegesSentence,
   parseFrame,
   parseProbeReport,
   postgresStartup,
@@ -31,25 +40,29 @@ const launcher = path.join(root, "src/runners/process/runAsLauncher.ts");
 const linux = process.platform === "linux";
 
 describe("run_as rules", () => {
-  it("resolves at the call timeout even when the child does not exit", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "hail-call-timeout-"));
-    const sleeper = path.join(dir, "sleep");
-    try {
-      writeFileSync(sleeper, "#!/bin/sh\nsleep 10\n", { mode: 0o700 });
-      const result = await callRunAs({
-        user: "hail-agent",
-        sudo: sleeper,
-        nodePath: "/usr/bin/node",
-        launcherPath: "/opt/hail/launcher.js",
-        timeoutMs: 25,
-        frame: { op: "find", marker: "run-as-test" },
-      });
-      assert.equal(result.code, null);
-      assert.equal(result.timedOut, true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  it(
+    "resolves at the call timeout even when the child does not exit",
+    { skip: process.platform === "win32" ? "uses a POSIX executable test double" : false },
+    async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "hail-call-timeout-"));
+      const sleeper = path.join(dir, "sleep");
+      try {
+        writeFileSync(sleeper, "#!/bin/sh\nsleep 10\n", { mode: 0o700 });
+        const result = await callRunAs({
+          user: "hail-agent",
+          sudo: sleeper,
+          nodePath: "/usr/bin/node",
+          launcherPath: "/opt/hail/launcher.js",
+          timeoutMs: 25,
+          frame: { op: "find", marker: "run-as-test" },
+        });
+        assert.equal(result.code, null);
+        assert.equal(result.timedOut, true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("builds a sudo argv that carries no environment value", () => {
     const secret = "s3cret-value";
@@ -120,7 +133,7 @@ describe("run_as rules", () => {
     assert.equal(accountFromPasswd(passwd, groups, "missing"), null);
     assert.equal(
       runAsRefusal({ readable: [], db: "unreachable", writable: true, protectedHardlinks: true }),
-      null,
+      "the database could not be checked from the agent user after retries. Restore database reachability and authentication before starting this worker",
     );
     assert.match(
       runAsRefusal({
@@ -147,7 +160,7 @@ describe("run_as rules", () => {
         writable: true,
         protectedHardlinks: false,
       }) ?? "",
-      /protected_hardlinks/u,
+      /database could not be checked/u,
     );
     assert.match(
       runAsRefusal({ readable: [], db: "skipped", writable: false, protectedHardlinks: true }) ??
@@ -161,18 +174,46 @@ describe("run_as rules", () => {
       "challenged",
     );
   });
+
+  it("names the systemd run_as drop-in when NoNewPrivs is active", () => {
+    assert.match(
+      noNewPrivilegesSentence("Name:\tnode\nNoNewPrivs:\t1\n") ?? "",
+      /hail-worker-run-as\.conf/u,
+    );
+    assert.equal(noNewPrivilegesSentence("NoNewPrivs:\t0\n"), null);
+  });
+
+  it("refuses when privileged group membership could not be read", () => {
+    assert.match(
+      runAsRefusal({
+        readable: [],
+        db: "skipped",
+        writable: true,
+        protectedHardlinks: true,
+        groupsKnown: false,
+      }) ?? "",
+      /could not be checked.*\/etc\/group.*\/proc\/self\/status/u,
+    );
+  });
 });
 
 function textOf(chunks: readonly Buffer[]): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function startLauncher(): ChildProcess {
-  const child = spawn(process.execPath, ["--import", "tsx", launcher], {
-    cwd: root,
-    env: { PATH: "/usr/bin:/bin", LANG: "C" },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+function startLauncher(cwd = root): ChildProcess {
+  const child = spawn(
+    "/bin/sh",
+    [
+      "-c",
+      'exec "$1" --import "$2" "$3"',
+      "hail-run-as-launcher",
+      process.execPath,
+      path.join(root, "node_modules/tsx/dist/loader.mjs"),
+      launcher,
+    ],
+    { cwd, env: { PATH: "/usr/bin:/bin", LANG: "C" }, stdio: ["pipe", "pipe", "pipe"] },
+  );
   child.stdin?.on("error", () => undefined);
   return child;
 }
@@ -235,6 +276,31 @@ describe("run_as launcher", { skip: !linux }, () => {
     assert.equal(await alive(found), false);
   });
 
+  it("passes a 1 MB stdin frame through the leader IPC channel", async () => {
+    const marker = randomUUID();
+    const payload = "x".repeat(1_000_000);
+    const child = startLauncher();
+    const stderr: Buffer[] = [];
+    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    child.stdin?.write(
+      encodeFrame({
+        op: "run",
+        command: process.execPath,
+        args: ["-e", "const b=require('fs').readFileSync(0);process.exit(b.length===1000000?0:12)"],
+        cwd: root,
+        env: [
+          [RUN_MARKER_ENV, marker],
+          ["PATH", process.env["PATH"] ?? "/usr/bin:/bin"],
+        ],
+        stdin: payload,
+        marker,
+      }),
+    );
+    assert.equal(await stopped(child, 10_000), 0, textOf(stderr));
+    await closed;
+  });
+
   it("returns a successful command's own status", async () => {
     const child = startLauncher();
     const stderr: Buffer[] = [];
@@ -252,6 +318,29 @@ describe("run_as launcher", { skip: !linux }, () => {
     const code = await stopped(child, 30_000);
     if (code === null) child.kill("SIGKILL");
     assert.equal(code, 0, textOf(stderr));
+  });
+
+  it("returns the program status when the host and launcher start inside its folder", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hail-run-cwd-"));
+    try {
+      const child = startLauncher(dir);
+      const stderr: Buffer[] = [];
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.stdin?.end(
+        encodeFrame({
+          op: "run",
+          command: process.execPath,
+          args: ["-e", "process.exit(23)"],
+          cwd: dir,
+          directories: [dir],
+          env: [],
+          marker: randomUUID(),
+        }),
+      );
+      assert.equal(await stopped(child, 10_000), 23, textOf(stderr));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reaps one marker and leaves the other", async () => {
@@ -289,6 +378,44 @@ describe("run_as launcher", { skip: !linux }, () => {
     }
   });
 
+  it("reaps an unmarked process by its folder and leaves one outside", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hail-folder-reap-"));
+    const marker = randomUUID();
+    const script = `delete process.env[${JSON.stringify(RUN_MARKER_ENV)}]; setInterval(() => {}, 1000)`;
+    const inside = spawn(process.execPath, ["-e", script], {
+      cwd: dir,
+      detached: true,
+      stdio: "ignore",
+      env: { PATH: process.env["PATH"] ?? "/bin" },
+    });
+    const outside = spawn(process.execPath, ["-e", script], {
+      cwd: root,
+      detached: true,
+      stdio: "ignore",
+      env: { PATH: process.env["PATH"] ?? "/bin" },
+    });
+    inside.unref();
+    outside.unref();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const child = startLauncher();
+      child.stdin?.end(encodeFrame({ op: "reap", marker, directories: [dir] }));
+      assert.equal(await stopped(child, 10_000), 0);
+      assert.equal(await waitForGone(inside.pid), true);
+      assert.equal(await alive(outside.pid), true);
+    } finally {
+      for (const pid of [inside.pid, outside.pid])
+        if (pid !== undefined) {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch {
+            /* already gone */
+          }
+        }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("probes files it can see and a directory it can write", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hail-probe-"));
     const present = path.join(dir, "seen");
@@ -296,7 +423,10 @@ describe("run_as launcher", { skip: !linux }, () => {
     try {
       const child = startLauncher();
       const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
       child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
       child.stdin?.end(
         encodeFrame({
           op: "probe",
@@ -304,13 +434,42 @@ describe("run_as launcher", { skip: !linux }, () => {
           writeDir: dir,
         }),
       );
-      assert.equal(await stopped(child, 30_000), 0);
+      const exit = await stopped(child, 30_000);
+      await closed;
+      assert.equal(exit, 0, textOf(stderr));
       const report = parseProbeReport(textOf(stdout));
-      assert.deepEqual(report?.readable, [present], textOf(stdout));
+      assert.ok(
+        report,
+        `invalid probe report: ${JSON.stringify(textOf(stdout))} ${textOf(stderr)}`,
+      );
+      assert.deepEqual(report?.readable, [present], `${textOf(stdout)} ${textOf(stderr)}`);
       assert.equal(report?.db, "skipped");
       assert.equal(report?.writable, true);
       assert.equal(typeof report?.protectedHardlinks, "boolean");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens mode 000 files and folders before host cleanup", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hail-open-owned-"));
+    const nested = path.join(dir, "locked");
+    const file = path.join(nested, "file");
+    mkdirSync(nested);
+    writeFileSync(file, "x");
+    chmodSync(file, 0);
+    chmodSync(nested, 0);
+    try {
+      const child = startLauncher();
+      const stderr: Buffer[] = [];
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.stdin?.end(encodeFrame({ op: "open", directories: [dir] }));
+      assert.equal(await stopped(child, 10_000), 0, textOf(stderr));
+      assert.notEqual(readFileSync(file, "utf8"), "");
+      assert.notEqual(statSync(nested).mode & 0o777, 0);
+    } finally {
+      chmodSync(nested, 0o700);
+      chmodSync(file, 0o600);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -334,4 +493,13 @@ async function waitFor(read: () => Promise<number | undefined>): Promise<number 
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return undefined;
+}
+
+async function waitForGone(pid: number | undefined): Promise<boolean> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!(await alive(pid))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return !(await alive(pid));
 }

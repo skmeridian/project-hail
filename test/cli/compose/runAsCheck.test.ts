@@ -80,7 +80,7 @@ describe("assertRunAs", () => {
           code: 0,
           stdout: JSON.stringify({
             readable: [],
-            db: "unreachable",
+            db: "challenged",
             writable: true,
             protectedHardlinks: true,
           }),
@@ -159,21 +159,23 @@ describe("assertRunAs", () => {
     );
   });
 
-  it("warns instead of refusing when the same probe fails in shadow mode", async () => {
+  it("refuses shadow mode when the launcher does not exist", async () => {
     const warnings: string[] = [];
-    await assertRunAs(config("shadow"), {
-      capabilities: caps,
-      warn: (text) => warnings.push(text),
-      platform: "linux",
-      pid: 4242,
-      env: {},
-      launcherExists: () => Promise.resolve(false),
-      hailUser: "hail",
-      nodePath: "/usr/bin/node",
-      launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
-    });
-    assert.match(warnings.join("\n"), /sudoers rule/u);
-    assert.match(warnings.join("\n"), /hail ALL=\(hail-agent\) NOPASSWD:/u);
+    await assert.rejects(
+      assertRunAs(config("shadow"), {
+        capabilities: caps,
+        warn: (text) => warnings.push(text),
+        platform: "linux",
+        pid: 4242,
+        env: {},
+        launcherExists: () => Promise.resolve(false),
+        hailUser: "hail",
+        nodePath: "/usr/bin/node",
+        launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
+      }),
+      /launcher is not there.*sudoers rule/su,
+    );
+    assert.deepEqual(warnings, []);
   });
 
   it("reports unowned agent-user processes without turning them into a kill action", async () => {

@@ -62,6 +62,7 @@ export interface ProcessControlOptions {
     readonly call: (
       op: "find" | "reap",
       marker: string,
+      directories?: readonly string[],
     ) => Promise<{ readonly code: number | null; readonly stdout: string }>;
   };
 }
@@ -205,14 +206,17 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
   };
 
   const runAs = options.runAs;
-  const findMarked = async (marker: string): Promise<ProcessIdentity[]> => {
+  const findMarked = async (
+    marker: string,
+    directories: readonly string[] = [],
+  ): Promise<ProcessIdentity[]> => {
     if (runAs === undefined) {
       const identities = await Promise.all(
         (await candidates(marker)).filter((pid) => pid !== process.pid).map(inspect),
       );
       return identities.filter((identity): identity is ProcessIdentity => identity !== null);
     }
-    const result = await runAs.call("find", marker);
+    const result = await runAs.call("find", marker, directories);
     if (result.code !== 0) throw new Error("the processes of this host could not be listed");
     const pids = result.stdout
       .split(/\r?\n/u)
@@ -224,16 +228,16 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
 
   return {
     inspect,
-    findByMarker: async (marker) => {
+    findByMarker: async (marker, directories = []) => {
       if (!isRunMarker(marker)) return [];
-      return findMarked(marker);
+      return findMarked(marker, directories);
     },
     ...(runAs === undefined
       ? {}
       : {
-          reapMarker: async (marker: string): Promise<void> => {
+          reapMarker: async (marker: string, directories = []): Promise<void> => {
             if (!isRunMarker(marker)) return;
-            const result = await runAs.call("reap", marker);
+            const result = await runAs.call("reap", marker, directories);
             if (result.code !== 0) throw new Error("a left-over process could not be ended");
           },
         }),
