@@ -12,6 +12,24 @@
 
 Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, host-computed size limits, the no-progress detector and the loop governor `decideLoop` (`limits/`), context budgeting and prompt rendering. A read-only decision before a fix (`protocol/decision.ts`, `handlers/decidePrompt.ts`, `handlers/decideFirst.ts`) runs from the fixer when `fix.decide_first` is on. A planner and a builder (`protocol/build.ts`, `handlers/issuePrompt.ts`) are pure and nothing calls them yet. In the tree as handlers: the router, the command handler, the notice handler, internal review, the fixer, external review, the merge gate with its executor and the look for lost work (see Handlers below). Not in the tree yet: conflict resolution. Nothing here runs until composition code builds the handlers' dependencies.
 
+## Issue to pull request
+
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). Nothing calls them. The roles `plan` and `build`, and a website to look at issues and pull requests and to change the order, are planned and are not built.
+
+| File                 | What it holds                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `facts.ts`           | A fact that was read or was not, and whether an account is a maintainer                                               |
+| `mayBuild.ts`        | Whether one issue may be built, bound to the digest of the title and the body                                         |
+| `brief.ts`           | Which comments are instructions, and which maintainer comments were left out                                          |
+| `rankBuilds.ts`      | The order of opted-in issues, and which ones wait without blocking the rest                                           |
+| `mayStartNext.ts`    | One build at a time, under the cap on open pull requests                                                              |
+| `judgePlan.ts`       | Premise, then build, wait, split, ask, propose, question, or stop for a protected path                                |
+| `concerns.ts`        | Rules first, then the agent's own questions. A concern on a plan asks; after a build the pull request is created held |
+| `judgeProof.ts`      | Whether a named test proves the change, is exempt, or is not proven here                                              |
+| `judgeBeforePush.ts` | Publish a stored build, wait for a place, stop, check again, or record no change                                      |
+| `mayClose.ts`        | When the host may write a closing line                                                                                |
+| `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split                        |
+
 ## Handlers
 
 `handlers/` holds the job handlers: thin IO shells the worker's job runner calls with a job. The kit, the notice handler, the router and the command handler are in place; the other handlers arrive one pull request at a time. In the tree: internal review (`run.internal-review`) and the fixer (`run.fixer`), both registered and tested against in-memory fakes only. No composition code builds their agent-step ports yet (no adapter from the workspace module to the checkout ports, none from the executor to the agent port, none from the security module to the secret gate).
