@@ -85,6 +85,8 @@ describe("the files under deploy/", () => {
     assert.match(backup, /0o600/u);
     assert.match(backup, /rename/u);
     assert.match(read("systemd", "hail-backup.service"), /UMask=0077/u);
+    assert.match(read("systemd", "hail-backup.service"), /Nice=10/u);
+    assert.match(read("systemd", "hail-backup.service"), /IOSchedulingClass=idle/u);
     for (const name of [
       "hail-backup.service",
       "hail-backup.timer",
@@ -98,10 +100,24 @@ describe("the files under deploy/", () => {
   });
 
   it("passes the build commit into the image without copying git metadata", () => {
-    assert.match(
-      readFileSync(path.join(DEPLOY, "..", "Dockerfile"), "utf8"),
-      /ARG HAIL_BUILD_COMMIT/u,
-    );
+    const dockerfile = readFileSync(path.join(DEPLOY, "..", "Dockerfile"), "utf8");
+    assert.match(dockerfile, /ARG HAIL_BUILD_COMMIT/u);
+    const buildStage =
+      dockerfile.split("FROM deps AS build")[1]?.split("FROM ${NODE_IMAGE} AS runtime")[0] ?? "";
+    const buildCommand = buildStage.match(/RUN corepack pnpm build/u)?.[0] ?? "";
+    assert.notEqual(buildCommand, "");
+    const packageJson = JSON.parse(
+      readFileSync(path.join(DEPLOY, "..", "package.json"), "utf8"),
+    ) as {
+      scripts: { build: string };
+    };
+    for (const script of packageJson.scripts.build.matchAll(/scripts\/([A-Za-z0-9._-]+\.mjs)/gu)) {
+      assert.match(
+        buildStage,
+        new RegExp(`COPY scripts/${script[1]} `, "u"),
+        `${script[1]} is copied before build`,
+      );
+    }
     assert.match(read("compose", "docker-compose.yml"), /HAIL_BUILD_COMMIT/u);
   });
 

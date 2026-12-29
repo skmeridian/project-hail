@@ -10,6 +10,6 @@
     "deploy/README.md",
     "docs/deployment.md"
   ],
-  "limits": "Never installed on a host. A test checks that every hail command the units start exists, with its flags, and that the backup and doctor-watcher units say they are Linux only. The backup script and the watcher script are unit-tested without systemd and without pg_dump. Nothing checks the rest of the units.",
+  "limits": "Never installed on a host. The backup uses custom-format dumps and validates them with pg_restore --list; tests use an invented pg_dump and pg_restore. The watcher tracks each check and about value, retries failed messages independently and sends sign-of-life only after readable doctor output; no outside monitoring service has been connected. Root-owned command-file execution is skipped in non-root tests. Nothing checks the rest of the units.",
   "covers": ["deploy:systemd"]
 }

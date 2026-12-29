@@ -1,18 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile, rename, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
 import {
-  RECOVERY_TEXT,
   TEST_ALERT,
-  alertStdin,
   commandFileAllowed,
-  decide,
-  nextWatch,
   parseAlertCommand,
   watchRefused,
   writeState,
@@ -39,17 +35,7 @@ const runWatch = (env: NodeJS.ProcessEnv) =>
 const rootFile = { platform: "linux", uid: 0, mode: 0o644, isSymbolicLink: false, isFile: true };
 
 describe("doctor watcher", () => {
-  it("alerts once for an outage and once when it recovers", () => {
-    assert.deepEqual(decide(null, 1), { state: "firing", send: "alert" });
-    assert.deepEqual(decide("firing\n", 1), { state: "firing", send: "none" });
-    assert.deepEqual(decide("garbage", 1), { state: "firing", send: "alert" });
-    assert.deepEqual(nextWatch("firing", false), { state: "clear", send: "recovery" });
-    assert.deepEqual(decide("clear\n", 0), { state: "clear", send: "none" });
-    assert.deepEqual(decide("firing\n", 2), { state: "firing", send: "none" });
-    assert.equal(alertStdin("alert", "problem disk\n"), "problem disk\n");
-    assert.equal(alertStdin("recovery", "ignored"), RECOVERY_TEXT);
-    assert.equal(alertStdin("test", "ignored"), TEST_ALERT);
-  });
+  it("defines a stable test alert", () => assert.equal(TEST_ALERT, "hail watch: test alert\n"));
 
   it("accepts only a root-owned argument list, and refuses Windows", () => {
     assert.equal(watchRefused("win32") === null, false);
@@ -88,14 +74,220 @@ describe("doctor watcher", () => {
     });
     assert.deepEqual(calls, [
       "unlink /var/lib/hail/doctor.state.partial",
-      "write /var/lib/hail/doctor.state.partial firing\n",
+      "write /var/lib/hail/doctor.state.partial firing",
       `chmod ${String(0o600)} /var/lib/hail/doctor.state.partial`,
       "rename /var/lib/hail/doctor.state.partial /var/lib/hail/doctor.state",
     ]);
   });
 
+  it("persists real watcher state across confirmations, daily repeats, and recovery", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "hail-watch-state-"));
+    const stateFile = path.join(root, "state");
+    let stdout = JSON.stringify({
+      checks: [{ id: "disk", level: "problem", detail: "down", about: [] }],
+    });
+    let now = 1_000;
+    const messages: string[] = [];
+    const flow = () =>
+      watchOnce({
+        doctor: () => Promise.resolve({ code: stdout.includes('"problem"') ? 1 : 0, stdout }),
+        readState: () =>
+          readFile(stateFile, "utf8").catch((error: NodeJS.ErrnoException) =>
+            error.code === "ENOENT" ? Promise.resolve(null) : Promise.reject(error),
+          ),
+        alert: (_kind, message) => {
+          messages.push(message);
+          return Promise.resolve(true);
+        },
+        writeState: (text) =>
+          writeState(stateFile, text, {
+            write: async (target, content) =>
+              writeFile(target, content, { flag: "wx", mode: 0o600 }),
+            chmod,
+            rename,
+            unlink,
+          }),
+        now: () => now,
+      });
+    await flow();
+    assert.equal(messages.length, 0, "noncritical problem waits for confirmation");
+    await flow();
+    assert.equal(messages.length, 1, "second look confirms the problem");
+    await flow();
+    assert.equal(messages.length, 1, "third look does not repeat a fresh alert");
+    assert.match(await readFile(stateFile, "utf8"), /disk/u);
+    now += 24 * 60 * 60 * 1000;
+    await flow();
+    assert.equal(messages.length, 2, "open problems repeat after one day");
+    stdout = JSON.stringify({ checks: [{ id: "disk", level: "ok", detail: "up", about: [] }] });
+    await flow();
+    assert.match(messages.at(-1) ?? "", /recovered/u);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("retains successful alerts and retries only failed messages on the next look", async () => {
+    let state: string | null = null;
+    const seen: string[] = [];
+    const output = JSON.stringify({
+      checks: [
+        { id: "database", level: "problem", detail: "db", about: [] },
+        { id: "disk", level: "problem", detail: "disk", about: [] },
+      ],
+    });
+    const flow = (succeed: (text: string) => boolean) =>
+      watchOnce({
+        doctor: () => Promise.resolve({ code: 1, stdout: output }),
+        readState: () => Promise.resolve(state),
+        alert: (_kind, message) => {
+          seen.push(message);
+          return Promise.resolve(succeed(message));
+        },
+        writeState: (value) => {
+          state = value;
+          return Promise.resolve();
+        },
+        now: () => 5,
+      });
+    await flow((message) => message.startsWith("database:"));
+    const saved = JSON.parse(state ?? "{}") as {
+      entries: Record<string, { lastMessageAt: number | null }>;
+    };
+    assert.equal(saved.entries["database"]?.lastMessageAt, 5);
+    assert.equal(saved.entries["disk"]?.lastMessageAt, null);
+    const before = seen.length;
+    await flow(() => true);
+    assert.equal(seen.length - before, 1);
+    assert.match(seen.at(-1) ?? "", /^disk:/u);
+  });
+
+  it("retries a failed recovery on the next look", async () => {
+    let state: string | null = null;
+    let healthy = false;
+    let recoveries = 0;
+    const flow = (sendRecovery: boolean) =>
+      watchOnce({
+        doctor: () =>
+          Promise.resolve({
+            code: healthy ? 0 : 1,
+            stdout: JSON.stringify({
+              checks: [{ id: "database", level: healthy ? "ok" : "problem", detail: "db" }],
+            }),
+          }),
+        readState: () => Promise.resolve(state),
+        alert: (kind) => {
+          if (kind === "recovery") recoveries += 1;
+          return Promise.resolve(kind !== "recovery" || sendRecovery);
+        },
+        writeState: (text) => {
+          state = text;
+          return Promise.resolve();
+        },
+        now: () => 42,
+      });
+    await flow(true);
+    healthy = true;
+    assert.equal((await flow(false)).ok, false);
+    assert.match(state ?? "", /database/u);
+    assert.equal((await flow(true)).ok, true);
+    assert.equal(recoveries, 2);
+    assert.doesNotMatch(state ?? "", /database/u);
+  });
+
+  it("sends sign-of-life after alert processing and state saving, ignoring its failure", async () => {
+    const order: string[] = [];
+    const result = await watchOnce({
+      doctor: () =>
+        Promise.resolve({
+          code: 1,
+          stdout: JSON.stringify({ checks: [{ id: "database", level: "problem" }] }),
+        }),
+      readState: () => Promise.resolve(null),
+      alert: () => {
+        order.push("alert");
+        return Promise.resolve(true);
+      },
+      writeState: () => {
+        order.push("save");
+        return Promise.resolve();
+      },
+      signOfLife: () => {
+        order.push("sign");
+        return Promise.resolve(false);
+      },
+    });
+    assert.deepEqual(order, ["alert", "save", "sign"]);
+    assert.equal(result.ok, true);
+  });
+
+  it("keys shared check ids by their about value and requires an explicit checked recovery", async () => {
+    let state: string | null = null;
+    const messages: string[] = [];
+    let stdout = JSON.stringify({
+      checks: [
+        {
+          id: "events",
+          level: "problem",
+          detail: "down",
+          about: [{ kind: "repo", value: "octo-org/widgets" }],
+        },
+      ],
+    });
+    const flow = () =>
+      watchOnce({
+        doctor: () => Promise.resolve({ code: 1, stdout }),
+        readState: () => Promise.resolve(state),
+        alert: (_kind, text) => {
+          messages.push(text);
+          return Promise.resolve(true);
+        },
+        writeState: (text) => {
+          state = text;
+          return Promise.resolve();
+        },
+        now: () => 99,
+      });
+    await flow();
+    await flow();
+    stdout = JSON.stringify({
+      checks: [
+        {
+          id: "events",
+          level: "problem",
+          detail: "down",
+          about: [{ kind: "repo", value: "octo-org/gadgets" }],
+        },
+      ],
+    });
+    await flow();
+    await flow();
+    assert.equal(messages.length, 2);
+    stdout = JSON.stringify({
+      checks: [
+        {
+          id: "events",
+          level: "problem",
+          notChecked: true,
+          about: [{ kind: "repo", value: "octo-org/widgets" }],
+        },
+      ],
+    });
+    await flow();
+    assert.equal(
+      messages.some((message) => /recovered/u.test(message)),
+      false,
+    );
+    stdout = JSON.stringify({
+      checks: [{ id: "events", level: "ok", about: [{ kind: "repo", value: "octo-org/widgets" }] }],
+    });
+    await flow();
+    assert.equal(
+      messages.some((message) => /events.*recovered/u.test(message)),
+      true,
+    );
+  });
+
   it("runs the injected flow through healthy, outage, repeat, recovery, retry and unreadable state", async () => {
-    let state = "clear\n";
+    let state: string | null = null;
     let code = 0;
     let alertOk = true;
     let alerts = 0;
@@ -103,21 +295,31 @@ describe("doctor watcher", () => {
     let unreadable = false;
     const flow = () =>
       watchOnce({
-        doctor: () => Promise.resolve({ code, stdout: "bounded doctor output\n" }),
+        doctor: () =>
+          Promise.resolve({
+            code,
+            stdout: JSON.stringify({
+              checks:
+                code === 1
+                  ? [{ id: "config", level: "problem", detail: "config failed" }]
+                  : [{ id: "config", level: "ok", detail: "config valid" }],
+            }),
+          }),
         readState: () => (unreadable ? Promise.reject(new Error("read")) : Promise.resolve(state)),
         alert: () => {
           alerts += 1;
           return Promise.resolve(alertOk);
         },
         writeState: (next) => {
-          state = `${next}\n`;
+          state = next;
           writes += 1;
           return Promise.resolve();
         },
+        now: () => 1_000,
       });
     assert.equal((await flow()).send, "none");
     code = 1;
-    assert.equal((await flow()).send, "alert");
+    assert.equal((await flow()).send, "problem");
     assert.equal((await flow()).send, "none");
     code = 0;
     assert.equal((await flow()).send, "recovery");
@@ -128,12 +330,121 @@ describe("doctor watcher", () => {
     assert.equal(alerts, 4);
     alertOk = true;
     unreadable = true;
-    assert.equal((await flow()).send, "alert");
+    assert.equal((await flow()).send, "problem");
     unreadable = false;
-    state = "clear\n";
+    state = null;
     code = 124;
-    assert.equal((await flow()).send, "alert");
-    assert.equal(writes, 4);
+    assert.equal((await flow()).send, "none");
+    assert.equal(writes, 8);
+  });
+
+  it("alerts by doctor problem id after two looks, repeats daily, and reports each recovery", async () => {
+    let state: string | null = null;
+    let now = 1_000_000;
+    let stdout = JSON.stringify({
+      checks: [
+        { id: "database", level: "problem", detail: "db down" },
+        { id: "disk", level: "problem", detail: "disk low" },
+      ],
+    });
+    let code = 1;
+    const messages: string[] = [];
+    const flow = () =>
+      watchOnce({
+        doctor: () => Promise.resolve({ code, stdout }),
+        readState: () => Promise.resolve(state),
+        alert: (_send, message) => {
+          messages.push(message);
+          return Promise.resolve(true);
+        },
+        writeState: (next) => {
+          state = next;
+          return Promise.resolve();
+        },
+        now: () => now,
+      });
+    await flow();
+    assert.equal(messages.length, 1, "database is immediate");
+    await flow();
+    assert.equal(messages.length, 2, "disk alerts after its second look");
+    now += 24 * 60 * 60 * 1000;
+    await flow();
+    assert.equal(messages.length, 4, "each open id repeats daily");
+    stdout = JSON.stringify({
+      checks: [
+        { id: "database", level: "ok", detail: "up" },
+        { id: "disk", level: "ok", detail: "up" },
+      ],
+    });
+    code = 0;
+    await flow();
+    assert.match(messages.at(-1) ?? "", /disk.*recovered|recovered.*disk/iu);
+    assert.equal(messages.length, 6, "each cleared problem reports recovery");
+  });
+
+  it("alerts when the doctor itself fails, keeps what is open, and counts only looks in a row", async () => {
+    let state: string | null = null;
+    let now = 0;
+    const answer = (checks: readonly object[]) => ({ code: 1, stdout: JSON.stringify({ checks }) });
+    const broken = { code: 124, stdout: "" };
+    let result = answer([{ id: "database", level: "problem", detail: "db down" }]);
+    const sent: string[] = [];
+    const look = async () => {
+      now += 300_000;
+      await watchOnce({
+        doctor: () => Promise.resolve(result),
+        readState: () => Promise.resolve(state),
+        alert: (_kind, text) => {
+          sent.push(text.split(":").slice(0, 2).join(":").trim());
+          return Promise.resolve(true);
+        },
+        writeState: (next) => {
+          state = next;
+          return Promise.resolve();
+        },
+        now: () => now,
+      });
+    };
+    await look();
+    assert.deepEqual(sent, ["database: db down"]);
+    result = broken;
+    await look();
+    assert.equal(sent.length, 1, "one failed look may be a restart");
+    await look();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1] ?? "", /^doctor: hail doctor did not finish/u);
+    result = answer([{ id: "database", level: "problem", detail: "db down" }]);
+    await look();
+    assert.deepEqual(sent.slice(2), ["hail watch: doctor recovered"]);
+
+    const disk = (level: string) =>
+      answer([
+        { id: "database", level: "problem", detail: "db down" },
+        { id: "disk", level, detail: "disk" },
+      ]);
+    for (const level of ["problem", "ok", "problem"]) {
+      result = disk(level);
+      await look();
+    }
+    assert.equal(sent.length, 3, "two looks that are not in a row do not alert");
+    result = disk("problem");
+    await look();
+    assert.equal(sent.at(-1), "disk: disk");
+  });
+
+  it("does not sign a look when doctor output is unreadable", async () => {
+    let signed = false;
+    await watchOnce({
+      doctor: () => Promise.resolve({ code: 124, stdout: "" }),
+      readState: () => Promise.resolve(null),
+      alert: () => Promise.resolve(true),
+      writeState: () => Promise.resolve(),
+      signOfLife: (message) => {
+        signed = message.includes("doctor ran");
+        return Promise.resolve(true);
+      },
+    });
+    assert.equal(signed, false);
   });
 
   it("uses a 60 second default timeout", () => {

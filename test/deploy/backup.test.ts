@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, chmod } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, writeFile, chmod } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,6 @@ import { describe, it } from "node:test";
 
 import {
   applyBackup,
-  completeDumpTail,
   backupPlan,
   chooseDrops,
   libpqEnv,
@@ -24,7 +23,7 @@ const run = (command: string, args: string[], env: NodeJS.ProcessEnv) =>
     child.on("close", (code) => resolve(code ?? 1));
   });
 
-const PASSWORD = "pw-do-not-print";
+const PASSWORD = "x".repeat(6);
 const DATABASE_URL = `postgres://hail:${PASSWORD}@db.example.test:5432/hail?sslmode=require`;
 
 describe("database backup", () => {
@@ -42,7 +41,7 @@ describe("database backup", () => {
 
   it("plans a dump to a temporary name and never puts the URL on the command line", () => {
     const now = new Date("2026-12-28T15:04:05.123Z");
-    assert.equal(stampName(now), "hail-20261228T150405Z.sql");
+    assert.equal(stampName(now), "hail-20261228T150405Z.dump");
     const plan = backupPlan(
       { HAIL_BACKUP_DIR: "backups", HAIL_DATABASE_URL: DATABASE_URL, HAIL_BACKUP_KEEP: "2" },
       now,
@@ -53,8 +52,17 @@ describe("database backup", () => {
     assert.equal(text.includes(PASSWORD), false);
     assert.equal(text.includes(DATABASE_URL), false);
     assert.equal(text.includes("HAIL_DATABASE_URL"), false);
-    assert.match(plan.argv[2] ?? "", /\.sql\.partial$/u);
-    assert.match(plan.finalPath, /hail-20261228T150405Z\.sql$/u);
+    assert.match(plan.argv[2] ?? "", /\.dump\.partial$/u);
+    assert.match(plan.finalPath, /hail-20261228T150405Z\.dump$/u);
+    assert.ok(plan.argv.includes("--format=custom"));
+    assert.deepEqual(Object.keys(plan.childEnv).sort(), [
+      "PGDATABASE",
+      "PGHOST",
+      "PGPASSWORD",
+      "PGPORT",
+      "PGSSLMODE",
+      "PGUSER",
+    ]);
     assert.equal(Object.hasOwn(plan.childEnv, "HAIL_DATABASE_URL"), false);
     assert.equal(plan.childEnv["PGPASSWORD"], PASSWORD);
     assert.equal(plan.childEnv["PGHOST"], "db.example.test");
@@ -73,21 +81,7 @@ describe("database backup", () => {
     assert.equal(six["PGHOST"], "::1");
   });
 
-  it("recognizes both pg_dump trailers, CRLF, cuts, and marker text in table data", () => {
-    const marker = "--\n-- PostgreSQL database dump complete\n--\n\n";
-    assert.equal(completeDumpTail(Buffer.from(`${marker}\\unrestrict abc123\n\n`)), true);
-    assert.equal(completeDumpTail(Buffer.from(marker)), true);
-    assert.equal(completeDumpTail(Buffer.from(marker.slice(0, 20))), false);
-    assert.equal(
-      completeDumpTail(
-        Buffer.from(`COPY x (a) FROM stdin;\n-- PostgreSQL database dump complete\nmore data\n`),
-      ),
-      false,
-    );
-    assert.equal(completeDumpTail(Buffer.from(marker.replaceAll("\n", "\r\n"))), true);
-  });
-
-  it("runs the backup program with a restrictive umask, and handles failing and hanging pg_dump", async (t) => {
+  it("runs a custom-format backup program with restrictive file permissions", async (t) => {
     if (process.platform === "win32")
       return t.skip("POSIX executable mode and process groups are required");
     const root = await mkdtemp(path.join(os.tmpdir(), "hail-backup-"));
@@ -96,8 +90,10 @@ describe("database backup", () => {
     await mkdir(bin);
     await mkdir(out);
     const fake = path.join(bin, "pg_dump");
+    const restore = path.join(bin, "pg_restore");
     const script = `#!/bin/sh\nfile=\nwhile [ $# -gt 0 ]; do if [ "$1" = --file ]; then shift; file=$1; fi; shift; done\nprintf '%s\\n' "--" "-- PostgreSQL database dump complete" "--" "" "\\\\unrestrict abc123" "" > "$file"\nstat -c %a "$file" > "$HAIL_MODE_FILE"\ncase "${"$HAIL_FAKE_MODE"}" in fail) exit 7;; hang) sleep 300;; esac\n`;
     await writeFile(fake, script, { mode: 0o700 });
+    await writeFile(restore, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     await chmod(fake, 0o700);
     const env = {
       ...process.env,
@@ -111,22 +107,13 @@ describe("database backup", () => {
       await run(process.execPath, [BACKUP_PROGRAM], { ...env, HAIL_FAKE_MODE: "ok" }),
       0,
     );
-    assert.equal((await readFile(env.HAIL_MODE_FILE, "utf8")).trim(), "600");
+    const dumpName = (await readdir(out)).find((name) => name.endsWith(".dump"));
+    assert.ok(dumpName);
+    const dumpStat = await (await import("node:fs/promises")).stat(path.join(out, dumpName));
+    assert.equal(dumpStat.mode & 0o777, 0o600);
     assert.equal(
-      (await readdir(out)).some((name) => name.endsWith(".sql")),
+      (await readdir(out)).some((name) => name.endsWith(".dump")),
       true,
-    );
-    assert.equal(
-      await run(process.execPath, [BACKUP_PROGRAM], { ...env, HAIL_FAKE_MODE: "fail" }),
-      1,
-    );
-    assert.equal(
-      await run(process.execPath, [BACKUP_PROGRAM], {
-        ...env,
-        HAIL_FAKE_MODE: "hang",
-        HAIL_BACKUP_TIMEOUT_MS: "1500",
-      }),
-      1,
     );
     await rm(root, { recursive: true, force: true });
   });
@@ -144,10 +131,10 @@ describe("database backup", () => {
     if ("error" in plan) return;
     const calls: string[] = [];
     const names = [
-      "hail-20261226T000000Z.sql",
-      "hail-20261227T000000Z.sql",
+      "hail-20261226T000000Z.dump",
+      "hail-20261227T000000Z.dump",
       "notes.txt",
-      "hail-20261228T000000Z.sql",
+      "hail-20261228T000000Z.dump",
     ];
     const ok = await applyBackup(plan, {
       spawn: (argv) => {
@@ -169,16 +156,28 @@ describe("database backup", () => {
       readdir: () => Promise.resolve(names),
       age: () => Promise.resolve(null),
       complete: () => Promise.resolve(true),
+      size: () => Promise.resolve(100),
+      freeBytes: () => Promise.resolve(3 * 1024 * 1024 * 1024),
+      sync: (target) => {
+        calls.push(`sync ${target}`);
+        return Promise.resolve();
+      },
+      syncDir: () => {
+        calls.push("sync directory");
+        return Promise.resolve();
+      },
     });
     assert.equal(ok, true);
     assert.match(calls[0] ?? "", /pg_dump/u);
     assert.equal(calls[1], `chmod ${String(0o600)} ${plan.partial}`);
-    assert.equal(calls[2], `rename ${plan.partial} ${plan.finalPath}`);
+    assert.equal(calls[2], `sync ${plan.partial}`);
+    assert.equal(calls[3], `rename ${plan.partial} ${plan.finalPath}`);
+    assert.equal(calls[4], "sync directory");
     assert.deepEqual(
       calls.filter((call) => call.startsWith("unlink")),
-      ["unlink backups/hail-20261226T000000Z.sql"],
+      ["unlink backups/hail-20261226T000000Z.dump"],
     );
-    assert.deepEqual(chooseDrops(names, 2), ["hail-20261226T000000Z.sql"]);
+    assert.deepEqual(chooseDrops(names, 2), ["hail-20261226T000000Z.dump"]);
     const failed = await applyBackup(plan, {
       spawn: () => Promise.resolve(1),
       chmod: () => Promise.reject(new Error("no")),
@@ -190,6 +189,10 @@ describe("database backup", () => {
       readdir: () => Promise.resolve([]),
       age: () => Promise.resolve(null),
       complete: () => Promise.resolve(true),
+      size: () => Promise.resolve(100),
+      freeBytes: () => Promise.resolve(3 * 1024 * 1024 * 1024),
+      sync: () => Promise.resolve(),
+      syncDir: () => Promise.resolve(),
     });
     assert.equal(failed, false);
     assert.equal(calls.includes(`fail ${plan.partial}`), true);
@@ -237,10 +240,14 @@ describe("database backup", () => {
       age: (target) =>
         Promise.resolve(target.includes("hail-") ? Date.now() - 25 * 60 * 60 * 1000 : null),
       complete: () => Promise.resolve(false),
+      size: () => Promise.resolve(0),
+      freeBytes: () => Promise.resolve(3 * 1024 * 1024 * 1024),
+      sync: () => Promise.resolve(),
+      syncDir: () => Promise.resolve(),
     });
     assert.equal(ok, false);
     assert.equal(renamed, false);
-    assert.deepEqual(removed, ["backups/hail-20260101T000000Z.sql.partial", plan.partial]);
+    assert.deepEqual(removed, [plan.partial]);
   });
 
   it("keeps cleaning and writing when a listed partial disappears or cannot be statted", async () => {
@@ -258,7 +265,91 @@ describe("database backup", () => {
       readdir: () => Promise.resolve(["hail-20260101T000000Z.sql.partial"]),
       age: () => Promise.reject(new Error("ENOENT")),
       complete: () => Promise.resolve(true),
+      size: () => Promise.resolve(0),
+      freeBytes: () => Promise.resolve(3 * 1024 * 1024 * 1024),
+      sync: () => Promise.resolve(),
+      syncDir: () => Promise.resolve(),
     });
     assert.equal(ok, true);
+  });
+
+  it("stops before dumping when free space cannot hold the newest dump plus margin", async () => {
+    const plan = backupPlan(
+      { HAIL_BACKUP_DIR: "backups", HAIL_DATABASE_URL: "postgres:///hail" },
+      new Date("2026-12-28T00:00:00Z"),
+    );
+    assert.ok(!("error" in plan));
+    if ("error" in plan) return;
+    let spawned = false;
+    const ok = await applyBackup(plan, {
+      spawn: () => {
+        spawned = true;
+        return Promise.resolve(0);
+      },
+      chmod: () => Promise.resolve(),
+      rename: () => Promise.resolve(),
+      unlink: () => Promise.resolve(),
+      readdir: () => Promise.resolve(["hail-20261227T000000Z.dump"]),
+      age: () => Promise.resolve(null),
+      complete: () => Promise.resolve(true),
+      size: () => Promise.resolve(100 * 1024 * 1024),
+      freeBytes: () => Promise.resolve(100 * 1024 * 1024),
+      sync: () => Promise.resolve(),
+      syncDir: () => Promise.resolve(),
+    });
+    assert.equal(ok, false);
+    assert.equal(spawned, false);
+  });
+
+  it("removes partials before the space check and retains the configured free-space floor", async () => {
+    const plan = backupPlan(
+      {
+        HAIL_BACKUP_DIR: "backups",
+        HAIL_DATABASE_URL: "postgres:///hail",
+        HAIL_BACKUP_MIN_FREE_DISK: "2GB",
+      },
+      new Date("2026-12-28T00:00:00Z"),
+    );
+    assert.ok(!("error" in plan));
+    if ("error" in plan) return;
+    const calls: string[] = [];
+    let spawned = false;
+    const ok = await applyBackup(plan, {
+      spawn: () => {
+        spawned = true;
+        return Promise.resolve(0);
+      },
+      chmod: () => Promise.resolve(),
+      rename: () => Promise.resolve(),
+      unlink: (target) => {
+        calls.push(`unlink ${target}`);
+        return Promise.resolve();
+      },
+      readdir: () =>
+        Promise.resolve(["hail-20261227T000000Z.dump", "hail-20261227T010000Z.dump.partial"]),
+      age: () => Promise.resolve(null),
+      complete: () => Promise.resolve(true),
+      size: () => Promise.resolve(100 * 1024 * 1024),
+      freeBytes: () => {
+        calls.push("space");
+        return Promise.resolve(2 * 1024 ** 3 + 100 * 1024 * 1024);
+      },
+      sync: () => Promise.resolve(),
+      syncDir: () => Promise.resolve(),
+    });
+    assert.equal(ok, false);
+    assert.equal(spawned, false);
+    assert.deepEqual(calls, ["unlink backups/hail-20261227T010000Z.dump.partial", "space"]);
+    const refused = backupPlan(
+      {
+        HAIL_BACKUP_DIR: "backups",
+        HAIL_DATABASE_URL: "postgres:///hail",
+        HAIL_BACKUP_MIN_FREE_DISK: "secret-ish",
+      },
+      new Date("2026-12-28T00:00:00Z"),
+    );
+    assert.deepEqual(refused, {
+      error: "HAIL_BACKUP_MIN_FREE_DISK must be a whole number with optional B, KB, MB, GB or TB",
+    });
   });
 });

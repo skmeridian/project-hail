@@ -1,6 +1,6 @@
 # Linux only. systemd on Linux. Never installed by this repository.
-# This timer is outside the worker. It runs `hail doctor --quick` and, on
-# a problem, the command listed in the file HAIL_ALERT_COMMAND names.
+# This timer is outside the worker. It runs `hail doctor --quick --json` and
+# reports confirmed problems by check id through HAIL_ALERT_COMMAND.
 # That file is a JSON array of arguments, owned by root, and not writable
 # by group or others (mode 644 is the usual one; mode 600 is not readable
 # by the hail user). Copy deploy/systemd/watch.mjs to

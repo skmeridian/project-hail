@@ -1,31 +1,55 @@
 export const TEST_ALERT: string;
-export const RECOVERY_TEXT: string;
+export const SIGN_OF_LIFE_TEXT: string;
 export function parseTimeout(raw: string | undefined): number;
 export function alertEnvironment(
   source: Readonly<Record<string, string | undefined>>,
 ): Record<string, string>;
 export function watchOnce(io: {
   doctor(): Promise<{ readonly code: number; readonly stdout: string }>;
-  readState(): Promise<string>;
-  alert(send: "alert" | "recovery", stdin: string): Promise<boolean>;
-  writeState(state: "clear" | "firing"): Promise<void>;
+  readState(): Promise<string | null>;
+  alert(send: string, stdin: string): Promise<boolean>;
+  writeState(state: string): Promise<void>;
+  now?(): number;
+  signOfLife?(stdin: string): Promise<boolean>;
 }): Promise<{
   readonly ok: boolean;
-  readonly state: "clear" | "firing";
-  readonly send: "none" | "alert" | "recovery";
+  readonly state: unknown;
+  readonly send: string;
+  readonly stateUnreadable: boolean;
 }>;
 
 export function watchRefused(platform: string): string | null;
-export function readState(text: unknown): "clear" | "firing";
-export function stateText(state: "clear" | "firing"): string;
-export function nextWatch(
-  state: "clear" | "firing",
-  problem: boolean,
-): { state: "clear" | "firing"; send: "none" | "alert" | "recovery" };
-export function decide(
-  text: unknown,
-  exitCode: number,
-): { state: "clear" | "firing"; send: "none" | "alert" | "recovery" };
+export function readWatchState(text: string | null): {
+  readonly entries: Readonly<
+    Record<string, { readonly looks: number; readonly lastMessageAt: number | null }>
+  >;
+};
+export function watchStateText(state: unknown): string;
+export function doctorProblems(result: { readonly code: number; readonly stdout: string }): {
+  readonly readable: boolean;
+  readonly checks: readonly {
+    readonly id: string;
+    readonly level: "ok" | "warning" | "problem";
+    readonly detail?: string;
+    readonly about?: readonly { readonly kind: string; readonly value: string }[];
+  }[];
+};
+export function decideDoctor(
+  state: {
+    readonly entries: Readonly<
+      Record<string, { readonly looks: number; readonly lastMessageAt: number | null }>
+    >;
+  },
+  result: { readonly code: number; readonly stdout: string },
+  now: number,
+): {
+  readonly state: unknown;
+  readonly messages: readonly {
+    readonly id: string;
+    readonly kind: "problem" | "recovery";
+    readonly text: string;
+  }[];
+};
 export function commandFileAllowed(facts: {
   readonly platform: string;
   readonly uid: number;
@@ -34,10 +58,9 @@ export function commandFileAllowed(facts: {
   readonly isFile: boolean;
 }): boolean;
 export function parseAlertCommand(text: string): string[] | null;
-export function alertStdin(send: string, doctorStdout: string): string;
 export function writeState(
   file: string,
-  state: "clear" | "firing",
+  state: string,
   io: {
     write(target: string, text: string): Promise<void>;
     chmod(target: string, mode: number): Promise<void>;

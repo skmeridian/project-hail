@@ -16,9 +16,9 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). A run from source reads git when it is there. `hail status` names each live worker's version from `worker_presence.version`. No migration.
-- `hail doctor` checks an installation and writes nothing. `hail doctor --quick` runs only the checks that say whether Hail is alive. `hail report` writes one local file and sends nothing.
-- `deploy/systemd` has a nightly backup and a watcher outside the worker. Both are Linux only, and neither has been installed. The watcher refuses on Windows.
+- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). Pre-release versions use the same accepted format in `hail status`, `hail doctor` and `hail report`. No migration.
+- `hail doctor` checks an installation and writes nothing. Quick checks include worker capability, stalled due work, disk, memory and operator pauses. A clean worker stop is expected only with `worker.scheduled: true`; below-floor disk or memory warns unless due work is stalled. `--quick` says nothing about events: no time of a successful quiet poll is stored. `hail doctor` without it looks at the last events.
+- `deploy/systemd` has a nightly custom-format backup and a watcher outside the worker. Both are Linux only, and neither has been installed. The backup verifies the partial with `pg_restore --list`, reserves room before dumping and syncs across rename. The watcher alerts by problem id, reports a doctor that does not finish as a problem of its own, confirms noncritical problems twice, repeats daily, and can run an optional sign-of-life command. Start one backup by hand before enabling it. The watcher cannot report a whole-machine outage; configure an outside service to consume its sign of life if needed.
 - The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
 - A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
 
@@ -430,4 +430,3 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 
 - SHA-1 and SHA-256 ids are accepted in build/version/report code; container builds accept `HAIL_BUILD_COMMIT` and tracked dirty builds are marked `+changed`.
 - Watcher child deadlines, bounded stdout, alert environment allowlisting and injectable state transitions are implemented. Backup mode, libpq parameters, stale partial cleanup and completion-marker checks are implemented.
-- Verification here is limited by unavailable pnpm download, unavailable loopback networking, and no Postgres service. The requested full checks still need a working local pnpm and database environment.

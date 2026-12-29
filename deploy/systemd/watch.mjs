@@ -4,8 +4,8 @@
  * Linux only: the alert command is a root-owned file, and Windows has no
  * such check. `hail doctor` itself runs on Windows.
  *
- * One outage alerts once, and the recovery alerts once. The state file is
- * outside Postgres so a database outage can still alert. `--test` sends one
+ * Problem ids alert separately, after confirmation, and recover separately.
+ * The state file is outside Postgres so a database outage can still alert. `--test` sends one
  * alert and does not read or write that file.
  */
 import { Buffer } from "node:buffer";
@@ -18,13 +18,13 @@ import { pathToFileURL } from "node:url";
 /** What a test alert sends. It does not depend on the doctor. */
 export const TEST_ALERT = "hail watch: test alert\n";
 
-/** What a recovery sends. */
-export const RECOVERY_TEXT = "hail watch: the installation recovered\n";
+/** What a successful doctor look sends to the optional sign-of-life command. */
+export const SIGN_OF_LIFE_TEXT = "hail watch: doctor ran\n";
 
-const PROBLEM_TEXT = "hail watch: doctor reported a problem\n";
 const DEFAULT_STATE = "/var/lib/hail/doctor.state";
 const DEFAULT_TIMEOUT_MS = 60_000;
-const OUTPUT_LIMIT = 32_768;
+const OUTPUT_LIMIT = 1024 * 1024;
+const REPEAT_MS = 24 * 60 * 60 * 1000;
 
 /** Why this program will not run here, or null on Linux. */
 export function watchRefused(platform) {
@@ -32,32 +32,6 @@ export function watchRefused(platform) {
     return "hail watch is Linux only: the alert file must be owned by root, which this system does not check. Run hail doctor --quick yourself.";
   }
   return null;
-}
-
-/** Missing, empty and garbage are `clear`. Only the word `firing` is an open outage. */
-export function readState(text) {
-  if (typeof text !== "string") return "clear";
-  return text.trim() === "firing" ? "firing" : "clear";
-}
-
-/** The bytes of a state file: one word and a newline. */
-export function stateText(state) {
-  return state === "firing" ? "firing\n" : "clear\n";
-}
-
-/**
- * The next state. A problem while clear alerts once. Ok while firing
- * recovers once. Repeating either sends nothing.
- */
-export function nextWatch(state, problem) {
-  if (problem && state === "clear") return { state: "firing", send: "alert" };
-  if (!problem && state === "firing") return { state: "clear", send: "recovery" };
-  return { state, send: "none" };
-}
-
-/** `readState` then {@link nextWatch}. A non-zero doctor exit is a problem. */
-export function decide(text, exitCode) {
-  return nextWatch(readState(text), exitCode !== 0);
 }
 
 /**
@@ -89,19 +63,134 @@ export function parseAlertCommand(text) {
   return argv;
 }
 
-/** The text an alert receives. A test does not use the doctor's output. */
-export function alertStdin(send, doctorStdout) {
-  if (send === "test") return TEST_ALERT;
-  if (send === "recovery") return RECOVERY_TEXT;
-  const text = doctorStdout.length > 0 ? doctorStdout : PROBLEM_TEXT;
-  return text.endsWith("\n") ? text : `${text}\n`;
+/** Parse the watch state. Missing, old and damaged state files start cleanly. */
+export function readWatchState(text) {
+  if (typeof text !== "string") return { entries: {} };
+  try {
+    const value = JSON.parse(text);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      typeof value.entries !== "object" ||
+      value.entries === null
+    )
+      return { entries: {} };
+    const entries = {};
+    for (const [id, item] of Object.entries(value.entries)) {
+      if (typeof item !== "object" || item === null) continue;
+      const looks = Number.isSafeInteger(item.looks) && item.looks > 0 ? item.looks : 0;
+      const lastMessageAt = Number.isSafeInteger(item.lastMessageAt) ? item.lastMessageAt : null;
+      if (looks > 0 || lastMessageAt !== null) entries[id] = { looks, lastMessageAt };
+    }
+    return { entries };
+  } catch {
+    return { entries: {} };
+  }
+}
+
+/** The state file contains only problem ids, counters and times. */
+export function watchStateText(state) {
+  return `${JSON.stringify(state)}\n`;
+}
+
+/** The lines the doctor checked, or `readable: false` when it did not finish or gave no JSON. */
+export function doctorProblems(result) {
+  if (result.code !== 0 && result.code !== 1) return { readable: false, checks: [] };
+  let value;
+  try {
+    value = JSON.parse(result.stdout);
+  } catch {
+    value = null;
+  }
+  if (typeof value !== "object" || value === null || !Array.isArray(value.checks)) {
+    return { readable: false, checks: [] };
+  }
+  const checks = value.checks.filter(
+    (check) =>
+      typeof check === "object" &&
+      check !== null &&
+      ["ok", "warning", "problem"].includes(check.level) &&
+      check.notChecked !== true &&
+      typeof check.id === "string" &&
+      (check.about === undefined ||
+        (Array.isArray(check.about) &&
+          check.about.every(
+            (item) =>
+              typeof item === "object" &&
+              item !== null &&
+              typeof item.kind === "string" &&
+              typeof item.value === "string",
+          ))) &&
+      /^[a-z][a-z0-9-]{0,31}$/u.test(check.id),
+  );
+  return { readable: true, checks };
+}
+
+/** The watcher's own line for a doctor that could not be run or read. */
+const DOCTOR_ID = "doctor";
+
+function aboutText(check) {
+  const about = (check.about ?? []).map((item) => item.value).join(", ");
+  return about === "" ? "" : ` (${about})`;
+}
+
+/** Advance one look and return every per-id alert and recovery message. */
+export function decideDoctor(state, result, now) {
+  const previous = state.entries;
+  const parsed = doctorProblems(result);
+  // Nothing is known about the other checks then, so their entries stay as they are.
+  const checks = parsed.readable
+    ? [...parsed.checks, { id: DOCTOR_ID, level: "ok" }]
+    : [
+        {
+          id: DOCTOR_ID,
+          level: "problem",
+          detail: "hail doctor did not finish or gave no readable answer. Run it by hand",
+        },
+      ];
+  const keyOf = (check) =>
+    check.about === undefined || check.about.length === 0
+      ? check.id
+      : `${check.id}:${JSON.stringify(check.about)}`;
+  const current = new Map(checks.map((check) => [keyOf(check), check]));
+  const entries = { ...previous };
+  const messages = [];
+  for (const [id, old] of Object.entries(previous)) {
+    const check = current.get(id);
+    if (check === undefined || check.level === "problem") continue;
+    if (old.lastMessageAt === null) {
+      // Never told, and gone at the next look: the count starts again.
+      delete entries[id];
+      continue;
+    }
+    messages.push({
+      id,
+      kind: "recovery",
+      text: `hail watch: ${check.id}${aboutText(check)} recovered\n`,
+    });
+  }
+  for (const [id, check] of current) {
+    if (check.level !== "problem") continue;
+    const old = previous[id] ?? { looks: 0, lastMessageAt: null };
+    const looks = old.looks + 1;
+    const immediate = check.id === "database" || check.id === "config";
+    const repeat = old.lastMessageAt !== null && now - old.lastMessageAt >= REPEAT_MS;
+    const firstAlert = old.lastMessageAt === null && (immediate || looks >= 2);
+    const shouldSend = firstAlert || repeat;
+    const detail =
+      typeof check.detail === "string" ? check.detail : `doctor check ${id} is a problem`;
+    if (shouldSend)
+      messages.push({ id, kind: "problem", text: `${check.id}${aboutText(check)}: ${detail}\n` });
+    entries[id] = { looks, lastMessageAt: old.lastMessageAt };
+  }
+  return { state: { entries }, messages };
 }
 
 /** Writes the state to a temporary name, mode 600, then renames it. A leftover partial is removed first. */
 export async function writeState(file, state, io) {
   const partial = `${file}.partial`;
   await io.unlink(partial).catch(() => undefined);
-  await io.write(partial, stateText(state));
+  await io.write(partial, state);
   await io.chmod(partial, 0o600).catch(() => undefined);
   try {
     await io.rename(partial, file);
@@ -214,6 +303,7 @@ async function sendAlert(argv, stdin) {
 
 export async function watchOnce(io) {
   const result = await io.doctor();
+  const parsed = doctorProblems(result);
   let current;
   let stateUnreadable = false;
   try {
@@ -222,13 +312,33 @@ export async function watchOnce(io) {
     if (error?.code !== "ENOENT") stateUnreadable = true;
     current = null;
   }
-  const next = decide(current, result.code);
-  if (next.send === "none")
-    return { ok: !stateUnreadable, state: next.state, send: next.send, stateUnreadable };
-  const sent = await io.alert(next.send, alertStdin(next.send, result.stdout));
-  if (!sent) return { ok: false, state: next.state, send: next.send, stateUnreadable };
-  await io.writeState(next.state);
-  return { ok: !stateUnreadable, state: next.state, send: next.send, stateUnreadable };
+  let state;
+  try {
+    state = readWatchState(current);
+  } catch {
+    state = { entries: {} };
+  }
+  const next = decideDoctor(state, result, io.now?.() ?? Date.now());
+  let ok = !stateUnreadable;
+  for (const message of next.messages) {
+    const sent = await io.alert(message.kind, message.text).catch(() => false);
+    if (!sent) ok = false;
+    else if (message.kind === "recovery") delete next.state.entries[message.id];
+    else {
+      const entry = next.state.entries[message.id];
+      if (entry !== undefined)
+        next.state.entries[message.id] = { ...entry, lastMessageAt: io.now?.() ?? Date.now() };
+    }
+  }
+  await io.writeState(watchStateText(next.state));
+  if (parsed.readable && io.signOfLife !== undefined)
+    await io.signOfLife(SIGN_OF_LIFE_TEXT).catch(() => false);
+  return {
+    ok,
+    state: next.state,
+    send: next.messages[0]?.kind ?? "none",
+    stateUnreadable,
+  };
 }
 
 async function main() {
@@ -263,12 +373,21 @@ async function main() {
   try {
     flow = await watchOnce({
       doctor: () =>
-        runChild(doctor, ["doctor", "--quick"], null, {
+        runChild(doctor, ["doctor", "--quick", "--json"], null, {
           timeoutMs: parseTimeout(process.env.HAIL_DOCTOR_TIMEOUT_MS),
           env: process.env,
         }),
       readState: () => readFile(stateFile, "utf8"),
       alert: (send, stdin) => (argv === null ? Promise.resolve(false) : sendAlert(argv, stdin)),
+      ...(process.env.HAIL_SIGN_OF_LIFE_COMMAND === undefined ||
+      process.env.HAIL_SIGN_OF_LIFE_COMMAND === ""
+        ? {}
+        : {
+            signOfLife: async (stdin) => {
+              const signArgv = await readCommand(process.env.HAIL_SIGN_OF_LIFE_COMMAND);
+              return signArgv !== null && (await sendAlert(signArgv, stdin));
+            },
+          }),
       writeState: (state) =>
         writeState(stateFile, state, { write: writeNew, chmod, rename, unlink }),
     });
