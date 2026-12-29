@@ -4,15 +4,16 @@ import type { Queryable } from "./db.js";
 import { upsertJob } from "./queueSql.js";
 import type { NewJob } from "./types.js";
 
-/** What leaving the planning slot needs from the database: one transaction. */
+/** What leaving a planning or building slot needs from the database: one transaction. */
 export interface SlotDb {
   transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T>;
 }
 
-export interface LeavePlanning {
+export interface LeaveSlot {
   readonly key: BuildItemKey;
   readonly revision: number;
-  readonly to: Exclude<BuildItemState, "planning">;
+  readonly from: "planning" | "building";
+  readonly to: Exclude<BuildItemState, "planning" | "building">;
   readonly patch?: BuildItemPatch;
   /** The look for the issue that is now next, or null when none is waiting. */
   readonly next: NewJob | null;
@@ -21,17 +22,17 @@ export interface LeavePlanning {
 }
 
 /**
- * Moves an issue out of `planning` and queues the look for the next one, both
+ * Moves an issue out of `from` and queues the look for the next one, both
  * or neither. A crash between the two would leave the repository idle.
  * @returns false when the row has moved on, as after a late answer; then
  *   nothing is queued.
  */
-export async function leavePlanning(db: SlotDb, input: LeavePlanning): Promise<boolean> {
+export async function leaveSlot(db: SlotDb, input: LeaveSlot): Promise<boolean> {
   return db.transaction(async (tx) => {
     const store = createPgBuildItemStore(tx);
     const moved = await store.compareAndSet(
       input.key,
-      "planning",
+      input.from,
       input.revision,
       input.to,
       input.patch,

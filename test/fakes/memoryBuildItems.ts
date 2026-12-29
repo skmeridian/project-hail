@@ -62,6 +62,17 @@ export class MemoryBuildItemStore implements BuildItemStore {
       if (write.parentIssue !== null && write.part !== null && part !== undefined) {
         return { outcome: "part-exists", issue: part.issue };
       }
+      if (
+        write.state === "building" &&
+        [...this.rows.values()].some(
+          (existing) =>
+            existing.forge === row.forge &&
+            existing.repoId === row.repoId &&
+            (existing.state === "planning" || existing.state === "building"),
+        )
+      ) {
+        throw new TypeError("build item: the repository already has a build slot");
+      }
       const at = this.now();
       this.rows.set(
         id,
@@ -101,13 +112,13 @@ export class MemoryBuildItemStore implements BuildItemStore {
       }
       const write = normaliseTransition(current, to, patch);
       if (
-        to === "planning" &&
+        (to === "planning" || to === "building") &&
         [...this.rows.values()].some(
           (existing) =>
             existing.forge === key.forge &&
             existing.repoId === key.repoId &&
             existing.issue !== key.issue &&
-            existing.state === "planning",
+            (existing.state === "planning" || existing.state === "building"),
         )
       )
         return false;

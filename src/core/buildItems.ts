@@ -149,6 +149,16 @@ export interface PlanTurnUse {
   readonly at: Date;
 }
 
+/** What a build came to. `summary`, `leftOut` and `tests` are words of the agent: data, only ever quoted. */
+export interface BuildResultFacts {
+  readonly summary: string;
+  readonly leftOut: readonly string[];
+  readonly tests: readonly { readonly file: string; readonly name: string }[];
+  readonly proof: { readonly outcome: string; readonly reason: string } | null;
+  readonly holds: readonly { readonly kind: string; readonly text: string }[];
+  readonly rules: readonly string[];
+}
+
 export interface BuildItem extends BuildItemKey {
   readonly state: BuildItemState;
   readonly reason: string | null;
@@ -170,6 +180,15 @@ export interface BuildItem extends BuildItemKey {
   readonly badAnswers: number;
   /** Whose turn the newest question to the planner used, and when it was asked. */
   readonly planTurn: PlanTurnUse | null;
+  /** First turns of the builder since the last real end. */
+  readonly turnsBegun: number;
+  /** Builds whose worker was gone, since the last real end. */
+  readonly runsLost: number;
+  /** How often a moved base caused a new plan in this round. */
+  readonly replans: number;
+  readonly buildTurn: PlanTurnUse | null;
+  /** The commit the build began on, until it comes to an end. */
+  readonly buildBase: string | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -186,6 +205,7 @@ export interface BuildItem extends BuildItemKey {
   readonly pullState: BuildPullState | null;
   readonly result: BuildResult | null;
   readonly resultAt: Date | null;
+  readonly resultFacts: BuildResultFacts | null;
   /** When a finished build started waiting for a free place. Not tied to a state. */
   readonly placeWaitAt: Date | null;
   readonly round: number;
@@ -234,6 +254,11 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly branch?: string | null;
   readonly marker?: string | null;
   readonly attempts?: number;
+  readonly turnsBegun?: number;
+  readonly runsLost?: number;
+  readonly replans?: number;
+  readonly buildTurn?: PlanTurnUse | null;
+  readonly buildBase?: string | null;
   readonly parentIssue?: number | null;
   readonly part?: number | null;
   readonly waitsFor?: number | null;
@@ -244,6 +269,7 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly pullState?: BuildPullState | null;
   readonly result?: BuildResult | null;
   readonly resultAt?: Date | null;
+  readonly resultFacts?: BuildResultFacts | null;
   readonly placeWaitAt?: Date | null;
   readonly round?: number;
   readonly pullHistory?: readonly number[];
@@ -276,6 +302,11 @@ export interface BuildItemPatch {
   readonly parts?: readonly BuildPartProgress[];
   readonly badAnswers?: number;
   readonly planTurn?: PlanTurnUse | null;
+  readonly turnsBegun?: number;
+  readonly runsLost?: number;
+  readonly replans?: number;
+  readonly buildTurn?: PlanTurnUse | null;
+  readonly buildBase?: string | null;
   readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -289,6 +320,7 @@ export interface BuildItemPatch {
   readonly completion?: BuildCompletion | null;
   readonly pullState?: BuildPullState | null;
   readonly result?: { readonly saved: BuildResult; readonly at: Date } | null;
+  readonly resultFacts?: BuildResultFacts | null;
   readonly placeWaitAt?: Date | null;
   readonly round?: number;
   readonly pullHistory?: readonly number[];
@@ -321,6 +353,11 @@ export function nextBuildRound(
     pullHistory: history.slice(-100),
     pullNumber: null,
     attempts: 0,
+    turnsBegun: 0,
+    runsLost: 0,
+    replans: 0,
+    buildTurn: null,
+    buildBase: null,
     failure: null,
     plan: null,
     planDigest: null,
@@ -331,6 +368,7 @@ export function nextBuildRound(
     unreadWaitAt: null,
     badAnswers: 0,
     result: null,
+    resultFacts: null,
     pullState: null,
     reason: null,
     branch: null,
@@ -365,6 +403,12 @@ export interface BuildItemWrite {
   readonly badAnswers: number;
   /** Whose turn the newest question to the planner used, and when it was asked. */
   readonly planTurn: PlanTurnUse | null;
+  readonly turnsBegun: number;
+  readonly runsLost: number;
+  readonly replans: number;
+  readonly buildTurn: PlanTurnUse | null;
+  /** The commit the build began on, until it comes to an end. */
+  readonly buildBase: string | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -379,6 +423,7 @@ export interface BuildItemWrite {
   readonly pullState: BuildPullState | null;
   readonly result: BuildResult | null;
   readonly resultAt: Date | null;
+  readonly resultFacts: BuildResultFacts | null;
   readonly placeWaitAt: Date | null;
   readonly round: number;
   readonly pullHistory: readonly number[];
@@ -402,8 +447,8 @@ export interface BuildItemStore {
   insert(row: BuildItemInsert): Promise<BuildItemInsertResult>;
   /**
    * Writes only when the row is still `from` at `revision`. False when
-   * another worker won, the row is absent, or `to` is `planning` and another
-   * issue of the repository holds that slot. Read the row again to tell them
+   * another worker won, the row is absent, or `to` is `planning` or `building`
+   * and another issue of the repository holds that slot. Read the row again to tell them
    * apart: a row still at `from` and `revision` waits for the slot, and any
    * other one has moved on, so the answer is dropped. The same state is allowed, so
    * an order can change without a state change. An invalid row throws
@@ -818,6 +863,7 @@ function assertWrite(issue: number, write: BuildItemWrite): BuildItemWrite {
   checkTime(write.textHashAt, "text hash time");
   checkPlan(write.plan);
   checkPlanningMemory(write);
+  checkBuildMemory(write);
   checkPull(write.pullNumber);
   checkText(write.branch, "branch");
   checkText(write.marker, "marker");
@@ -908,6 +954,22 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.parts !== undefined) checkParts(patch.parts);
   if (patch.unreadWaitAt !== undefined) checkTime(patch.unreadWaitAt, "unread wait time");
   checkPlannerMemory(patch.badAnswers ?? 0, patch.planTurn ?? null);
+  for (const [name, value] of [
+    ["turns begun", patch.turnsBegun],
+    ["runs lost", patch.runsLost],
+    ["replans", patch.replans],
+  ] as const) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 1000))
+      throw new TypeError(`build item: ${name} must be an integer from 0 to 1000`);
+  }
+  if (patch.buildTurn !== undefined) {
+    checkText(patch.buildTurn?.of ?? null, "build turn");
+    checkTime(patch.buildTurn?.at ?? null, "build turn time");
+  }
+  if (typeof patch.buildBase === "string" && !isFullCommitId(patch.buildBase))
+    throw new TypeError("build item: build base must be a full commit id");
+  if (patch.resultFacts !== undefined && patch.resultFacts !== null)
+    checkResultFacts(patch.resultFacts);
   if (patch.pullNumber !== undefined) checkPull(patch.pullNumber);
   if (patch.branch !== undefined) checkText(patch.branch, "branch");
   if (patch.marker !== undefined) checkText(patch.marker, "marker");
@@ -967,6 +1029,14 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.issueReadAt !== undefined) checkTime(patch.issueReadAt, "issue read time");
 }
 
+/** Half of what the column takes: as `jsonb` text, every separator gets a space. */
+export const MAX_RESULT_FACTS_BYTES = 32_768;
+
+function checkResultFacts(value: BuildResultFacts): void {
+  if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_RESULT_FACTS_BYTES)
+    throw new TypeError("build item: result facts are too large");
+}
+
 /** This list prevents a second issue after a crash, so progress that cannot be is refused. */
 function checkParts(parts: readonly BuildPartProgress[]): void {
   const issues = parts.flatMap((part) => (part.issue === null ? [] : [part.issue]));
@@ -1012,6 +1082,22 @@ function checkPlannerMemory(badAnswers: number, turn: PlanTurnUse | null): void 
   checkTime(turn?.at ?? null, "plan turn time");
 }
 
+function checkBuildMemory(write: BuildItemWrite): void {
+  for (const [name, value] of [
+    ["turns begun", write.turnsBegun],
+    ["runs lost", write.runsLost],
+    ["replans", write.replans],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 1000)
+      throw new TypeError(`build item: ${name} must be an integer from 0 to 1000`);
+  }
+  checkText(write.buildTurn?.of ?? null, "build turn");
+  checkTime(write.buildTurn?.at ?? null, "build turn time");
+  if (write.buildBase !== null && !isFullCommitId(write.buildBase))
+    throw new TypeError("build item: build base must be a full commit id");
+  if (write.resultFacts !== null) checkResultFacts(write.resultFacts);
+}
+
 export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
   assertBuildKey(row);
   if (row.state === "planning") {
@@ -1037,6 +1123,11 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     unreadWaitAt: row.unreadWaitAt ?? null,
     badAnswers: 0,
     planTurn: null,
+    turnsBegun: row.turnsBegun ?? 0,
+    runsLost: row.runsLost ?? 0,
+    replans: row.replans ?? 0,
+    buildTurn: row.buildTurn ?? null,
+    buildBase: row.buildBase ?? null,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
     marker: row.marker ?? null,
@@ -1051,6 +1142,7 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     pullState: row.pullState ?? null,
     result: row.result ?? null,
     resultAt: row.resultAt ?? null,
+    resultFacts: row.resultFacts ?? null,
     placeWaitAt: row.placeWaitAt ?? null,
     round: row.round ?? 1,
     pullHistory: row.pullHistory ?? [],
@@ -1119,6 +1211,11 @@ export function normaliseTransition(
     unreadWaitAt: kept(patch.unreadWaitAt, current.unreadWaitAt),
     badAnswers: kept(patch.badAnswers, current.badAnswers),
     planTurn: kept(patch.planTurn, current.planTurn),
+    turnsBegun: kept(patch.turnsBegun, current.turnsBegun),
+    runsLost: kept(patch.runsLost, current.runsLost),
+    replans: kept(patch.replans, current.replans),
+    buildTurn: kept(patch.buildTurn, current.buildTurn),
+    buildBase: kept(patch.buildBase, current.buildBase),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
     marker: kept(patch.marker, current.marker),
@@ -1133,6 +1230,7 @@ export function normaliseTransition(
     pullState: kept(patch.pullState, current.pullState),
     result: saved.result,
     resultAt: saved.resultAt,
+    resultFacts: kept(patch.resultFacts, current.resultFacts),
     placeWaitAt: kept(patch.placeWaitAt, current.placeWaitAt),
     round: kept(patch.round, current.round),
     pullHistory: kept(patch.pullHistory, current.pullHistory),

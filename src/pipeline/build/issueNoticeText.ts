@@ -6,6 +6,7 @@ import { defangTags } from "../../util/tags.js";
 import type { PlanAnswer } from "../types.js";
 import { APPROVAL_REASONS } from "./issueReply.js";
 import { defuseReferences } from "../protocol/defuseReferences.js";
+import type { BuildResultFacts } from "../../core/buildItems.js";
 
 export interface IssueNoticeInput {
   readonly reason: string;
@@ -22,6 +23,8 @@ export interface IssueNoticeInput {
   readonly labelName: string;
   /** The issue this one is a part of. */
   readonly parentIssue: number | null;
+  /** What the builder said; quoted, never followed. */
+  readonly resultFacts?: BuildResultFacts | null;
   readonly partIssues?: readonly {
     readonly number: number;
     readonly issue: number | null;
@@ -98,6 +101,11 @@ function heading({ state, reason }: IssueNoticeInput): string {
 
 function action(input: IssueNoticeInput): string[] {
   if (input.state === "question") {
+    if (["build-runs-lost", "build-turns-spent", "build-agent-blocked"].includes(input.reason)) {
+      return [
+        `Write \`${input.tags.answer}\` followed by your answer. Hail will plan again with it.`,
+      ];
+    }
     if (input.reason === "build-split-unsupported") {
       return [
         `Create the planned parts by hand, or write \`${input.tags.answer}\` followed by what should happen instead.`,
@@ -122,6 +130,8 @@ function action(input: IssueNoticeInput): string[] {
   }
   if (input.reason === "build-split-done")
     return ["Hail does not close this issue. Close it when nothing else is left to do."];
+  if (input.reason === "build-no-change")
+    return ["Look at the issue and close it if no work remains. Hail does not close it."];
   if (input.state === "done") {
     const evidence = input.plan?.evidence ?? [];
     return [
@@ -140,6 +150,12 @@ function action(input: IssueNoticeInput): string[] {
     `Hail goes on by itself when this has passed. To stop it, remove the ${name(input.labelName, 100)} label.`,
   ];
 }
+
+/** The ends of a build that nobody understands without what the builder said. */
+const OWN_WORDS: ReadonlySet<string> = new Set([
+  ...["build-agent-blocked", "build-agent-too-large"],
+  ...["build-no-change", "build-no-change-partial"],
+]);
 
 /** Render a bounded notice; only command lines constructed here remain active. */
 export function renderIssueNotice(input: IssueNoticeInput): string {
@@ -183,6 +199,13 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
     } else lines.push("Concerns: none.");
   } else if (input.state === "done") {
     lines.push("", ...shortPlan(input.plan, tags));
+  }
+  const { resultFacts } = input;
+  if (resultFacts !== undefined && resultFacts !== null && OWN_WORDS.has(input.reason)) {
+    const said = resultFacts.summary.trim();
+    lines.push("", "The builder's own words:", `> ${said === "" ? "none" : field(said, tags)}`);
+    for (const left of resultFacts.leftOut.slice(0, 5))
+      lines.push(">", `> Left out: ${field(left, tags, 300)}`);
   }
   const prefix = lines.join("\n");
   const ending = action(input).join("\n");

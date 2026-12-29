@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { nextBuildRound } from "../../src/core/buildItems.js";
+import { MAX_RESULT_FACTS_BYTES, nextBuildRound } from "../../src/core/buildItems.js";
 import type { BuildItemStore } from "../../src/core/buildItems.js";
 
 const key = { forge: "github", repoId: "repo-42", repo: "octo-org/widgets", issue: 7 };
@@ -68,6 +68,15 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     (await store.list(key)).map(({ issue }) => issue),
     [7, 70, 71],
   );
+  const buildRepo = { ...key, repoId: "repo-77" };
+  const buildOther = { ...buildRepo, issue: 8 };
+  assert.deepEqual(await store.insert({ ...buildRepo, state: "waiting" }), { outcome: "inserted" });
+  assert.deepEqual(await store.insert({ ...buildOther, state: "waiting" }), {
+    outcome: "inserted",
+  });
+  assert.equal(await store.compareAndSet(buildRepo, "waiting", 0, "planning"), true);
+  assert.equal(await store.compareAndSet(buildRepo, "planning", 1, "building"), true);
+  assert.equal(await store.compareAndSet(buildOther, "waiting", 0, "planning"), false);
 
   const [left, right] = await Promise.all([
     store.compareAndSet(key, "waiting", 0, "planning"),
@@ -273,18 +282,63 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(again.held, "needs-person", "a person's hold outlives a round");
 
   // Two answers that could not be used, and whose turn the newest question took.
-  const memory = { badAnswers: 2, planTurn: { of: "alpha", at } };
+  const memory = {
+    badAnswers: 2,
+    planTurn: { of: "alpha", at },
+    turnsBegun: 2,
+    runsLost: 1,
+    replans: 2,
+    buildTurn: { of: "beta", at },
+    buildBase: "c".repeat(64),
+    resultFacts: {
+      summary: "Changed a widget.",
+      leftOut: ["docs/guide.md"],
+      tests: [{ file: "src/widget.test.ts", name: "updates widgets" }],
+      proof: null,
+      holds: [],
+      rules: ["size-limit"],
+    },
+  };
   assert.equal(
     await store.compareAndSet(last, again.state, again.revision, "waiting", memory),
     true,
   );
   const asked = await store.get(last);
-  assert.deepEqual([asked?.badAnswers, asked?.planTurn], [2, memory.planTurn]);
+  assert.equal(asked?.turnsBegun, 2);
+  assert.equal(asked?.runsLost, 1);
+  assert.equal(asked?.replans, 2);
+  assert.deepEqual(asked?.buildTurn, memory.buildTurn);
+  assert.equal(asked?.buildBase, memory.buildBase);
+  assert.deepEqual(asked?.resultFacts, memory.resultFacts);
+  await assert.rejects(
+    store.compareAndSet(last, "waiting", asked?.revision ?? 0, "waiting", {
+      resultFacts: {
+        summary: "x".repeat(MAX_RESULT_FACTS_BYTES),
+        leftOut: [],
+        tests: [],
+        proof: null,
+        holds: [],
+        rules: [],
+      },
+    }),
+    TypeError,
+  );
   assert.ok(asked);
   const fresh = nextBuildRound(asked);
   assert.equal(await store.compareAndSet(last, "waiting", asked.revision, "waiting", fresh), true);
   const later = await store.get(last);
   assert.deepEqual([later?.badAnswers, later?.planTurn], [0, memory.planTurn]);
+  assert.deepEqual(
+    [
+      later?.buildBase,
+      later?.turnsBegun,
+      later?.runsLost,
+      later?.replans,
+      later?.buildTurn,
+      later?.resultFacts,
+    ],
+    [null, 0, 0, 0, null, null],
+  );
   // What Postgres would refuse is refused by every store.
   for (const change of ["a\0b", "a\ud800b"]) {
     const plan = { plan: { change } };

@@ -27,7 +27,7 @@ import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
-import { leavePlanning } from "../../core/buildSlot.js";
+import { leaveSlot } from "../../core/buildSlot.js";
 import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
 import { buildAnswerStore } from "../../pipeline/stores/buildAnswers.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
@@ -562,7 +562,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
         return found === null ? null : toBuildSettings(found);
       },
       items: createPgBuildItemStore(db),
-      leavePlanning: (input) => leavePlanning(db, input),
+      leaveSlot: (input) => leaveSlot(db, input),
     },
     ...(Object.values(config.repos).some(
       (repo) => repo.build.enabled && repo.roles.build !== undefined,

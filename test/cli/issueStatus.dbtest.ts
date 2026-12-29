@@ -147,13 +147,17 @@ describe("issue status reader", () => {
     );
     assert.equal(rows.length, 8);
     assert.ok(rows.every((row) => !row.all.includes(SECRET)));
+    // Only that there is a saved build, not what is in it.
+    const saved = await reader.query("SELECT 1 FROM build_item WHERE result <> 'true'::jsonb");
+    assert.equal(saved.rows.length, 0);
     for (const column of [
       "plan",
       "ruling",
       "branch",
       "marker",
       "opted_by",
-      "result",
+      "result_facts",
+      "build_base",
       "text_hash",
     ]) {
       await assert.rejects(reader.query(`SELECT ${column} FROM build_item`), { code: "42703" });
