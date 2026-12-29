@@ -434,7 +434,7 @@ The `no` of `claude-code` was tried on 2026-12-26 with version 2.1.358 on Linux,
 
 **The allowlist of authors does not cover this.** A branch of a trusted author can carry text from elsewhere: a dependency, a fixture, a pasted log. An agent reads that text too.
 
-**The way out is isolation:** agents that run as another user of the system, or in a container, without the App's key, the address of the database and the other checkouts. Hail does not do that yet ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
+**The way out is isolation:** agents that run as another user of the system ([`workspace.run_as`](#running-as-another-user), Linux only), without the App's key and the address of the database. Two agents that run at the same time still share that user. A container for each run is not built ([roadmap](roadmap.md)). The look for secrets before a push is a second line, not a replacement.
 
 ### Auth modes per adapter
 
