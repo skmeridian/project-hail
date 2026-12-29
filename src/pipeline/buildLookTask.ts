@@ -16,6 +16,28 @@ export interface BuildingRepo {
   readonly maxOpenPrs: number;
 }
 
+/** The same with its immutable id, under which its issues are stored. */
+export interface KnownRepo extends BuildingRepo {
+  readonly repoId: string;
+}
+
+/**
+ * Asks the code host for the ids of the repositories, now: a repository that
+ * was renamed keeps its issues, and another one that took its name gets none.
+ * One that cannot be read is left out of this run and counted.
+ */
+export async function knownRepos(
+  repos: readonly BuildingRepo[],
+  idOf: (ref: RepoRef) => Promise<string | null>,
+): Promise<{ readonly known: readonly KnownRepo[]; readonly unread: number }> {
+  const known: KnownRepo[] = [];
+  for (const repo of repos) {
+    const repoId = await idOf(repo.ref).catch(() => null);
+    if (repoId !== null) known.push({ ...repo, repoId });
+  }
+  return { known, unread: repos.length - known.length };
+}
+
 /** An issue to look at, under the name its repository has in the settings. */
 export interface DueIssue {
   readonly repo: RepoRef;
@@ -34,20 +56,19 @@ export interface DueIssue {
  *    last look is longest ago is asked for, so that an issue that cannot
  *    start does not keep the others waiting.
  *
- * An issue with a look that is queued or runs is left out. Rows are matched by
- * the name of the repository; the look checks that it still has the stored id.
+ * An issue with a look that is queued or runs is left out.
  */
 export async function dueIssues(
   db: Pick<Db, "query">,
-  repos: readonly BuildingRepo[],
+  repos: readonly KnownRepo[],
 ): Promise<DueIssue[]> {
   if (repos.length === 0) return [];
   const { rows } = await db.query<{ served: number; repo_id: string; issue: number }>(
     `WITH item AS (
        SELECT served.n AS served, served.most, i.forge, i.repo_id, i.issue, i.state, i.next_try_at,
               i.held, i.accepted_comment_id, seen.last_look, COALESCE(seen.active, false) AS active
-         FROM unnest($1::text[], $2::text[], $3::int[]) WITH ORDINALITY AS served (forge, repo, most, n)
-         JOIN build_item i ON i.forge = served.forge AND lower(i.repo) = lower(served.repo)
+         FROM unnest($1::text[], $2::text[], $3::int[]) WITH ORDINALITY AS served (forge, repo_id, most, n)
+         JOIN build_item i ON i.forge = served.forge AND i.repo_id = served.repo_id
         CROSS JOIN LATERAL (
               SELECT max(j.finished_at) AS last_look,
                      bool_or(j.state IN ('queued', 'claimed')) AS active
@@ -83,7 +104,7 @@ export async function dueIssues(
      LIMIT $4`,
     [
       repos.map(({ ref }) => ref.forgeId),
-      repos.map(({ ref }) => ref.slug),
+      repos.map(({ repoId }) => repoId),
       repos.map(({ maxOpenPrs }) => maxOpenPrs),
       BUILD_LOOKS_PER_RUN,
     ],
@@ -97,7 +118,7 @@ export async function dueIssues(
 /** What {@link createBuildLookTask} is built from. */
 export interface BuildLookTaskDeps {
   /** See {@link dueIssues}. */
-  due(): Promise<readonly DueIssue[]>;
+  due(): Promise<{ readonly issues: readonly DueIssue[]; readonly unread: number }>;
   readonly jobs: Pick<JobStore, "ingest">;
   readonly defaultForgeId: string;
 }
@@ -116,7 +137,8 @@ export function createBuildLookTask(deps: BuildLookTaskDeps): TickTask {
     needs: [],
     run: async ({ clock, signal }) => {
       let queued = 0;
-      for (const { repo, repoId, issue } of await deps.due()) {
+      const { issues, unread } = await deps.due();
+      for (const { repo, repoId, issue } of issues) {
         if (signal.aborted) break;
         const job = buildLookJob(repo, repoId, issue, deps.defaultForgeId);
         const local = `tick:${job.dedupeKey}:${encodeURIComponent(clock.now().toISOString())}`;
@@ -130,7 +152,10 @@ export function createBuildLookTask(deps: BuildLookTaskDeps): TickTask {
         );
         queued += 1;
       }
-      return { summary: `${String(queued)} look(s) at an issue that waits`, counts: { queued } };
+      return {
+        summary: `${String(queued)} look(s) at an issue that waits`,
+        counts: { queued, failed: unread },
+      };
     },
   };
 }

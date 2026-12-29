@@ -21,6 +21,7 @@ State:
 - An approval starts a split that was only proposed (`build.oversized: propose`).
 - A comment whose author's account is gone no longer keeps an issue from being planned.
 - An issue that takes no comment (gone, locked) is only logged (`build.notice-refused`).
+- The regular look finds issues by the id of their repository, asked for at each run, so a rename does not lose them.
 
 Next: the parts of a split, then the intake.
 
