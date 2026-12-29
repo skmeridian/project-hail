@@ -75,6 +75,37 @@ test("two models of one tool differ only when both are named", () => {
   assert.equal(said(raw(agents, standIn, { agents: ["alpha"] })).length > 0, true);
 });
 
+test("an agent named only by a when rule is compared, with its own model", () => {
+  const roles = {
+    roles: {
+      review: { agents: ["alpha"] },
+      fix: {
+        agents: ["gamma"],
+        model: "large",
+        when: [{ labels: ["bug"], agents: ["beta"] }],
+      },
+    },
+  };
+  const found = said(raw({ alpha: claude(), beta: claude() }, roles));
+  assert.match(found.join("\n"), /alpha and beta/u);
+  const differ = said(
+    raw(
+      { alpha: claude("small"), beta: claude("large") },
+      {
+        roles: {
+          review: { agents: ["alpha"], model: "small" },
+          fix: {
+            agents: ["gamma"],
+            model: "small",
+            when: [{ labels: ["bug"], agents: ["beta"] }],
+          },
+        },
+      },
+    ),
+  );
+  assert.deepEqual(differ, []);
+});
+
 test("a rule that is off and a stage that is off are not looked at", () => {
   const off = {
     review: { distinct_from_fixer: "off" },

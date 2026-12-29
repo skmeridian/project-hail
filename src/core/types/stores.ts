@@ -134,6 +134,8 @@ export interface AgentRunRecord {
   readonly role: string;
   readonly runner: string;
   readonly model: string | null;
+  /** The effort this run was given. Null when nobody named one, including every row written before the column. */
+  readonly effort: string | null;
   /** Process id on `host`, or null for an in-process runner or before the spawn. */
   readonly pid: number | null;
   /** The host the run lives on; only that host may signal the process. */
@@ -167,7 +169,15 @@ export interface OpenToolCall {
 /** Input for {@link AgentRunStore.start}. */
 export type NewAgentRun = Pick<
   AgentRunRecord,
-  "jobId" | "threadKey" | "role" | "runner" | "model" | "host" | "resultPath" | "transcriptPath"
+  | "jobId"
+  | "threadKey"
+  | "role"
+  | "runner"
+  | "model"
+  | "effort"
+  | "host"
+  | "resultPath"
+  | "transcriptPath"
 >;
 
 /**

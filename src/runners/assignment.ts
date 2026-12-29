@@ -102,8 +102,9 @@ export function assign(input: AssignmentInput): AssignmentDecision {
  * 5. All paused: `paused`, with the earliest time any of them may resume.
  *
  * `failoverFrom` names the configured first choice whenever another runner
- * runs. The role's model override is dropped on such a swap (a model id
- * belongs to one runner; the substitute uses its own default); the effort
+ * runs. The role's model override is dropped for a runner from the failover
+ * list (a model id belongs to one runner; the substitute uses its own
+ * default); a member of `agents` keeps it, as on its own turn. The effort
  * tier is kept because the ladder is shared.
  */
 function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecision {
@@ -186,11 +187,13 @@ function decide(input: AssignmentInput, bars: readonly Bar[]): AssignmentDecisio
       continue;
     }
     const swapped = runner !== configuredFirst;
-    const model = swapped ? undefined : assignment.model;
+    const source = chosen.includes(runner) ? "agents" : "failover";
+    const model = source === "failover" ? undefined : assignment.model;
     const effort = assignment.effort;
     return {
       kind: "run",
       runnerId: runner,
+      ...(source === "failover" ? { source } : {}),
       turnOf: chosen.includes(runner) ? runner : (chosen[0] ?? runner),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
@@ -226,15 +229,15 @@ export interface Downgrade {
 /**
  * Applies a downgrade to a decision: same runner, cheaper settings. Only a
  * `run` decision changes, and only the settings the downgrade names. A model
- * downgrade is skipped after a failover, because the model id was chosen for
- * the runner that is no longer running the role.
+ * downgrade is skipped for a backup, because the model id was chosen for the
+ * role's own agents. One of those that takes another's turn does get it.
  */
 export function applyDowngrade(
   decision: AssignmentDecision,
   downgrade: Downgrade | undefined,
 ): AssignmentDecision {
   if (decision.kind !== "run" || downgrade === undefined) return decision;
-  const model = decision.failoverFrom === undefined ? downgrade.model : undefined;
+  const model = decision.source === "failover" ? undefined : downgrade.model;
   return {
     ...decision,
     ...(model === undefined ? {} : { model }),

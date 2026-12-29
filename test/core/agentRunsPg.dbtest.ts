@@ -45,6 +45,7 @@ const run = (extra: Partial<NewAgentRun> = {}): NewAgentRun => ({
   role: "reviewer",
   runner: "alpha",
   model: null,
+  effort: null,
   host: "host-a",
   resultPath: null,
   transcriptPath: null,

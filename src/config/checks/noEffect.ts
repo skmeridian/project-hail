@@ -48,6 +48,8 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.commands.waive", normal: "bot:waive" },
   { path: "repos.*.markers.read_prefixes", normal: [] },
   { path: "repos.*.roles.*.allow_downgrade" },
+  { path: "repos.*.roles.plan" },
+  { path: "repos.*.roles.build" },
   { path: "repos.*.review.incremental", normal: true },
   { path: "repos.*.review.full_every_rounds", normal: 3 },
   {

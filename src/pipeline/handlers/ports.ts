@@ -278,6 +278,16 @@ export interface AgentStepPorts {
   fixSettingsFor(repo: RepoRef): FixSettings | null;
   /** Reads what may instruct the agent for this pull request. Text of the pull request itself is never among it unless trusted. */
   instructionsFor(pull: PullRequest): Promise<TrustedInstructions>;
+  /**
+   * Labels on the pull request that a person who may command `role` set, among
+   * `wanted`. Null when who set one of them cannot be read, so no rule applies.
+   * Absent: the choice ignores labels.
+   */
+  trustedLabels?(
+    threadKey: string,
+    role: string,
+    wanted: readonly string[],
+  ): Promise<readonly string[] | null>;
   readonly steps: StepLedger;
   readonly verdicts: VerdictLog;
   readonly budget: Pick<BudgetLedger, "reserve" | "settle" | "release">;
@@ -306,6 +316,8 @@ export interface AgentStepPorts {
       readonly role: string;
       /** The runner that ran out, or was about to run. */
       readonly runner: string;
+      /** Label-resolved role assignment from the turn that exhausted. */
+      readonly assignment?: RoleAssignment;
     },
   ): Promise<boolean>;
   readonly runs: Pick<AgentRunStore, "start" | "startWithin" | "finish">;
