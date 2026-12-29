@@ -80,5 +80,7 @@ export function gitlabCapabilities(config: GitLabConfig): ForgeCapabilities {
     editHistory: false,
     reviewerRequest: true,
     branchSync: false,
+    issueSource: false,
+    issueParts: false,
   };
 }

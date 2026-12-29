@@ -1,0 +1,15 @@
+{
+  "item": "Build item: opt-in digest, parts, order and compare-and-set",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "migrations/250_build_item.sql",
+    "src/core/buildItems.ts",
+    "src/core/buildItemsPg.ts",
+    "test/core/buildItems.test.ts",
+    "test/core/buildItems.contract.ts"
+  ],
+  "limits": "The memory store and pure rules are unit-tested. The Postgres contract and the retention of parts and parents are tested against a real database. Nothing in the pipeline calls the store. Rows follow immutable repository id through a rename. Compare-and-set matches state and revision and refreshes the repository name; insert reports issue and parent/part conflicts separately. A finished part stays until its parent is finished too; its row goes before the parent's. Migration 250 was edited before any release.",
+  "covers": []
+}

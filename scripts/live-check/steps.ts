@@ -313,4 +313,7 @@ export const NOT_TRIED: Readonly<Partial<Record<WriteOp, string>>> = {
   "checks.publishOwn": "no step does it yet; the tool reports a check of its own another way",
   "issues.create": NO_ISSUES,
   "issues.update": NO_ISSUES,
+  "issueParts.create": "written from the documentation; not run on GitHub",
+  "issueParts.link": "written from the documentation; not run on GitHub",
+  "issueParts.close": "written from the documentation; not run on GitHub",
 };

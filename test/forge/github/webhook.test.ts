@@ -299,6 +299,7 @@ describe("GitHub webhook source: repository-level events", () => {
     assert.deepEqual([...GITHUB_WEBHOOK_EVENTS].sort(), [
       "check_suite",
       "issue_comment",
+      "issues",
       "pull_request",
       "pull_request_review",
       "push",

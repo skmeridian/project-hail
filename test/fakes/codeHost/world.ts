@@ -50,6 +50,7 @@ export type FakeOp =
   | `repo.${"stableId" | "isPublic" | "defaultBranch" | "branchHead" | "fileAt" | "deleteBranch"}`
   | `identity.${"whoami" | "account" | "gitCredentials" | "pushCredentials" | "rateBudget"}`
   | `issues.${"get" | "list" | "create" | "update"}`
+  | `issueParts.${"create" | "findByMarker" | "link" | "close"}`
   | "branchSync.updateFromBase"
   | `graph.${"behindBy" | "isAncestor" | "commit" | "changedFiles"}`
   | `ci.${"list" | "failedLog" | "brokenOff"}`
@@ -76,6 +77,9 @@ export const WRITE_OPS: ReadonlySet<FakeOp> = new Set<FakeOp>([
   "identity.pushCredentials",
   "issues.create",
   "issues.update",
+  "issueParts.create",
+  "issueParts.link",
+  "issueParts.close",
   "branchSync.updateFromBase",
   "ciReruns.rerun",
   "mergeQueue.enqueue",

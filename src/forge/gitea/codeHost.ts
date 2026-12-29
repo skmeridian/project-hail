@@ -35,6 +35,8 @@ export const GITEA_CAPABILITIES: ForgeCapabilities = {
   editHistory: false,
   reviewerRequest: true,
   branchSync: true,
+  issueSource: false,
+  issueParts: false,
 };
 
 /** A Gitea or Forgejo `CodeHost`, plus what the adapter offers beyond the contract. */
