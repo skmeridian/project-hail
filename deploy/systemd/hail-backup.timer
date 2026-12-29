@@ -1,0 +1,13 @@
+# Linux only. systemd on Linux. Never installed by this repository.
+# STATUS: never installed on a host.
+[Unit]
+Description=Nightly Project Hail database backup
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

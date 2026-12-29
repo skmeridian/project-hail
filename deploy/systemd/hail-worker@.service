@@ -2,7 +2,8 @@
 #   systemctl enable --now hail-worker@short
 #   systemctl enable --now hail-worker@agent
 # One instance is enough: `agent` takes short jobs as well. A worker also polls
-# and cleans the database by itself, so there is no timer unit.
+# and cleans the database by itself, so this unit has no timer. The backup
+# and the doctor watcher are separate units.
 # STATUS: never installed on a host.
 #
 # The agent worker needs git and the agent CLIs you configured on PATH. For a
