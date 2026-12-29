@@ -244,6 +244,7 @@ export function toFixSettings(
   config: HailConfig,
   repo: RepoConfig,
   fixerTemplate: string,
+  deciderTemplate: string,
   ports: FixReads,
 ): FixSettings | null {
   const role = repo.roles.fix;
@@ -267,5 +268,11 @@ export function toFixSettings(
     mergesBase: repo.sync.policy === "merge-base",
     maxQueueRepairs: repo.fix.max_queue_repairs,
     mayResolveThread: ({ author }) => author?.id !== undefined && own.includes(author.id),
+    decideFirst: {
+      enabled: repo.fix.decide_first,
+      models: repo.fix.decide_first_models,
+      timeoutMs: repo.fix.decide_first_minutes * 60_000,
+      template: deciderTemplate,
+    },
   };
 }

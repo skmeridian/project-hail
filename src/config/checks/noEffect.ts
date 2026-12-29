@@ -1,4 +1,5 @@
 import { formatPath, type ConfigIssue } from "../errors.js";
+import { DEFAULT_ASK_FIRST_PATHS, DEFAULT_BUILD_PRIORITIES } from "../schema/build.js";
 import type { HailConfig, RepoConfig } from "../types.js";
 import { hasForeignBots } from "./sharedWords.js";
 
@@ -58,15 +59,48 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   },
   { path: "repos.*.review.skip_paths", normal: [] },
   { path: "repos.*.fix.auto_retry", normal: 1 },
-  { path: "repos.*.fix.decide_first", normal: false },
-  { path: "repos.*.fix.decide_first_models", normal: [] },
-  { path: "repos.*.fix.decide_first_minutes", normal: 10 },
   { path: "repos.*.approval.carry_on_base_merge", normal: true },
   { path: "repos.*.merge.allow_emulated_head_guard", normal: false },
   { path: "repos.*.merge.co_author_trailers", normal: true },
   { path: "repos.*.merge.ready_label" },
   { path: "repos.*.merge.close_linked_issues", normal: false },
   { path: "repos.*.merge.notify_on_red_default_branch", normal: false },
+  { path: "repos.*.build.enabled", normal: false },
+  { path: "repos.*.build.label", normal: "bot:build" },
+  { path: "repos.*.build.plan_approval", normal: { mode: "never", labels: [] } },
+  {
+    path: "repos.*.build.ask_first",
+    normal: { labels: [], paths: [...DEFAULT_ASK_FIRST_PATHS], words: [] },
+  },
+  { path: "repos.*.build.oversized", normal: "split" },
+  { path: "repos.*.build.split_notice", normal: "comment" },
+  { path: "repos.*.build.max_open_prs", normal: 3 },
+  { path: "repos.*.build.attempts", normal: 2 },
+  { path: "repos.*.build.max_rechecks", normal: 2 },
+  { path: "repos.*.build.max_replans", normal: 2 },
+  { path: "repos.*.build.unread_wait", normal: "1h" },
+  { path: "repos.*.build.place_notice_after", normal: "2h" },
+  {
+    path: "repos.*.build.never_documentation",
+    normal: [
+      "**/prompts/**",
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "**/GEMINI.md",
+      "**/SKILL.md",
+      "**/.cursorrules",
+      "**/.github/copilot-instructions.md",
+      "**/.claude/**",
+      "**/.cursor/rules/**",
+    ],
+  },
+  { path: "repos.*.build.max_share", normal: 0.5 },
+  { path: "repos.*.build.max_parts", normal: 5 },
+  {
+    path: "repos.*.build.order",
+    normal: { priorities: [...DEFAULT_BUILD_PRIORITIES], bug: "bug" },
+  },
+  { path: "repos.*.build.order.priorities", normal: [...DEFAULT_BUILD_PRIORITIES] },
 ];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>

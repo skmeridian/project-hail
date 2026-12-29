@@ -338,6 +338,19 @@ test("a declined external finding ends the loop: the stage looks once more, then
   assert.equal(w.agents.calls.length, 1, "no model is asked again");
 });
 
+test("a declined external finding whose id is taken by an internal finding counts as unreadable", async () => {
+  const w = world();
+  const thread = w.host.addThread(w.pr, { author: READER, body: "Leaks a handle." });
+  listReviewer(w, READER.id);
+  await internal(w, [{ ...F1, id: thread.id, severity: "MINOR" }]);
+  await external(w, [refOf(thread)]);
+  w.agent.instructions = { specLines: [SPEC] };
+  answersOnly(w);
+  w.agents.script(says([decline(thread.id)]));
+  await run(w);
+  assert.equal((await run(w)).reason, "external-unreadable");
+});
+
 test("a reviewer that withdraws after the decline lets the thread move on", async (t) => {
   await t.test("its thread was resolved", async () => {
     const { w, thread } = await asked([]);

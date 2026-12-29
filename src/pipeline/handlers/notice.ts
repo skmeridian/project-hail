@@ -3,15 +3,22 @@ import { LeaseLostError, TransientError, isLeaseNotHeld } from "../../core/types
 import type { HandlerContext, JsonObject, NewJob, Outcome } from "../../core/types.js";
 import { threadKeyFor } from "../../forge/types.js";
 import { writeModeOf } from "../../forge/writeGuard.js";
-import { HOLD_REMINDER, INFORMATIONAL_NOTICES, buildNotice, usualActions } from "../notices.js";
+import {
+  HOLD_REMINDER,
+  INFORMATIONAL_NOTICES,
+  buildNotice,
+  noticeKey,
+  usualActions,
+} from "../notices.js";
 import { endsUpdates } from "../ordering/turn.js";
 import type { Notice, NoticeKind } from "../types.js";
 
-import { TERMINAL_NOTICE_EFFECT, UPDATE_ENDED_EFFECT } from "./common.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT, UPDATE_ENDED_EFFECT } from "./common.js";
 import { consentBlockers, ignore, isOutcome, ownershipLost, readPr, scopeOf } from "./common.js";
 import type { Scope } from "./common.js";
+import { storedNames } from "./decisionCut.js";
 import type { HandlerDeps } from "./deps.js";
-import { isDone, markDone, recordShadow, standingRow } from "./effect.js";
+import { describeEffect, isDone, markDone, recordShadow, standingRow } from "./effect.js";
 import { gateDepsOf } from "./gateFacts.js";
 import { remindOfHold } from "./holdReminder.js";
 import { holdsInForce } from "./holds.js";
@@ -110,17 +117,31 @@ export async function noticeFor(
       ? await failureDetail(deps, payload)
       : (text(payload, "detail") ?? "No further detail was recorded.");
   const own = ownActions(payload);
+  const distinguish = text(payload, "distinguish");
+  const epochRaw = payload["epoch"];
+  const epoch =
+    typeof epochRaw === "number" && Number.isInteger(epochRaw) && epochRaw >= 0
+      ? epochRaw
+      : undefined;
+  const named = storedNames(payload["named"])?.flatMap((item) =>
+    item.print === undefined ? [] : [{ key: item.key, print: item.print }],
+  );
   try {
-    return buildNotice({
-      kind,
-      threadKey,
-      head,
-      reason,
-      ...(step === null ? {} : { step }),
-      what: text(payload, "what") ?? WHAT[kind],
-      why,
-      actions: own.length > 0 ? own : usualActions(kind, scope.settings.tags.retry),
-    });
+    return {
+      ...buildNotice({
+        kind,
+        threadKey,
+        head,
+        reason,
+        ...(step === null ? {} : { step }),
+        what: text(payload, "what") ?? WHAT[kind],
+        why,
+        actions: own.length > 0 ? own : usualActions(kind, scope.settings.tags.retry),
+      }),
+      ...(distinguish === null ? {} : { distinguish }),
+      ...(named === undefined || named.length === 0 ? {} : { named }),
+      ...(epoch === undefined ? {} : { epoch }),
+    };
   } catch {
     return null;
   }
@@ -149,6 +170,40 @@ function invalid(ctx: HandlerContext): Outcome {
     summary: "the notice job names no valid notice",
     reason: "invalid-notice",
   };
+}
+
+/**
+ * A notice that was really posted records the findings its text named.
+ * A finding only counted is not among them. A retry keeps the epoch already stored.
+ * A shadow row is not a posted notice, so this is not called for one.
+ */
+async function rememberNamed(deps: HandlerDeps, scope: Scope, notice: Notice): Promise<void> {
+  const { named } = notice;
+  if (named === undefined || named.length === 0) return;
+  const key = {
+    threadKey: notice.threadKey,
+    kind: NOTICE_EFFECT,
+    key: noticeKey(notice),
+    head: notice.head,
+  };
+  const standing = await standingRow(deps, scope, key);
+  const storedEpoch = standing?.detail?.["epoch"];
+  const epoch =
+    typeof storedEpoch === "number" && Number.isInteger(storedEpoch) && storedEpoch >= 0
+      ? storedEpoch
+      : (notice.epoch ?? 0);
+  await describeEffect(deps, scope, key, {
+    named: named.map((item) => ({
+      key: item.key,
+      print: {
+        source: item.print.source,
+        path: item.print.path,
+        line: item.print.line,
+        titleHash: item.print.titleHash,
+      },
+    })),
+    epoch,
+  });
 }
 
 /**
@@ -277,6 +332,7 @@ export const noticeHandler: HandlerFactory = (deps) => async (ctx) => {
       followUps,
     };
   }
+  if (result === "posted" || result === "already") await rememberNamed(deps, scope, notice);
   if (result === "posted") deps.metrics.inc("hail_notices_total", { kind: notice.kind });
   ctx.log.event(result === "posted" ? "notice.posted" : "notice.duplicate", {
     notice: notice.kind,

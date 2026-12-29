@@ -22,6 +22,63 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - Try it on a permanent installation with systemd, and refuse Windows drives inside WSL before the first agent runs.
 
+## 2026-12-28: Issues that may be built are remembered
+
+### Current state
+
+- `build_item` has one row per issue, keyed by the code host and its immutable repository id, so a rename keeps the row and another repository taking the old name does not inherit it. Nothing calls it yet.
+- Each new opt-in after a finished or stopped build is a new round: fresh attempts, its own branch and marker, the earlier pull request number kept.
+- A finished row goes after 180 days only when its issue is known to be closed. A part waits for its parent to be finished, and its row goes before the parent's.
+- `decidePullStart` in `src/core/buildOpen.ts` decides what to do after a crash. It gets every candidate, leaves out strangers' pull requests, and never pushes without a saved result commit.
+
+### Next steps
+
+- The handler that plans an issue, and with it the callers of these rows.
+
+---
+
+## 2026-12-28: The rules for building from an issue
+
+### Current state
+
+- [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted, and its pure rules are in `src/pipeline/build`: who may start, the order, the plan and its approval, a split and its parts, the checks before a push, the proof, and closing. Nothing calls them, and every `build` setting still has no effect.
+- The pure decisions now cover parent consent and child closure, bounded replanning, unread fact waits, exact-digest approval checks, full concern storage with shortened display, and terminal part result states. `build.max_replans` and `build.unread_wait` are in configuration and generated schema.
+- Split dependency waits use the same exhaustive states as part rulings. Comment instructions require both a maintainer author and maintainer last editor. Saved blocked or too-large work uses `retention.preserved_work` and remains until a new round, issue closure or expiry.
+
+### Next steps
+
+- Wire the rules once an issue source and pull request creation exist.
+
+### Open questions
+
+- Which source of issues comes second, after GitHub. See ADR 0008.
+
+---
+
+## 2026-12-28: An unreadable decision stops
+
+### Current state
+
+- An answer the read-only decision cannot read is asked once more in the same checkout, inside its own time limit, and that second question is stored before it is asked ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Still unreadable, or out of time, one `decision-unanswered` notice is posted, nothing is pushed, and the fixer does not run. No decision fact is stored and the finding is not counted as told. A person's fix or retry command is the way past that notice. No capacity, a pause, or a refused ticket waits and is tried again. A readable "leave it" the host cannot prove is still "fix it".
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
+## 2026-12-28: The read-only decision runs before a fix
+
+### Current state
+
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines, whether the pull request added or changed the file, and when a finding could not be read. An answer carries when the finding, the Spec hash and the files match. The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A person's `bot:fix` or `bot:retry` skips that round and a decision stored before it is not used again; a later round may ask. When the step will ask, carry or stop, the pull request leaves the merge queue first.
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
 ## 2026-12-28: A when rule that names agents keeps their own models
 
 ### Current state
@@ -418,3 +475,9 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
 - `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
+
+## 2026-12-28: Issue build push decisions
+
+- `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
+- Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
+- Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.
