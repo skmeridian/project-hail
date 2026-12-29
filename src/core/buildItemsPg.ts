@@ -485,6 +485,15 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
       return result.rows.map(asRow);
     },
 
+    async list(repo: BuildRepo): Promise<readonly BuildItem[]> {
+      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
+      const result = await db.query<Row>(
+        `${SELECT} WHERE forge = $1 AND repo_id = $2 ORDER BY issue`,
+        [repo.forge, repo.repoId],
+      );
+      return result.rows.map(asRow);
+    },
+
     async inFlight(repo: BuildRepo): Promise<readonly BuildItem[]> {
       assertBuildRepo(repo.forge, repo.repoId, repo.repo);
       const result = await db.query<Row>(

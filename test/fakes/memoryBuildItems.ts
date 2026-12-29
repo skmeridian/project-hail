@@ -166,6 +166,16 @@ export class MemoryBuildItemStore implements BuildItemStore {
     });
   }
 
+  list(repo: BuildRepo): Promise<readonly BuildItem[]> {
+    return asPromise(() => {
+      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
+      return [...this.rows.values()]
+        .filter((row) => row.forge === repo.forge && row.repoId === repo.repoId)
+        .sort((left, right) => left.issue - right.issue)
+        .map(clone);
+    });
+  }
+
   private static id(key: BuildItemKey): string {
     return `${key.forge}\0${key.repoId}\0${String(key.issue)}`;
   }

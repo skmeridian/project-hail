@@ -400,6 +400,8 @@ export interface BuildItemStore {
   ): Promise<boolean>;
   /** The parts of one parent, in part order. An unknown parent is an empty list. */
   parts(repo: BuildRepo, parent: number): Promise<readonly BuildItem[]>;
+  /** Every issue row in the immutable repository, in issue order. */
+  list(repo: BuildRepo): Promise<readonly BuildItem[]>;
   /** Rows in `opening` or `open`, in issue order. A pull request not listed yet still has a row here. */
   inFlight(repo: BuildRepo): Promise<readonly BuildItem[]>;
 }
