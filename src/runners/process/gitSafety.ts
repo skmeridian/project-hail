@@ -107,6 +107,7 @@ export function isGitSafetyName(name: string): boolean {
 export function gitSafetyEnv(
   files: GitSafetyFiles,
   hooks: AgentGitHooks = "off",
+  safeDirectory?: string,
 ): Readonly<Record<string, string>> {
   const settings: [string, string][] = [
     ["core.fsmonitor", "false"],
@@ -128,6 +129,14 @@ export function gitSafetyEnv(
     ["gpg.x509.program", GIT_NO_OP_PROGRAM],
   ];
   if (hooks !== "repo") settings.push(["core.hooksPath", files.hooksDir]);
+  // One checkout, never `*`. Git refuses a tree owned by someone else without it.
+  if (
+    safeDirectory !== undefined &&
+    path.isAbsolute(safeDirectory) &&
+    !/[\0\r\n]/u.test(safeDirectory)
+  ) {
+    settings.push(["safe.directory", safeDirectory]);
+  }
   const env: Record<string, string> = {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: files.globalConfig,

@@ -148,6 +148,11 @@ export interface ExecutorDeps {
   /** Reads what is free on this host, for the first and the last line of a transcript. */
   readonly freeSpace: () => Promise<FreeSpace>;
   readonly platform?: NodeJS.Platform;
+  /**
+   * Run the child as this Linux user. `home` is that account's sign-in
+   * directory (subscription mode only). Absent: the worker's own account.
+   */
+  readonly runAs?: { readonly user: string; readonly home?: string };
   readonly limits?: ExecutorLimits;
   /** The HTTP boundary handed to in-process runners. Default: the global `fetch`. */
   readonly fetch?: typeof fetch;

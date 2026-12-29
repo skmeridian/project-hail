@@ -35,6 +35,8 @@ import { pauseFor, readBreakers } from "../../runners/breakers.js";
 import { createAgentExecutor } from "../../runners/process/executor.js";
 import type { HostRunRequest } from "../../runners/process/executorTypes.js";
 import { createNodeProcessHost } from "../../runners/process/nodeProcessHost.js";
+import { homeFromPasswd } from "../../runners/process/runAs.js";
+import { callRunAs } from "../../runners/process/runAsCall.js";
 import { createProcessControl } from "../../runners/process/processControl.js";
 import { nodeScratchFs } from "../../runners/process/scratchFs.js";
 import { createTreeKiller } from "../../runners/process/tree.js";
@@ -417,6 +419,16 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     );
   };
 
+  const runAsUser = config.workspace.run_as?.user;
+  let signInHome: string | undefined;
+  if (runAsUser !== undefined && input.platform === "linux") {
+    const passwd = await readFile("/etc/passwd", "utf8").catch(() => "");
+    signInHome = homeFromPasswd(passwd, runAsUser) ?? undefined;
+  }
+  const runAs =
+    runAsUser === undefined
+      ? undefined
+      : { user: runAsUser, ...(signInHome === undefined ? {} : { home: signInHome }) };
   const executor = createAgentExecutor({
     ...{ host, ledger: tracker, runs: stores.runs, hostName: hostname, clock, log },
     ...{ hostEnv: env, fs: nodeScratchFs, gitVersion, agentGitIdentity: identity },
@@ -429,11 +441,13 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       memory: systemMemoryProbe().sample().availableBytes,
     }),
     inspectProcess: (pid) => createProcessControl({ killer }).inspect(pid),
+    ...(runAs === undefined ? {} : { runAs }),
   });
   /** How the operator's commands are run, for the checks and for claims. */
   const commands = {
     ...{ processHost: host, tracker, platform: input.platform },
     inspect: (pid: number) => createProcessControl({ killer }).inspect(pid),
+    ...(runAs === undefined ? {} : { runAs: { user: runAs.user } }),
   };
   // Found once, before any pull request is checked out, and never inside a checkout.
   const programs = new Map<string, string>();
@@ -467,6 +481,20 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
       return toLoopLimits(found).size;
     },
+    ...(runAs === undefined ? {} : { shareAgentTree: true }),
+    ...(runAs === undefined
+      ? {}
+      : {
+          openAgentTree: async (directory: string) => {
+            const result = await callRunAs({
+              user: runAs.user,
+              frame: { op: "open", directories: [directory] },
+              timeoutMs: 180_000,
+            });
+            if (result.code !== 0)
+              throw new Error("the agent-owned workspace could not be opened for cleanup");
+          },
+        }),
     claimTests: { ...commands, settingsFor: (repo) => claimSettingsFor(config, repo) },
     fixChecks: { ...commands, settingsFor: (repo) => fixChecksFor(config, repo) },
   });

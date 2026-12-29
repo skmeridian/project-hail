@@ -36,6 +36,29 @@ describe("runJanitor: crashes", () => {
     await world.destroy();
   });
 
+  it("opens an agent-owned workspace before removal and retries if opening fails", async () => {
+    const world = await makeWorld(temp);
+    const crashed = await world.workspace("ws-agent-owned", job("43"));
+    world.advance(10 * MINUTE);
+    let attempts = 0;
+    const openPath = (directory: string): Promise<void> => {
+      assert.equal(directory, crashed.locator);
+      attempts += 1;
+      if (attempts === 1) throw new Error("launcher unavailable");
+      return Promise.resolve();
+    };
+
+    const first = await runJanitor(world.deps({ openPath }));
+    assert.equal(first.counts["failed"], 1);
+    assert.equal(await exists(crashed.locator), true);
+    assert.notEqual(await world.store.get(crashed.id), null);
+    const second = await runJanitor(world.deps({ openPath }));
+    assert.equal(second.counts["done"], 1);
+    assert.equal(attempts, 2);
+    assert.equal(await exists(crashed.locator), false);
+    await world.destroy();
+  });
+
   it("ends the runs of a vanished host first and reclaims what they own in the same run", async () => {
     const world = await makeWorld(temp);
     const gone: OwnerRef = { kind: "run", id: "run-gone" };

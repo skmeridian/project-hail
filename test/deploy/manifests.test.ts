@@ -15,6 +15,25 @@ const DEPLOY = fileURLToPath(new URL("../../deploy", import.meta.url));
 
 const read = (...parts: string[]): string => readFileSync(path.join(DEPLOY, ...parts), "utf8");
 
+function serviceSettings(text: string): Map<string, string[]> {
+  const settings = new Map<string, string[]>();
+  let section = "";
+  for (const line of text.split(/\r?\n/u)) {
+    const header = /^\[([^\]]+)\]$/u.exec(line);
+    if (header !== null) {
+      section = header[1] ?? "";
+      continue;
+    }
+    if (section !== "Service") continue;
+    const match = /^([^#=]+)=(.*)$/u.exec(line);
+    if (match !== null) {
+      const key = match[1] ?? "";
+      settings.set(key, [...(settings.get(key) ?? []), match[2] ?? ""]);
+    }
+  }
+  return settings;
+}
+
 /** Every list of words under `key`, at any depth. */
 function wordLists(value: unknown, key: string): string[][] {
   if (typeof value !== "object" || value === null) return [];
@@ -131,5 +150,25 @@ describe("the files under deploy/", () => {
     for (const text of [read("compose", ".env.example"), read("systemd", "hail.env.example")]) {
       assert.ok(text.split(/\r?\n/u).includes(`${ENV_DATABASE_URL}=`));
     }
+  });
+
+  it("the run_as systemd drop-in resets every base setting named in its comment", () => {
+    const base = read("systemd", "hail-worker@.service");
+    const dropin = read("systemd", "hail-worker-run-as.conf");
+    const baseSettings = serviceSettings(base);
+    const dropinSettings = serviceSettings(dropin);
+    assert.equal(baseSettings.get("StateDirectory")?.[0], "hail");
+    assert.equal(dropinSettings.get("NoNewPrivileges")?.[0], "no");
+    for (const setting of [
+      "NoNewPrivileges",
+      "PrivateDevices",
+      "ProtectKernelTunables",
+      "RestrictSUIDSGID",
+      "LockPersonality",
+    ]) {
+      assert.equal(baseSettings.get(setting)?.[0], "yes");
+      assert.equal(dropinSettings.get(setting)?.[0], "no");
+    }
+    assert.deepEqual(dropinSettings.get("ReadWritePaths"), ["/home/hail-agent /var/lib/hail"]);
   });
 });

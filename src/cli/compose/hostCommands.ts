@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 
 import type { Logger, TwoPhaseResourceTracker } from "../../core/types.js";
 import { buildChildEnv, jobDirsUnder } from "../../runners/process/envPolicy.js";
@@ -33,6 +33,8 @@ export interface HostCommandDeps {
   readonly log: Logger;
   /** The platform the commands run on. */
   readonly platform: NodeJS.Platform;
+  /** When set, the command runs as this user. Absent: the worker's own account. */
+  readonly runAs?: { readonly user: string };
 }
 
 /**
@@ -44,18 +46,26 @@ export type CommandEnd = "passed" | "failed" | "not-started" | "stopped";
 
 /** Creates the directories of a run and returns its environment: the agents' allowlist, without an agent key. */
 export async function commandEnv(
-  deps: Pick<HostCommandDeps, "hostEnv" | "identity" | "platform">,
-  tree: Pick<CleanTree, "scratchDir" | "hostDir">,
+  deps: Pick<HostCommandDeps, "hostEnv" | "identity" | "platform" | "runAs">,
+  tree: Pick<CleanTree, "scratchDir" | "hostDir"> & {
+    readonly repoDir?: string;
+    readonly checkout?: string;
+  },
 ): Promise<Readonly<Record<string, string>>> {
   const dirs = jobDirsUnder(tree.scratchDir);
-  for (const dir of [dirs.home, dirs.tmp, dirs.cache]) await mkdir(dir, { recursive: true });
+  for (const dir of [dirs.home, dirs.tmp, dirs.cache]) {
+    await mkdir(dir, { recursive: true });
+    if (deps.runAs !== undefined) await chmod(dir, 0o2770);
+  }
   const gitSafety = gitSafetyFilesUnder(tree.hostDir, deps.identity);
   await mkdir(gitSafety.hooksDir, { recursive: true });
   await writeFile(gitSafety.globalConfig, "");
+  const checkout = tree.checkout ?? tree.repoDir;
   return buildChildEnv({
     plan: { inherit: [], set: { CI: "true" }, strip: [] },
     auth: { mode: "api-key" },
     ...{ hostEnv: deps.hostEnv, platform: deps.platform, dirs, gitSafety },
+    ...(deps.runAs === undefined || checkout === undefined ? {} : { safeDirectory: checkout }),
   }).env;
 }
 
@@ -98,6 +108,7 @@ export function runHostCommand(
     },
     {
       ...{ command: file, args, cwd, ownDirs: at.ownDirs, env, signal },
+      ...(deps.runAs === undefined ? {} : { runAs: { user: deps.runAs.user } }),
       limits: {
         wallClockMs: command.timeoutMs,
         maxStdoutBytes: MAX_OUTPUT_BYTES,
