@@ -115,6 +115,12 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(opening?.planDigest, planDigest);
   assert.equal(opening?.planBase, base);
   assert.deepEqual(opening?.ruling, { outcome: "build" });
+  for (const patch of [{ planDigest: "c".repeat(64) }, { planNumber: 1 }]) {
+    await assert.rejects(
+      store.compareAndSet(key, "opening", opening?.revision ?? 0, "opening", patch),
+      TypeError,
+    );
+  }
   assert.equal(opening?.acceptedCommentId, "124");
   assert.equal(opening?.acceptedTextDigest, renewed);
   assert.deepEqual(opening?.parts, [

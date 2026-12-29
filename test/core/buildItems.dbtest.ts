@@ -86,7 +86,7 @@ describe("postgres build items", () => {
       kind: "run.build-look" as const,
       dedupeKey: `slot-look-${String(issue)}`,
       threadKey,
-      payload: { repo: "octo-org/widgets", number: issue },
+      payload: { issue, repoKey: "octo-org/widgets" },
     });
     const queued = async () =>
       (
@@ -106,6 +106,17 @@ describe("postgres build items", () => {
         next: look(2, ""),
         enqueueId: "slot-a",
       }),
+    );
+    // Nor can a job that does not say which repository it counts for.
+    await assert.rejects(
+      leavePlanning(db.db, {
+        key: row(1),
+        revision: 1,
+        to: "ready",
+        next: { ...look(2), payload: { issue: 2 } },
+        enqueueId: "slot-c",
+      }),
+      /repoKey/u,
     );
     assert.equal((await store.get(row(1)))?.state, "planning");
     assert.deepEqual(await queued(), []);

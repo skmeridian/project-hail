@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { assertQueueable } from "../../src/core/queueSql.js";
 import { claimLane, mergePayloadKeepingMissing } from "../../src/core/types.js";
 import { inMemoryTransaction } from "./memoryTx.js";
 import type {
@@ -370,6 +371,7 @@ export class MemoryJobStore implements JobStore {
   }
 
   private insert(job: NewJob): EnqueueResult {
+    assertQueueable(job);
     const now = this.clock.now();
     const queued = this.rows.find(
       (row) => row.state === "queued" && row.dedupeKey === job.dedupeKey,

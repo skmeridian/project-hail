@@ -1053,6 +1053,15 @@ export function normaliseTransition(
 ): BuildItemWrite {
   const part = partOf(current, patch);
   const saved = savedOf(current, patch);
+  const planNumber = kept(patch.planNumber, current.planNumber);
+  if (planNumber < current.planNumber) {
+    throw new TypeError("build item: the number of plans never falls");
+  }
+  const digest = kept(patch.planDigest, current.planDigest);
+  if (digest !== null && digest !== current.planDigest && planNumber === current.planNumber) {
+    // Otherwise an approval of the earlier plan would name this one.
+    throw new TypeError("build item: a new plan needs a new number in the same write");
+  }
   return assertWrite(current.issue, {
     state: to,
     reason: kept(patch.reason, current.reason),
