@@ -16,11 +16,12 @@ export async function readFrom(target: string, offset: number): Promise<Uint8Arr
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
-    const bytes = new Uint8Array(Math.max(0, stat.size - offset));
+    const start = offset < 0 ? Math.max(0, stat.size + offset) : Math.min(offset, stat.size);
+    const bytes = new Uint8Array(Math.max(0, stat.size - start));
     let filled = 0;
     while (filled < bytes.byteLength) {
       const left = bytes.byteLength - filled;
-      const { bytesRead } = await handle.read(bytes, filled, left, offset + filled);
+      const { bytesRead } = await handle.read(bytes, filled, left, start + filled);
       if (bytesRead === 0) break;
       filled += bytesRead;
     }

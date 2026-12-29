@@ -6,7 +6,7 @@ Manifests and instructions for running Project Hail as a VM service, as containe
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | [`../Dockerfile`](../Dockerfile)                | One image for every role; non-root, `tini`, health check                                 |
 | [`compose/`](compose/docker-compose.yml)        | Docker Compose: Postgres, migrate, ingest, short worker, agent worker                    |
-| [`systemd/`](systemd/)                          | Units for a VM: ingest, worker template                                                  |
+| [`systemd/`](systemd/)                          | Units for a VM: ingest, worker template, nightly backup, doctor watcher                  |
 | [`postgres/`](postgres/reader.sql)              | The account that only reads, for `hail status` ([docs/ask-hail.md](../docs/ask-hail.md)) |
 | [`kubernetes/`](kubernetes/)                    | Deployment, Job and CronJob manifests                                                    |
 | [`aws-lambda/`](aws-lambda/README.md)           | Webhook ingest behind a Lambda function URL or an API Gateway HTTP API                   |
@@ -21,6 +21,6 @@ Hail is pre-alpha. What exists and is tested today:
 
 - every command the manifests start: `hail migrate`, `hail serve` and `hail worker`. A test checks their names and flags.
 
-A running worker does the scheduled work and cleans its own disk by itself, so there is no timer for `hail tick` or `hail gc` here. None of these files has been run on a VM, a cluster or a cloud account; names and settings may change before v0.1.
+A running worker does the scheduled work and cleans its own disk by itself, so there is no timer for `hail tick` or `hail gc` here. `hail-backup.timer` and `hail-watch.timer` are separate: a database dump and `hail doctor --quick`. Both are Linux only. None of these files has been run on a VM, a cluster or a cloud account; names and settings may change before v0.1.
 
 No file here contains a credential. Every secret is a reference to something you supply at deploy time.

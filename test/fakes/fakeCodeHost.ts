@@ -9,7 +9,14 @@ import type {
 } from "../../src/forge/types.js";
 import type { CodeHost, Comment, Comments } from "../../src/forge/types.js";
 import type { EditHistory, ForgeCapabilities, ForgeKind } from "../../src/forge/types.js";
-import type { HostErrorKind, Identity, Issue, Issues, Labels } from "../../src/forge/types.js";
+import type {
+  HostErrorKind,
+  Identity,
+  Issue,
+  IssueParts,
+  Issues,
+  Labels,
+} from "../../src/forge/types.js";
 import { withoutUndefined } from "../../src/forge/github/json.js";
 import type {
   MergeQueue,
@@ -40,7 +47,7 @@ import {
   fakeCiReruns,
 } from "./codeHost/repoServices.js";
 import { fakeComments, fakeEditHistory, fakeIdentity } from "./codeHost/repoServices.js";
-import { fakeIssues, fakeLabels, fakeRepoGraph } from "./codeHost/repoServices.js";
+import { fakeIssueParts, fakeIssues, fakeLabels, fakeRepoGraph } from "./codeHost/repoServices.js";
 import { fakeRepoMeta, fakeWebhookSource } from "./codeHost/repoServices.js";
 import { FULL_CAPABILITIES, asActor } from "./codeHost/options.js";
 import type { FakeCodeHostOptions, SeedPr } from "./codeHost/options.js";
@@ -93,6 +100,7 @@ export class FakeCodeHost implements CodeHost {
   readonly ciReruns?: CiReruns;
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
+  readonly issueParts?: IssueParts;
   readonly permissionLookup?: PermissionLookup;
   /** What `writeSpacing` answers. */
   spacing = 0;
@@ -135,6 +143,7 @@ export class FakeCodeHost implements CodeHost {
     if (this.capabilities.branchSync) this.branchSync = fakeBranchSync(world);
     if (this.capabilities.mergeQueue) this.mergeQueue = fakeMergeQueue(world);
     if (this.capabilities.editHistory) this.editHistory = fakeEditHistory(world);
+    if (this.capabilities.issueParts) this.issueParts = fakeIssueParts(world);
     if (options.services?.issues !== false) this.issues = fakeIssues(world);
     if (options.services?.graph !== false) this.graph = fakeRepoGraph(world);
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);

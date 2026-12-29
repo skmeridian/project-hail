@@ -26,6 +26,39 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - WSL checks share one `/proc/mounts` selector and ignore only the read-only 9p graphics-driver mount. Run-as startup notices use a per-run nonce hidden from the program; a missing start notice is a launch failure. Files opened for checkout sharing are rechecked by owner, link count, device and inode before chmod. Account-dependent lifecycle coverage remains for a host with `HAIL_TEST_RUN_AS` configured.
 
+## 2026-12-28: Installation health
+
+### Current state
+
+- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). Pre-release versions use the same accepted format in `hail status`, `hail doctor` and `hail report`. No migration.
+- `hail doctor` checks an installation and writes nothing. Quick checks include worker capability, stalled due work, disk, memory and operator pauses. A clean worker stop is expected only with `worker.scheduled: true`; below-floor disk or memory warns unless due work is stalled. `--quick` says nothing about events: no time of a successful quiet poll is stored. `hail doctor` without it looks at the last events.
+- `deploy/systemd` has a nightly custom-format backup and a watcher outside the worker. Both are Linux only, and neither has been installed. The backup verifies the partial with `pg_restore --list`, reserves room before dumping and syncs across rename. The watcher alerts by problem id, reports a doctor that does not finish as a problem of its own, confirms noncritical problems twice, repeats daily, and can run an optional sign-of-life command. Start one backup by hand before enabling it. The watcher cannot report a whole-machine outage; configure an outside service to consume its sign of life if needed.
+- The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
+- A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
+
+### Next steps
+
+- Confirm App post and checks permissions with a read that shows them, when one exists. Today those needs stay a warning.
+- Decide the adapter `home_cleanup` field before the janitor deletes anything in an agent home.
+
+---
+
+## 2026-12-28: Issues can be read, and nothing uses it yet
+
+### Current state
+
+- `issueSource` reads GitHub issues with who set each label, every edit and the comments. `issueParts` creates, finds, links and closes the issues of a split. Labels and renames come from the GraphQL timeline, so many comments do not hide them; that query was tried once on a public issue. The intake is off and nothing calls any of it. The routes come from GitHub's documentation and were not run on GitHub.
+
+### Next steps
+
+- A handler for `run.build-look`, then turn the intake on.
+
+### Open questions
+
+- Whether a GitHub Enterprise Server answers 404 for sub-issues as the public documentation describes.
+
+---
+
 ## 2026-12-28: Issues that may be built are remembered
 
 ### Current state
@@ -485,3 +518,8 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
 - Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
 - Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.
+
+## 2026-12-28: Issue planner run helpers
+
+- Added an isolated planner prompt and one-run recovery shell, strict pinned-base evidence/path validation, and the `plan` seat in the live read-only reading lock.
+- Nothing calls the planner; it makes no issue or code-host writes. Focused tests cover prompt provenance, validation, one repair, same-run recovery, cancellation and checkout release.

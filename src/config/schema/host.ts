@@ -54,6 +54,14 @@ export const workspace = z
   })
   .prefault({});
 
+/** Installation-wide worker availability. */
+export const worker = z
+  .strictObject({
+    /** Set only when a service or scheduler intentionally starts workers intermittently. */
+    scheduled: z.boolean().default(false),
+  })
+  .prefault({});
+
 /** What the janitor removes and when. */
 export const cleanup = z
   .strictObject({

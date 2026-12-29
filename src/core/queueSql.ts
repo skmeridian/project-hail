@@ -154,6 +154,20 @@ export async function findEnqueued(
   return row === undefined ? null : { jobId: row.id, created: row.created };
 }
 
+function hasRepoKey(payload: NewJob["payload"]): boolean {
+  const key: unknown = Reflect.get(payload, "repoKey");
+  return typeof key === "string" && key !== "";
+}
+
+/** What every job store refuses before it queues anything. */
+export function assertQueueable(job: Pick<NewJob, "threadKey" | "payload">): void {
+  if (job.threadKey === "") throw new Error("a job needs a non-empty threadKey");
+  // Without it the limits per repository and the left-out repositories would miss the job.
+  if (job.threadKey.startsWith("issue:") && !hasRepoKey(job.payload)) {
+    throw new Error("a job of an issue needs a non-empty repoKey in its payload");
+  }
+}
+
 /**
  * Inserts a job unless a queued row already holds its dedupe key.
  * @returns the new row, or null when there is a queued twin to merge into.
@@ -164,7 +178,7 @@ export async function insertJob(
   availableAt: Date | undefined,
   enqueueId: string,
 ): Promise<EnqueueResult | null> {
-  if (job.threadKey === "") throw new Error("a job needs a non-empty threadKey");
+  assertQueueable(job);
   const inserted = await db.query<{ id: string }>(INSERT_JOB, [
     job.kind,
     job.dedupeKey,

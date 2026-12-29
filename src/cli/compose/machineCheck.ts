@@ -97,7 +97,7 @@ function missingLockfilePrograms(config: HailConfig, runtime: MachineRuntime): C
 }
 
 /** The agents that a role or an external reviewer of a served repository names. */
-function agentsInUse(config: HailConfig): Set<string> {
+export function agentsInUse(config: HailConfig): Set<string> {
   const used = new Set<string>();
   for (const slug of servedRepos(config)) {
     const repo = config.repos[slug];

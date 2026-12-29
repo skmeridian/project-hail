@@ -142,3 +142,4 @@ The other stores were judged by one question: what could a stale owner's write d
 | Resource ledger                                         | no                            | It belongs to a host. A resource not recorded, or not marked as released, because the repository was lost would be one the janitor cannot clean up.                                                                                                                                                                                                                   |
 
 `test/core/storeFence.dbtest.ts` has one case for each write method. A new write method belongs in that list.
+Migration 252 adds numbered plan digest/base/ruling, accepted comment id and text digest, split progress, `ready` and `split`, and one `planning` row per repository. `ready` and `split` are not retention candidates. `buildSlot.ts` moves a row out of `planning` and queues the look for the next issue in one transaction.

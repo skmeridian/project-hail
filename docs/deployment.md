@@ -2,7 +2,7 @@
 
 Project Hail is one codebase that runs in three shapes: on a virtual machine, as containers, or with serverless webhook ingest. This page explains the roles, which role can run where, and the files under [`deploy/`](../deploy/README.md) for each shape.
 
-> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode unless a repository says `mode: live` (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). Names, flags and settings may change before v0.1. Nothing here has been run in production.
+> **Status: pre-alpha.** This page describes the deployment design and the pieces that exist. Today the container image builds and runs `hail --version` and `hail config check`, and the AWS Lambda and Azure Functions ingest wrappers and the container health check are implemented and unit-tested. `hail migrate` applies pending migrations to the database named by `HAIL_DATABASE_URL` and is safe to run again or from several hosts at once. `hail worker --mode loop|once|drain` runs, in shadow mode unless a repository says `mode: live` (see [What the worker can do today](#what-the-worker-can-do-today)). `hail poll --once` queues jobs for changes it finds by polling (see [Installations without inbound webhooks](#installations-without-inbound-webhooks)). `hail serve` receives webhooks and queues jobs (see [Receiving webhooks](#receiving-webhooks)). `hail tick` runs the scheduled work once (see [Scheduled work](#scheduled-work-hail-tick)). `hail gc` cleans the host it runs on ([cleanup.md](cleanup.md#running-it)). `hail --version` names the package version and the commit it was built from. `hail doctor` checks an installation and writes nothing. `hail report` writes one local file for a bug report and sends nothing. A nightly database dump and a watcher that runs `hail doctor --quick` are systemd units; they have never been installed. Names, flags and settings may change before v0.1. Nothing here has been run in production.
 
 ## The simplest set-up
 
@@ -69,7 +69,7 @@ These rules make the roles separable:
 
 - **All state lives in Postgres.** Local disk is cache and scratch only. A container, VM disk or function instance can disappear at any moment without losing work or a decision.
 - **No role assumes it is long-lived or runs beside another.** Ingest and workers never talk to each other; they meet in the database.
-- **No timer holds state.** What is due stands in Postgres. A running worker does it, and `hail tick` does the same from cron, a systemd timer, a Kubernetes CronJob or a cloud scheduler. It is safe to run late, twice or concurrently.
+- **No timer holds job state.** What is due stands in Postgres. A running worker does it, and `hail tick` does the same from cron, a systemd timer, a Kubernetes CronJob or a cloud scheduler. It is safe to run late, twice or concurrently. The backup and the doctor watcher are the exception, and they do not decide work: the watcher keeps a state file outside Postgres so a database outage still alerts once, and the recovery once.
 
 ### Worker modes
 
@@ -386,18 +386,30 @@ hail-worker@short, hail-worker@agent (worker services) --------+
 
 - `hail-ingest.service` runs `hail serve` behind a TLS-terminating reverse proxy.
 - The template unit `hail-worker@.service` is started once per capability, as `hail-worker@short` and `hail-worker@agent`; each runs `hail worker --mode loop --capabilities <name>`. `hail-worker@agent` alone is enough: it takes short jobs as well. The queue guarantees one job in flight per pull request however many workers run.
-- There is no timer: the workers do the [scheduled work](#scheduled-work-hail-tick).
-- Settings live in `/etc/hail/hail.env` (mode 0600). The `hail` user owns only `/var/lib/hail`, which is scratch.
-- Native Windows is a supported worker host; the units here are Linux-only, and a Windows service definition is not shipped yet.
+- Workers still do the [scheduled work](#scheduled-work-hail-tick) and the cleaning, so there is no timer for `hail tick` or `hail gc`. Two timers are separate from the worker: `hail-backup.timer` dumps the database nightly, and `hail-watch.timer` runs `hail doctor --quick` and can alert.
+- Settings live in `/etc/hail/hail.env` (mode 0600). The `hail` user owns only `/var/lib/hail`, which is scratch, and the backup directory you name.
+- Native Windows is a supported worker host. `hail doctor`, `hail report` and `hail --version` run there. The units here are Linux only, and a Windows service definition is not shipped yet. `backup.mjs` also runs on Windows (mode 600 is best-effort). `watch.mjs` refuses on Windows, because it cannot check that the alert file is owned by root.
+
+### Backup and watch
+
+These units are Linux only (they say so in the file) and have never been installed.
+
+`hail-backup.service` and `hail-backup.timer` run `deploy/systemd/backup.mjs` once a night at low I/O priority. Copy that script to `/usr/local/lib/hail/backup.mjs`. It removes leftover Hail partial files before checking space, then makes a custom-format `.dump`, checks it with `pg_restore --list`, fsyncs it, renames it and fsyncs the directory on Linux. Before dumping it requires free space for the newest finished dump plus its 20% margin (at least 64 MiB) plus the retained free-space floor in `HAIL_BACKUP_MIN_FREE_DISK` (default 2 GB; set this to no less than `workspace.min_free_disk`). Existing `.sql` files are left alone. The one-hour `HAIL_BACKUP_TIMEOUT_MS` default kills a hung dump process group; a value from 1000 ms to 24 hours can override it. The file is mode 600. A killed run leaves a `.partial`; Hail removes its own partial files on the next run. `HAIL_BACKUP_KEEP` is how many finished dumps to keep (default 14; a missing or nonsense value refuses the run). `HAIL_BACKUP_DIR` is required. The unit allows writes only under `/var/backups/hail`; a different directory needs a drop-in. Node 22 or newer: if `/usr/bin/node` is older, a drop-in sets the path.
+
+First set the standard `PG*` libpq environment variables for the target database; keep the password in `PGPASSWORD` or a protected password file, not in the command arguments. Restore into an existing empty database with `pg_restore --exit-on-error --no-owner --dbname "$PGDATABASE" /var/backups/hail/hail-YYYYMMDDTHHMMSSZ.dump`.
+
+`hail doctor` checks the timestamp in the newest finished `hail-*.dump` name when `HAIL_BACKUP_DIR` is set; no finished dump, a future timestamp or one older than 26 hours is a problem, including with `--quick`. Existing `.sql` files are not counted. With no backup directory, the full doctor run warns and the quick run omits that check.
+
+Run the backup once by hand and confirm a finished `.dump` before enabling the watcher. The watcher runs on the machine it watches; a total machine outage cannot be reported by it. `hail-watch.service` and `hail-watch.timer` run `deploy/systemd/watch.mjs` every five minutes. Webhook-only event silence is not diagnosed by `hail doctor --quick`. Polling health is also omitted: scheduled task rows record a start, not success, and a quiet poll creates no delivery row. `HAIL_SIGN_OF_LIFE_COMMAND` can name a second root-owned JSON argument file; its command runs after alerts and state saving when doctor returned readable JSON. It is off by default. Alert and sign-of-life commands use the same ownership, permissions, timeout and environment rules. The watcher reads `hail doctor --quick --json`, alerts per problem and repository after two consecutive looks (immediately for `database` and `config`), repeats an open problem daily and reports recovery only when that exact check is explicitly `ok` or `warning`. When the doctor times out or its answer cannot be read, known problems stay as they are, and after two such looks that is reported as a problem of its own. State is mode 600; each successful message is recorded even when another message fails, and failed messages are retried at the next look. When its state file cannot be read or written, the watcher cannot count looks, so it reports a problem at every look. The optional sign of life is not sent while an alert could not be delivered or the alert command cannot be used, so its silence tells you about that too.
 
 ## Topology 2: containers
 
 One image, one container per role. Files: [`Dockerfile`](../Dockerfile), [`deploy/compose/`](../deploy/compose/docker-compose.yml), [`deploy/kubernetes/`](../deploy/kubernetes/README.md).
 
-The image is multi-stage, runs as the non-root `node` user (uid 1000), uses `tini` as PID 1 so signals are forwarded and child processes are reaped, has its base image pinned by digest, and contains no secret. Its entry point is `hail`, so the container command is the role:
+The image is multi-stage, runs as the non-root `node` user (uid 1000), uses `tini` as PID 1 so signals are forwarded and child processes are reaped, has its base image pinned by digest, and contains no secret. Pass the full 40 or 64 digit `HAIL_BUILD_COMMIT` build argument; append `+changed` when the source tree is dirty. Compose defaults it to empty (reported as `unknown`); set it in the environment for a versioned image, and Compose commands such as `down`, `logs` and `ps` work without it. Its entry point is `hail`, so the container command is the role:
 
 ```sh
-docker build -t hail .
+HAIL_BUILD_COMMIT="$(git rev-parse HEAD)$(test -z "$(git status --porcelain)" || printf +changed)" docker build --build-arg HAIL_BUILD_COMMIT -t hail .
 docker run --rm hail --version
 ```
 

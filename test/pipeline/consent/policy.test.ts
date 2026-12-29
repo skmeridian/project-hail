@@ -95,6 +95,8 @@ describe("capability table", () => {
         editHistory: false,
         reviewerRequest: false,
         branchSync: false,
+        issueSource: false,
+        issueParts: false,
       }),
     );
     assert.equal(
@@ -112,7 +114,7 @@ describe("capability table", () => {
       capabilityRows("main", "gitea", capabilities({ labels: false })),
     );
     const lines = text.split("\n");
-    assert.equal(lines.length, 15);
+    assert.equal(lines.length, 17);
     assert.match(lines[0] ?? "", /^forge +kind +capability +value +fallback$/u);
     assert.equal(
       lines.some((line) => /\s$/u.test(line)),

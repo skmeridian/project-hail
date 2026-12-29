@@ -16,6 +16,8 @@ import type { CliContext, Command } from "./commands.js";
 import { breakerClearCommand, breakerListCommand } from "./commands/breaker.js";
 import { decisionsCommand } from "./commands/decisions.js";
 import { decisionsShowCommand } from "./commands/decisionsShow.js";
+import { doctorCommand } from "./commands/doctor.js";
+import { reportCommand } from "./commands/report.js";
 import { statusCommand } from "./commands/status.js";
 import { configCheckCommand } from "./commands/configCheck.js";
 import { gcCommand } from "./commands/gc.js";
@@ -40,6 +42,8 @@ export type { CliContext } from "./commands.js";
 /** Every command `hail` has. A command is added here in the pull request that makes it work. */
 export const COMMANDS: readonly Command[] = [
   configCheckCommand,
+  doctorCommand,
+  reportCommand,
   migrateCommand,
   pollCommand,
   gcCommand,

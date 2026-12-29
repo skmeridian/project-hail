@@ -1,6 +1,7 @@
 import { ingestOnce } from "../core/processedEvents.js";
 import type { IngestResult } from "../core/types.js";
 import { HostError, deliveryOf, jobOf } from "../forge/types.js";
+import { MissingIssueRepositoryId } from "../forge/issueLook.js";
 import type { NormalisedEvent, WebhookSource } from "../forge/types.js";
 import { errorName, jsonResponse } from "./respond.js";
 import type { DeliveryResult, HandleWebhook, WebhookDeps, WebhookRequest } from "./types.js";
@@ -89,6 +90,11 @@ export function createWebhookHandler(deps: WebhookDeps): HandleWebhook {
     try {
       event = source.parse(request.rawBody, request.headers);
     } catch (error) {
+      if (error instanceof MissingIssueRepositoryId) {
+        ended("ignored");
+        log.event("issue.repository_id.missing");
+        return jsonResponse(200, { status: "ignored" });
+      }
       ended("malformed");
       const kind = error instanceof HostError ? error.kind : errorName(error);
       log.event("webhook.rejected", { status: 400, reason: "malformed", error: kind });

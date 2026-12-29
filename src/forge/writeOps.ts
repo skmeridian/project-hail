@@ -132,6 +132,8 @@ export const FORGE_METHOD_ACCESS = {
     reviewRequestedBy: "read",
   },
   permissionLookup: { permissionOf: "read", isTeamMember: "read" },
+  issueSource: { listOpen: "read", read: "read" },
+  issueParts: { create: "write", findByMarker: "read", link: "write", close: "write" },
 } as const satisfies AccessShape;
 
 type AccessTable = typeof FORGE_METHOD_ACCESS;
@@ -340,4 +342,34 @@ export const WRITE_SPECS: WriteSpecs = {
   },
   editHistory: {},
   permissionLookup: {},
+  issueSource: {},
+  issueParts: {
+    create: (repo, draft) => ({
+      repo,
+      target: repo.slug,
+      detail: { title: draft.title, marker: draft.marker },
+      shadow: (): {
+        number: number;
+        duplicate: boolean;
+        otherNumber: number | null;
+        reason: string | null;
+      } => ({
+        number: 0,
+        duplicate: false,
+        otherNumber: null,
+        reason: null,
+      }),
+    }),
+    link: (repo, parent, child) => ({
+      repo,
+      target: `${repo.slug}#${String(parent)}`,
+      detail: { parent, child },
+      shadow: (): { outcome: "linked" } => ({ outcome: "linked" }),
+    }),
+    close: (repo, number) => ({
+      repo,
+      target: `${repo.slug}#${String(number)}`,
+      detail: { number },
+    }),
+  },
 };

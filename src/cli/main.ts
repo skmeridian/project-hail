@@ -1,6 +1,9 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { nodeConfigFiles } from "../config/nodeFiles.js";
 import { connectDb } from "../core/db.js";
@@ -8,6 +11,7 @@ import { readMigrations } from "../core/migrate.js";
 import { createNewFile } from "../util/newFile.js";
 import { readFrom } from "../util/readFrom.js";
 import { NodeExec } from "../workspace/exec.js";
+import { versionOf } from "./buildVersion.js";
 import { watchOutput } from "./closedPipe.js";
 import { EXIT_FAILURE } from "./commands.js";
 import { gitCloneProbe } from "./compose/cloneProbe.js";
@@ -67,8 +71,23 @@ const code = await runCli(argv, {
   hostname: hostname(),
   pid: process.pid,
   platform: process.platform,
+  arch: process.arch,
+  node: process.versions.node,
   onStop: output.onStop,
   logOutput: output,
-  version: manifest.version,
+  version: versionOf({
+    moduleFile: fileURLToPath(import.meta.url),
+    pkg: manifest.version,
+    readBuilt: () => readFileSync(new URL("./commit.txt", import.meta.url), "utf8"),
+    readSource: () =>
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."),
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+        timeout: 5000,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      }),
+  }),
 });
 process.exitCode = output.logLost() ? EXIT_FAILURE : code;

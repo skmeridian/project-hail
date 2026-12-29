@@ -323,6 +323,12 @@
       },
       "additionalProperties": false
     },
+    "worker": {
+      "default": {},
+      "type": "object",
+      "properties": { "scheduled": { "default": false, "type": "boolean" } },
+      "additionalProperties": false
+    },
     "cleanup": {
       "default": {},
       "type": "object",
@@ -2406,7 +2412,7 @@
         "accept_agents_read_worker_files": {
           "default": [],
           "type": "array",
-          "items": { "type": "string", "enum": ["review", "fix", "resolve", "external"] }
+          "items": { "type": "string", "enum": ["review", "fix", "resolve", "plan", "external"] }
         },
         "trust": { "$ref": "#/$defs/__schema47" },
         "authz": { "$ref": "#/$defs/__schema48" },

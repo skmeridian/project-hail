@@ -6,6 +6,7 @@ import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import { canonicalLogin } from "./types.js";
 import type { GitHubEventPayload } from "./types.js";
 import { at, optBool, optInt, optString, reqInt, reqSha, reqString } from "./json.js";
+import { BUILD_LOOK_INTAKE, issueLookEvent } from "../issueLook.js";
 import { ownValue } from "../../util/ownValue.js";
 
 /**
@@ -39,6 +40,11 @@ export interface GitHubEventInput {
    * event whatever the login says, so a renamed bot account is still itself.
    */
   readonly selfAccountIds?: ReadonlySet<string>;
+  /**
+   * When true, plain issue events become `run.build-look`. Production leaves
+   * this off: no handler exists, and a `run.*` placeholder fails the job.
+   */
+  readonly buildLook?: boolean;
 }
 
 const WHAT = "github webhook";
@@ -177,6 +183,38 @@ function issueComment(ctx: Context): NormalisedEvent | null {
     }),
     commentId,
   );
+}
+
+const ISSUE_LOOK_ACTIONS: ReadonlySet<string> = new Set([
+  "labeled",
+  "unlabeled",
+  "edited",
+  "closed",
+  "reopened",
+]);
+
+function issues(ctx: Context): NormalisedEvent | null {
+  const body = ctx.input.body;
+  // GitHub delivers pull requests on this event too. Those are not issues.
+  const asPull = at(body, "issue.pull_request");
+  if (asPull !== undefined && asPull !== null) return null;
+  if (ctx.action === null || !ISSUE_LOOK_ACTIONS.has(ctx.action)) return null;
+  const number = reqInt(body, "issue.number", WHAT);
+  if (number <= 0) throw new HostError("validation", `${WHAT}: issue number is not positive`);
+  const label =
+    ctx.action === "labeled" || ctx.action === "unlabeled"
+      ? optString(body, "label.name", WHAT)
+      : undefined;
+  return issueLookEvent({
+    intake: ctx.input.buildLook ?? BUILD_LOOK_INTAKE,
+    deliveryId: ctx.input.deliveryId,
+    event: ctx.input.event,
+    action: ctx.action,
+    repo: ctx.repo,
+    defaultForgeId: ctx.input.defaultForgeId,
+    issue: number,
+    ...(label === undefined ? {} : { label }),
+  });
 }
 
 function pullRequest(ctx: Context): NormalisedEvent | null {
@@ -324,6 +362,7 @@ export function normaliseGitHubEvent(input: GitHubEventInput): NormalisedEvent |
 
 const HANDLERS: Readonly<Record<string, (ctx: Context) => NormalisedEvent | null>> = {
   issue_comment: issueComment,
+  issues,
   pull_request: pullRequest,
   pull_request_review: pullRequestReview,
   push,

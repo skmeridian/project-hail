@@ -327,6 +327,7 @@ merged,
 merged-other-head,
 mode-unsupported,
 new-comments,
+no-answer,
 no-change,
 no-check,
 no-checks-allowed,
@@ -652,6 +653,7 @@ threads-resolved-unreadable,
 threads-to-fixer,
 threads-unanswered,
 threads-unresolved,
+timeline-too-large,
 trusted-author-failed,
 trusted-author-pending,
 trusted-author-rate-limited,
@@ -749,7 +751,7 @@ CREATE OR REPLACE VIEW hail_read.command_consent AS
 
 CREATE OR REPLACE VIEW hail_read.job AS
   SELECT id, CASE WHEN kind IN ('run.cleanup-workspace', 'run.external-agent', 'run.external-review',
-           'run.fixer', 'run.internal-review', 'run.measure', 'run.merge', 'run.notice',
+           'run.build-look', 'run.fixer', 'run.internal-review', 'run.measure', 'run.merge', 'run.notice',
            'run.resolve-conflict', 'run.review-check', 'run.scan', 'run.update-branch') THEN kind ELSE 'event' END AS kind,
          thread_key, state, available_at, claimed_at, heartbeat_at, finished_at, created_at,
          hail_read.code(wait_reason) AS wait_reason,
@@ -772,9 +774,13 @@ CREATE OR REPLACE VIEW hail_read.agent_run AS
          hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
 
 -- The worker processes, without the names of their machines and their ids.
+-- A version that does not look like one of Hail's own becomes `unknown`.
 CREATE OR REPLACE VIEW hail_read.worker_presence AS
   SELECT ARRAY(SELECT need FROM unnest(capabilities) need WHERE need IN ('agent', 'workspace')) AS capabilities,
-         last_seen_at, ended_at FROM worker_presence;
+         last_seen_at, ended_at,
+         CASE WHEN version ~ '^[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}(-(alpha|beta|rc|pre)([.][0-9]{1,6})?)?( [(]([0-9a-f]{7,64}|unknown)([+]changed)?[)])?$'
+              THEN version ELSE 'unknown' END AS version,
+         started_at FROM worker_presence;
 
 CREATE OR REPLACE VIEW hail_read.thread_wait AS
   SELECT thread_key, hail_read.code(reason) AS reason, created_at, expires_at FROM thread_wait;

@@ -85,6 +85,8 @@ export function azureDevOpsCapabilities(secrets: AdoWebhookSecrets): ForgeCapabi
     editHistory: false,
     reviewerRequest: true,
     branchSync: false,
+    issueSource: false,
+    issueParts: false,
   };
 }
 

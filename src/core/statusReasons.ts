@@ -99,6 +99,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "no-change": "The fixer pushed nothing, and findings of this commit stay open.",
   "no-check": "Hail published no check at this commit.",
   "no-checks-allowed": "No checks are required, and the settings allow that.",
+  "no-answer": "The planner returned no usable answer for this issue.",
   "no-comment": "There was no comment to read.",
   "no-conflict": "The conflict is gone.",
   "no-hold": "The step named no hold, so nobody was reminded.",
@@ -351,6 +352,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
   "pull-closed": "The pull request Hail opened for this issue is closed.",
+  "timeline-too-large":
+    "The issue has more label and title changes than Hail reads. A person has to decide about it.",
   "pull-number-differs":
     "The pull request Hail finds and the one it recorded have different numbers.",
   "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",

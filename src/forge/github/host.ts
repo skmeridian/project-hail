@@ -9,7 +9,13 @@ import type {
   ForgeCapabilities,
 } from "../types.js";
 import type { HttpTransport, Identity, Labels, MergeQueue } from "../types.js";
-import type { PermissionLookup, PullRequests, RepoMeta } from "../types.js";
+import type {
+  IssueParts,
+  IssueSource,
+  PermissionLookup,
+  PullRequests,
+  RepoMeta,
+} from "../types.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchChanges } from "./branchChanges.js";
@@ -22,6 +28,8 @@ import { createCommentReads, createCommentWrites } from "./comments.js";
 import type { CommentReads, CommentWrites } from "./comments.js";
 import { createEditHistory } from "./editHistory.js";
 import { createIdentity } from "./identity.js";
+import { createGitHubIssueParts } from "./issueParts.js";
+import { createGitHubIssueSource } from "./issueSource.js";
 import { createLabelReads, createLabelWrites } from "./labels.js";
 import { createLastPusher } from "./lastPusher.js";
 import { createMergeQueue } from "./mergeQueue.js";
@@ -140,6 +148,8 @@ export interface GitHubCodeHost extends CodeHost {
   readonly ciReruns?: CiReruns;
   readonly editHistory: Required<EditHistory>;
   readonly permissionLookup: PermissionLookup;
+  readonly issueSource: IssueSource;
+  readonly issueParts: IssueParts;
 }
 
 /** What GitHub can do. `reviewerRequest` depends on the kind of bot account. */
@@ -158,6 +168,8 @@ export function githubCapabilities(botAccount: "app" | "user" = "app"): ForgeCap
     editHistory: true,
     reviewerRequest: botAccount === "user",
     branchSync: true,
+    issueSource: true,
+    issueParts: true,
   };
 }
 
@@ -195,6 +207,13 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
   const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
   const botAccount = options.botAccount ?? "app";
   const selfLogins = options.selfLogins ?? [];
+  const identity = createIdentity({
+    api,
+    tokens: options.tokens,
+    ...(options.fetchTokens === undefined ? {} : { fetchTokens: options.fetchTokens }),
+    ...(options.pushTokens === undefined ? {} : { pushTokens: options.pushTokens }),
+    selfLogins,
+  });
 
   const pullReads = createPullRequestReads(api);
   const repoReads = createRepoReads(api, webUrl);
@@ -237,13 +256,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
           })),
     },
     repo: { ...repoReads, deleteBranch },
-    identity: createIdentity({
-      api,
-      tokens: options.tokens,
-      ...(options.fetchTokens === undefined ? {} : { fetchTokens: options.fetchTokens }),
-      ...(options.pushTokens === undefined ? {} : { pushTokens: options.pushTokens }),
-      selfLogins,
-    }),
+    identity,
     webhooks: createGitHubWebhookSource({
       forgeId: options.forgeId,
       defaultForgeId: options.defaultForgeId,
@@ -259,5 +272,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       : { ciReruns: createCiReruns(apiOver(options.ciRerunTransport), pacer) }),
     editHistory: createEditHistory(api),
     permissionLookup: createPermissionLookup(api),
+    issueSource: createGitHubIssueSource(api),
+    issueParts: createGitHubIssueParts(api, pacer, identity),
   };
 }
