@@ -1,0 +1,17 @@
+{
+  "item": "Issue planner run",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-28",
+  "evidence": [
+    "src/pipeline/handlers/planPrompt.ts",
+    "src/pipeline/handlers/planRun.ts",
+    "src/pipeline/build/validatePlan.ts",
+    "src/pipeline/protocol/build.ts",
+    "src/cli/compose/agentReading.ts",
+    "test/pipeline/handlers/planPrompt.test.ts",
+    "test/pipeline/handlers/planRun.test.ts",
+    "test/pipeline/build/validatePlan.test.ts"
+  ],
+  "limits": "Focused unit tests cover trusted comment inclusion, exact base evidence, traversal, protected paths, repair bound, repeated run ids, stop during a run, and checkout release. The checkout and agent turn are injected ports; no handler or worker calls the planner. No issue write occurs. Live repository visibility and the real checkout ledger adapter are not wired here."
+}

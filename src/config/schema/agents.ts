@@ -180,7 +180,7 @@ const role = z.strictObject({
 });
 
 /** The roles an agent runs under. `external`: every agent reviewer of the repository. */
-export const AGENT_ROLES = ["review", "fix", "resolve", "external"] as const;
+export const AGENT_ROLES = ["review", "fix", "resolve", "plan", "external"] as const;
 
 /**
  * Who does what. The capability profile of each role is fixed, not
