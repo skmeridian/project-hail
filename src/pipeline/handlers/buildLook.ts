@@ -166,12 +166,21 @@ async function keep(look: Look, row: BuildItem | null, code: string, said: strin
   if (row !== null) {
     const { read } = reading;
     const state = read?.kind === "issue" ? read.issue.state : null;
-    if (state !== null && state !== row.issueState) {
-      await move(look, row, row.state, { issueState: state, issueReadAt: scope.now() });
+    const due = tried(row, scope.now());
+    if ((state !== null && state !== row.issueState) || due !== null) {
+      await move(look, row, row.state, {
+        ...(state === null ? {} : { issueState: state, issueReadAt: scope.now() }),
+        ...(due === null ? {} : { ...due, unreadWaitAt: null }),
+      });
     }
     if (isEnd(row.state) && row.reason !== null) await tell(look, row.reason);
   }
   return done(ctx, code, said);
+}
+
+/** A next try that has come is done with this look. Left in the row, the regular look would ask again for ever. */
+function tried(row: BuildItem, now: Date): BuildItemPatch | null {
+  return row.nextTryAt !== null && row.nextTryAt <= now ? { nextTryAt: null } : null;
 }
 
 /** A code of a wait for a fact, which has a limit of its own. */
@@ -196,7 +205,7 @@ async function wait(
   const own = row.state === "waiting" || row.state === "planning";
   const patch: BuildItemPatch = {
     ...(own ? { reason: code } : {}),
-    ...(at === undefined ? {} : { nextTryAt: at }),
+    ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
   };
   const next = at === undefined ? null : another(look, question);
@@ -519,7 +528,9 @@ async function carryOut(
     case "new round":
       return start(look, question, row, decision);
     case "look at another":
-      if (row !== null && row.reason !== code) await move(look, row, row.state, { reason: code });
+      if (row !== null && (row.reason !== code || tried(row, scope.now()) !== null)) {
+        await move(look, row, row.state, { reason: code, ...tried(row, scope.now()) });
+      }
       return done(ctx, code, sentence, lookAt(scope, decision.issue));
     case "plan": {
       if (row === null) return movedOn(look);

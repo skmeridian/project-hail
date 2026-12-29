@@ -281,6 +281,34 @@ describe("the line of issues", () => {
   });
 });
 
+describe("a next try that has come", () => {
+  it("is used up by the look, whether the issue is kept, waits or is not first", async () => {
+    const s = await setup();
+    const past = new Date(s.w.clock.now().getTime() - MINUTE);
+    for (const number of [11, 12, 13]) s.issue(number);
+    await s.stands(11, { state: "ready", nextTryAt: past });
+    await s.look(11);
+    assert.equal((await s.row(11)).nextTryAt, null, "kept");
+    const labels = known(["bot:build", "P0"]);
+    const applied = known(
+      ["bot:build", "P0"].map((label) => ({
+        ...{ label, accountId: known("u-mona"), at: known(LABELLED) },
+      })),
+    );
+    s.issue(13, { labels, applied });
+    await s.stands(12, { nextTryAt: past });
+    await s.stands(13);
+    assert.equal((await s.look(12)).reason, "build-not-next");
+    assert.equal((await s.row(12)).nextTryAt, null, "not first");
+    const full = await setup({ maxOpenPrs: 1 });
+    for (const number of [11, 12]) full.issue(number);
+    await full.stands(11, { state: "building" });
+    await full.stands(12, { nextTryAt: past });
+    assert.equal((await full.look(12)).reason, "build-no-room");
+    assert.equal((await full.row(12)).nextTryAt, null, "waits for room");
+  });
+});
+
 describe("a planner that does not come to a plan", () => {
   it("counts a crash as a real attempt and stops after the same one twice, with one notice", async () => {
     const s = await setup();

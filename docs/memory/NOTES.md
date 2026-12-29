@@ -19,12 +19,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - `run.build-look` has a handler (`buildLook.ts`). It reads the issue, stores its row, finds out whose turn it is, plans, and leaves the row `ready`, `split`, `question`, `done` or `stopped`. The intake is still off (`BUILD_LOOK_INTAKE`), so no job of this kind exists.
 - After a run everything is read and decided again before its plan is used. A text that changed meanwhile gets a new plan.
 - Attempts count only real runs: a crash or a time-out of the agent, an answer that cannot be used, and a worker that died. A pause, a refusal and an agent that is not available do not count.
+- The regular look (`build.look`, every 5 minutes) asks for a look at each issue whose next try has come, at a row left in `planning` without a job, and at one issue per repository when one could be planned now.
 - Notices go through `IssueNoticePort`, which only logs. The row notes a notice after it was said.
 - GitHub's issue history has account ids only. The permission lookup finds the login of an id first.
 
 ### Next steps
 
-- The regular look (tick): start a due issue when the slot is free, and take up a row that stayed in `planning`.
+- The place in line in the shadow log line: it needs the list of labelled issues, so it comes with the intake.
 - Notices, answers and approvals as comments on the issue. Then the parts of a split, then the intake.
 - Not decided here: which round number an issue gets when its old row was deleted but its branch still exists. The step that names the branch has to look.
 
