@@ -162,19 +162,13 @@ export class MemoryBuildItemStore implements BuildItemStore {
     });
   }
 
-  inFlight(repo: BuildRepo): Promise<readonly BuildItem[]> {
-    return asPromise(() => {
-      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
-      return [...this.rows.values()]
-        .filter(
-          (row) =>
-            row.forge === repo.forge &&
-            row.repoId === repo.repoId &&
-            (row.state === "opening" || row.state === "open"),
-        )
+  opening(forge: string): Promise<readonly BuildItem[]> {
+    return asPromise(() =>
+      [...this.rows.values()]
+        .filter((row) => row.forge === forge && row.state === "opening")
         .sort((left, right) => left.issue - right.issue)
-        .map(clone);
-    });
+        .map(clone),
+    );
   }
 
   list(repo: BuildRepo): Promise<readonly BuildItem[]> {

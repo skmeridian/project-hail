@@ -6,6 +6,20 @@ import type { NormalisedEvent } from "../../src/forge/types.js";
 import { FAKE_WEBHOOK_HEADER, FakeCodeHost } from "../fakes/fakeCodeHost.js";
 
 describe("FakeCodeHost failure injection", () => {
+  it("works out closing issue references from pull request body words", async () => {
+    const host = new FakeCodeHost();
+    const pull = host.addPr({ body: "Closes #7 and fixes #9; mentions #11." });
+    assert.deepEqual(await host.prs.closes?.(pull.ref), [
+      { repo: "octo-org/widgets", number: 7 },
+      { repo: "octo-org/widgets", number: 9 },
+    ]);
+    assert.deepEqual(
+      host.callsTo("prs.closes").map((call) => call.op),
+      ["prs.closes"],
+    );
+    assert.deepEqual(host.writes(), []);
+  });
+
   it("fails the chosen operation the stated number of times, then answers again", async () => {
     const host = new FakeCodeHost();
     const pr = host.addPr();

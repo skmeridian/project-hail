@@ -24,6 +24,7 @@ import {
   createIssuePollTask,
   issuePollRows,
 } from "../../pipeline/poll/index.js";
+import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
 import { BUILD_LOOK_INTAKE } from "../../forge/issueLook.js";
 import {
   CLEAR_LOOK_EVERY_MS,
@@ -206,13 +207,17 @@ export function issuePollTasksOf(
 /** The pace of the net under the webhooks. */
 const ISSUE_POLL_MS = 15 * 60_000;
 
-/** The regular look at issues that wait, in live repositories that build. */
+/**
+ * The regular look at issues that wait, in live repositories that build.
+ * Where building was switched off, a pull request that is being opened is
+ * still brought to its end; without one, nothing is asked there.
+ */
 export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
   const modeOf = writeModeFor(config);
   const repos = servedRefs(config).flatMap((ref) => {
     const build = config.repos[ref.slug]?.build;
-    return build?.enabled === true && modeOf(ref) === "live"
-      ? [{ ref, maxOpenPrs: build.max_open_prs }]
+    return build !== undefined && modeOf(ref) === "live"
+      ? [{ ref, maxOpenPrs: build.max_open_prs, endsOnly: !build.enabled }]
       : [];
   });
   if (repos.length === 0) return [];
@@ -221,7 +226,12 @@ export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
       due: async () => {
         const idOf = async (ref: RepoRef) =>
           (await forges.get(ref.forgeId).repo.stableId?.(ref)) ?? null;
-        const { known, unread } = await knownRepos(repos, idOf);
+        const items = createPgBuildItemStore(db);
+        const begun = new Set<string>();
+        for (const forge of new Set(repos.flatMap((r) => (r.endsOnly ? [r.ref.forgeId] : []))))
+          if ((await items.opening(forge)).length > 0) begun.add(forge);
+        const asked = repos.filter((r) => !r.endsOnly || begun.has(r.ref.forgeId));
+        const { known, unread } = await knownRepos(asked, idOf);
         return { issues: await dueIssues(db, known), unread };
       },
       jobs: ingestQueueOf(config, db),

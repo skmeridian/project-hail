@@ -35,6 +35,8 @@ import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
 import { createPlanTurns } from "./planTurn.js";
+import { beginOpening, openPull } from "./openPull.js";
+import type { OpenSteps } from "./openPull.js";
 import { splitWork, unnotedPart } from "./splitWork.js";
 import { agentStepDeps } from "./ports.js";
 import type { HandlerFactory } from "./registry.js";
@@ -77,8 +79,14 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
   }
   const settings = deps.settingsFor(repo);
   const build = planning.buildFor(repo);
-  if (settings === null || build?.enabled !== true) {
-    return ignore(ctx, EVENT, "build-disabled", "building is off for the repository");
+  const off = (): Outcome =>
+    ignore(ctx, EVENT, "build-disabled", "building is off for the repository");
+  if (settings === null || build === null) return off();
+  if (!build.enabled) {
+    // What has begun on the code host is still brought to its end.
+    const key = { forge: repo.forgeId, repoId: thread.repoId, repo: repo.slug };
+    const row = await planning.items.get({ ...key, issue: thread.number });
+    if (row?.state !== "opening") return off();
   }
   const denied = ({ notNow }: { readonly notNow?: boolean }): Outcome => {
     if (notNow === true) throw ownershipLost();
@@ -296,6 +304,7 @@ async function wait(
     unreadWaitAt: since,
     // It waits for something else now, so the checks are not being tried.
     ...(code === "build-retry-later" ? {} : { uncheckedSince: null }),
+    ...(code === "build-no-place" ? { placeWaitAt: row.placeWaitAt ?? now } : {}),
   };
   const slot = holdsSlot(row);
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
@@ -304,6 +313,9 @@ async function wait(
   if (missing && now.getTime() - (since ?? now).getTime() >= scope.build.unreadWaitMs) {
     await tell(look, code);
   }
+  const noPlace = code === "build-no-place" ? row.placeWaitAt : null;
+  if (noPlace !== null && now.getTime() - noPlace.getTime() >= scope.build.placeNoticeMs)
+    await tell(look, code);
   return done(ctx, code, sentence, slot ? null : next);
 }
 
@@ -738,7 +750,8 @@ async function buildIt(
   if (say) await tell(look, reason);
   // Back in line without a wait: this job decides again.
   if (to === "ready" && patch.nextTryAt === null) return null;
-  return done(ctx, reason, sentence);
+  // A saved build goes on to its pull request in a job of its own.
+  return done(ctx, reason, sentence, end.patch.result ? lookAt(scope, scope.key.issue) : null);
 }
 
 /** Stores a new plan with its number, and what the rules make of it. */
@@ -902,6 +915,19 @@ async function carryOut(
       const reply = row === null ? null : await takeReply(look, question, row);
       return reply === null ? keep(look, row, code, sentence) : reply.step;
     }
+    case "publish":
+    case "open": {
+      if (row === null) return movedOn(look);
+      const steps = openSteps(look, question);
+      const end =
+        decision.kind === "open"
+          ? await openPull(scope, ctx, steps, row, decision)
+          : await beginOpening(scope, steps, row);
+      if (end === null) return null;
+      ctx.log.event(EVENT, { reason: end.code });
+      const followUps = [...end.next];
+      return { kind: "done", summary: end.sentence, reason: end.code, followUps };
+    }
     case "wait":
       return wait(look, question, row, decision);
     case "ask": {
@@ -939,6 +965,42 @@ async function carryOut(
       return plan(look, question, row, decision.cause);
     }
   }
+}
+
+/** What opening a pull request may do to the row. */
+function openSteps(look: Look, question: BuildQuestion): OpenSteps {
+  const { scope, ctx } = look;
+  return {
+    // A saved build gives its slot back as soon as it has a branch.
+    move: (row, to, patch) =>
+      move(look, row, to, patch, holdsSlot(row) ? another(look, question) : null),
+    take: async (row, patch) => {
+      const listed = question.openByHail;
+      if (listed === null || (row.state !== "building" && row.state !== "ready")) return false;
+      await ctx.heartbeat();
+      const { key, planning, build } = scope;
+      return planning.leaveSlot({
+        ...{ key, revision: row.revision, from: row.state, to: "opening", patch },
+        next: holdsSlot(row) ? another(look, question) : null,
+        room: { listed, most: build.maxOpenPrs },
+        enqueueId: `${ctx.job.id}:${String(ctx.job.attempts)}:${String(row.revision)}`,
+      });
+    },
+    leave: async (row, to, patch, next) => {
+      await ctx.heartbeat();
+      const { key, planning } = scope;
+      return planning.leaveSlot({
+        ...{ key, revision: row.revision, from: "opening", to, patch, next },
+        enqueueId: `${ctx.job.id}:${String(ctx.job.attempts)}:${String(row.revision)}`,
+      });
+    },
+    tell: (reason) => tell(look, reason),
+    decide: async (row) => {
+      look.reading = await readBuild(scope);
+      return decideLook((await questionOf(scope, look.reading, row, false)).input);
+    },
+    look: () => lookAt(scope, scope.key.issue),
+  };
 }
 
 /** The parts of a split are created and followed; see `splitWork`. */

@@ -1,7 +1,7 @@
 /** An issue, its rows and one fake code host, for the tests of the build look. */
 import assert from "node:assert/strict";
 
-import { hashIssueText } from "../../../src/core/buildItems.js";
+import { countOpenByHail, hashIssueText } from "../../../src/core/buildItems.js";
 import type { BuildItem, BuildItemInsert } from "../../../src/core/buildItems.js";
 import type { NewJob } from "../../../src/core/types.js";
 import { known, unread } from "../../../src/forge/types.js";
@@ -32,6 +32,7 @@ export const PLAN = {
 };
 export const BUILD: BuildSettings = {
   ...{ enabled: true, label: "bot:build", maxOpenPrs: 3, attempts: 2, unreadWaitMs: 60 * MINUTE },
+  placeNoticeMs: 120 * MINUTE,
   tags: { approve: "bot:approve", answer: "bot:answer" },
   order: { priorityLabels: ["P0", "P1"], bugLabel: "bug" },
   protectedPaths: [".gitattributes"],
@@ -128,6 +129,13 @@ export async function setup(
     }),
     items,
     leaveSlot: async (input) => {
+      if (input.room !== undefined) {
+        const others = (await items.list(input.key)).filter(
+          ({ issue }) => issue !== input.key.issue,
+        );
+        const count = countOpenByHail(input.room.listed, others);
+        if (!count.known || count.value >= input.room.most) return false;
+      }
       const moved = await items.compareAndSet(
         ...([input.key, input.from, input.revision, input.to, input.patch] as const),
       );

@@ -56,6 +56,15 @@ describe("the regular look at issues that wait", () => {
       ],
     );
   };
+  it("asks only for pull requests that are being opened where building is off", async () => {
+    await item(1, "waiting");
+    await item(2, "ready", { tryIn: -1 });
+    await item(3, "opening", { tryIn: -1 });
+    await item(4, "opening");
+    const off = [{ ...WIDGETS, endsOnly: true }];
+    assert.deepEqual((await dueIssues(scratch.db, off)).map(({ issue }) => issue).sort(), [3, 4]);
+  });
+
   /** A look at an issue, finished so many minutes ago or in another state. */
   const look = async (issue: number, minutes: number | "queued" | "claimed", repoId = "4711") => {
     const key = `issue:main@${repoId}#${String(issue)}`;
@@ -109,6 +118,17 @@ describe("the regular look at issues that wait", () => {
     await item(2, "planning");
     await look(2, 3);
     assert.deepEqual(await due(), [2, 1]);
+  });
+
+  it("finds an opening row as a leftover or when its retry is due", async () => {
+    await item(21, "opening");
+    assert.deepEqual(await due([WIDGETS]), [21]);
+    await scratch.db.query("DELETE FROM build_item");
+    await item(22, "opening", { tryIn: 10 });
+    assert.deepEqual(await due([WIDGETS]), []);
+    await scratch.db.query("DELETE FROM build_item");
+    await item(23, "opening", { tryIn: -1 });
+    assert.deepEqual(await due([WIDGETS]), [23]);
   });
 
   it("takes up a build whose job is gone, and a ready issue that waited for its place", async () => {

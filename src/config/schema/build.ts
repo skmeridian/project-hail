@@ -168,7 +168,6 @@ export const build = z
      * or the check configuration, changes on the base. From 1 to 10. At the
      * limit it is published when it still merges cleanly. Nothing calls it yet.
      */
-    max_rechecks: countBetween(1, 10).default(2),
     /** Replans per split part and round when a moved base invalidates its plan. */
     max_replans: countBetween(0, 10).default(2),
     /** Maximum wait for a required fact that cannot currently be read. */

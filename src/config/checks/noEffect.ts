@@ -77,7 +77,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.build.max_open_prs", normal: 3 },
   { path: "repos.*.build.attempts", normal: 2 },
   { path: "repos.*.build.corrections", normal: 2 },
-  { path: "repos.*.build.max_rechecks", normal: 2 },
   { path: "repos.*.build.max_replans", normal: 2 },
   { path: "repos.*.build.unread_wait", normal: "1h" },
   { path: "repos.*.build.place_notice_after", normal: "2h" },

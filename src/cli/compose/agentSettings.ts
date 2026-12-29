@@ -312,6 +312,7 @@ export function toBuildSettings(repo: RepoConfig): BuildSettings {
     },
     maxOpenPrs: build.max_open_prs,
     unreadWaitMs: parseDuration(build.unread_wait),
+    placeNoticeMs: parseDuration(build.place_notice_after),
     protectedPaths: fix.protected_paths,
     concerns: build.ask_first,
     neverDocumentation: build.never_documentation,

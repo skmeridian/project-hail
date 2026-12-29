@@ -62,6 +62,7 @@ export const FORGE_METHOD_ACCESS = {
     commits: "read",
     branchChanges: "read",
     behindBase: "read",
+    closes: "read",
     size: "read",
     files: "read",
     diff: "read",

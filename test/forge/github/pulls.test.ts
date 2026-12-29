@@ -87,6 +87,23 @@ describe("GitHub pull requests: get", () => {
     assert.equal(pull.state, "closed");
   });
 
+  it("tells a fork by the id of the repository, because a name can pass to another one", async () => {
+    const side = (id: number) => ({ id, full_name: "octo-org/widgets" });
+    for (const [head, fork] of [
+      [42, false],
+      [43, true],
+    ] as const) {
+      const { transport, prs } = setup();
+      transport.on("GET", `${R}/pulls/7`, {
+        json: pullJson({
+          head: { ref: "feature/widget", sha: HEAD, repo: side(head) },
+          base: { ref: "main", repo: side(42) },
+        }),
+      });
+      assert.equal((await prs.get(pr)).headIsFork, fork);
+    }
+  });
+
   it("rejects a response without a full head commit", async () => {
     const { transport, prs } = setup();
     transport.on("GET", `${R}/pulls/7`, {
@@ -99,6 +116,71 @@ describe("GitHub pull requests: get", () => {
     const { transport, prs } = setup();
     transport.on("GET", `${R}/pulls/7`, new HostError("not_found", "no such pull request", 404));
     await assert.rejects(prs.get(pr), (err) => isHostError(err, "not_found"));
+  });
+});
+
+describe("GitHub pull request closing issues", () => {
+  it("reads every closing issue page and refuses a repeated cursor", async () => {
+    const { transport, prs } = setup();
+    transport.onGraphql("closingIssuesReferences(first: 100", (variables) => {
+      const first = variables["after"] === null;
+      return data({
+        repository: {
+          pullRequest: {
+            closingIssuesReferences: {
+              nodes: first
+                ? [{ number: 7, repository: { nameWithOwner: "octo-org/widgets" } }]
+                : [{ number: 9, repository: { nameWithOwner: "octo-org/gadgets" } }],
+              pageInfo: first
+                ? { hasNextPage: true, endCursor: "cursor-1" }
+                : { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      });
+    });
+    const closes = prs.closes;
+    if (closes === undefined) throw new Error("GitHub pull reads lack closing issue support");
+    assert.deepEqual(await closes(pr), [
+      { repo: "octo-org/widgets", number: 7 },
+      { repo: "octo-org/gadgets", number: 9 },
+    ]);
+    assert.equal(transport.requests.length, 2);
+  });
+
+  it("throws truncated when a later page repeats its cursor", async () => {
+    const { transport, prs } = setup();
+    transport.onGraphql("closingIssuesReferences(first: 100", () =>
+      data({
+        repository: {
+          pullRequest: {
+            closingIssuesReferences: {
+              nodes: [],
+              pageInfo: { hasNextPage: true, endCursor: "same" },
+            },
+          },
+        },
+      }),
+    );
+    const closes = prs.closes;
+    if (closes === undefined) throw new Error("GitHub pull reads lack closing issue support");
+    await assert.rejects(closes(pr), (error: unknown) => isHostError(error, "truncated"));
+  });
+
+  it("gives up on a list that does not end", async () => {
+    const { transport, prs } = setup();
+    let page = 0;
+    transport.onGraphql("closingIssuesReferences(first: 100", () => {
+      page += 1;
+      const pageInfo = { hasNextPage: true, endCursor: `cursor-${String(page)}` };
+      const closingIssuesReferences = { nodes: [], pageInfo };
+      return data({ repository: { pullRequest: { closingIssuesReferences } } });
+    });
+    await assert.rejects(
+      async () => prs.closes?.(pr),
+      (error: unknown) => isHostError(error, "truncated"),
+    );
+    assert.equal(transport.requests.length, 10);
   });
 });
 

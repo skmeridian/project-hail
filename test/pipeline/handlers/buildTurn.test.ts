@@ -58,6 +58,7 @@ function checkout(): BuildCheckout {
     judge: () => Promise.resolve({ kind: "would-push", head: "c".repeat(40), files: 1 }),
     proveTests: () => Promise.resolve([]),
     publish: () => Promise.resolve({ kind: "already", head: "c".repeat(40) }),
+    mergesCleanly: () => Promise.resolve("clean"),
     save: (commit) => Promise.resolve({ kind: "kept", commit }),
     preserve: () => Promise.resolve({ kind: "nothing-to-save" }),
     resume: () => Promise.resolve("none"),

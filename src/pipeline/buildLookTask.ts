@@ -14,6 +14,8 @@ export const BUILD_LOOKS_PER_RUN = 50;
 export interface BuildingRepo {
   readonly ref: RepoRef;
   readonly maxOpenPrs: number;
+  /** Building is off: only a pull request that is being opened is brought to its end. */
+  readonly endsOnly?: boolean;
 }
 
 /** The same with its immutable id, under which its issues are stored. */
@@ -66,10 +68,12 @@ export async function dueIssues(
   const { rows } = await db.query<{ served: number; repo_id: string; issue: number }>(
     `WITH item AS (
        SELECT served.n AS served, served.most, i.forge, i.repo_id, i.issue, i.state, i.next_try_at,
+              COALESCE(i.result->>'planDigest' = i.plan_digest, false) AS usable,
               i.held, i.accepted_comment_id,
-              i.state = 'planning' OR (i.state = 'building' AND i.result IS NULL) AS left_over,
+              i.state = 'planning' OR (i.state = 'opening' AND i.next_try_at IS NULL)
+                OR (i.state = 'building' AND i.result IS NULL) AS left_over,
               seen.last_look, COALESCE(seen.active, false) AS active
-         FROM unnest($1::text[], $2::text[], $3::int[]) WITH ORDINALITY AS served (forge, repo_id, most, n)
+         FROM unnest($1::text[], $2::text[], $3::int[], $4::int[]) WITH ORDINALITY AS served (forge, repo_id, most, ends_only, n)
          JOIN build_item i ON i.forge = served.forge AND i.repo_id = served.repo_id
         CROSS JOIN LATERAL (
               SELECT max(j.finished_at) AS last_look,
@@ -77,21 +81,22 @@ export async function dueIssues(
                 FROM job j
                WHERE j.kind = 'run.build-look'
                  AND j.thread_key = 'issue:' || i.forge || '@' || i.repo_id || '#' || i.issue::text) seen
-        WHERE i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL
+        WHERE (i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL)
+          AND (served.ends_only = 0 OR i.state = 'opening')
      ), room AS (
        SELECT forge, repo_id,
               min(most) - count(*) FILTER (WHERE state IN ('opening', 'open')) AS places,
-              count(*) FILTER (WHERE state = 'ready') AS ready
+              count(*) FILTER (WHERE state = 'ready' OR (state = 'building' AND usable)) AS ready
          FROM item
         GROUP BY forge, repo_id
-       HAVING NOT bool_or(state IN ('planning', 'building'))
+       HAVING NOT bool_or(state = 'planning' OR (state = 'building' AND NOT usable))
           AND NOT bool_or(active)
      ), candidate AS (
        SELECT item.*, row_number() OVER (
                 PARTITION BY forge, repo_id ORDER BY last_look NULLS FIRST, issue) AS place
          FROM item JOIN room USING (forge, repo_id)
         WHERE held IS NULL AND next_try_at IS NULL
-          AND CASE WHEN state = 'ready' THEN places > 0
+          AND CASE WHEN state = 'ready' OR (state = 'building' AND usable) THEN places > 0
                    WHEN state = 'waiting' OR (state = 'question' AND accepted_comment_id IS NOT NULL)
                      THEN places - ready > 0
                    ELSE false END
@@ -107,11 +112,12 @@ export async function dueIssues(
         WHERE c.place = 1
      ) due
      ORDER BY class, last_look NULLS FIRST, served, repo_id, issue
-     LIMIT $4`,
+     LIMIT $5`,
     [
       repos.map(({ ref }) => ref.forgeId),
       repos.map(({ repoId }) => repoId),
       repos.map(({ maxOpenPrs }) => maxOpenPrs),
+      repos.map(({ endsOnly }) => (endsOnly === true ? 1 : 0)),
       BUILD_LOOKS_PER_RUN,
     ],
   );

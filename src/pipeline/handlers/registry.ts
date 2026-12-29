@@ -22,6 +22,7 @@ import { followOff, stoppableStep } from "./runWatch.js";
 import { scanHandler } from "./scanStep.js";
 import { createUpdateBranchHandler } from "./updateBranch.js";
 import { checksHandler } from "./wake.js";
+import { whileOpening } from "./whileOpening.js";
 
 /** Builds the handler of one job kind from the dependency bundle. Must not do IO. */
 export type HandlerFactory = (deps: HandlerDeps) => Handler;
@@ -105,6 +106,7 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
  * one is wrapped by {@link announceWarnings}, so no handler has to remember
  * to pass on a warning of the loop governor, and by {@link followOff}, so an
  * `off` that any of them finds before a write ends the job and is answered.
+ * {@link whileOpening} keeps all of them off a pull request that is being opened.
  */
 export function registerHandlers(
   deps: HandlerDeps,
@@ -112,7 +114,7 @@ export function registerHandlers(
   registry: HandlerRegistry = createHandlerRegistry(),
 ): HandlerRegistry {
   for (const kind of Object.keys(HANDLER_FACTORIES) as JobKind[]) {
-    const create = followOff(factories[kind] ?? HANDLER_FACTORIES[kind]);
+    const create = whileOpening(followOff(factories[kind] ?? HANDLER_FACTORIES[kind]));
     registry.register(kind, announceWarnings(create)(deps));
   }
   return registry;
