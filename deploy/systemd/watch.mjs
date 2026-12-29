@@ -380,7 +380,10 @@ async function main() {
       return;
     }
     const sent = await sendAlert(argv, TEST_ALERT);
-    if (!sent) process.exitCode = 1;
+    if (!sent) {
+      console.error("hail watch: the alert command failed");
+      process.exitCode = 1;
+    }
     return;
   }
   const doctor =

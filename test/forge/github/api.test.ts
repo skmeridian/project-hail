@@ -139,6 +139,17 @@ describe("GitHubApi: GraphQL", () => {
     );
   });
 
+  it("does not ignore a NOT_FOUND inside a node that exists", async () => {
+    const { api, transport } = setup();
+    transport.onGraphql("viewer", () => ({
+      json: { data: {}, errors: [{ type: "NOT_FOUND", path: ["nodes", 0, "editor"] }] },
+    }));
+    await assert.rejects(
+      api.graphql("query { viewer { login } }", {}, { allowMissingCommentNodes: true }),
+      (error) => isHostError(error, "not_found"),
+    );
+  });
+
   it("does not ignore a NOT_FOUND outside nodes or any other error", async () => {
     const { api, transport } = setup();
     transport.onGraphql("viewer", () => ({

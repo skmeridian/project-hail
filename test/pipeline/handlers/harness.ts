@@ -66,7 +66,7 @@ const UNREAD_FACTS: GateFactSources = {
 export const BOB: Actor = { login: "bob", id: "u-bob" };
 /** The bot's own account. */
 export const BOT: Actor = { login: "hail-bot[bot]", id: "u-bot", isBot: true };
-const BOT_ID = "u-bot";
+export const BOT_ID = "u-bot";
 const MONA_ID = "u-mona";
 /** A maintainer whose id has the form a host gives: a prompt for an issue takes no other. */
 export const MAINTAINER_ID = "7001";

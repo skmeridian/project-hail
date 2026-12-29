@@ -162,7 +162,6 @@ function issueComment(ctx: Context): NormalisedEvent | null {
   if (ctx.action !== "created" && ctx.action !== "edited" && ctx.action !== "deleted") return null;
   const body = ctx.input.body;
   // `issue.pull_request` is present exactly when the issue is a pull request.
-  // Hail acts only on pull requests; comments on plain issues are not jobs.
   if (at(body, "issue.pull_request") !== undefined && at(body, "issue.pull_request") !== null) {
     if (ctx.action === "deleted") return null;
     const commentId = String(reqInt(body, "comment.id", WHAT));
@@ -172,21 +171,25 @@ function issueComment(ctx: Context): NormalisedEvent | null {
       reqInt(body, "issue.number", WHAT),
       compact({
         commentId,
+        // The same field the comments API reports, so a polled copy has the same version.
         editVersion:
           optString(body, "comment.updated_at", WHAT) ??
           optString(body, "comment.created_at", WHAT),
+        // The author of the text, not the account that edited it: `comment.user`
+        // is null for a deleted account, then the sender is the best hint.
         ...accountOf(body, "comment.user"),
         body: reqString(body, "comment.body", WHAT),
       }),
       commentId,
     );
   }
-  if (ctx.input.buildLook !== true && BUILD_LOOK_INTAKE !== true) return null;
+  const intake = ctx.input.buildLook ?? BUILD_LOOK_INTAKE;
+  if (!intake) return null;
   const senderId = optInt(body, "sender.id", WHAT);
   if (senderId !== undefined && ctx.input.selfAccountIds?.has(String(senderId)) === true)
     return null;
   return issueLookEvent({
-    intake: ctx.input.buildLook ?? BUILD_LOOK_INTAKE,
+    intake,
     deliveryId: ctx.input.deliveryId,
     event: ctx.input.event,
     action: ctx.action,

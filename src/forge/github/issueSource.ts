@@ -699,6 +699,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
       const restComments = commentsOf(commentItems);
       const view: IssueView = {
         ...summary,
+        authorId: account(issuePage.body, "user"),
         titleTouch: titleTouch(
           author,
           created === null ? unread() : known(created),

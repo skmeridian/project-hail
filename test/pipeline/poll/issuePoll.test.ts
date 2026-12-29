@@ -1,111 +1,157 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { HostError, known, RateLimited, unread } from "../../../src/forge/types.js";
+import type { IssuePage, IssueSource, RepoRef } from "../../../src/forge/types.js";
 import {
   createIssuePollTask,
   decideIssuePoll,
   readIssueList,
 } from "../../../src/pipeline/poll/issuePoll.js";
-import { known, unread } from "../../../src/forge/types.js";
-import type { IssueSource } from "../../../src/forge/types/issueSource.js";
+import type { IssuePollInput, IssuePollRow } from "../../../src/pipeline/poll/issuePoll.js";
 import { FakeClock } from "../../fakes/clock.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 
-const listed = (number: number, updatedAt = "2026-12-29T12:00:00Z") => ({
-  repoId: "1",
-  number,
-  title: "Invented issue",
-  updatedAt,
-  body: known(""),
-  state: "open" as const,
-  labels: known(["build"]),
+const NOON = Date.parse("2026-03-01T12:00:00Z");
+const at = (minutes: number): Date => new Date(NOON + minutes * 60_000);
+
+const listed = (number: number, updated = 0) => ({
+  ...{ repoId: "4711", number, title: "Invented issue", updatedAt: at(updated).toISOString() },
+  ...{ body: known(""), state: "open" as const, labels: known(["bot:build"]) },
+});
+const row = (issue: number, over: Partial<IssuePollRow> = {}): IssuePollRow => ({
+  ...{ issue, state: "waiting", parentIssue: null, lastLook: at(0), active: false },
+  ...over,
+});
+const decide = (over: Partial<IssuePollInput>): readonly number[] =>
+  decideIssuePoll({ listed: [], complete: true, rows: [], now: at(60), limit: 50, ...over });
+
+describe("which issues a poll asks for", () => {
+  it("asks for a new issue and for one that changed since its last look began", () => {
+    const issues = [listed(1), listed(2, 10), listed(3, -10), listed(4), listed(5, 10)];
+    const rows = [
+      row(1, { state: null, lastLook: null }),
+      row(2),
+      row(3),
+      row(4, { active: true, lastLook: null }),
+      // The look began before the comment and ended after it.
+      row(5, { state: "question", lastLook: at(8) }),
+    ];
+    assert.deepEqual(decide({ listed: issues, rows }), [1, 2, 5]);
+  });
+
+  it("settles after the look that Hail's own comment caused", () => {
+    // The look began at 0 and wrote its comment at 5. The next one began at 15.
+    const listing = [listed(1, 5)];
+    assert.deepEqual(decide({ listed: listing, rows: [row(1)], now: at(15) }), [1]);
+    assert.deepEqual(decide({ listed: listing, rows: [row(1, { lastLook: at(15) })] }), []);
+  });
+
+  it("does not ask again for an issue without a row that was looked at", () => {
+    assert.deepEqual(decide({ listed: [listed(1, -10)], rows: [row(1, { state: null })] }), []);
+  });
+
+  it("asks for an unfinished issue that lost its label, but only by a complete list", () => {
+    const rows = [row(1), row(2, { state: "split" }), row(3, { state: "done" })];
+    assert.deepEqual(decide({ rows }), [1, 2]);
+    assert.deepEqual(decide({ rows, complete: false }), []);
+  });
+
+  it("looks at a part every half hour, because no list names it", () => {
+    const part = { parentIssue: 9, state: "question" };
+    const rows = [row(1, part), row(2, { ...part, lastLook: at(45) })];
+    assert.deepEqual(decide({ rows, complete: false }), [1]);
+  });
+
+  it("leaves an issue alone whose pull request is being made", () => {
+    const rows = ["building", "opening", "open"].map((state, index) => row(index + 1, { state }));
+    assert.deepEqual(decide({ rows }), []);
+    assert.deepEqual(decide({ rows, listed: [listed(1, 30), listed(3, 30)] }), []);
+  });
+
+  it("takes those that waited longest when there are too many", () => {
+    const rows = [row(1, { lastLook: at(30) }), row(2, { lastLook: at(20) }), row(3)];
+    assert.deepEqual(decide({ rows, limit: 2 }), [3, 2]);
+  });
 });
 
-describe("issue poll decisions", () => {
-  it("asks for new, updated, and absent unfinished rows, without repeating a fresh row", () => {
-    assert.deepEqual(
-      decideIssuePoll({
-        listed: [listed(1), listed(2)],
-        listComplete: true,
-        now: new Date("2026-12-29T12:10:00Z"),
-        rows: [
-          { issue: 1, state: "waiting", lastLook: new Date("2026-12-29T12:01:00Z"), active: false },
-          { issue: 2, state: "ready", lastLook: new Date("2026-12-29T11:00:00Z"), active: false },
-          { issue: 3, state: "question", lastLook: null, active: false },
-          { issue: 4, state: "open", lastLook: null, active: false },
-        ],
-      }),
-      [2, 3],
-    );
+const sourceOf = (listOpen: IssueSource["listOpen"]): IssueSource => ({
+  listOpen,
+  read: () => Promise.resolve({ kind: "absent" }),
+});
+const WIDGETS: RepoRef = { forgeId: "main", slug: "octo-org/widgets" };
+const GADGETS: RepoRef = { forgeId: "main", slug: "octo-org/gadgets" };
+
+describe("polling for issues", () => {
+  it("reads every page, and says when the list was cut short", async () => {
+    const pages: IssuePage[] = [
+      { issues: [listed(1)], next: known("2") },
+      { issues: [listed(2)], next: known(null) },
+    ];
+    let page = 0;
+    const source = sourceOf(() => Promise.resolve(pages[page++] ?? { issues: [], next: unread() }));
+    const all = await readIssueList(source, WIDGETS, "bot:build");
+    assert.deepEqual([all.issues.length, all.complete], [2, true]);
+    const cut = await readIssueList(source, WIDGETS, "bot:build");
+    assert.deepEqual([cut.issues.length, cut.complete], [0, false]);
   });
 
-  it("does not stop rows from a cut off list and leaves active rows alone", () => {
-    assert.deepEqual(
-      decideIssuePoll({
-        listed: [],
-        rows: [
-          { issue: 3, state: "waiting", lastLook: null, active: false },
-          { issue: 4, state: "waiting", lastLook: null, active: true },
-        ],
-        listComplete: false,
-        now: new Date(),
-      }),
-      [],
-    );
-  });
-
-  it("keeps a renamed repository id on the issue identity and reports a cut off page as unread", async () => {
-    let calls = 0;
-    const source: IssueSource = {
-      listOpen: (repo, query) => {
-        calls += 1;
-        assert.equal(repo.id, "stable-1");
-        assert.equal(query.label, "build");
-        return Promise.resolve({
-          issues: [listed(calls)],
-          next: calls === 1 ? known("2") : unread(),
-        });
-      },
-      read: () => Promise.resolve({ kind: "absent" }),
-    };
-    const result = await readIssueList(
-      source,
-      { forgeId: "github", slug: "octo-org/renamed", id: "stable-1" },
-      "build",
-    );
-    assert.equal(result.complete, false);
-    assert.equal(result.issues.length, 2);
-  });
-
-  it("lets concurrent polls offer the same deduped look only once", async () => {
-    const seen = new Set<string>();
-    const source: IssueSource = {
-      listOpen: () => Promise.resolve({ issues: [listed(9)], next: known(null) }),
-      read: () => Promise.resolve({ kind: "absent" }),
-    };
+  const poll = async (listOpen: IssueSource["listOpen"], ids: (string | null)[] = []) => {
+    const queued: string[] = [];
+    const log = new MemoryLogger();
     const task = createIssuePollTask({
-      repos: [{ ref: { forgeId: "github", slug: "octo-org/widgets" }, label: "build" }],
-      stableId: () => Promise.resolve("stable-1"),
-      source: () => source,
-      db: {
-        query: <Row>() => Promise.resolve({ rows: [] as Row[], rowCount: 0 }),
-      },
+      ...{ forgeId: "main", defaultForgeId: "main", source: sourceOf(listOpen) },
+      repos: [WIDGETS, GADGETS].map((ref) => ({ ref, label: "bot:build" })),
+      stableId: ({ slug }) =>
+        Promise.resolve(ids.length === 0 ? `id-${slug}` : (ids.pop() ?? null)),
+      rows: () => Promise.resolve([]),
       jobs: {
-        ingest: (delivery, jobs) => {
-          const job = jobs[0];
-          const duplicate = job === undefined || seen.has(job.dedupeKey);
-          if (job !== undefined) seen.add(job.dedupeKey);
-          return Promise.resolve({ duplicate, deliveryId: delivery.deliveryId, jobs: [] });
+        ingest: ({ deliveryId }, jobs) => {
+          queued.push(...jobs.map(({ threadKey }) => threadKey));
+          return Promise.resolve({ duplicate: false, deliveryId, jobs: [] });
         },
       },
-      defaultForgeId: "github",
     });
-    const ctx = {
-      clock: new FakeClock(),
-      signal: new AbortController().signal,
-      log: new MemoryLogger(),
-    };
-    await Promise.all([task.run(ctx), task.run(ctx)]);
-    assert.equal(seen.size, 1);
+    const { counts } = await task.run({
+      ...{ clock: new FakeClock(), signal: new AbortController().signal, log },
+    });
+    return { queued: queued.sort(), counts, events: log.events.map(({ name }) => name) };
+  };
+
+  it("queues a look under the immutable id of the repository", async () => {
+    const { queued, counts } = await poll(() =>
+      Promise.resolve({ issues: [listed(7)], next: known(null) }),
+    );
+    assert.deepEqual(queued, [
+      "issue:main@id-octo-org/gadgets#7",
+      "issue:main@id-octo-org/widgets#7",
+    ]);
+    assert.deepEqual(counts, { queued: 2, failed: 0 });
+  });
+
+  it("goes on after a repository that fails or has no id, and counts it", async () => {
+    let calls = 0;
+    const failing = await poll(() => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(new HostError("forbidden", "no"))
+        : Promise.resolve({ issues: [listed(7)], next: known(null) });
+    });
+    assert.deepEqual([failing.queued.length, failing.counts], [1, { queued: 1, failed: 1 }]);
+    assert.deepEqual(failing.events, ["poll.repo.failed"]);
+    const nameless = await poll(
+      () => Promise.resolve({ issues: [listed(7)], next: known(null) }),
+      ["4711", null],
+    );
+    assert.deepEqual(nameless.counts, { queued: 1, failed: 1 });
+  });
+
+  it("leaves the rest of the code host for later after a rate limit", async () => {
+    let calls = 0;
+    const { counts, events } = await poll(() => {
+      calls += 1;
+      return Promise.reject(new RateLimited("later", "primary", at(5)));
+    });
+    assert.deepEqual([calls, counts, events], [1, { queued: 0, failed: 0 }, ["poll.rate-limited"]]);
   });
 });

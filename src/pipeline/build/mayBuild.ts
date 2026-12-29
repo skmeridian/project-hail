@@ -88,9 +88,9 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
   if (!facts.openPullRequest.ok || facts.openPullRequest.value === "unread")
     return notYet("Whether this issue has a pull request could not be read.");
   const pullRequest = facts.openPullRequest.value;
-  if (!facts.labelOn.ok) return notYet("The build label could not be read.");
-  if (!facts.labelOn.value) return notYet("The build label is not on the issue.", "label-gone");
   if (facts.parentConsent.value === null) {
+    if (!facts.labelOn.ok) return notYet("The build label could not be read.");
+    if (!facts.labelOn.value) return notYet("The build label is not on the issue.", "label-gone");
     if (!facts.appliedBy.ok) return notYet("Who set the build label could not be read.");
     if (!maintains(facts.appliedBy.value))
       return notYet("The build label was not set by a maintainer.", "not-opted-in");

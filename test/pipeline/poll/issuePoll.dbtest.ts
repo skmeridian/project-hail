@@ -17,32 +17,32 @@ describe("issue poll row and last look query", () => {
     await scratch.db.query("TRUNCATE build_item, job, delivery CASCADE");
   });
 
-  it("reads finished look time and an in-flight look by immutable issue key", async () => {
-    for (const issue of [7, 8]) {
-      await scratch.db.query(
-        `INSERT INTO build_item (forge, repo_id, repo, issue, state, branch, marker)
-         VALUES ('main', '4711', 'octo-org/widgets', $1, 'waiting', 'branch', 'marker')`,
-        [issue],
+  it("reads when the last look began, by the immutable id, also for an issue without a row", async () => {
+    const { db } = scratch;
+    await db.query(
+      `INSERT INTO build_item (forge, repo_id, repo, issue, state, branch, marker, parent_issue)
+       VALUES ('main', '4711', 'octo-org/widgets', 7, 'waiting', 'b7', 'm7', NULL),
+              ('main', '4711', 'octo-org/widgets', 8, 'waiting', 'b8', 'm8', 7),
+              ('main', '12', 'octo-org/gadgets', 9, 'waiting', 'b9', 'm9', NULL)`,
+    );
+    const look = (issue: number, state: string, began: string | null) =>
+      db.query(
+        `INSERT INTO job (kind, thread_key, dedupe_key, payload, state, claimed_at, finished_at)
+         VALUES ('run.build-look', $1, $1 || $2, '{}', $2, $3::timestamptz,
+                 CASE WHEN $2 = 'queued' THEN NULL ELSE now() END)`,
+        [`issue:main@4711#${String(issue)}`, state, began],
       );
-    }
-    await scratch.db.query(
-      `INSERT INTO job (kind, thread_key, dedupe_key, payload, state, finished_at)
-       VALUES ('run.build-look', 'issue:main@4711#7', 'issue:main@4711#7:run.build-look', '{}', 'done', now())`,
-    );
-    await scratch.db.query(
-      `INSERT INTO job (kind, thread_key, dedupe_key, payload, state)
-       VALUES ('run.build-look', 'issue:main@4711#8', 'issue:main@4711#8:run.build-look', '{}', 'queued')`,
-    );
-    const rows = await issuePollRows(scratch.db, "main", "4711");
-    assert.equal(rows[0]?.issue, 7);
-    assert.equal(rows[0]?.state, "waiting");
-    assert.ok(rows[0]?.lastLook instanceof Date);
-    assert.equal(rows[0]?.active, false);
-    assert.deepEqual(rows[1], {
-      issue: 8,
-      state: "waiting",
-      lastLook: null,
-      active: true,
-    });
+    const began = "2026-03-01T12:00:00.000Z";
+    await look(7, "done", began);
+    // One that failed read nothing that counts.
+    await look(7, "failed", "2026-03-01T13:00:00Z");
+    await look(8, "queued", null);
+    await look(11, "done", began);
+    assert.deepEqual(await issuePollRows(db, "main", "4711", [7, 11, 12]), [
+      { issue: 7, state: "waiting", parentIssue: null, lastLook: new Date(began), active: false },
+      { issue: 8, state: "waiting", parentIssue: 7, lastLook: null, active: true },
+      { issue: 11, state: null, parentIssue: null, lastLook: new Date(began), active: false },
+      { issue: 12, state: null, parentIssue: null, lastLook: null, active: false },
+    ]);
   });
 });

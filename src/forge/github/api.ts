@@ -77,7 +77,7 @@ export interface CallContext {
    * for a question about that credential itself.
    */
   readonly asWriter?: boolean;
-  /** Ignore only deleted-comment node lookups in the issue editor query. */
+  /** A node of the query's `nodes` list that no longer exists is null in the answer, and no error. */
   readonly allowMissingCommentNodes?: boolean;
 }
 
@@ -382,7 +382,8 @@ function missingCommentNode(value: unknown): boolean {
   if (!isRecord(value) || value["type"] !== "NOT_FOUND" || !Array.isArray(value["path"])) {
     return false;
   }
-  return value["path"].some((part) => part === "nodes");
+  // Exactly one node of the list, not something inside a node that exists.
+  return value["path"].length === 2 && value["path"][0] === "nodes";
 }
 
 /** Reads `pageInfo` and `nodes` from a connection; a connection without them is not an empty list. */

@@ -217,6 +217,7 @@ describe("issue intake", () => {
         issue: {
           repoId: repo.id,
           number: 7,
+          authorId: known("7001"),
           title: "Widgets stick",
           body: unread(),
           state: "open",

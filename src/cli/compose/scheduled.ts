@@ -22,6 +22,7 @@ import {
   createUnseenTask,
   takeUnseen,
   createIssuePollTask,
+  issuePollRows,
 } from "../../pipeline/poll/index.js";
 import { BUILD_LOOK_INTAKE } from "../../forge/issueLook.js";
 import {
@@ -173,32 +174,37 @@ export function clearLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
   ];
 }
 
-/** Polls build issues independently of pull request polling, while intake is enabled. */
-export function issuePollTasksOf(config: HailConfig, { forges, db }: TaskBase): ScheduledTask[] {
-  if (!BUILD_LOOK_INTAKE) return [];
-  const entries = servedRefs(config).flatMap((ref) => {
+/** Reads the lists of labelled issues, one task per code host, while the intake is on. */
+export function issuePollTasksOf(
+  config: HailConfig,
+  { forges, db }: TaskBase,
+  intake: boolean = BUILD_LOOK_INTAKE,
+): ScheduledTask[] {
+  if (!intake) return [];
+  const byForge = new Map<string, { ref: RepoRef; label: string }[]>();
+  for (const ref of servedRefs(config)) {
     const build = config.repos[ref.slug]?.build;
-    if (build?.enabled !== true) return [];
-    const host = forges.get(ref.forgeId);
-    const issueSource = host.issueSource;
-    if (issueSource === undefined || host.repo.stableId === undefined) return [];
-    const everyMs =
-      config.forges[ref.forgeId]?.polling.enabled === true
-        ? parseDuration(config.forges[ref.forgeId]?.polling.interval ?? "15m")
-        : 15 * 60_000;
+    if (build?.enabled !== true) continue;
+    byForge.set(ref.forgeId, [...(byForge.get(ref.forgeId) ?? []), { ref, label: build.label }]);
+  }
+  return [...byForge].flatMap(([forgeId, repos]) => {
+    const host = forges.get(forgeId);
+    const { issueSource: source } = host;
+    if (source === undefined || host.repo.stableId === undefined) return [];
+    const polling = config.forges[forgeId]?.polling;
     const task = createIssuePollTask({
-      id: `build.issue-poll:${ref.forgeId}:${encodeURIComponent(ref.slug)}`,
-      repos: [{ ref, label: build.label }],
+      ...{ forgeId, repos, source, defaultForgeId: forges.defaultForgeId },
       stableId: (repo) => host.repo.stableId?.(repo) ?? Promise.resolve(null),
-      source: () => issueSource,
-      db,
+      rows: (repoId, listed) => issuePollRows(db, forgeId, repoId, listed),
       jobs: ingestQueueOf(config, db),
-      defaultForgeId: forges.defaultForgeId,
     });
+    const everyMs = polling?.enabled === true ? parseDuration(polling.interval) : ISSUE_POLL_MS;
     return [{ task, everyMs }];
   });
-  return entries;
 }
+
+/** The pace of the net under the webhooks. */
+const ISSUE_POLL_MS = 15 * 60_000;
 
 /** The regular look at issues that wait, in live repositories that build. */
 export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {

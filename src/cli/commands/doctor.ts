@@ -41,13 +41,13 @@ import { composeSecrets } from "../compose/secrets.js";
 import { servedRepos } from "../compose/startChecks.js";
 import {
   EVENT_STALE_MS,
-  PLAIN_PROBE,
   backupNameTime,
   doctorExit,
   formatDoctor,
   grantsFromApp,
   grantsFromToken,
   needsOf,
+  quotedVersion,
 } from "../doctor.js";
 import type {
   AgentFacts,
@@ -448,9 +448,10 @@ export function installation(
         }
         try {
           const result = await probe();
-          const version = result.ok ? result.version : undefined;
-          if (version === undefined) facts.push({ kind: "no-version", agent: id });
-          else if (!PLAIN_PROBE.test(version)) facts.push({ kind: "odd", agent: id });
+          const text = result.ok ? result.version : undefined;
+          const version = text === undefined ? null : quotedVersion(text);
+          if (text === undefined) facts.push({ kind: "no-version", agent: id });
+          else if (version === null) facts.push({ kind: "odd", agent: id });
           else facts.push({ kind: "ok", agent: id, version });
         } catch {
           facts.push({ kind: "failed", agent: id });
