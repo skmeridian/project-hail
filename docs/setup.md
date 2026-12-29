@@ -365,9 +365,9 @@ sudo hail-admin migrate
 sudo hail-admin doctor
 ```
 
-`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips forge access, CLI version and sign-in probes, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
+`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
 
-**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; they go away after steps 11 and 12. **At any other warning stop** and settle it first.
+**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; `janitor` and `backup` go away after steps 11 and 12. `events` stays on a quiet repository until something changes there, at the latest in step 13, and is no fault. **At any other warning stop** and settle it first.
 
 ## 11. Services
 
@@ -560,17 +560,19 @@ Run `hail doctor` after changes and inspect the service and timer states. Review
 
 ## 16. Update
 
-Stopping waits for the running job, which can take as long as a run of an agent. Start the worker again only when the doctor has no problem line other than `worker`, which is stopped at that moment.
+Stopping waits for the running job, which can take as long as a run of an agent. The first command keeps the version that works now, and only when none is kept: after a failed update the good one stays in the file, however often you repeat this.
 
 ```sh
-sudo git -C /opt/hail rev-parse HEAD | sudo tee /etc/hail/previous-version
-sudo systemctl start hail-backup.service
-sudo systemctl stop hail-watch.timer hail-worker@agent
-sudo git -C /opt/hail pull --ff-only
-sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js'
-sudo hail-admin migrate
-sudo hail-admin doctor
+sudo sh -c 'test -s /etc/hail/previous-version || git -C /opt/hail rev-parse HEAD > /etc/hail/previous-version'
+sudo systemctl start hail-backup.service &&
+  sudo systemctl stop hail-watch.timer hail-worker@agent &&
+  sudo git -C /opt/hail pull --ff-only &&
+  sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js' &&
+  sudo hail-admin migrate &&
+  sudo hail-admin doctor
 ```
+
+The commands stop at the first one that fails. **Go on only when the doctor has no problem line other than `worker`,** which is stopped at that moment; otherwise go back as described below.
 
 The scripts and units are copies, so install them again. This also sets the paths of step 9; if you changed a unit yourself, do that again:
 
@@ -584,17 +586,23 @@ sudo systemctl daemon-reload
 sudo systemctl start hail-worker@agent hail-watch.timer
 ```
 
-**It worked when** `hail --version` names the new commit, the worker is active and `sudo hail-admin doctor` has no problem lines after three minutes. See [deployment upgrades](deployment.md#upgrades) for multi-worker and rolling updates.
+**It worked when** `hail --version` names the new commit, the worker is active and `sudo hail-admin doctor` has no problem lines after three minutes. Only then forget the old version, so that the next update keeps this one:
+
+```sh
+sudo rm /etc/hail/previous-version
+```
+
+See [deployment upgrades](deployment.md#upgrades) for multi-worker and rolling updates.
 
 **When the pull, the build or the migration fails,** leave the worker stopped and go back to the version that worked:
 
 ```sh
-sudo git -C /opt/hail switch --detach "$(sudo cat /etc/hail/previous-version)"
-sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js'
-sudo hail-admin doctor
+sudo git -C /opt/hail switch --detach "$(sudo cat /etc/hail/previous-version)" &&
+  sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js' &&
+  sudo hail-admin doctor
 ```
 
-Then install the scripts and units as above, from the old version, and start them. Each migration file is applied whole or not at all. When some were applied and the old version has a problem with the database, keep the worker stopped and [ask for help](https://github.com/skmeridian/project-hail/discussions). Restore the dump only as the last way: Hail would do again what the dump does not know of. `sudo git -C /opt/hail switch main` goes forward again.
+Then install the scripts and units as above, from the old version, and start them. Each migration file is applied whole or not at all. When some were applied and the old version has a problem with the database, keep the worker stopped and [ask for help](https://github.com/skmeridian/project-hail/discussions). Restore the dump only as the last way: Hail would do again what the dump does not know of. `sudo git -C /opt/hail switch main` goes forward again; do that before the next update.
 
 ## 17. Trouble
 
@@ -602,7 +610,7 @@ Then install the scripts and units as above, from the old version, and start the
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Worker refuses workspace setup         | Read the named `workspace.*` problem. Confirm root ownership, group membership, sudo rule and the run_as drop-in paths. |
 | No repository activity                 | Confirm the App installation, repository slug, polling logs and label consent.                                          |
-| `hail doctor` reports an agent problem | Check the CLI is on the service PATH and the sign-in directory belongs to `hail-agent`. Sign in again over SSH.         |
+| `hail doctor` reports an agent problem | Check the CLI is on the service PATH and the sign-in directory belongs to `hail-agent`. Sign in again (step 6).         |
 | Backup check is missing                | Start `hail-backup.service` once and verify the dump with `pg_restore --list`.                                          |
 | Worker not active                      | Read `sudo journalctl -u hail-worker@agent --no-pager`.                                                                 |
 
