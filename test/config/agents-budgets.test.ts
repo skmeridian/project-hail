@@ -292,6 +292,7 @@ describe("workspace, cleanup and retention", () => {
       ttl: "24h",
       max_disk: "20GB",
       min_free_disk: "2GB",
+      accept_windows_access: false,
       cache: { enabled: true, max_size: "5GB" },
     });
     assert.equal(config.cleanup.on_worker_start, true);

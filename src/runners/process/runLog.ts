@@ -119,6 +119,10 @@ export async function openRunLog(
     return fail(`the log could not be registered: ${describe(error)}`);
   }
   const root = deps.transcriptRoot ?? path.dirname(file);
+  if (deps.runAs !== undefined && deps.transcriptRoot !== undefined) {
+    deps.fs.mkdir(deps.transcriptRoot);
+    deps.fs.seal?.(deps.transcriptRoot);
+  }
   const append = (text: string): void => {
     try {
       deps.fs.appendFile(file, text, root);

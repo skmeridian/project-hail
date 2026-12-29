@@ -1,8 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { GitRunner, GitRunOptions } from "./git.js";
 import { splitOutput } from "./git.js";
+import { readPlain } from "./plainFile.js";
 import { assertFullSha } from "./refs.js";
 
 /** A tree that cannot be laid out for a scanner without hiding something from it. */
@@ -198,8 +199,16 @@ export async function writeScanTree(
     // Unchanged from the base: nothing in it needs replacing.
     if (sha === entry.sha) continue;
     const known = sha === undefined ? null : await git.run(["cat-file", "blob", sha], local);
-    const file = path.join(directory, ...entry.path.split("/"));
-    const text = await readFile(file, "utf8");
+    const parts = entry.path.split("/");
+    const file = path.join(directory, ...parts);
+    const rel = path.relative(directory, file);
+    // A commit can materialize a symlink or a second name. Neither is read.
+    if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    const text = await readPlain(1024 * 1024, directory, ...parts);
+    if (text === null) {
+      await unlink(file).catch(() => undefined);
+      continue;
+    }
     await writeFile(file, withTrustedManifestSettings(text, known?.stdout ?? null), "utf8");
   }
 }

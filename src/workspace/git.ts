@@ -203,6 +203,12 @@ const HARDENING: readonly string[] = [
   // this one wins over that variable and over every configuration file.
   "-c",
   "http.followRedirects=false",
+  // Host git speaks HTTPS. An empty ssh command and a fixed pager mean a
+  // line planted in a tree this process is about to read cannot choose either.
+  "-c",
+  "core.pager=cat",
+  "-c",
+  "core.sshCommand=",
 ];
 
 /**
