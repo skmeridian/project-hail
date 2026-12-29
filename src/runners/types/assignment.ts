@@ -19,6 +19,35 @@ export interface RoleAssignment {
   /** Per-role overrides of the runner's defaults. */
   readonly model?: string;
   readonly effort?: string;
+  /**
+   * Model and effort for a failover object, keyed by agent id. The first object
+   * that sets either one wins. A plain id has no entry: the role's model is
+   * dropped and its effort is kept.
+   */
+  readonly failoverSpecs?: Readonly<Record<string, FailoverOverlay>>;
+  /**
+   * First matching label wins. A rule that names agents drops the role's model
+   * and its pin, and keeps the role's effort and, when it names none, its
+   * failover. A rule that names no agents keeps the model and the pin unless
+   * it sets its own.
+   */
+  readonly when?: readonly LabelRule[];
+}
+
+/** Model and effort written on one `{ agent, model, effort }` failover entry. */
+export interface FailoverOverlay {
+  readonly model?: string;
+  readonly effort?: string;
+}
+
+/** One `when` rule, already limited to agents, models and efforts from the operator's file. */
+export interface LabelRule {
+  readonly labels: readonly string[];
+  readonly agents?: readonly string[];
+  readonly model?: string;
+  readonly effort?: string;
+  readonly failover?: readonly string[];
+  readonly failoverSpecs?: Readonly<Record<string, FailoverOverlay>>;
 }
 
 /** A breaker as assignment sees it: an open pause on a runner or a wider scope. */
@@ -84,6 +113,8 @@ export type AssignmentDecision =
   | {
       readonly kind: "run";
       readonly runnerId: string;
+      /** Present only when the runner came from the failover list; absence means `agents`. */
+      readonly source?: "failover";
       readonly model?: string;
       readonly effort?: string;
       readonly failoverFrom?: string;

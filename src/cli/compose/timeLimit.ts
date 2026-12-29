@@ -1,5 +1,6 @@
 import { agentReviewersOf } from "../../config/reviewStages.js";
-import type { HailConfig, RepoConfig, RoleConfig } from "../../config/types.js";
+import { seatAgentIds } from "../../config/seats.js";
+import type { HailConfig, RepoConfig } from "../../config/types.js";
 import { canRun, JOB_KINDS, JOB_NEEDS } from "../../core/types.js";
 import type { JobKind, JobNeed } from "../../core/types.js";
 import { formatDuration, parseDuration } from "../../util/duration.js";
@@ -35,12 +36,10 @@ const longest = (commands: readonly Command[]): number =>
 /** Two runs of the slowest agent a role may use. */
 function agentTime(
   config: HailConfig,
-  role: Pick<RoleConfig, "agents" | "failover" | "pinned"> | undefined,
+  role: Parameters<typeof seatAgentIds>[0] | undefined,
 ): number {
   if (role === undefined) return 0;
-  const pinned = role.pinned === undefined ? [] : [role.pinned];
-  const ids = [...role.agents, ...role.failover, ...pinned];
-  return AGENT_RUNS * longest(ids.flatMap((id) => config.agents[id] ?? []));
+  return AGENT_RUNS * longest(seatAgentIds(role).flatMap((id) => config.agents[id] ?? []));
 }
 
 /** What the commands with a limit of their own can add up to in one job of this kind. */

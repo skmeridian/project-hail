@@ -1,14 +1,31 @@
 import { reviewStagesOf } from "../reviewStages.js";
 import { formatPath, type ConfigIssue } from "../errors.js";
+import { failoverIds } from "../seats.js";
+import type { FailoverEntry } from "../schema/agents.js";
 import type { HailConfig } from "../types.js";
 
-/** The agents that may end up in a seat: its own, or only the pinned one, and its failover. */
+/**
+ * The agents that may end up in a seat: its own, or only the pinned one, its
+ * failover, and every agent a `when` rule names. A rule's agents can run even
+ * when the seat is pinned.
+ */
 export function able(seat: {
   readonly agents: readonly string[];
-  readonly failover: readonly string[];
+  readonly failover: readonly FailoverEntry[];
   readonly pinned?: string | undefined;
+  readonly when?:
+    | readonly {
+        readonly agents?: readonly string[] | undefined;
+        readonly failover?: readonly FailoverEntry[] | undefined;
+      }[]
+    | undefined;
 }): string[] {
-  return [...(seat.pinned === undefined ? seat.agents : [seat.pinned]), ...seat.failover];
+  const first = seat.pinned === undefined ? seat.agents : [seat.pinned];
+  const ruled = (seat.when ?? []).flatMap((rule) => [
+    ...(rule.agents ?? []),
+    ...failoverIds(rule.failover ?? []),
+  ]);
+  return [...new Set([...first, ...failoverIds(seat.failover), ...ruled])];
 }
 
 const sameFamily = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();

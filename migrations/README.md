@@ -99,6 +99,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `220_agent_run_activity.sql`   | Adds `agent_run.tool`, `tool_since`, `idle_limit_ms` and `ended`: what an agent is doing now and why its run ended                                               | `src/core/agentRunsPg.ts`                               |
 | `230_forge_pause.sql`          | `forge_pause`: until when an account sends nothing, or no writes, to a code host after a rate limit                                                              | `src/core/forgePauses.ts`                               |
 | `240_opt_in_stated.sql`        | Adds `opt_in.at_stated`: whether the code host stated the time of the opt-in, or it is Hail's own clock                                                          | `src/pipeline/stores/optIns.ts`                         |
+| `251_agent_run_effort.sql`     | Adds `agent_run.effort`: the effort a run was given, next to its model. Null on a row written before the column                                                  | `src/core/agentRunsPg.ts`                               |
 
 ## Status
 
