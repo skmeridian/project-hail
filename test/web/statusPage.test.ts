@@ -152,6 +152,13 @@ describe("status page", () => {
     assert.doesNotMatch(at(61), /A fixed sentence|Hail is running|works on nothing/u);
   });
 
+  it("uses the receiver arrival time for age, even when readAt is fresh", () => {
+    const oldArrival = after(-61);
+    const text = words(statusPage(snapshot([ENTRY]), { now: AT, arrivedAt: oldArrival }));
+    assert.match(text, /How things stand now is not known\. Hail last reported 1 h 1 min ago/u);
+    assert.doesNotMatch(text, /A fixed sentence|Hail is running|works on nothing/u);
+  });
+
   it("allows exactly its own style", () => {
     const style = /<style>([^]*?)<\/style>/u.exec(page([ENTRY]))?.[1] ?? "";
     const hash = createHash("sha256").update(style, "utf8").digest("base64");

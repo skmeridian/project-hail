@@ -8,6 +8,7 @@ import { issueStatusOf } from "../../src/core/issueStatus.js";
 import { ISSUE_STATUS_STATES } from "../../src/core/issueStatus.js";
 import { STATUS_STATES } from "../../src/core/status.js";
 import { statusPage } from "../../src/web/statusPage.js";
+import { parseEnvelope } from "../../src/web/wire.js";
 import { jsonOf, workerOf } from "../../src/cli/commands/status.js";
 import { issueJsonOf } from "../../src/cli/commands/statusIssues.js";
 
@@ -104,7 +105,25 @@ describe("status snapshot", () => {
         command: `bot:${state}`,
       },
     }));
-    const result = snapshotOf({ ...source, entries: pullRequests, issues }, { everySeconds: 30 });
+    const result = snapshotOf(
+      {
+        ...source,
+        entries: pullRequests,
+        total: pullRequests.length,
+        issues,
+        issueTotal: issues.length,
+      },
+      { everySeconds: 30 },
+    );
+    const parsedWire = parseEnvelope(
+      JSON.stringify({
+        schema: 1,
+        readAt: result.readAt,
+        everySeconds: result.everySeconds,
+        views: [{ readers: ["123"], snapshot: result }],
+      }),
+    );
+    assert.equal(parsedWire.ok, true, JSON.stringify(parsedWire));
     for (const [index, state] of STATUS_STATES.entries()) {
       const output = result.pullRequests.entries[index];
       const commandLine = jsonOf(pullRequests[index] ?? prBase);
