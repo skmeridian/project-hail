@@ -1,4 +1,5 @@
-import { chmod, lstat, readdir, rm, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, lstat, readdir, rm, unlink, chmod } from "node:fs/promises";
 import path from "node:path";
 
 import { TransientError } from "../core/types.js";
@@ -95,8 +96,51 @@ async function makeWritable(target: string): Promise<void> {
     return;
   }
   if (info.isSymbolicLink()) return;
-  await chmod(target, info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
-  if (!info.isDirectory()) return;
+  if (process.platform !== "linux") {
+    // Another user's agent runs on Linux only, so nobody can swap the entry here.
+    await chmod(target, info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
+    await makeEntriesWritable(target, info.isDirectory());
+    return;
+  }
+  let handle;
+  try {
+    handle = await open(
+      target,
+      constants.O_RDONLY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        (info.isDirectory() ? constants.O_DIRECTORY : 0),
+    );
+    const current = await handle.stat();
+    if (
+      current.dev === info.dev &&
+      current.ino === info.ino &&
+      current.isDirectory() === info.isDirectory()
+    )
+      await handle.chmod(info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
+  } catch {
+    if (!info.isDirectory()) return;
+    let pathHandle;
+    try {
+      pathHandle = await open(target, 0x200000 | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+      const current = await pathHandle.stat();
+      if (current.dev === info.dev && current.ino === info.ino && current.isDirectory()) {
+        // O_PATH pins this directory even when mode 000 prevents a normal open.
+        await chmod(`/proc/self/fd/${String(pathHandle.fd)}`, 0o700);
+      }
+    } catch {
+      return;
+    } finally {
+      await pathHandle?.close();
+    }
+  } finally {
+    await handle?.close();
+  }
+  await makeEntriesWritable(target, info.isDirectory());
+}
+
+async function makeEntriesWritable(target: string, directory: boolean): Promise<void> {
+  if (!directory) return;
   for (const name of await readdir(target).catch(() => [])) {
     await makeWritable(path.join(target, name));
   }

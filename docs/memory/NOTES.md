@@ -22,6 +22,10 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - Try it on a permanent installation with systemd, and refuse Windows drives inside WSL before the first agent runs.
 
+### Follow-up
+
+- WSL checks share one `/proc/mounts` selector and ignore only the read-only 9p graphics-driver mount. Run-as startup notices use a per-run nonce hidden from the program; a missing start notice is a launch failure. Files opened for checkout sharing are rechecked by owner, link count, device and inode before chmod. Account-dependent lifecycle coverage remains for a host with `HAIL_TEST_RUN_AS` configured.
+
 ## 2026-12-28: Issues that may be built are remembered
 
 ### Current state

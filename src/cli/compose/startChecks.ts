@@ -21,6 +21,7 @@ import {
   noNewPrivilegesSentence,
   windowsAccessSentence,
   runAsRefusal,
+  windowsMountPoints,
   ownNodePath,
   shippedLauncherPath,
   sudoersRule,
@@ -339,6 +340,10 @@ export interface RunAsCheckOptions {
   /** The worker's process id: the agent user must not read its environment. */
   readonly pid: number;
   readonly hailUser?: string;
+  /** Reads the kernel's release text, which names WSL. Replaced in tests. */
+  readonly kernelRelease?: () => Promise<string>;
+  /** Service account name, injected with passwd text for cross-platform tests. */
+  readonly userName?: string;
   readonly nodePath?: string;
   readonly launcherPath?: string;
   /** Replaces `/etc/passwd` for deterministic start-check tests. */
@@ -346,29 +351,40 @@ export interface RunAsCheckOptions {
   readonly windowsAccess?: WindowsAccessReport;
 }
 
-async function localWindowsAccess(): Promise<WindowsAccessReport> {
-  const release = await readFile("/proc/sys/kernel/osrelease", "utf8").catch(() => "");
+const NO_WINDOWS: WindowsAccessReport = {
+  wsl: false,
+  driveReadable: false,
+  interopEnabled: false,
+};
+
+async function localWindowsAccess(
+  kernelRelease: () => Promise<string> = () => readFile("/proc/sys/kernel/osrelease", "utf8"),
+): Promise<WindowsAccessReport> {
+  let release: string;
+  try {
+    release = await kernelRelease();
+  } catch {
+    throw new ComposeError(
+      "could not determine the kernel release, so this worker cannot assume that this host is not WSL",
+    );
+  }
   const wsl = release.toLowerCase().includes("microsoft");
-  if (!wsl) return { wsl: false, driveReadable: false, interopEnabled: false };
+  if (!wsl) return NO_WINDOWS;
   const mounts = await readFile("/proc/mounts", "utf8").catch(() => null);
   let driveReadable: boolean | null = mounts === null ? null : false;
   if (mounts !== null) {
-    for (const line of mounts.split(/\r?\n/u)) {
-      const fields = line.split(/\s+/u);
-      const mountPoint = fields[1]?.replaceAll("\\040", " ").replaceAll("\\011", "\t");
-      if ((fields[2] === "9p" || fields[2] === "drvfs") && mountPoint !== undefined) {
-        try {
-          await access(mountPoint, constants.R_OK | constants.X_OK);
-          driveReadable = true;
-        } catch (error) {
-          if (!(
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            ["EACCES", "ENOENT"].includes(String(error.code))
-          ))
-            driveReadable = null;
-        }
+    for (const mountPoint of windowsMountPoints(mounts)) {
+      try {
+        await access(mountPoint, constants.R_OK | constants.X_OK);
+        driveReadable = true;
+      } catch (error) {
+        if (!(
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          ["EACCES", "ENOENT"].includes(String(error.code))
+        ))
+          driveReadable = null;
       }
     }
   }
@@ -411,7 +427,10 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   const runAs = config.workspace.run_as;
   const live = liveWrites(config).length > 0;
   if (runAs === undefined) {
-    const accessReport = options.windowsAccess ?? (await localWindowsAccess());
+    // WSL is a Linux; a worker on Windows or macOS itself has nothing to look up here.
+    const accessReport =
+      options.windowsAccess ??
+      (options.platform === "linux" ? await localWindowsAccess(options.kernelRelease) : NO_WINDOWS);
     const windowsSentence = windowsAccessSentence(
       accessReport,
       config.workspace.accept_windows_access,
@@ -435,7 +454,7 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   }
   const nodePath = options.nodePath ?? ownNodePath();
   const launcherPath = options.launcherPath ?? shippedLauncherPath();
-  const hailUser = options.hailUser ?? userInfo().username;
+  const hailUser = options.hailUser ?? options.userName ?? userInfo().username;
   const rule = sudoersRule(hailUser, runAs.user, nodePath, launcherPath);
   const ruleText =
     rule ??

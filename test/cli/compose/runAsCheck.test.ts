@@ -42,8 +42,26 @@ describe("assertRunAs", () => {
       platform: "linux",
       pid: 4242,
       env: {},
+      kernelRelease: () => Promise.resolve("6.8.0-generic"),
     });
     assert.match(warnings.join("\n"), /workspace.run_as/u);
+  });
+
+  it("starts on Windows and macOS without the setting, and never looks for a Linux kernel there", async () => {
+    const bare = parseConfig(minimal({ repos: { "octo-org/widgets": { mode: "live" } } }));
+    const unreadable = () => Promise.reject(new Error("no such file"));
+    const start = (platform: NodeJS.Platform) =>
+      assertRunAs(bare, {
+        capabilities: caps,
+        warn: () => undefined,
+        platform,
+        pid: 4242,
+        env: {},
+        kernelRelease: unreadable,
+      });
+    await start("win32");
+    await start("darwin");
+    await assert.rejects(start("linux"), /not WSL/u);
   });
 
   it("refuses the setting on anything but Linux", async () => {
@@ -70,6 +88,7 @@ describe("assertRunAs", () => {
       env: { HAIL_DATABASE_URL: `postgres://hail:${"x".repeat(6)}@db.example:5432/hail` },
       configOrigin: { kind: "file", path: "/etc/hail/hail.config.yaml", chosenBy: "option" },
       hailUser: "hail",
+      userName: "hail",
       nodePath: "/usr/bin/node",
       launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
       launcherExists: () => Promise.resolve(true),
@@ -107,6 +126,7 @@ describe("assertRunAs", () => {
       platform: "linux",
       pid: 4242,
       env: { HAIL_ENV_FILE: "/etc/hail/service.env" },
+      userName: "hail",
       hailUser: "hail",
       launcherExists: () => Promise.resolve(true),
       fileExists: () => Promise.resolve(true),
@@ -142,6 +162,7 @@ describe("assertRunAs", () => {
         launcherExists: () => Promise.resolve(true),
         fileExists: () => Promise.resolve(false),
         hailUser: "hail",
+        userName: "hail",
         nodePath: "/usr/bin/node",
         launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
         probe: () =>
@@ -186,6 +207,7 @@ describe("assertRunAs", () => {
       platform: "linux",
       pid: 4242,
       env: {},
+      userName: "hail",
       launcherExists: () => Promise.resolve(true),
       fileExists: () => Promise.resolve(false),
       probe: () =>

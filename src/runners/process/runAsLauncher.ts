@@ -19,12 +19,18 @@
  */
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { closeSync, constants, read } from "node:fs";
+import { closeSync, constants, read, writeSync } from "node:fs";
 import { access, chmod, open, readdir, readFile, lstat, readlink, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
 
-import { RUN_AS_LEADER_ENV, RUN_MARKER_ENV, parseFrame, postgresStartup } from "./runAs.js";
+import {
+  RUN_AS_LEADER_ENV,
+  RUN_MARKER_ENV,
+  parseFrame,
+  postgresStartup,
+  windowsMountPoints,
+} from "./runAs.js";
 import type { RunAsCommand, RunAsFrame } from "./runAs.js";
 
 function readExact(fd: number, n: number): Promise<Buffer> {
@@ -93,11 +99,39 @@ function insideFolders(file: string, folders: readonly string[]): boolean {
   });
 }
 
-async function marked(
+interface ProcessRow {
+  pid: number;
+  pgrp: number;
+  ppid: number;
+  start: string;
+  marker: string | null;
+  inScope: boolean;
+}
+
+/** The control group systemd keeps the process in, or null when it cannot be read. */
+async function controlGroup(pid: string): Promise<string | null> {
+  const text = await readFile(`/proc/${pid}/cgroup`, "utf8").catch(() => "");
+  return /^(?:0:|\d+:name=systemd):(\/.*)$/mu.exec(text)?.[1] ?? null;
+}
+
+/**
+ * Whether a process nobody can look into may belong to a run. A service's
+ * process cannot leave the control group of the service, so one in another
+ * group is a person's login under this account, or a container.
+ */
+async function mayBeOfRun(pid: string, own: string | null): Promise<boolean> {
+  const group = own === null ? null : await controlGroup(pid);
+  if (own === null || group === null) return true;
+  return group === own || group.startsWith(own.endsWith("/") ? own : `${own}/`);
+}
+
+async function scan(
   marker: string,
   directories: readonly string[] = [],
-): Promise<{ pid: number; pgrp: number; start: string }[]> {
-  const found: { pid: number; pgrp: number; start: string }[] = [];
+): Promise<{ rows: ProcessRow[]; unreadable: number }> {
+  const found: ProcessRow[] = [];
+  let unreadable = 0;
+  const ownGroup = await controlGroup("self");
   const uid = process.getuid?.();
   for (const name of await readdir("/proc")) {
     if (!/^\d+$/u.test(name)) continue;
@@ -106,17 +140,45 @@ async function marked(
     const environ = await readFile(`/proc/${name}/environ`).catch(() => null);
     const status = await readFile(`/proc/${name}/status`, "utf8").catch(() => "");
     if (uid === undefined || /^Uid:\s+(\d+)/mu.exec(status)?.[1] !== String(uid)) continue;
-    const carriesMarker = environ !== null && hasMarker(environ, marker);
-    if (!carriesMarker && directories.length > 0) {
-      const cwd = await readlink(`/proc/${name}/cwd`).catch(() => null);
-      if (cwd === null || !insideFolders(cwd, directories)) continue;
-    } else if (!carriesMarker) continue;
     const stat = await readFile(`/proc/${name}/stat`, "utf8").catch(() => null);
+    if (stat === null) continue;
+    const statFields = stat
+      .slice(stat.lastIndexOf(")") + 1)
+      .trim()
+      .split(/\s+/u);
+    if (statFields[0] === "Z" || statFields[0] === "X") continue;
+    const foundMarker =
+      environ === null
+        ? undefined
+        : environ
+            .toString("utf8")
+            .split("\0")
+            .find((item) => item.startsWith(`${RUN_MARKER_ENV}=`))
+            ?.slice(RUN_MARKER_ENV.length + 1);
+    const carriesMarker = foundMarker === marker;
+    const cwd = await readlink(`/proc/${name}/cwd`).catch(() => null);
+    const inFolder = cwd !== null && insideFolders(cwd, directories);
+    if (environ === null && cwd === null && (await mayBeOfRun(name, ownGroup))) unreadable += 1;
+    const otherRun = foundMarker !== undefined && foundMarker !== "" && !carriesMarker;
     const pgrp = stat === null ? null : pgrpOf(stat);
     const start = stat === null ? null : startTimeOf(stat);
-    if (pgrp !== null && start !== null) found.push({ pid, pgrp, start });
+    const ppid = Number(/^PPid:\s+(\d+)/mu.exec(status)?.[1]);
+    if (pgrp !== null && start !== null && Number.isInteger(ppid))
+      found.push({
+        pid,
+        pgrp,
+        ppid,
+        start,
+        marker: foundMarker === undefined || foundMarker === "" ? null : foundMarker,
+        // Another run's marker keeps its processes out, also inside this run's folders.
+        inScope: carriesMarker || (inFolder && !otherRun),
+      });
   }
-  return found;
+  return { rows: found, unreadable };
+}
+
+async function marked(marker: string, directories: readonly string[] = []): Promise<ProcessRow[]> {
+  return (await scan(marker, directories)).rows.filter((row) => row.inScope);
 }
 
 async function ancestors(pid: number): Promise<Set<number>> {
@@ -132,12 +194,48 @@ async function ancestors(pid: number): Promise<Set<number>> {
   return found;
 }
 
-/** Ends every process with this marker except this process and its own group. */
-async function reap(marker: string, directories: readonly string[] = []): Promise<void> {
+/** Ends this run's group, marked processes, descendants and folder strays. */
+async function reap(
+  marker: string,
+  directories: readonly string[] = [],
+  includeLeaderTree = false,
+): Promise<void> {
   const protectedPids = await ancestors(process.pid);
+  const ownStat = includeLeaderTree
+    ? await readFile(`/proc/${String(process.pid)}/stat`, "utf8")
+    : "";
+  const group = includeLeaderTree ? pgrpOf(ownStat) : null;
+  // Only the group this launcher leads itself: any other holds programs of someone else.
+  const ownGroup = group === process.pid ? group : null;
+  // By process id and start time, so that a reused id is not taken for a descendant.
+  const descendants = new Map<number, string>();
+  const isDescendant = (row: ProcessRow): boolean => descendants.get(row.pid) === row.start;
   let emptyScans = 0;
-  for (let scan = 0; scan < 40 && emptyScans < 2; scan += 1) {
-    const rows = (await marked(marker, directories)).filter((row) => !protectedPids.has(row.pid));
+  let unreadable = 0;
+  for (let scanNumber = 0; scanNumber < 40 && emptyScans < 2; scanNumber += 1) {
+    const result = await scan(marker, directories);
+    const all = result.rows;
+    if (includeLeaderTree) {
+      const byPid = new Map(all.map((row) => [row.pid, row]));
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const row of all) {
+          if (isDescendant(row) || protectedPids.has(row.pid)) continue;
+          const parent = byPid.get(row.ppid);
+          if (row.ppid !== process.pid && (parent === undefined || !isDescendant(parent))) continue;
+          descendants.set(row.pid, row.start);
+          grew = true;
+        }
+      }
+    }
+    unreadable = result.unreadable;
+    const rows = all.filter(
+      (row) =>
+        !protectedPids.has(row.pid) &&
+        (row.marker === marker ||
+          row.inScope ||
+          (includeLeaderTree && (row.pgrp === ownGroup || isDescendant(row)))),
+    );
     if (rows.length === 0) {
       emptyScans += 1;
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -151,11 +249,14 @@ async function reap(marker: string, directories: readonly string[] = []): Promis
         () => "",
       );
       const currentCwd = await readlink(`/proc/${String(row.pid)}/cwd`).catch(() => null);
+      const belongsToLeaderTree = isDescendant(row) || row.pgrp === ownGroup;
       if (
         currentStat === null ||
         /^Uid:\s+(\d+)/mu.exec(currentStatus)?.[1] !== String(process.getuid?.()) ||
         startTimeOf(currentStat) !== row.start ||
+        (currentEnv !== null && hasOtherMarker(currentEnv, marker) && !belongsToLeaderTree) ||
         (!(currentEnv !== null && hasMarker(currentEnv, marker)) &&
+          !belongsToLeaderTree &&
           (currentCwd === null || !insideFolders(currentCwd, directories)))
       )
         continue;
@@ -168,6 +269,16 @@ async function reap(marker: string, directories: readonly string[] = []): Promis
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   if (emptyScans < 2) throw new Error("marked processes remained after repeated reap scans");
+  // Only after everything that could be found is ended.
+  if (unreadable > 0) throw new Error("cleanup not proven: agent processes could not be inspected");
+}
+
+function hasOtherMarker(environ: Buffer, marker: string): boolean {
+  const value = environ
+    .toString("utf8")
+    .split("\0")
+    .find((item) => item.startsWith(`${RUN_MARKER_ENV}=`));
+  return value !== undefined && value !== `${RUN_MARKER_ENV}=${marker}`;
 }
 
 function fail(message: string): never {
@@ -178,7 +289,10 @@ function fail(message: string): never {
 function lead(spec: RunAsCommand): void {
   const env: Record<string, string> = {};
   for (const [name, value] of spec.env) env[name] = value;
+  env[RUN_MARKER_ENV] = spec.marker;
   process.umask(0o002);
+  // Before the program: its own first output may be half a line. It says that sudo let us in.
+  writeSync(2, `hail launcher:${spec.nonce}: started\n`);
   const child: ChildProcess = spawn(spec.command, [...spec.args], {
     cwd: spec.cwd,
     env,
@@ -186,7 +300,9 @@ function lead(spec: RunAsCommand): void {
   });
   child.on("error", (error) => {
     const code = "code" in error && error.code === "ENOENT" ? 127 : 126;
-    process.stderr.write(`hail launcher: could not start ${spec.command}: ${error.message}\n`);
+    process.stderr.write(
+      `hail launcher:${spec.nonce}: could not start ${spec.command}: ${error.message}\n`,
+    );
     finish(code);
   });
   child.stdin?.on("error", () => undefined);
@@ -198,10 +314,10 @@ function lead(spec: RunAsCommand): void {
     ended = true;
     void (async (): Promise<void> => {
       try {
-        await reap(spec.marker, spec.directories);
+        await reap(spec.marker, spec.directories, true);
       } catch (error) {
         const message = error instanceof Error ? error.message : "the reap failed";
-        process.stderr.write(`hail launcher: ${message}\n`);
+        process.stderr.write(`hail launcher:${spec.nonce}: ${message}\n`);
       }
       process.exit(code);
     })();
@@ -259,6 +375,10 @@ async function becomeLeader(spec: RunAsCommand): Promise<void> {
       [RUN_AS_LEADER_ENV]: "1",
     },
   });
+  // sudo passes these on. This process stays to report how the run ended; what
+  // ends the run is the control pipe, and the leader closes everything then.
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
+    process.on(signal, () => undefined);
   const code = leaderExit(leader);
   const started = await new Promise<boolean>((resolve) => {
     leader.once("spawn", () => resolve(true));
@@ -356,9 +476,33 @@ async function openOwnedPath(target: string, directory: boolean, mode: number) {
     return await open(target, flags);
   } catch (error) {
     if (errorCode(error) === "EACCES") {
-      const before = await lstat(target).catch(() => null);
-      if (before === null || before.isSymbolicLink()) return null;
-      await chmod(target, mode);
+      const parent = await open(
+        path.dirname(target),
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      ).catch(() => null);
+      if (parent === null) return null;
+      try {
+        const before = await lstat(target).catch(() => null);
+        if (before === null || before.isSymbolicLink()) return null;
+        const anchored = `/proc/self/fd/${String(parent.fd)}/${path.basename(target)}`;
+        const handle = await open(anchored, flags).catch(() => null);
+        if (handle !== null) {
+          await handle.close();
+          return open(anchored, flags);
+        }
+        // The parent fd prevents a planted parent link from redirecting chmod.
+        await chmod(anchored, mode);
+        const after = await lstat(anchored).catch(() => null);
+        if (
+          after === null ||
+          after.isSymbolicLink() ||
+          after.dev !== before.dev ||
+          after.ino !== before.ino
+        )
+          return null;
+      } finally {
+        await parent.close();
+      }
       try {
         return await open(target, flags);
       } catch (retryError) {
@@ -379,6 +523,7 @@ function probeDb(db: {
 }): Promise<"authenticated" | "challenged" | "unreachable"> {
   return new Promise((resolve) => {
     const socket = connect({ host: db.host, port: db.port });
+    let first = Buffer.alloc(0);
     const timer = setTimeout(() => {
       socket.destroy();
       resolve("unreachable");
@@ -391,7 +536,9 @@ function probeDb(db: {
     socket.on("error", () => done("unreachable"));
     socket.on("connect", () => socket.write(postgresStartup(db)));
     socket.on("data", (buf: Buffer) => {
-      const authenticated = buf.length >= 9 && buf[0] === 0x52 && buf.readInt32BE(5) === 0;
+      first = Buffer.concat([first, buf]);
+      if (first.length < 9) return;
+      const authenticated = first[0] === 0x52 && first.readInt32BE(5) === 0;
       done(authenticated ? "authenticated" : "challenged");
     });
   });
@@ -411,7 +558,12 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
   const writable = frame.writeDir === undefined ? "skipped" : await canWrite(frame.writeDir);
   const protectedHardlinks =
     (await readFile("/proc/sys/fs/protected_hardlinks", "utf8").catch(() => "0")).trim() === "1";
-  const release = await readFile("/proc/sys/kernel/osrelease", "utf8").catch(() => "");
+  let release: string;
+  try {
+    release = await readFile("/proc/sys/kernel/osrelease", "utf8");
+  } catch {
+    throw new Error("could not determine the kernel release; refusing to assume this is not WSL");
+  }
   const wsl = release.toLowerCase().includes("microsoft");
   let windowsDriveReadable: boolean | null = false;
   let windowsInteropEnabled: boolean | null = false;
@@ -419,12 +571,8 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
     const mounts = await readFile("/proc/mounts", "utf8").catch(() => null);
     if (mounts === null) windowsDriveReadable = null;
     else {
-      for (const line of mounts.split(/\r?\n/u)) {
-        const fields = line.split(/\s+/u);
-        const mountPoint = fields[1]?.replaceAll("\\040", " ").replaceAll("\\011", "\t");
-        if ((fields[2] === "9p" || fields[2] === "drvfs") && mountPoint !== undefined) {
-          if (await canRead(mountPoint)) windowsDriveReadable = true;
-        }
+      for (const mountPoint of windowsMountPoints(mounts)) {
+        if (await canRead(mountPoint)) windowsDriveReadable = true;
       }
     }
     let interop: string | null = null;
@@ -481,8 +629,9 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
     try {
       await access(socket, constants.W_OK);
       writableSockets.push(socket);
-    } catch {
-      // Missing and protected sockets are safe for this user.
+    } catch (error) {
+      if (!["ENOENT", "EACCES"].includes(errorCode(error) ?? "")) throw error;
+      // A missing or access-protected socket is not writable by this account.
     }
   }
   const writableInstallPaths: string[] = [];
@@ -599,7 +748,13 @@ async function openOwned(directories: readonly string[]): Promise<void> {
         if (handle === null) return;
         try {
           const current = await handle.stat();
-          if (current.dev !== info.dev || current.ino !== info.ino) return;
+          if (
+            current.uid !== uid ||
+            current.nlink !== info.nlink ||
+            current.dev !== info.dev ||
+            current.ino !== info.ino
+          )
+            return;
           if (current.gid !== gid) await handle.chown(uid, gid);
           if ((current.mode & 0o7777) !== 0o2770) await handle.chmod(0o2770);
         } finally {
@@ -616,7 +771,13 @@ async function openOwned(directories: readonly string[]): Promise<void> {
       if (handle === null) return;
       try {
         const current = await handle.stat();
-        if (current.dev !== info.dev || current.ino !== info.ino) return;
+        if (
+          current.uid !== uid ||
+          current.nlink !== info.nlink ||
+          current.dev !== info.dev ||
+          current.ino !== info.ino
+        )
+          return;
         if (current.gid !== gid) await handle.chown(uid, gid);
         if ((current.mode & 0o7777) !== desired) await handle.chmod(desired);
       } finally {
@@ -643,7 +804,7 @@ async function main(): Promise<void> {
   }
   if (frame.op === "find") {
     const rows = await marked(frame.marker, frame.directories);
-    process.stdout.write(rows.map((row) => String(row.pid)).join("\n"));
+    process.stdout.write(rows.map((row) => `${String(row.pid)}:${row.start}`).join("\n"));
     return;
   }
   if (frame.op === "open") {

@@ -95,7 +95,7 @@ export function processRemover(control: ProcessControl): ResourceRemover {
     return (await control.inspect(pid))?.generation !== generation;
   };
   const directoriesOf = (resource: ResourceRecord): readonly string[] => {
-    const value = resource.meta["directories"];
+    const value = resource.meta?.["directories"];
     if (!Array.isArray(value)) return [];
     const directories: string[] = [];
     for (const one of value as unknown[]) {

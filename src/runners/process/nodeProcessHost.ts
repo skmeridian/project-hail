@@ -79,6 +79,8 @@ export interface NodeProcessHostOptions {
   readonly killConfirmMs?: number;
   /** The host's own environment, for locating Windows itself. Default: `process.env`. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+  /** Replaces run-as control calls for failure-path tests. */
+  readonly runAsCall?: typeof callRunAs;
 }
 
 /** A {@link ProcessHost} that can also account for what it still has running. */
@@ -202,6 +204,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
   const lookBeforeKillMs = options.lookBeforeKillMs ?? (platform === "win32" ? 0 : 2_000);
   const killConfirmMs = options.killConfirmMs ?? 10_000;
   const hostEnv = options.hostEnv ?? process.env;
+  const runAsCall = options.runAsCall ?? callRunAs;
 
   /** Processes started during the run whose working directory is still inside one of the job's own. */
   async function cwdStrays(
@@ -252,6 +255,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const startedAt = clock.now().getTime();
     let child: ChildProcess;
+    let runAsNonce: string | undefined;
     // Under another user the control pipe, not a signal, ends the tree: sudo is not signalable.
     let heldStdin = false;
     try {
@@ -268,6 +272,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         if (!isRunMarker(marker)) return neverStarted({ launchError: "the run has no marker" });
         const nodePath = spec.runAs.node ?? process.execPath;
         const launcher = spec.runAs.launcher ?? shippedLauncherPath();
+        runAsNonce = randomUUID();
         child = nodeSpawn(
           spec.runAs.sudo ?? "sudo",
           ["-n", "-u", spec.runAs.user, "--", nodePath, launcher],
@@ -291,6 +296,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
             env: Object.entries(start.env),
             ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
             marker,
+            nonce: runAsNonce,
           }),
         );
       } else {
@@ -344,8 +350,20 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
       // The launcher's own notice is the host's business, not the child's output. It carries
       // this run's nonce, which the child never sees, so a child cannot fake it.
       if (!useJob || line !== jobNotice) {
-        if (spec.runAs !== undefined && line.startsWith("hail launcher: could not start ")) {
-          launchError = line;
+        if (spec.runAs !== undefined && runAsNonce !== undefined) {
+          if (line === `hail launcher:${runAsNonce}: started`) {
+            runAsStarted = true;
+            return;
+          }
+          if (line.startsWith(`hail launcher:${runAsNonce}: could not start `)) {
+            launchError = line.slice(`hail launcher:${runAsNonce}: `.length);
+            return;
+          }
+          if (line.startsWith(`hail launcher:${runAsNonce}: `)) {
+            // Anything else it says is for the log, without the nonce.
+            deliver(stderrListeners, line.replace(`:${runAsNonce}`, ""));
+            return;
+          }
         }
         deliver(stderrListeners, line);
         return;
@@ -360,6 +378,7 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
     let settled = false;
     let exitCode: number | null = null;
     let launchError: string | undefined;
+    let runAsStarted = spec.runAs === undefined;
     let stdoutBytes = 0;
     let stdoutTruncated = false;
     let stderrBytes = 0;
@@ -466,6 +485,15 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
 
     const settle = (): void => {
       if (settled) return;
+      if (
+        spec.runAs !== undefined &&
+        !runAsStarted &&
+        reason === null &&
+        launchError === undefined
+      ) {
+        launchError =
+          "workspace.run_as did not start the program; check the sudo rule with sudo -n -l as the agent user";
+      }
       settled = true;
       for (const handle of timers) handle.cancel();
       timers.clear();
@@ -517,28 +545,33 @@ export function createNodeProcessHost(options: NodeProcessHostOptions = {}): Nod
         if (spec.runAs === undefined) await killer.killGroup(pid);
         const rows = await look();
         if (spec.runAs !== undefined) {
-          const reaped = await callRunAs({
-            user: spec.runAs.user,
+          // The same launcher that started the run: the sudo rule names exactly that one.
+          const { user, node, launcher, sudo } = spec.runAs;
+          const target = {
+            user,
+            ...(node === undefined ? {} : { nodePath: node }),
+            ...(launcher === undefined ? {} : { launcherPath: launcher }),
+            ...(sudo === undefined ? {} : { sudo }),
+          };
+          const reaped = await runAsCall({
+            ...target,
             frame: { op: "reap", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
             timeoutMs: 180_000,
           }).catch(() => null);
-          const found = await callRunAs({
-            user: spec.runAs.user,
+          const found = await runAsCall({
+            ...target,
             frame: { op: "find", marker: spec.env[RUN_MARKER_ENV] ?? "", directories },
             timeoutMs: 30_000,
           }).catch(() => null);
           if (reaped?.code !== 0 || found?.code !== 0 || (found?.stdout.trim().length ?? 0) > 0) {
             killFailed = true;
           }
-          if (
-            (
-              await callRunAs({
-                user: spec.runAs.user,
-                frame: { op: "open", directories },
-                timeoutMs: 180_000,
-              })
-            ).code !== 0
-          ) {
+          const opened = await runAsCall({
+            ...target,
+            frame: { op: "open", directories },
+            timeoutMs: 180_000,
+          });
+          if (opened.code !== 0) {
             launchError = `workspace.run_as could not repair directory permissions under ${directories.join(", ")}; check systemd RestrictSUIDSGID and the run_as drop-in`;
             killFailed = true;
           }

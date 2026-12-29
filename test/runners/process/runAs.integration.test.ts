@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -14,10 +16,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 import { encodeFrame, parseProbeReport } from "../../../src/runners/process/runAs.js";
 import { callRunAs } from "../../../src/runners/process/runAsCall.js";
+import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
+import { RUN_MARKER_ENV } from "../../../src/runners/process/marker.js";
 import { shareAgentTree, shareHostObjects } from "../../../src/workspace/agentTree.js";
 
 const account = process.env["HAIL_TEST_RUN_AS"];
@@ -64,46 +68,141 @@ function startLongRun(marker: string): ChildProcessWithoutNullStreams {
       cwd: "/tmp",
       env: [["PATH", "/usr/bin:/bin"]],
       marker,
+      nonce: randomUUID(),
     }),
   );
   return child;
 }
 
-async function waitForMarker(marker: string, present: boolean): Promise<void> {
+async function waitForMarker(marker: string, present: boolean): Promise<number | undefined> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const result = invoke({ op: "find", marker });
-    if (result.stdout.trim().length > 0 === present) return;
+    const first = result.stdout.trim().split("\n")[0];
+    if (result.stdout.trim().length > 0 === present) {
+      const pid = first?.split(":")[0];
+      return pid !== undefined && /^\d+$/u.test(pid) ? Number(pid) : undefined;
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.fail(`marker ${present ? "did not appear" : "did not disappear"}`);
 }
 
+function isRunning(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    return !stat
+      .slice(stat.lastIndexOf(")") + 1)
+      .trim()
+      .startsWith("Z ");
+  } catch {
+    return false;
+  }
+}
+
 describe("run_as Linux integration", { skip: !available }, () => {
+  // The clean-up opens a run's folder and ends what works in it, so a run never gets /tmp itself.
+  const work = available ? mkdtempSync(path.join(tmpdir(), "hail-run-as-cwd-")) : "";
+  if (available) chmodSync(work, 0o2777);
+  after(() => {
+    if (work !== "") rmSync(work, { recursive: true, force: true });
+  });
+
+  it("consumes the start nonce and does not mistake program stderr for launcher output", async () => {
+    const host = createNodeProcessHost();
+    const marker = `run-${process.pid}-nonce`;
+    const child = host.spawn({
+      command: node,
+      args: [
+        "-e",
+        "process.stderr.write('hail launcher: could not start fake: text\\n');process.exit(0)",
+      ],
+      cwd: work,
+      env: { PATH: "/usr/bin:/bin", [RUN_MARKER_ENV]: marker },
+      runAs: { user: account ?? "", node, launcher },
+    });
+    const stderr: string[] = [];
+    child.onStderrLine((line) => stderr.push(line));
+    const exit = await child.exited;
+    assert.equal(exit.launchError, undefined);
+    assert.equal(exit.exitCode, 0);
+    assert.deepEqual(stderr, ["hail launcher: could not start fake: text"]);
+    await host.killAll();
+  });
+
+  it("keeps the leader exit status when SIGKILL cleanup cannot reap", async () => {
+    const host = createNodeProcessHost({
+      runAsCall: async (input) => {
+        if (input.frame.op === "reap") {
+          return { code: 1, stdout: "", stderr: "reap failed", timedOut: false };
+        }
+        if (input.frame.op === "find") {
+          return { code: 0, stdout: "12345", stderr: "", timedOut: false };
+        }
+        return callRunAs(input);
+      },
+    });
+    const child = host.spawn({
+      command: node,
+      args: ["-e", "process.stdout.write('ready\\n');setInterval(()=>{},1000)"],
+      cwd: work,
+      env: { PATH: "/usr/bin:/bin", [RUN_MARKER_ENV]: `run-${process.pid}-reap-failure` },
+      runAs: { user: account ?? "", node, launcher },
+    });
+    const ready = new Promise<void>((resolve) =>
+      child.onStdoutLine((line) => {
+        if (line === "ready") resolve();
+      }),
+    );
+    await ready;
+    await child.kill();
+    const exit = await child.exited;
+    assert.equal(exit.exitCode, 137, JSON.stringify(exit));
+    assert.equal(exit.killFailed, true);
+    assert.equal(exit.launchError, undefined);
+    await host.killAll();
+  });
+
   it("keeps markers independent and reaps on pipe close or worker death", async () => {
     const firstMarker = `run-${process.pid}-first`;
     const secondMarker = `run-${process.pid}-second`;
     const first = startLongRun(firstMarker);
     const second = startLongRun(secondMarker);
+    let third: ChildProcessWithoutNullStreams | undefined;
+    const pids: number[] = [];
     try {
-      await waitForMarker(firstMarker, true);
-      await waitForMarker(secondMarker, true);
+      const firstPid = await waitForMarker(firstMarker, true);
+      const secondPid = await waitForMarker(secondMarker, true);
+      if (firstPid !== undefined) pids.push(firstPid);
+      if (secondPid !== undefined) pids.push(secondPid);
       assert.equal(invoke({ op: "reap", marker: firstMarker }).code, 0);
       await waitForMarker(firstMarker, false);
+      assert.ok(firstPid === undefined || !isRunning(firstPid));
       await waitForMarker(secondMarker, true);
       second.stdin.end();
       await new Promise<void>((resolve) => second.once("exit", () => resolve()));
       await waitForMarker(secondMarker, false);
+      assert.ok(secondPid === undefined || !isRunning(secondPid));
 
       const thirdMarker = `run-${process.pid}-worker-kill`;
-      const third = startLongRun(thirdMarker);
-      await waitForMarker(thirdMarker, true);
+      third = startLongRun(thirdMarker);
+      const thirdPid = await waitForMarker(thirdMarker, true);
+      if (thirdPid !== undefined) pids.push(thirdPid);
       third.kill("SIGKILL");
       await waitForMarker(thirdMarker, false);
+      assert.ok(thirdPid === undefined || !isRunning(thirdPid));
     } finally {
+      for (const marker of [firstMarker, secondMarker, `run-${process.pid}-worker-kill`])
+        invoke({ op: "reap", marker });
+      for (const pid of pids) {
+        if (existsSync(`/proc/${String(pid)}`))
+          spawnSync("sudo", ["-n", "-u", account ?? "", "--", "kill", "-KILL", String(pid)]);
+      }
       first.stdin.destroy();
       second.stdin.destroy();
+      third?.stdin.destroy();
       first.kill("SIGKILL");
       second.kill("SIGKILL");
+      third?.kill("SIGKILL");
     }
   });
 
@@ -134,6 +233,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         ],
         stdin: "stdin-ok",
         marker,
+        nonce: randomUUID(),
       });
       assert.equal(run.code, 7);
       assert.match(run.stdout, /env-ok\|stdin-ok/u);
@@ -150,6 +250,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: root,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-umask`,
+        nonce: randomUUID(),
       });
       assert.equal(umaskRun.code, 0, umaskRun.stderr);
       assert.equal(statSync(umaskFile).mode & 0o060, 0o060);
@@ -174,6 +275,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: root,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-open`,
+        nonce: randomUUID(),
       });
       assert.equal(createPrivate.code, 0, createPrivate.stderr);
       const opened = invoke({ op: "open", directories: [root] });
@@ -192,6 +294,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
           cwd: root,
           env: [["PATH", "/usr/bin:/bin"]],
           marker: `run-${process.pid}-timeout`,
+          nonce: randomUUID(),
         },
       });
       assert.equal(timed.timedOut, true);
@@ -234,6 +337,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: checkout,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-first-object-read`,
+        nonce: randomUUID(),
       });
       assert.equal(firstObjectRead.code, 0, firstObjectRead.stderr);
       assert.equal(firstObjectRead.stdout, "object");
@@ -252,6 +356,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: checkout,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-exec`,
+        nonce: randomUUID(),
       });
       assert.equal(executableRun.code, 0, executableRun.stderr);
       assert.equal(executableRun.stdout, "executable-ok");
@@ -262,6 +367,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: checkout,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-package-read`,
+        nonce: randomUUID(),
       });
       assert.equal(packageRead.code, 0, packageRead.stderr);
       assert.equal(packageRead.stdout, "module\n");
@@ -292,6 +398,7 @@ describe("run_as Linux integration", { skip: !available }, () => {
         cwd: checkout,
         env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]],
         marker: `run-${process.pid}-b`,
+        nonce: randomUUID(),
       });
       assert.equal(agentCommit.code, 0, agentCommit.stderr);
       assert.match(

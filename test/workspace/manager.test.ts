@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { CHECKOUT_OF } from "../../src/core/types.js";
 import { MirrorCache } from "../../src/workspace/cache.js";
 import { KeyedLock } from "../../src/workspace/lock.js";
-import { GitWorkspaceManager } from "../../src/workspace/manager.js";
+import { ensureAgentDirectory, GitWorkspaceManager } from "../../src/workspace/manager.js";
 import { isInside, resolveWorkRoot } from "../../src/workspace/paths.js";
 import { pathExists } from "../../src/workspace/remove.js";
 import type { WorkspacePolicy, WorkspaceRequest } from "../../src/workspace/types.js";
@@ -104,6 +114,23 @@ describe("GitWorkspaceManager", () => {
     mainSha = await root.git.text(["rev-parse", "main"], { cwd: origin.seed });
     await origin.branch("topic", "main");
     topicSha = await origin.commit("topic", { "src/widget.txt": "v1\n" }, "add a widget");
+  });
+
+  it("replaces a linked home without changing the host directory mode", async () => {
+    const parent = path.join(root.dir, "link-guard");
+    const home = path.join(parent, "home");
+    const hostTarget = path.join(root.dir, "protected-host-directory");
+    await mkdir(parent, { recursive: true });
+    await mkdir(hostTarget, { recursive: true });
+    await chmod(hostTarget, 0o0711);
+    await symlink(hostTarget, home);
+    await ensureAgentDirectory(home, parent);
+    assert.equal((await lstat(home)).isDirectory(), true);
+    assert.equal((await lstat(home)).isSymbolicLink(), false);
+    assert.equal((await lstat(home)).mode & 0o7777, 0o2770);
+    assert.equal((await lstat(hostTarget)).mode & 0o7777, 0o0711);
+    await rm(parent, { recursive: true, force: true });
+    await rm(hostTarget, { recursive: true, force: true });
   });
   after(async () => {
     await root.dispose();

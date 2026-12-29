@@ -5,10 +5,28 @@
  * second owner. Symlinks are never followed.
  */
 import { constants } from "node:fs";
+import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, readdir, chmod, open } from "node:fs/promises";
 import path from "node:path";
 
 const DIR_MODE = 0o2770;
+
+/** The opened handle must still be the owned, single-link object seen by lstat. */
+export function isSameOwnedObject(
+  before: Stats,
+  current: Stats | BigIntStats,
+  uid: number,
+  directory: boolean,
+): boolean {
+  return (
+    Number(current.uid) === uid &&
+    Number(current.dev) === before.dev &&
+    Number(current.ino) === before.ino &&
+    Number(current.nlink) === before.nlink &&
+    (directory ? current.isDirectory() : current.isFile() && current.nlink === 1)
+  );
+}
 
 type Kind = "dir" | "file" | "link" | "drop";
 
@@ -38,28 +56,36 @@ async function walk(dir: string, each: (file: string, kind: Kind) => Promise<voi
  * their contents remain readable without changing their shared mode.
  */
 export async function shareAgentTree(root: string): Promise<void> {
-  const info = await lstat(root).catch(() => null);
+  const info = await lstat(root, { bigint: false }).catch(() => null);
   if (info?.isDirectory() !== true) return;
   await walk(root, async (file, kind) => {
     if (kind === "link" || kind === "drop") return;
     if (kind === "dir") {
-      const current = await lstat(file).catch(() => null);
+      const current = await lstat(file, { bigint: false }).catch(() => null);
       if (current === null || current.uid !== process.getuid?.()) return;
-      await chmodNoFollow(file, DIR_MODE);
+      await chmodNoFollow(file, DIR_MODE, current, false);
       return;
     }
-    const current = await lstat(file).catch(() => null);
+    const current = await lstat(file, { bigint: false }).catch(() => null);
     if (current === null || current.uid !== process.getuid?.() || current.nlink !== 1) return;
     const executable = (current.mode & 0o0100) !== 0 ? 0o0010 : 0;
     const desired = (current.mode & 0o7000) | 0o660 | (current.mode & 0o0100) | executable;
-    if ((current.mode & 0o7777) !== desired) await chmodNoFollow(file, desired);
+    if ((current.mode & 0o7777) !== desired) await chmodNoFollow(file, desired, current, true);
   });
 }
 
-async function chmodNoFollow(file: string, mode: number): Promise<void> {
+async function chmodNoFollow(
+  file: string,
+  mode: number,
+  before: Stats,
+  singleLink: boolean,
+): Promise<void> {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const current = await handle.stat({ bigint: false });
+    const uid = process.getuid?.();
+    if (uid === undefined || !isSameOwnedObject(before, current, uid, !singleLink)) return;
     await handle.chmod(mode);
   } catch (error) {
     if (
@@ -86,11 +112,18 @@ function keptMode(mode: number, low: number): number {
   return (mode & 0o7700) | low;
 }
 
-/** Owner keeps its bits. Group and other lose read and write; other may execute. */
+/**
+ * What a host directory on the way to the objects allows others: walk through
+ * it, nothing else. The group gets the same, because the kernel looks only at
+ * the group's bits for an agent user that is in the directory's group.
+ */
+const TRAVERSE = 0o011;
+
+/** Owner keeps its bits. Group and other lose read and write and may walk through. */
 async function traverseOnly(dir: string): Promise<void> {
   const info = await lstat(dir).catch(() => null);
   if (info?.isDirectory() !== true) return;
-  await chmod(dir, keptMode(info.mode, 0o001)).catch(() => undefined);
+  await chmod(dir, keptMode(info.mode, TRAVERSE)).catch(() => undefined);
 }
 
 /** Makes siblings of the one path component private before opening the next component. */
@@ -98,8 +131,16 @@ async function lockSiblings(dir: string, keep: string): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (entry.name === keep || entry.isSymbolicLink()) continue;
+    const sibling = path.join(dir, entry.name);
+    const info = await lstat(sibling).catch(() => null);
+    const open = info === null ? null : info.mode & 0o077;
+    // Private already. Writing it again could undo another job that opens it right now.
+    if (open === 0) continue;
+    // Another job's folder that was opened to be walked through, and no further.
+    if (path.basename(dir) === "jobs" && info?.isDirectory() === true && open === TRAVERSE)
+      continue;
     const mode = entry.isDirectory() ? 0o700 : 0o600;
-    await chmod(path.join(dir, entry.name), mode).catch(() => undefined);
+    await chmod(sibling, mode).catch(() => undefined);
   }
 }
 
@@ -107,8 +148,7 @@ async function lockSiblings(dir: string, keep: string): Promise<void> {
  * Lets the agent read the host's git objects and nothing else beside them.
  * Each directory from `hostRoot` to the git dir can be walked through but
  * not listed, and every sibling on that path becomes owner-only. Object
- * files stay world-readable and not writable. The group is cleared so a
- * shared group cannot write the host root. Symlinks are not followed.
+ * files stay readable and not writable, for a shared group too. Symlinks are not followed.
  */
 export async function shareHostObjects(hostRoot: string, gitDir: string): Promise<void> {
   const objects = path.join(gitDir, "objects");
@@ -126,7 +166,7 @@ export async function shareHostObjects(hostRoot: string, gitDir: string): Promis
     if (kind === "link" || kind === "drop") return;
     const info = await lstat(file).catch(() => null);
     if (info === null) return;
-    const low = kind === "dir" ? 0o005 : 0o004;
+    const low = kind === "dir" ? 0o055 : 0o044;
     await chmod(file, keptMode(info.mode, low)).catch(() => undefined);
   });
 }

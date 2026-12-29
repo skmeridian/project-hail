@@ -72,6 +72,7 @@ export interface RunAsCommand {
   readonly env: readonly (readonly [string, string])[];
   readonly stdin?: string;
   readonly marker: string;
+  readonly nonce: string;
 }
 
 export interface RunAsMarker {
@@ -146,10 +147,11 @@ function isPlain(value: unknown): value is string {
 }
 
 function parseRun(value: Record<string, unknown>): RunAsCommand | null {
-  const { command, args, cwd, env, stdin, marker, directories } = value;
+  const { command, args, cwd, env, stdin, marker, nonce, directories } = value;
   if (!isPlain(command) || command.length === 0) return null;
   if (!isPlain(cwd) || !path.isAbsolute(cwd)) return null;
   if (!isPlain(marker) || !isRunMarker(marker)) return null;
+  if (!isPlain(nonce) || !/^[a-f0-9-]{36}$/u.test(nonce)) return null;
   if (
     directories !== undefined &&
     (!Array.isArray(directories) ||
@@ -176,6 +178,7 @@ function parseRun(value: Record<string, unknown>): RunAsCommand | null {
     env: pairs,
     ...(stdin === undefined ? {} : { stdin }),
     marker,
+    nonce,
   };
 }
 
@@ -399,6 +402,9 @@ export function runAsRefusal(report: ProbeReport): string | null {
   if (report.sudoRule === "allowed") {
     return "the agent user has a sudo rule of its own. Remove that rule so it cannot change identity";
   }
+  if (report.sudoRule === "unknown") {
+    return "the sudo rule could not be checked. As the agent user, run sudo -n -l and confirm the exact launcher rule before starting this worker";
+  }
   const install = report.writableInstallPaths ?? [];
   if (install.length > 0) {
     return `the agent user can write Hail installation path(s) ${install.join(", ")}. Make these paths owned by the worker and not writable by the agent user`;
@@ -428,6 +434,30 @@ export function runAsRefusal(report: ProbeReport): string | null {
   if (!report.protectedHardlinks)
     return "the kernel must set /proc/sys/fs/protected_hardlinks to 1";
   return null;
+}
+
+/** Windows-backed 9p/drvfs mount points from `/proc/mounts` text. */
+export function windowsMountPoints(text: string): readonly string[] {
+  const selected: string[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const fields = line.trim().split(/\s+/u);
+    const mountPoint = fields[1];
+    const type = fields[2];
+    const options = fields[3]?.split(",") ?? [];
+    if (mountPoint === undefined || (type !== "9p" && type !== "drvfs")) continue;
+    const decoded = mountPoint.replace(/\\([0-7]{3})/gu, (_match, octal: string) =>
+      String.fromCharCode(Number.parseInt(octal, 8)),
+    );
+    if (
+      decoded === "/usr/lib/wsl/drivers" &&
+      type === "9p" &&
+      options.includes("ro") &&
+      options.some((option) => /^aname=drivers(?:;|$)/u.test(option))
+    )
+      continue;
+    selected.push(decoded);
+  }
+  return selected;
 }
 
 /** Why sudo cannot change identity when the service manager forbids it. */

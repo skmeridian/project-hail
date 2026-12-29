@@ -13,7 +13,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { shareAgentTree, shareHostObjects } from "../../src/workspace/agentTree.js";
+import {
+  isSameOwnedObject,
+  shareAgentTree,
+  shareHostObjects,
+} from "../../src/workspace/agentTree.js";
 
 function temp(): string {
   return mkdtempSync(path.join(tmpdir(), "hail-tree-"));
@@ -42,6 +46,23 @@ describe(
       }
     });
 
+    it("rejects an opened link that replaced the file seen by lstat", () => {
+      const dir = temp();
+      try {
+        const original = path.join(dir, "original");
+        const target = path.join(dir, "target");
+        const swapped = path.join(dir, "swapped");
+        writeFileSync(original, "owned");
+        writeFileSync(target, "other");
+        const before = lstatSync(original);
+        symlinkSync(target, swapped);
+        const after = lstatSync(swapped);
+        assert.equal(isSameOwnedObject(before, after, process.getuid?.() ?? -1, false), false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("shares a checkout with the group and opens only git objects beside it", async () => {
       const dir = temp();
       try {
@@ -60,15 +81,38 @@ describe(
         );
         assert.equal(lstatSync(repo).mode & 0o7777, 0o2770);
         assert.equal(lstatSync(path.join(repo, "file")).mode & 0o666, 0o660);
-        assert.equal(lstatSync(path.join(dir, "host")).mode & 0o007, 0o001);
+        assert.equal(lstatSync(path.join(dir, "host")).mode & 0o077, 0o011);
         assert.equal(lstatSync(path.join(dir, "host", "transcripts")).mode & 0o077, 0);
         assert.equal(
           lstatSync(path.join(dir, "host", "jobs", "one", "git", "config")).mode & 0o077,
           0,
         );
-        assert.equal(lstatSync(path.join(objects, "cd")).mode & 0o007, 0o004);
+        assert.equal(lstatSync(path.join(objects, "cd")).mode & 0o077, 0o044);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps an already opened sibling job readable when another job shares its objects", async () => {
+      const host = temp();
+      try {
+        const firstObjects = path.join(host, "jobs", "one", "git", "objects");
+        const secondObjects = path.join(host, "jobs", "two", "git", "objects");
+        mkdirSync(firstObjects, { recursive: true });
+        mkdirSync(secondObjects, { recursive: true });
+        const object = path.join(firstObjects, "ab", "cd");
+        mkdirSync(path.dirname(object), { recursive: true });
+        writeFileSync(object, "object");
+        const unopened = path.join(host, "jobs", "three");
+        mkdirSync(unopened);
+        chmodSync(unopened, 0o2770);
+        await shareHostObjects(host, path.join(host, "jobs", "one", "git"));
+        await shareHostObjects(host, path.join(host, "jobs", "two", "git"));
+        assert.equal(lstatSync(path.join(host, "jobs", "one")).mode & 0o077, 0o011);
+        assert.equal(lstatSync(path.join(host, "jobs", "two")).mode & 0o077, 0o011);
+        assert.equal(lstatSync(unopened).mode & 0o077, 0);
+      } finally {
+        rmSync(host, { recursive: true, force: true });
       }
     });
   },

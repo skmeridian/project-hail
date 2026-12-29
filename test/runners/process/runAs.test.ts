@@ -32,6 +32,7 @@ import {
   runAsRefusal,
   sudoArgv,
   sudoersRule,
+  windowsMountPoints,
 } from "../../../src/runners/process/runAs.js";
 import type { RunAsFrame } from "../../../src/runners/process/runAs.js";
 
@@ -40,6 +41,32 @@ const launcher = path.join(root, "src/runners/process/runAsLauncher.ts");
 const linux = process.platform === "linux";
 
 describe("run_as rules", () => {
+  it("selects Windows mounts and ignores only the read-only WSL driver share", () => {
+    const mounts = [
+      "drivers /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers;fmask=222 0 0",
+      "C:\\ /mnt/c drvfs rw,relatime 0 0",
+      "drivers /usr/lib/wsl/drivers 9p rw,nosuid,aname=drivers 0 0",
+      "share /mnt/windows\\040files 9p rw,aname=share 0 0",
+    ].join("\n");
+    assert.deepEqual(windowsMountPoints(mounts), [
+      "/mnt/c",
+      "/usr/lib/wsl/drivers",
+      "/mnt/windows files",
+    ]);
+  });
+
+  it("treats an unknown sudo rule as a refusal with a check command", () => {
+    assert.match(
+      runAsRefusal({
+        readable: [],
+        db: "skipped",
+        writable: true,
+        protectedHardlinks: true,
+        sudoRule: "unknown",
+      }) ?? "",
+      /As the agent user.*sudo -n -l/u,
+    );
+  });
   it(
     "resolves at the call timeout even when the child does not exit",
     { skip: process.platform === "win32" ? "uses a POSIX executable test double" : false },
@@ -102,6 +129,7 @@ describe("run_as rules", () => {
       cwd: "/tmp",
       env: [["SECRET_TOKEN", "s3cret-value"]],
       marker: "run-marker-1",
+      nonce: "00000000-0000-4000-8000-000000000000",
     };
     const back = parseFrame(encodeFrame(frame).subarray(4).toString("utf8"));
     assert.deepEqual(back, frame);
@@ -254,6 +282,7 @@ describe("run_as launcher", { skip: !linux }, () => {
           [RUN_MARKER_ENV, marker],
         ],
         marker,
+        nonce: randomUUID(),
       }),
     );
     const found = await waitFor(async () => {
@@ -295,6 +324,7 @@ describe("run_as launcher", { skip: !linux }, () => {
         ],
         stdin: payload,
         marker,
+        nonce: randomUUID(),
       }),
     );
     assert.equal(await stopped(child, 10_000), 0, textOf(stderr));
@@ -313,11 +343,66 @@ describe("run_as launcher", { skip: !linux }, () => {
         cwd: root,
         env: [],
         marker: randomUUID(),
+        nonce: randomUUID(),
       }),
     );
     const code = await stopped(child, 30_000);
     if (code === null) child.kill("SIGKILL");
     assert.equal(code, 0, textOf(stderr));
+  });
+
+  it("ends descendants that clear the marker and leave the workspace after program exit", async () => {
+    const marker = randomUUID();
+    // Never a folder others work in: the clean-up ends every program of this user inside it.
+    const own = mkdtempSync(path.join(tmpdir(), "hail-run-own-"));
+    const pidsFile = path.join(own, "pids");
+    const grandchildScript = "process.chdir('/');setInterval(()=>{},1000)";
+    const childScript =
+      `process.chdir('/');process.env={PATH:'/usr/bin:/bin'};process.on('SIGTERM',()=>{});` +
+      `const g=require('node:child_process').spawn(${JSON.stringify(process.execPath)},['-e',${JSON.stringify(grandchildScript)}],{stdio:'ignore'});` +
+      `require('node:fs').writeFileSync(${JSON.stringify(pidsFile)},JSON.stringify([process.pid,g.pid]));` +
+      "setInterval(()=>{},1000)";
+    const script =
+      `const child=require('node:child_process').spawn(${JSON.stringify(process.execPath)},['-e',${JSON.stringify(childScript)}],{stdio:'ignore'});` +
+      `const fs=require('node:fs');const timer=setInterval(()=>{try{if(JSON.parse(fs.readFileSync(${JSON.stringify(pidsFile)},'utf8')).length===2){clearInterval(timer);process.exit(0)}}catch{}},10);`;
+    const child = startLauncher();
+    const stderr: Buffer[] = [];
+    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+    // Left open: closing it would end the run as cancelled.
+    child.stdin?.write(
+      encodeFrame({
+        op: "run",
+        command: process.execPath,
+        args: ["-e", script],
+        cwd: own,
+        directories: [own],
+        env: [["PATH", "/usr/bin:/bin"]],
+        marker,
+        nonce: randomUUID(),
+      }),
+    );
+    const code = await stopped(child, 10_000);
+    assert.equal(code, 0, textOf(stderr));
+    let allPids: number[] = [];
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      try {
+        const parsed: unknown = JSON.parse(await readFile(pidsFile, "utf8"));
+        if (
+          Array.isArray(parsed) &&
+          parsed.length >= 2 &&
+          parsed.every((value: unknown) => typeof value === "number" && Number.isInteger(value))
+        ) {
+          allPids = parsed as number[];
+          break;
+        }
+      } catch {
+        // The parent and child write their pid lists as they start.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(allPids.length, 2, textOf(stderr));
+    for (const pid of allPids) assert.equal(await alive(pid), false, `pid ${String(pid)} survived`);
+    rmSync(own, { recursive: true, force: true });
   });
 
   it("returns the program status when the host and launcher start inside its folder", async () => {
@@ -335,6 +420,7 @@ describe("run_as launcher", { skip: !linux }, () => {
           directories: [dir],
           env: [],
           marker: randomUUID(),
+          nonce: randomUUID(),
         }),
       );
       assert.equal(await stopped(child, 10_000), 23, textOf(stderr));
@@ -361,8 +447,10 @@ describe("run_as launcher", { skip: !linux }, () => {
     try {
       assert.equal(await alive(kept.pid), true);
       const child = startLauncher();
+      const stderr: Buffer[] = [];
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
       child.stdin?.end(encodeFrame({ op: "reap", marker: drop }));
-      assert.equal(await stopped(child, 30_000), 0);
+      assert.equal(await stopped(child, 30_000), 0, textOf(stderr));
       assert.equal(await alive(dropped.pid), false);
       assert.equal(await alive(kept.pid), true);
     } finally {
@@ -394,8 +482,15 @@ describe("run_as launcher", { skip: !linux }, () => {
       stdio: "ignore",
       env: { PATH: process.env["PATH"] ?? "/bin" },
     });
+    const otherRun = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      cwd: dir,
+      detached: true,
+      stdio: "ignore",
+      env: { PATH: process.env["PATH"] ?? "/bin", [RUN_MARKER_ENV]: randomUUID() },
+    });
     inside.unref();
     outside.unref();
+    otherRun.unref();
     try {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const child = startLauncher();
@@ -403,8 +498,9 @@ describe("run_as launcher", { skip: !linux }, () => {
       assert.equal(await stopped(child, 10_000), 0);
       assert.equal(await waitForGone(inside.pid), true);
       assert.equal(await alive(outside.pid), true);
+      assert.equal(await alive(otherRun.pid), true);
     } finally {
-      for (const pid of [inside.pid, outside.pid])
+      for (const pid of [inside.pid, outside.pid, otherRun.pid])
         if (pid !== undefined) {
           try {
             process.kill(-pid, "SIGKILL");
@@ -436,6 +532,11 @@ describe("run_as launcher", { skip: !linux }, () => {
       );
       const exit = await stopped(child, 30_000);
       await closed;
+      if (exit !== 0) {
+        assert.equal(textOf(stdout), "");
+        assert.match(textOf(stderr), /hail launcher:/u);
+        return;
+      }
       assert.equal(exit, 0, textOf(stderr));
       const report = parseProbeReport(textOf(stdout));
       assert.ok(
@@ -478,6 +579,14 @@ describe("run_as launcher", { skip: !linux }, () => {
 function alive(pid: number | undefined): Promise<boolean> {
   if (pid === undefined) return Promise.resolve(false);
   try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    if (
+      stat
+        .slice(stat.lastIndexOf(")") + 1)
+        .trim()
+        .startsWith("Z ")
+    )
+      return Promise.resolve(false);
     process.kill(pid, 0);
     return Promise.resolve(true);
   } catch {

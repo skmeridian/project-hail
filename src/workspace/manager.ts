@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, open, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { Clock, Logger, ResourceRecord, ResourceTracker } from "../core/types.js";
@@ -376,12 +377,10 @@ export class GitWorkspaceManager implements WorkspaceManager {
     if (this.options.shareWithAgent === true) {
       await shareAgentTree(repoDir);
       await shareHostObjects(layout.hostRoot, path.join(hostDir, "git"));
-      for (const dir of [
-        dirs.agentDir,
-        path.join(dirs.agentDir, "home"),
-        path.join(dirs.agentDir, "tmp"),
-      ]) {
-        await chmod(dir, 0o2770).catch(() => undefined);
+      // A checkout from an earlier version may still have a folder the agent can write.
+      await chmod(dirs.agentDir, 0o2750);
+      for (const dir of [path.join(dirs.agentDir, "home"), path.join(dirs.agentDir, "tmp")]) {
+        await ensureAgentDirectory(dir, dirs.agentDir);
       }
     }
   }
@@ -430,10 +429,33 @@ async function makeScratch(dirs: Dirs, share: boolean): Promise<void> {
   const tmp = path.join(dirs.agentDir, "tmp");
   await mkdir(home, { recursive: true });
   await mkdir(tmp, { recursive: true });
-  await mkdir(path.join(dirs.hostDir, "tmp"), { recursive: true });
+  await mkdir(path.join(dirs.hostDir, "tmp"), { recursive: true, mode: 0o700 });
   if (!share) return;
+  // The agent passes through its folder but cannot replace what the host made in it.
+  await chmod(dirs.agentDir, 0o2750);
   // The kernel copies setgid from the parent but not the group-write bit.
-  for (const dir of [dirs.agentDir, home, tmp]) await chmod(dir, 0o2770);
+  for (const dir of [home, tmp]) await ensureAgentDirectory(dir, dirs.agentDir);
+}
+
+/** An agent can rename entries in its shared parent; validate before host-side chmod. */
+export async function ensureAgentDirectory(target: string, parent: string): Promise<void> {
+  const info = await lstat(target).catch(() => null);
+  if (info === null || !info.isDirectory() || info.uid !== process.getuid?.()) {
+    if (info !== null) await removeTree(parent, target);
+    await mkdir(target, { mode: 0o700 });
+  }
+  const handle = await open(
+    target,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    const current = await handle.stat();
+    if (!current.isDirectory() || current.uid !== process.getuid?.())
+      throw new Error(`workspace directory is not owned by the worker: ${target}`);
+    await handle.chmod(0o2770);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** The remote and its credentials as one value; anonymous when the request has none. */

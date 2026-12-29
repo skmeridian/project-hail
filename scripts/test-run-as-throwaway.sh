@@ -28,6 +28,8 @@ chmod -R a+rX "$test_root"
 launcher_path="$test_root/dist/runners/process/runAsLauncher.js"
 cleanup() {
   sudo systemctl stop hail-run-as-test@agent.service >/dev/null 2>&1 || true
+  sudo pkill -KILL -u "$agent_user" >/dev/null 2>&1 || true
+  sudo pkill -KILL -u "$worker_user" >/dev/null 2>&1 || true
   rm -rf "$test_root"
   sudo rm -f /etc/systemd/system/hail-run-as-test@.service
   sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/run-as.conf
@@ -48,9 +50,9 @@ printf '%s ALL=(%s) NOPASSWD: %s %s\n' "$worker_user" "$agent_user" "$node_path"
 sudo chmod 0440 /etc/sudoers.d/hail-run-as-test
 sudo visudo -cf /etc/sudoers.d/hail-run-as-test
 test_log="$test_root/test.tap"
-if ! (cd "$test_root" && sudo -u "$worker_user" -- env HOME="/home/$worker_user" \
-  HAIL_TEST_RUN_AS="$agent_user" "$node_path" --import tsx --test --test-reporter=tap \
-  "$test_root/test/runners/process/runAs.integration.test.ts") >"$test_log" 2>&1; then
+if ! (cd "$test_root" && timeout 240 sudo -u "$worker_user" -- env HOME="/home/$worker_user" \
+  HAIL_TEST_RUN_AS="$agent_user" "$node_path" --import tsx --test --test-timeout=60000 \
+  --test-force-exit --test-reporter=tap "$test_root/test/runners/process/runAs.integration.test.ts") >"$test_log" 2>&1; then
   cat "$test_log" >&2
   exit 1
 fi
