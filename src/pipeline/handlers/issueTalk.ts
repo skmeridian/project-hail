@@ -6,11 +6,11 @@ import { isHostError } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
 import type { AccountRole, Read } from "../build/facts.js";
 import { issueReplyText, renderIssueNotice } from "../build/issueNoticeText.js";
-import { issueCommands, judgeReplies } from "../build/issueReply.js";
+import { issueCommands, judgeReplies, replyDigest } from "../build/issueReply.js";
 import type { ReplyComment, ReplyRuling } from "../build/issueReply.js";
 import { MENTION_LEAD } from "../notices.js";
 import type { PlanAnswer } from "../types.js";
-import type { BuildScope } from "./buildFacts.js";
+import type { BuildReading, BuildScope } from "./buildFacts.js";
 import { ownershipLost } from "./common.js";
 import { effect, EffectUnsettledError } from "./effect.js";
 import { requireAbsent } from "./postAbsent.js";
@@ -148,6 +148,13 @@ export async function answerReply(
 const accountOf = (id: IssueCommentView["authorId"]): string | null =>
   id.known ? (id.value ?? "") : null;
 
+/** The words of one comment as they were read. Null: there is no such comment, or it was not read. */
+export function commentDigest({ read }: Pick<BuildReading, "read">, id: string | null) {
+  const comments = read?.kind === "issue" ? read.issue.comments : [];
+  const text = comments.find((comment) => comment.id === id)?.text;
+  return text?.known === true ? replyDigest(text.value.value) : null;
+}
+
 function replyOf(comment: IssueCommentView): ReplyComment | null {
   const { id, text, createdAt, edited } = comment;
   if (!text.known || !createdAt.known) return null;
@@ -156,6 +163,7 @@ function replyOf(comment: IssueCommentView): ReplyComment | null {
     ...{ id, authorId: accountOf(comment.authorId), createdAt: createdAt.value },
     ...{ edited: !unedited, text: text.value.value, truncated: text.value.truncated },
     editorId: unedited || !edited.known ? null : accountOf(comment.editorId),
+    minimized: comment.minimized.known ? comment.minimized.value : null,
   };
 }
 

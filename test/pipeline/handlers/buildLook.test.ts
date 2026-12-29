@@ -141,11 +141,21 @@ async function setup(build: Partial<BuildSettings> = {}, agent: AgentFakeOptions
       const old = views.get(number) ?? assert.fail();
       const comment: IssueCommentView = {
         ...{ id, authorId: known(MAINTAINER_ID), createdAt: at, edited: known(false) },
-        ...{ editorId: known(null), editedAt: unread() },
+        ...{ editorId: known(null), editedAt: unread(), minimized: known(false) },
         ...{ text: known({ value: text, truncated: false }), ...over },
       };
       show({ ...old, comments: [...old.comments, comment] });
       return id;
+    },
+    /** A person changes a comment of their own. */
+    changes: (id: string, text: string, number = 12) => {
+      const old = views.get(number) ?? assert.fail();
+      const comments = old.comments.map((comment) =>
+        comment.id === id
+          ? { ...comment, text: known({ value: text, truncated: false }) }
+          : comment,
+      );
+      show({ ...old, comments });
     },
     gone: (number: number) => {
       source.put({ repo, number }, { kind: "absent" });
@@ -388,7 +398,35 @@ describe("a reply to Hail's question", () => {
     assert.deepEqual([row.questionCommentId, row.nextTryAt], [s.written()[0]?.id, null]);
   });
 
-  it("starts the split that was only proposed", async () => {
+  it("asks again when the answer was changed after the planner had it", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.answers({ ...PLAN, question: "Which colour?" }, PLAN, PLAN);
+    await s.look();
+    const id = s.writes("bot:answer Blue.");
+    await s.look();
+    assert.equal(s.runs(), 2);
+    // The worker died before it stored the plan, and the words changed meanwhile.
+    const { state, revision } = await s.row(12);
+    const before = { planDigest: null, acceptedCommentId: id, acceptedTextDigest: "d".repeat(64) };
+    assert.ok(await s.items.compareAndSet(s.key(12), state, revision, "waiting", before));
+    s.changes(id, "bot:answer Green.");
+    await s.look();
+    assert.equal(s.runs(), 3);
+    assert.ok(s.w.agent.agents.calls[2]?.request.prompt.includes("Green."));
+  });
+
+  it("leaves a minimized comment out", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    await s.look();
+    s.writes("bot:approve", { minimized: known(true) });
+    assert.equal((await s.look()).reason, "build-question");
+    assert.equal((await s.row(12)).state, "question");
+  });
+
+  it("never starts a split that is only proposed, whatever is approved", async () => {
     const s = await setup({ rules: { ...BUILD.rules, whenTooBig: "propose" } });
     s.issue(12);
     const part = { ...PLAN, change: "One half.", estimatedLines: 250 };
@@ -397,10 +435,11 @@ describe("a reply to Hail's question", () => {
       parts: [part, { ...part, change: "The other half." }],
     });
     assert.equal((await s.look()).reason, "build-split-proposed");
+    assert.doesNotMatch(s.written()[0]?.body ?? "", /bot:approve/u);
     s.writes("bot:approve");
     await s.look();
     const row = await s.row(12);
-    assert.deepEqual([row.state, row.parts.length, s.runs()], ["split", 2, 1]);
+    assert.deepEqual([row.state, row.parts.length, s.runs()], ["question", 0, 1]);
   });
 
   it("resumes a stored split by creating ordered child rows", async () => {

@@ -18,6 +18,8 @@ export function planRunId(input: {
   readonly base: string;
   readonly textDigest: string;
   readonly answerId: string | null;
+  /** The words of that answer as they are now: changed ones are another question. */
+  readonly answerDigest?: string | null;
   /** Answers of this round that could not be used. Each one makes the next question a new one. */
   readonly badAnswers?: number;
 }): string {
@@ -39,6 +41,7 @@ export function planRunId(input: {
         input.base,
         input.textDigest,
         input.answerId,
+        input.answerDigest ?? null,
         ...((input.badAnswers ?? 0) === 0 ? [] : [input.badAnswers]),
       ]),
       "utf8",

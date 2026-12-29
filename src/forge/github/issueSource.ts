@@ -15,8 +15,8 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
  * GitHub issue reads for a future builder. The open-issue list and the comment
  * list are one page. The filtered label and title timeline is read to the end, up to a bound; a timeline
  * that stops early leaves the title renames, the title editor and the label
- * appliers unread. The body editor, one page of body edits, and, on the first
- * comment page, the comment editor come from one GraphQL query. An issue nobody
+ * appliers unread. The body editor, one page of body edits, and the
+ * editors of the comments that were read come from one GraphQL query. An issue nobody
  * edited is its author, at creation. "Blocked by" stays unread: nothing here
  * states it. The build look handler reads it for issue facts.
  *
@@ -278,6 +278,7 @@ function commentsOf(items: readonly unknown[]): IssueCommentView[] {
             truncated: body.value.length > COMMENT_TEXT_LIMIT,
           })
         : unread(),
+      minimized: unread(),
     };
   });
 }
@@ -289,7 +290,7 @@ function asList(value: unknown, what: string): readonly unknown[] {
 
 const UNREAD_TOUCH: TextTouch = { editorId: unread(), at: unread() };
 
-const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $comments: Int!) {
+const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $comments: [ID!]!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       lastEditedAt
@@ -302,15 +303,16 @@ const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $co
           editor { ${ACTOR_FIELDS} }
         }
       }
-      comments(first: $comments) {
-        nodes {
-          fullDatabaseId
-          databaseId
-          lastEditedAt
-          author { ${ACTOR_FIELDS} }
-          editor { ${ACTOR_FIELDS} }
-        }
-      }
+    }
+  }
+  nodes(ids: $comments) {
+    ... on IssueComment {
+      fullDatabaseId
+      databaseId
+      lastEditedAt
+      isMinimized
+      author { ${ACTOR_FIELDS} }
+      editor { ${ACTOR_FIELDS} }
     }
   }
 }`;
@@ -409,6 +411,7 @@ interface CommentEdit {
   readonly authorId: Known<string | null>;
   readonly editorId: Known<string | null>;
   readonly editedAt: string | null;
+  readonly minimized: Known<boolean>;
 }
 
 /** Null is the host's answer for a deleted account. Any other shape without an id is unread. */
@@ -443,37 +446,42 @@ function commentDatabaseId(node: JsonRecord): string | null {
   return null;
 }
 
-function parseCommentEdits(issue: JsonRecord): readonly CommentEdit[] {
-  const comments = issue["comments"];
-  if (!isRecord(comments) || !Array.isArray(comments["nodes"])) {
+function parseCommentEdits(data: JsonRecord): readonly CommentEdit[] {
+  const nodes = data["nodes"];
+  if (!Array.isArray(nodes)) {
     throw new HostError("validation", `${WHAT}: expected comment editors`);
   }
-  return comments["nodes"].map((node) => {
-    if (!isRecord(node)) throw new HostError("validation", `${WHAT}: expected a comment`);
-    const id = commentDatabaseId(node);
-    if (id === null) throw new HostError("validation", `${WHAT}: expected a comment id`);
-    const editedAt = node["lastEditedAt"];
-    const editor = node["editor"];
-    if (editedAt === null && (editor === null || editor === undefined)) {
+  // A comment that was deleted meanwhile is null. It stays as the list read it.
+  return nodes
+    .filter((node) => node !== null)
+    .map((node: unknown) => {
+      if (!isRecord(node)) throw new HostError("validation", `${WHAT}: expected a comment`);
+      const id = commentDatabaseId(node);
+      if (id === null) throw new HostError("validation", `${WHAT}: expected a comment id`);
+      const editedAt = node["lastEditedAt"];
+      const editor = node["editor"];
+      const hidden = node["isMinimized"];
+      const minimized: Known<boolean> = typeof hidden === "boolean" ? known(hidden) : unread();
+      if (editedAt === null && (editor === null || editor === undefined)) {
+        return {
+          id,
+          edited: false,
+          authorId: commentActor(node["author"]),
+          editorId: unread(),
+          ...{ editedAt: null, minimized },
+        };
+      }
+      if (typeof editedAt !== "string" || editedAt === "") {
+        throw new HostError("validation", `${WHAT}: expected an edit time`);
+      }
       return {
         id,
-        edited: false,
+        edited: true,
         authorId: commentActor(node["author"]),
-        editorId: unread(),
-        editedAt: null,
+        editorId: commentActor(editor),
+        ...{ editedAt, minimized },
       };
-    }
-    if (typeof editedAt !== "string" || editedAt === "") {
-      throw new HostError("validation", `${WHAT}: expected an edit time`);
-    }
-    return {
-      id,
-      edited: true,
-      authorId: commentActor(node["author"]),
-      editorId: commentActor(editor),
-      editedAt,
-    };
-  });
+    });
 }
 
 function parseEditors(data: JsonRecord): ParsedEditors | null {
@@ -483,7 +491,7 @@ function parseEditors(data: JsonRecord): ParsedEditors | null {
   const issue = repository["issue"];
   if (issue === null || issue === undefined) return null;
   if (!isRecord(issue)) throw new HostError("validation", `${WHAT}: expected an issue`);
-  return { issue, comments: parseCommentEdits(issue) };
+  return { issue, comments: parseCommentEdits(data) };
 }
 
 /**
@@ -556,6 +564,7 @@ function withEditors(
     if (!edit.edited) {
       return {
         ...comment,
+        minimized: edit.minimized,
         edited: known(false),
         editorId: edit.authorId,
         editedAt: unread(),
@@ -563,6 +572,7 @@ function withEditors(
     }
     return {
       ...comment,
+      minimized: edit.minimized,
       edited: known(true),
       editorId: edit.editorId,
       editedAt: edit.editedAt === null ? unread() : known(edit.editedAt),
@@ -664,6 +674,11 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
         per_page: limit,
         ...(cursor === undefined ? {} : { page: cursor }),
       });
+      const commentItems = asList(comments.body, "a comment list");
+      const commentNodes = commentItems.flatMap((item) => {
+        const id = isRecord(item) ? item["node_id"] : undefined;
+        return typeof id === "string" && id !== "" ? [id] : [];
+      });
       const summary = summaryOf(issuePage.body, issue.repo.id ?? null);
       const created = stamp(issuePage.body, "created_at");
       const author = account(issuePage.body, "user");
@@ -671,7 +686,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
       try {
         const data = await api.graphql(
           EDITORS_QUERY,
-          { owner, name, number, comments: limit },
+          { owner, name, number, comments: commentNodes },
           { repo: issue.repo },
         );
         editors = parseEditors(data);
@@ -679,7 +694,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
         if (err instanceof RateLimited || isHostError(err, "transient")) throw err;
         if (!isHostError(err)) throw err;
       }
-      const restComments = commentsOf(asList(comments.body, "a comment list"));
+      const restComments = commentsOf(commentItems);
       const view: IssueView = {
         ...summary,
         authorId: account(issuePage.body, "user"),
@@ -693,10 +708,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
         bodyEdits: editors === null ? unread() : bodyEditsFrom(editors.issue),
         titleRenames: renamesOf(events, complete),
         applied: applied(summary.labels, events, complete),
-        comments:
-          editors === null || cursor !== undefined
-            ? restComments
-            : withEditors(restComments, editors.comments),
+        comments: editors === null ? restComments : withEditors(restComments, editors.comments),
         commentsNext: comments.next,
         blockedBy: unread(),
         readReason: timelineTooLarge ? "timeline-too-large" : null,

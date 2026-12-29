@@ -26,7 +26,7 @@ import { questionOf, readBuild } from "./buildFacts.js";
 import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
-import { answerReply, readReplies, sayOnIssue } from "./issueTalk.js";
+import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
 import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
@@ -429,9 +429,10 @@ async function plan(
   }
   if ((await planning.items.get(key))?.state !== "planning") return movedOn(look);
   const answerId = cause === "answered" || row.planNumber > 0 ? row.acceptedCommentId : null;
+  const answer = commentDigest(look.reading, answerId);
   const runId = planRunId({
     ...{ forge: key.forge, repoId: key.repoId, issue: key.issue, round: row.round },
-    ...{ base, textDigest: textDigest.value, answerId },
+    ...{ base, textDigest: textDigest.value, answerId, answerDigest: answer },
     badAnswers: row.badAnswers,
   });
   const checkStop = stopCheck(look, textDigest.value, (reading, now) =>
@@ -454,7 +455,8 @@ async function plan(
   if (held?.state !== "planning") return movedOn(look);
   const now = await questionOf(scope, look.reading, held, false);
   if (decideLook(now.input).kind !== "plan") return null;
-  if (!now.facts.textDigest.ok || now.facts.textDigest.value !== textDigest.value) {
+  const sameText = now.facts.textDigest.ok && now.facts.textDigest.value === textDigest.value;
+  if (!sameText || commentDigest(look.reading, answerId) !== answer) {
     const patch = { reason: "build-text-changed", unreadWaitAt: null };
     return (await move(look, held, "waiting", patch)) ? null : movedOn(look);
   }

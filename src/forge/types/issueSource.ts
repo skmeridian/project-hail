@@ -65,6 +65,8 @@ export interface IssueCommentView {
   readonly editedAt: Known<string>;
   readonly createdAt: Known<string>;
   readonly text: Known<{ readonly value: string; readonly truncated: boolean }>;
+  /** Hidden by a person on the code host. */
+  readonly minimized: Known<boolean>;
 }
 
 export interface IssueView extends IssueSummary {

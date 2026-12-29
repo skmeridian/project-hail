@@ -70,7 +70,8 @@ type RoleOf = (accountId: string | null) => Promise<Read<AccountRole>>;
 async function commentsOf(view: IssueView, role: RoleOf): Promise<Read<readonly PlanComment[]>> {
   if (!view.commentsNext.known || view.commentsNext.value !== null) return unread();
   const comments: PlanComment[] = [];
-  for (const { id, authorId, edited, editorId, createdAt, text } of view.comments) {
+  for (const { id, authorId, edited, editorId, createdAt, text, minimized } of view.comments) {
+    if (minimized.known && minimized.value) continue;
     if (!text.known || !createdAt.known) return unread();
     const lastEditor: PlanComment["lastEditor"] =
       edited.known && !edited.value
