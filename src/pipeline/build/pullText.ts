@@ -32,7 +32,7 @@ export function plainTitle(text: string, tags: readonly string[]): string {
     // Only a single one inside a word stays, as in an address.
     .replace(/@+/gu, "@")
     .replace(/(^|[^\p{L}\p{N}])@/gu, "$1");
-  // Once more: what was taken out can have stood inside a reference.
+  // Once more: what was taken out can have stood inside a reference. A new step belongs before this one.
   const plain = defangTags(noSkipLine(defuseReferences(flat)), tags)
     .replace(/\s+/gu, " ")
     .trim();

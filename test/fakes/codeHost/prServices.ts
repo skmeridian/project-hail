@@ -92,6 +92,24 @@ export function fakePullRequests(world: World): PullRequests {
       world.enter("prs.behindBase", pull);
       return Promise.resolve(world.pr(pull.ref).behindBase);
     },
+    closes: (ref) => {
+      world.enter("prs.closes", ref);
+      const body = world.pr(ref).pr.body;
+      const found = new Set<number>();
+      const words = /\b(?:close[sd]?|fix(?:es|ed)?|resolv(?:e|es|ed))\s+#?(\d+)\b/giu;
+      for (const match of body.matchAll(words)) {
+        const value = Number(match[1]);
+        if (Number.isSafeInteger(value) && value > 0) found.add(value);
+      }
+      return Promise.resolve(
+        [...found]
+          .sort((a, b) => a - b)
+          .map((number) => ({
+            repo: ref.repo.slug,
+            number,
+          })),
+      );
+    },
     size: (ref) => {
       world.enter("prs.size", ref);
       const record = world.pr(ref);
@@ -131,6 +149,7 @@ export function fakePullRequests(world: World): PullRequests {
       const open = [...record.prs.values()].some(
         (entry) =>
           entry.pr.state === "open" &&
+          !entry.pr.headIsFork &&
           entry.pr.headBranch === input.head &&
           entry.pr.baseBranch === input.base,
       );

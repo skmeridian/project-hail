@@ -13,11 +13,13 @@ const WHAT = "GitHub response";
 
 /** "List pull requests files" never returns more than this many files, however many pages are read. */
 const FILES_CAP = 3000;
+/** Most pages of closing issues that are read. One pull request closes one issue or two. */
+const CLOSING_ISSUES_PAGES = 10;
 
 /** The pull request read operations, with GitHub's richer return types. */
 export interface GitHubPullRequestReads extends Pick<
   PullRequests,
-  "list" | "size" | "files" | "diff" | "mergedWith"
+  "list" | "size" | "files" | "diff" | "mergedWith" | "closes"
 > {
   get(pr: PrRef): Promise<GitHubPullRequest>;
   list(repo: RepoRef, filter?: PrFilter): Promise<GitHubPullRequest[]>;
@@ -53,6 +55,17 @@ const MERGEABILITY_QUERY = `query($owner: String!, $name: String!, $number: Int!
     pullRequest(number: $number) {
       headRefOid isDraft mergeable mergeStateStatus isInMergeQueue reviewDecision
       autoMergeRequest { enabledAt }
+    }
+  }
+}`;
+
+const CLOSING_ISSUES_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 100, after: $after) {
+        nodes { number repository { nameWithOwner } }
+        pageInfo { hasNextPage endCursor }
+      }
     }
   }
 }`;
@@ -175,6 +188,56 @@ export function createPullRequestReads(api: GitHubApi): GitHubPullRequestReads {
     async mergeability(pr: PrRef): Promise<GitHubMergeability> {
       const data = await api.graphql(MERGEABILITY_QUERY, pullVariables(pr), { repo: pr.repo });
       return mapMergeability(pullNode(data));
+    },
+
+    async closes(
+      pr: PrRef,
+    ): Promise<readonly { readonly repo: string; readonly number: number }[]> {
+      const found: { repo: string; number: number }[] = [];
+      let after: string | null = null;
+      const cursors = new Set<string>();
+      for (;;) {
+        if (cursors.size >= CLOSING_ISSUES_PAGES)
+          throw new HostError("truncated", "the pull request closes more issues than are read");
+        const data = await api.graphql(
+          CLOSING_ISSUES_QUERY,
+          { ...pullVariables(pr), after },
+          { repo: pr.repo },
+        );
+        const connection = at(pullNode(data), "closingIssuesReferences");
+        if (
+          !isRecord(connection) ||
+          !Array.isArray(connection["nodes"]) ||
+          !isRecord(connection["pageInfo"]) ||
+          typeof connection["pageInfo"]["hasNextPage"] !== "boolean"
+        )
+          throw new HostError("truncated", "GitHub did not return the complete closing issue list");
+        for (const item of connection["nodes"]) {
+          if (
+            !isRecord(item) ||
+            typeof item["number"] !== "number" ||
+            !Number.isSafeInteger(item["number"]) ||
+            item["number"] <= 0
+          )
+            throw new HostError("truncated", "GitHub returned an incomplete closing issue");
+          const number = item["number"];
+          const repository = at(item, "repository");
+          if (!isRecord(repository) || typeof repository["nameWithOwner"] !== "string")
+            throw new HostError("truncated", "GitHub returned an incomplete closing issue");
+          const repo = repository["nameWithOwner"];
+          found.push({ repo, number });
+        }
+        const pageInfo = connection["pageInfo"];
+        const hasNextPage = pageInfo["hasNextPage"];
+        if (!hasNextPage) return found;
+        const cursor = pageInfo["endCursor"];
+        if (typeof cursor !== "string" || cursor.length === 0)
+          throw new HostError("truncated", "GitHub did not return the next closing issue cursor");
+        if (cursors.has(cursor))
+          throw new HostError("truncated", "GitHub repeated a closing issue page");
+        cursors.add(cursor);
+        after = cursor;
+      }
     },
 
     async files(pr: PrRef): Promise<ChangedFile[]> {

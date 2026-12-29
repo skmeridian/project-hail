@@ -14,21 +14,20 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Issue to pull request
 
-`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `handlers/issueTurn.ts` shares accounted issue turns and the stop watch with the builder. `build/validatePlan.ts` checks a parsed plan against the files at that commit. `handlers/buildLook.ts` is the handler of `run.build-look`: it decides one issue, stores its row and plans it when it is first in line. `handlers/buildStep.ts` builds the planned issue on the tip of the default branch, and says how the row goes on after it. `handlers/issueTalk.ts` writes on the issue and takes a maintainer's `approve` or `answer`. The intake is off, so nothing starts it. A finished build stays saved in its row; no handler opens its pull request yet. The role `plan` is checked for read-only agent fit and reading-outside locks; a website remains unwired.
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `handlers/issueTurn.ts` shares accounted issue turns and the stop watch with the builder. `build/validatePlan.ts` checks a parsed plan against the files at that commit. `handlers/buildLook.ts` is the handler of `run.build-look`: it decides one issue, stores its row and plans it when it is first in line. `handlers/buildStep.ts` builds the planned issue on the tip of the default branch, and says how the row goes on after it. `handlers/issueTalk.ts` writes on the issue and takes a maintainer's `approve` or `answer`. The intake is off, so nothing starts it. `handlers/openPull.ts` opens the pull request of a saved build: branch, request, holds, label, a word on the issue and the first job, each written once although a worker may die between any two. `handlers/whileOpening.ts` keeps every other job off that pull request until its row says `open`. Nothing follows an open pull request back to its issue yet. The role `plan` is checked for read-only agent fit and reading-outside locks; a website remains unwired.
 
-| File                 | What it holds                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `facts.ts`           | A fact that was read or was not, and whether an account is a maintainer                                               |
-| `mayBuild.ts`        | Whether one issue may be built, bound to the digest of the title and the body                                         |
-| `brief.ts`           | Which comments are instructions, and which maintainer comments were left out                                          |
-| `rankBuilds.ts`      | The order of opted-in issues, and which ones wait without blocking the rest                                           |
-| `mayStartNext.ts`    | One build at a time, under the cap on open pull requests                                                              |
-| `judgePlan.ts`       | Premise, then build, wait, split, ask, propose, question, or stop for a protected path                                |
-| `concerns.ts`        | Rules first, then the agent's own questions. A concern on a plan asks; after a build the pull request is created held |
-| `judgeProof.ts`      | Whether a named test proves the change, is exempt, or is not proven here                                              |
-| `judgeBeforePush.ts` | Publish a stored build, wait for a place, stop, check again, or record no change                                      |
-| `mayClose.ts`        | When the host may write a closing line                                                                                |
-| `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split                        |
+| File              | What it holds                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `facts.ts`        | A fact that was read or was not, and whether an account is a maintainer                                               |
+| `mayBuild.ts`     | Whether one issue may be built, bound to the digest of the title and the body                                         |
+| `brief.ts`        | Which comments are instructions, and which maintainer comments were left out                                          |
+| `rankBuilds.ts`   | The order of opted-in issues, and which ones wait without blocking the rest                                           |
+| `mayStartNext.ts` | One build at a time, under the cap on open pull requests                                                              |
+| `judgePlan.ts`    | Premise, then build, wait, split, ask, propose, question, or stop for a protected path                                |
+| `concerns.ts`     | Rules first, then the agent's own questions. A concern on a plan asks; after a build the pull request is created held |
+| `judgeProof.ts`   | Whether a named test proves the change, is exempt, or is not proven here                                              |
+| `mayClose.ts`     | When the host may write a closing line                                                                                |
+| `judgeAttempt.ts` | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split                        |
 
 ## Handlers
 

@@ -58,6 +58,7 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
       ),
     judge: () => Promise.resolve({ kind: "would-push", head: HEAD, files: 1 }),
     publish: () => Promise.resolve({ kind: "already", head: HEAD }),
+    mergesCleanly: () => Promise.resolve("clean"),
     proveTests: (_, tests) =>
       Promise.resolve(
         tests.map(({ file, name }) => ({ file, name, base: "assertion-failed", head: "passed" })),
@@ -92,7 +93,8 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
         host.acquired.push(baseSha);
         return Promise.resolve(host.gone ? null : checkout());
       },
-      restore: () => Promise.resolve(null),
+      // Opening the pull request has tests of its own.
+      restore: () => Promise.reject(new TransientError("not now")),
     },
     answers: (_, runId) => ({
       stored: () => Promise.resolve(stored.get(runId) ?? null),
@@ -424,8 +426,7 @@ describe("the build of an issue", () => {
     t.moves(false);
     await t.s.look();
     const row = await t.s.row(12);
-    assert.equal(row.reason, "build-saved");
-    assert.deepEqual([row.state, row.result?.commit, t.s.runs()], ["building", HEAD, 1]);
+    assert.deepEqual([row.state, row.result?.commit, t.s.runs()], ["opening", HEAD, 1]);
     assert.equal(t.host.acquired.length, 1);
   });
 

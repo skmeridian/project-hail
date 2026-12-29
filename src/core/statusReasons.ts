@@ -22,6 +22,12 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-interrupted": "The worker stopped during a build. Hail tries the saved answer again.",
   "build-saved": "The build result is saved. Hail opens its pull request next.",
   "build-base-moved": "A named file changed on the base. Hail plans again and builds on the tip.",
+  "build-base-conflict":
+    "The base branch keeps changing the same lines. A person has to decide how to go on.",
+  "build-branch-names-used":
+    "Hail found no free branch name. Remove its old branches, then set the build label again.",
+  "build-branch-taken":
+    "Another change is on Hail's branch. Remove that branch, then set the build label again.",
   "build-checks-failed": "The repository's own checks do not pass with the change.",
   "build-checks-unread": "The repository's own checks could not be carried out. Hail tries again.",
   "build-no-commit": "The builder says that it built the change, but no file changed.",
@@ -55,7 +61,28 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-not-opted-in": "A maintainer has to set the build label.",
   "build-not-startable": "The issue cannot start yet.",
   "build-open": "The pull request is open.",
+  "build-no-place": "The pull request limit is full. Hail will look again soon.",
+  "build-open-count-unread":
+    "The number of open pull requests could not be read. Hail will look again.",
   "build-opening": "The pull request is being opened.",
+  "build-publish": "The saved change is ready to publish.",
+  "build-merged": "The pull request for this issue was merged.",
+  "build-pull-refused":
+    "The code host refused to open the pull request. A person can check the branch and its rules.",
+  "build-plan-outdated": "The issue text changed after the plan was made. Hail plans again.",
+  "build-pull-closed":
+    "The pull request of this issue was closed. Set the build label again for a new one.",
+  "build-push-refused":
+    "Hail's push rules refused the saved change. A person can review the rules and change.",
+  "build-push-denied":
+    "The code host refused the push. A person can check the repository's push rules.",
+  "build-result-lost": "The saved change is missing. Set the build label again to build it anew.",
+  "build-closes-other-issues":
+    "The pull request would close other issues than this one. A person has to look at it.",
+  "build-pull-declined":
+    "A person took Hail's label off the pull request, or stopped it. Hail leaves it alone.",
+  "build-opening-stuck":
+    "Opening the pull request took too long. A person can check its branch and pull request.",
   "build-opted-in": "A maintainer asked Hail to build this issue.",
   "build-parent-gone": "The build label of the parent issue was removed.",
   "build-parent-closed": "The parent issue closed before this child had a pull request.",

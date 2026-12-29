@@ -157,5 +157,53 @@ describe("postgres build items", () => {
     // Said twice: the row has moved on, and there is still one job.
     assert.equal(await leaveSlot(db.db, { ...late, revision: 1 }), false);
     assert.deepEqual(await queued(), ["slot-look-2"]);
+
+    await store.insert({
+      ...row(3),
+      state: "opening",
+      pullNumber: 7,
+      branch: "hail/issue-3",
+      marker: "m",
+    });
+    const opening = {
+      from: "opening" as const,
+      key: row(3),
+      to: "open" as const,
+      next: look(3),
+      enqueueId: "slot-open-3",
+    };
+    assert.equal(await leaveSlot(db.db, { ...opening, revision: 1 }), false);
+    assert.equal((await store.get(row(3)))?.state, "opening");
+    assert.deepEqual(await queued(), ["slot-look-2"]);
+    assert.equal(
+      await leaveSlot(db.db, {
+        ...opening,
+        revision: 0,
+        patch: { nextTryAt: null },
+      }),
+      true,
+    );
+    assert.equal((await store.get(row(3)))?.state, "open");
+    assert.deepEqual(await queued(), ["slot-look-2", "slot-look-3"]);
+  });
+
+  it("gives the last free place to one of two saved builds", async () => {
+    const store = createPgBuildItemStore(db.db);
+    const row = (issue: number) => ({
+      ...{ forge: "github", repoId: "place-repo", repo: "octo-org/widgets", issue },
+    });
+    for (const issue of [1, 2, 3]) await store.insert({ ...row(issue), state: "ready" });
+    const take = (issue: number, listed: readonly number[], most: number) =>
+      leaveSlot(db.db, {
+        ...{ key: row(issue), revision: 0, from: "ready", to: "opening", next: null },
+        ...{ enqueueId: `place-${String(issue)}`, room: { listed, most } },
+        patch: { branch: `hail/issue-${String(issue)}`, marker: `m${String(issue)}` },
+      });
+    // Both saw one of two places free: number 9 is on the code host already.
+    const taken = await Promise.all([take(1, [9], 2), take(2, [9], 2)]);
+    assert.deepEqual(taken.slice().sort(), [false, true]);
+    const states = await Promise.all([1, 2].map(async (n) => (await store.get(row(n)))?.state));
+    assert.deepEqual(states.slice().sort(), ["opening", "ready"]);
+    assert.equal(await take(3, [9], 3), true);
   });
 });

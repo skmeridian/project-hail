@@ -99,6 +99,8 @@ export interface PullRequests {
    * absent where it does, or where the adapter cannot tell.
    */
   behindBase?(pull: PullRequest): Promise<boolean>;
+  /** Issues the pull request body will close, or `truncated`; absent when the forge cannot read this. */
+  closes?(pr: PrRef): Promise<readonly { readonly repo: string; readonly number: number }[]>;
   size(pr: PrRef): Promise<PrSize>;
   /** Every changed file, or `truncated`. */
   files(pr: PrRef): Promise<ChangedFile[]>;

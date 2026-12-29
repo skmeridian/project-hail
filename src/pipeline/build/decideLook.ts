@@ -63,10 +63,17 @@ interface Said {
  *   so that the notice is written once. It needs the time of its label, or a
  *   later label could never start a new round.
  * - `insert` and `new round`: store the row, then decide again.
+ * - `publish`: a finished build has a place. Its pull request can be opened.
+ * - `open`: go on with a pull request that is being opened. `stop` is what
+ *   would end the issue now; it counts until Hail's label is on the pull request.
  * - `plan`: take the slot, or go on in it when `cause` is `interrupted`.
  */
 export type LookDecision =
-  | (Said & { readonly kind: "ignore" | "keep" | "stop" | "insert" })
+  | (Said & { readonly kind: "ignore" | "keep" | "stop" | "insert" | "publish" })
+  | (Said & {
+      readonly kind: "open";
+      readonly stop: { readonly code: string; readonly sentence: string } | null;
+    })
   | (Said & { readonly kind: "wait"; readonly at?: Date })
   | (Said & { readonly kind: "ask" })
   | (Said & { readonly kind: "build"; readonly cause: BuildCause })
@@ -208,11 +215,24 @@ export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
     row.state !== "planning" &&
     // It has the slot already.
     row.state !== "building" &&
+    !saved(row) &&
     causeOf(row, false) !== null &&
     row.held === null &&
     (row.nextTryAt === null || row.nextTryAt <= now)
   );
 }
+
+/** Whether a finished build waits for its pull request. A result counts only for the plan it was built from. */
+function saved(row: BuildItem): boolean {
+  return (
+    (row.state === "ready" || row.state === "building") &&
+    row.result !== null &&
+    row.result.planDigest === row.planDigest
+  );
+}
+
+/** Whether a row has a place among the pull requests to come, and no build has to begin for it. */
+const placedRow = (row: BuildItem): boolean => row.state === "ready" || saved(row);
 
 /**
  * Whether a row stands in front of the ready ones. One that waits does only
@@ -221,7 +241,7 @@ export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
  */
 function mayGoFirst({ row }: LookRow, input: DecideLookInput): boolean {
   if (row.state === "ready" || !input.openCount.ok) return true;
-  const ready = input.rows.filter((item) => item.row.state === "ready").length;
+  const ready = input.rows.filter((item) => placedRow(item.row)).length;
   return input.maxOpenPrs - input.openCount.value - ready > 0;
 }
 
@@ -255,8 +275,7 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
       issue: first.number,
     };
   const coming = input.rows.filter(
-    ({ row }) =>
-      row.issue !== issue && (row.state === "building" || (row.state === "ready" && !placed)),
+    ({ row }) => row.issue !== issue && (placedRow(row) ? !placed : row.state === "building"),
   ).length;
   const room = mayStartNext({
     maxOpenPrs: input.maxOpenPrs,
@@ -275,14 +294,28 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
  */
 export function decideLook(input: DecideLookInput): LookDecision {
   const { issue, row } = input;
-  if (!input.enabled) return say("ignore", CODES.off, "Building is off for this repository.");
+  const opening = (
+    stop: { readonly code: string; readonly sentence: string } | null,
+  ): LookDecision => ({
+    ...say("open", "build-opening", "The saved result is ready to open."),
+    stop,
+  });
+  if (!input.enabled) {
+    if (row?.state === "opening")
+      return opening({ code: CODES.off, sentence: "Building is off for this repository." });
+    return say("ignore", CODES.off, "Building is off for this repository.");
+  }
   if (issue.kind === "unread")
     return unreadWait(input, "issue-unreadable", "The issue could not be read.");
-  if (issue.kind === "pull")
+  if (issue.kind === "pull") {
+    if (row?.state === "opening")
+      return opening({ code: "issue-is-pull", sentence: "This number is a pull request." });
     return say("ignore", "issue-is-pull", "This number is a pull request.");
-  // A pull request that is being opened or is open belongs to the steps after the build.
-  if (row !== null && (row.state === "opening" || row.state === "open")) return keepAs(row);
+  }
+  // An open pull request belongs to the steps after the build.
+  if (row?.state === "open") return keepAs(row);
   const gone = (code: string, sentence: string): LookDecision => {
+    if (row?.state === "opening") return opening({ code, sentence });
     if (row === null) return say("ignore", code, sentence);
     return finished(row) ? keepAs(row) : say("stop", code, sentence);
   };
@@ -304,12 +337,37 @@ export function decideLook(input: DecideLookInput): LookDecision {
   const outdated = consent.code === "plan-outdated";
   if (consent.code !== "go" && !outdated) {
     const code = CODES[consent.code];
+    if (row?.state === "opening") {
+      if (consent.code === "unread") return unreadWait(input, code, consent.reason);
+      return opening({ code, sentence: consent.reason });
+    }
     if (consent.outcome === "stopped") return say("stop", code, consent.reason);
     if (consent.code === "unread") return unreadWait(input, code, consent.reason);
     return gone(code, consent.reason);
   }
   if (row === null)
     return say("insert", "build-opted-in", "A maintainer asked Hail to build this issue.");
+
+  if (row.state === "opening") {
+    if (row.held !== null) return say("wait", "build-held", "The issue is on hold.");
+    return opening(outdated ? { code: CODES["plan-outdated"], sentence: consent.reason } : null);
+  }
+
+  if (saved(row) && row.held === null && !outdated) {
+    if (!input.openCount.ok)
+      return unreadWait(
+        input,
+        "build-open-count-unread",
+        "The number of open pull requests could not be read.",
+      );
+    if (input.openCount.value >= input.maxOpenPrs) {
+      return {
+        ...say("wait", "build-no-place", "The limit of open pull requests has been reached."),
+        at: new Date(input.now.getTime() + 10 * 60_000),
+      };
+    }
+    return say("publish", "build-publish", "The saved result can be published.");
+  }
 
   const cause = causeOf(row, outdated);
   // A saved build gives its place to others while a person holds the issue.

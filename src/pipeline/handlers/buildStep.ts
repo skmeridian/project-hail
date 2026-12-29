@@ -400,5 +400,7 @@ function factsOf(
     const kept = facts(chars);
     if (Buffer.byteLength(JSON.stringify(kept), "utf8") <= MAX_RESULT_FACTS_BYTES) return kept;
   }
-  return { ...facts(20), leftOut: [], tests: [] };
+  // That something is left out decides whether the issue may be closed, so it is never lost.
+  const short = leftOut.length === 0 ? [] : ["Some of the work was left out."];
+  return { ...facts(20), leftOut: short, tests: [] };
 }

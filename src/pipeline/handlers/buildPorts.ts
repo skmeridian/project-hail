@@ -68,6 +68,8 @@ export interface BuildCheckout {
   judge(commit: string): Promise<FixPushOutcome>;
   /** Publishes a saved commit. The caller asks whether the branch is protected. */
   publish(branch: string, commit: string): Promise<BuildPushOutcome>;
+  /** Tests an exact default branch tip against the restored result without moving a ref or working tree. */
+  mergesCleanly(tip: string): Promise<"clean" | "conflict" | "unread">;
   proveTests(commit: string, tests: readonly BuiltTest[]): Promise<readonly BuildTestProof[]>;
   /** Saves the files of the accepted commit as one commit of the host with this message, and names it. */
   save(commit: string, message: string): Promise<BuildSave>;

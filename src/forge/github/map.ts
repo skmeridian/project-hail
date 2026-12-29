@@ -86,6 +86,7 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
   const merged = mergedAt !== undefined;
   const headRepo = optString(json, "head.repo.full_name", WHAT);
   const baseRepo = reqString(json, "base.repo.full_name", WHAT);
+  const headId = optInt(json, "head.repo.id", WHAT);
   const autoMerge = at(json, "auto_merge");
   const reviewers = at(json, "requested_reviewers");
   // The id of the repository that has the name now: what the lease is checked against.
@@ -105,7 +106,12 @@ export function mapPullRequest(json: unknown, repo: RepoRef): GitHubPullRequest 
     headBranch: reqString(json, "head.ref", WHAT),
     headSha: reqSha(json, "head.sha", WHAT),
     // A deleted head repository can only have been a fork.
-    headIsFork: headRepo === undefined || headRepo.toLowerCase() !== baseRepo.toLowerCase(),
+    headIsFork:
+      headRepo === undefined ||
+      // A name can pass to another repository; the id cannot.
+      (headId !== undefined && repoId !== undefined
+        ? headId !== repoId
+        : headRepo.toLowerCase() !== baseRepo.toLowerCase()),
     baseBranch: reqString(json, "base.ref", WHAT),
     labels: reqArray(json, "labels", WHAT).map((label) => reqString(label, "name", WHAT)),
     requestedReviewers: Array.isArray(reviewers) ? reviewers.map(restActor) : [],

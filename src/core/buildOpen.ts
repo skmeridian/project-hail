@@ -49,6 +49,28 @@ export function buildMarker(issue: number, round = 1): string {
     : `<!-- hail-build:${String(issue)}:round-${String(round)} -->`;
 }
 
+export type BuildNameAvailability = "taken" | "free" | "unread";
+export type BuildNameChoice =
+  | { readonly known: true; readonly round: number }
+  | { readonly known: false; readonly kind: "unread" | "used" };
+
+/** Checks at most 20 consecutive names and stops when the host cannot answer. */
+export async function availableBuildRound(
+  issue: number,
+  firstRound: number,
+  availabilityOf: (name: string) => Promise<BuildNameAvailability>,
+): Promise<BuildNameChoice> {
+  check(issue, firstRound);
+  for (let offset = 0; offset < 20; offset += 1) {
+    const round = firstRound + offset;
+    if (!Number.isSafeInteger(round) || round > MAX_ROUND) return { known: false, kind: "used" };
+    const answer = await availabilityOf(buildBranchName(issue, round));
+    if (answer === "unread") return { known: false, kind: "unread" };
+    if (answer === "free") return { known: true, round };
+  }
+  return { known: false, kind: "used" };
+}
+
 export function decidePullStart(row: OpeningMemory, host: HostOpening): PullStart {
   if (!host.pull.known) return { action: "wait" };
   const candidates: SeenPull[] = [];
