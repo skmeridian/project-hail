@@ -35,7 +35,7 @@ cleanup() {
   sudo rm -rf "$test_root"
   sudo rm -f /etc/systemd/system/hail-run-as-test@.service
   sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/run-as.conf
-  sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/override.conf
+  sudo rm -f /etc/systemd/system/hail-run-as-test@agent.service.d/test.conf
   sudo rmdir /etc/systemd/system/hail-run-as-test@agent.service.d >/dev/null 2>&1 || true
   sudo systemctl daemon-reload >/dev/null 2>&1 || true
   sudo rm -f /etc/sudoers.d/hail-run-as-test
@@ -76,12 +76,14 @@ else
   sudo install -m 0644 deploy/systemd/hail-worker@.service /etc/systemd/system/hail-run-as-test@.service
   sudo install -m 0644 deploy/systemd/hail-worker-run-as.conf "$unit_dir/run-as.conf"
   printf 'HAIL_TEST_RUN_AS=%s\nHOME=/home/%s\n' "$agent_user" "$worker_user" >"$test_root/worker.env"
-  sudo tee "$unit_dir/override.conf" >/dev/null <<EOF
+  # Drop-ins are read in the order of their names: this one comes after run-as.conf.
+  sudo tee "$unit_dir/test.conf" >/dev/null <<EOF
 [Service]
 Type=oneshot
 Restart=no
 User=$worker_user
 Group=hailwork
+WorkingDirectory=$test_root
 EnvironmentFile=
 EnvironmentFile=$test_root/worker.env
 ExecStart=

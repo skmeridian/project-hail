@@ -170,7 +170,7 @@ describe("the files under deploy/", () => {
       assert.equal(dropinSettings.get(setting)?.[0], "no");
     }
     assert.deepEqual(dropinSettings.get("ReadWritePaths"), [
-      "/home/hail-agent /var/lib/hail /var/lib/hail/work",
+      "/home/hail-agent /var/lib/hail",
     ]);
   });
 });
