@@ -87,10 +87,18 @@ const planPart = z.object({
 
 const planRule = z.object({ file: repoPath, quote: text });
 
+/** Longest evidence quote. The host compares it with one line of the base commit. */
+export const MAX_EVIDENCE_QUOTE = 400;
+
 const planEvidence = z.object({
   file: repoPath,
   line: z.number().int().positive().max(MAX_EVIDENCE_LINE),
-  quote: text,
+  quote: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_EVIDENCE_QUOTE)
+    .refine((value) => !/[\r\n]/u.test(value), "expected one line of the file"),
 });
 
 const planConcern = z.enum(["money", "art", "legal", "security", "approval"]);

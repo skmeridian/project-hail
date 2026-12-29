@@ -175,6 +175,11 @@ describe("parsePlan and parseBuild", () => {
     assert.match(detail(plan({ premise: "partly-done", evidence: [] })), /evidence/u);
     assert.match(detail(plan({ premise: "already-done" })), /evidence/u);
     assert.match(detail(plan({ premise: "already-done", evidence: [] })), /evidence/u);
+    // The host compares a quote with one line, so a longer one could never hold.
+    for (const quote of ["one line\nand another", "x".repeat(401)]) {
+      const evidence = [{ file: "src/a.ts", line: 1, quote }];
+      assert.match(detail(plan({ premise: "partly-done", evidence })), /evidence/u);
+    }
     assert.match(detail(plan({ premise: "done" })), /premise/u);
     assert.match(detail(plan({ concerns: ["taste"] })), /concerns/u);
     assert.equal(
