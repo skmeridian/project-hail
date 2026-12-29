@@ -170,6 +170,7 @@ export async function questionOf(
   const now = scope.now();
   const placed: LookRow[] = [];
   const closed = new Set<number>();
+  const unreadParts = new Set<number>();
   for (const other of rows) {
     if (other.issue === key.issue) {
       placed.push({ row: other, rank: facts.rank });
@@ -189,6 +190,7 @@ export async function questionOf(
       if (rows.some(({ issue }) => issue === child)) continue;
       const found = await readIssue(scope, child);
       if (found?.kind === "issue" && found.issue.state === "closed") closed.add(child);
+      if (found === null) unreadParts.add(child);
     }
   }
   const ours = new Set(scope.deps.self(key.forge).accountIds);
@@ -219,6 +221,7 @@ export async function questionOf(
       },
       maxAttempts: build.attempts,
       closedIssues: closed,
+      unreadIssues: unreadParts,
     },
   };
 }

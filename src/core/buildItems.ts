@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { isFullCommitId } from "../util/commitId.js";
+import { storable } from "../util/storable.js";
 import { isValidForgeId, isValidRepoSlug } from "../util/threadKey.js";
 import type { JsonValue } from "./types.js";
 
@@ -142,6 +143,12 @@ export interface BuildResult {
   readonly base: string;
 }
 
+/** One use of an agent's turn, for rotation. */
+export interface PlanTurnUse {
+  readonly of: string;
+  readonly at: Date;
+}
+
 export interface BuildItem extends BuildItemKey {
   readonly state: BuildItemState;
   readonly reason: string | null;
@@ -159,6 +166,10 @@ export interface BuildItem extends BuildItemKey {
   readonly acceptedTextDigest: string | null;
   readonly parts: readonly BuildPartProgress[];
   readonly unreadWaitAt: Date | null;
+  /** Answers of the planner that could not be used in this round. */
+  readonly badAnswers: number;
+  /** Whose turn the newest question to the planner used, and when it was asked. */
+  readonly planTurn: PlanTurnUse | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -263,6 +274,8 @@ export interface BuildItemPatch {
   readonly acceptedCommentId?: string | null;
   readonly acceptedTextDigest?: string | null;
   readonly parts?: readonly BuildPartProgress[];
+  readonly badAnswers?: number;
+  readonly planTurn?: PlanTurnUse | null;
   readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -316,6 +329,7 @@ export function nextBuildRound(
     acceptedCommentId: null,
     acceptedTextDigest: null,
     unreadWaitAt: null,
+    badAnswers: 0,
     result: null,
     pullState: null,
     reason: null,
@@ -347,6 +361,10 @@ export interface BuildItemWrite {
   readonly acceptedTextDigest: string | null;
   readonly parts: readonly BuildPartProgress[];
   readonly unreadWaitAt: Date | null;
+  /** Answers of the planner that could not be used in this round. */
+  readonly badAnswers: number;
+  /** Whose turn the newest question to the planner used, and when it was asked. */
+  readonly planTurn: PlanTurnUse | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -696,6 +714,13 @@ function checkPlan(value: JsonValue | null): void {
   if (value !== null && (!isJson(value) || JSON.stringify(value).length > MAX_PLAN)) {
     throw new TypeError("build item: plan must be JSON of at most 65536 characters");
   }
+  JSON.stringify(value, (key, part: unknown) => {
+    for (const text of [key, part]) {
+      if (typeof text === "string" && storable(text) !== text)
+        throw new TypeError("build item: plan holds a character that cannot be stored");
+    }
+    return part;
+  });
 }
 
 function checkPull(value: number | null): void {
@@ -882,6 +907,7 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   }
   if (patch.parts !== undefined) checkParts(patch.parts);
   if (patch.unreadWaitAt !== undefined) checkTime(patch.unreadWaitAt, "unread wait time");
+  checkPlannerMemory(patch.badAnswers ?? 0, patch.planTurn ?? null);
   if (patch.pullNumber !== undefined) checkPull(patch.pullNumber);
   if (patch.branch !== undefined) checkText(patch.branch, "branch");
   if (patch.marker !== undefined) checkText(patch.marker, "marker");
@@ -976,6 +1002,14 @@ function checkPlanningMemory(write: BuildItemWrite): void {
   checkPlan(write.ruling);
   checkParts(write.parts);
   checkTime(write.unreadWaitAt, "unread wait time");
+  checkPlannerMemory(write.badAnswers, write.planTurn);
+}
+
+function checkPlannerMemory(badAnswers: number, turn: PlanTurnUse | null): void {
+  if (!Number.isSafeInteger(badAnswers) || badAnswers < 0 || badAnswers > 1000)
+    throw new TypeError("build item: bad answers must be an integer from 0 to 1000");
+  checkText(turn?.of ?? null, "plan turn");
+  checkTime(turn?.at ?? null, "plan turn time");
 }
 
 export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
@@ -1001,6 +1035,8 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     acceptedTextDigest: row.acceptedTextDigest ?? null,
     parts: row.parts ?? [],
     unreadWaitAt: row.unreadWaitAt ?? null,
+    badAnswers: 0,
+    planTurn: null,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
     marker: row.marker ?? null,
@@ -1081,6 +1117,8 @@ export function normaliseTransition(
     acceptedTextDigest: kept(patch.acceptedTextDigest, current.acceptedTextDigest),
     parts: kept(patch.parts, current.parts),
     unreadWaitAt: kept(patch.unreadWaitAt, current.unreadWaitAt),
+    badAnswers: kept(patch.badAnswers, current.badAnswers),
+    planTurn: kept(patch.planTurn, current.planTurn),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
     marker: kept(patch.marker, current.marker),

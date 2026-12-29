@@ -104,8 +104,10 @@ describe("the regular look at issues that wait", () => {
     await item(2, "ready", { tryIn: -5 });
     await item(3, "question", { tryIn: -5 });
     await item(4, "waiting", { tryIn: 5 });
+    // A new label on it waits for the parts of its earlier split.
     await item(5, "stopped", { tryIn: -5 });
-    assert.deepEqual(await due(), [1, 2, 3]);
+    await item(6, "stopped");
+    assert.deepEqual(await due(), [1, 2, 3, 5]);
   });
 
   it("queues each look once, also when two runs meet", async () => {

@@ -207,6 +207,8 @@ describe("issueFacts", () => {
         result: null,
         resultAt: null,
         placeWaitAt: null,
+        badAnswers: 0,
+        planTurn: null,
         round: 1,
         pullHistory: [],
         questionCommentId: null,

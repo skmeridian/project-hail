@@ -27,7 +27,8 @@ export interface DueIssue {
  * The issues of the given repositories that nothing else would look at again:
  *
  * 1. one left in `planning` without a job, because its worker and its job are gone;
- * 2. one whose next try has come, whatever it waits for;
+ * 2. one whose next try has come, whatever it waits for. A finished one has a
+ *    next try only while a new label waits for the parts of its split, or for a fact;
  * 3. one per repository that could be planned while the slot is free and the
  *    cap leaves room. That look finds out which issue is first. The one whose
  *    last look is longest ago is asked for, so that an issue that cannot
@@ -53,7 +54,7 @@ export async function dueIssues(
                 FROM job j
                WHERE j.kind = 'run.build-look'
                  AND j.thread_key = 'issue:' || i.forge || '@' || i.repo_id || '#' || i.issue::text) seen
-        WHERE i.state NOT IN ('stopped', 'done')
+        WHERE i.state NOT IN ('stopped', 'done') OR i.next_try_at IS NOT NULL
      ), candidate AS (
        SELECT item.*, row_number() OVER (
                 PARTITION BY forge, repo_id ORDER BY last_look NULLS FIRST, issue) AS place

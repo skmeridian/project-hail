@@ -40,6 +40,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-parent-gone": "The build label of the parent issue was removed.",
   "build-parent-closed": "The parent issue closed before this child had a pull request.",
   "build-parent-not-opted-in": "The parent build label was not set by a maintainer.",
+  "build-look-failed": "Planning failed for a reason that a repetition did not cure.",
   "build-paused": "Planning was put back and goes on by itself.",
   "build-plan-unusable": "The plan does not fit the files of the repository.",
   "build-planned": "The checked plan is ready to be built.",

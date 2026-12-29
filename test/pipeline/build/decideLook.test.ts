@@ -58,6 +58,8 @@ const row = (state: BuildItem["state"] = "waiting", over: Partial<BuildItem> = {
   result: null,
   resultAt: null,
   placeWaitAt: null,
+  badAnswers: 0,
+  planTurn: null,
   round: 1,
   pullHistory: [],
   questionCommentId: null,
@@ -95,7 +97,7 @@ function look(over: Partial<DecideLookInput> = {}, others: readonly LookRow[] = 
     slotTaken: yes(false),
     maxAttempts: 2,
     now: NOW,
-    closedIssues: new Set(),
+    ...{ closedIssues: new Set(), unreadIssues: new Set() },
     ...over,
   });
 }
@@ -222,12 +224,16 @@ describe("decideLook", () => {
 
     const part = { number: 1, round: 1, issue: 3, created: true, linked: true, done: false };
     const parent = row("stopped", { parts: [part] });
-    assert.equal(again({ row: parent }, [other({ state: "building" })]).kind, "keep");
+    const working = again({ row: parent }, [other({ state: "building" })]);
+    assert.deepEqual([working.kind, working.code], ["wait", "build-parts-at-work"]);
+    assert.ok(working.kind === "wait" && working.at !== undefined && working.at > NOW);
+    const unreadPart = again({ row: parent, unreadIssues: new Set([3]) });
+    assert.deepEqual([unreadPart.kind, unreadPart.code], ["wait", "issue-facts-unread"]);
     assert.equal(again({ row: parent }, [other({ state: "stopped" })]).kind, "new round");
     const never = { ...part, issue: null, created: false, linked: false };
     assert.equal(again({ row: row("stopped", { parts: [never] }) }).kind, "new round");
     const unknownCreated = { ...part, issue: null };
-    assert.equal(again({ row: row("stopped", { parts: [unknownCreated] }) }).kind, "keep");
+    assert.equal(again({ row: row("stopped", { parts: [unknownCreated] }) }).kind, "wait");
     assert.equal(
       again({ row: row("stopped", { parts: [part] }), closedIssues: new Set([3]) }).kind,
       "new round",
