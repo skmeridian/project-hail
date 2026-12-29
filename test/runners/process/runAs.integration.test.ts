@@ -18,6 +18,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 
+import { commandEnv } from "../../../src/cli/compose/hostCommands.js";
+import { readReport, reportPathIn } from "../../../src/cli/compose/reportFile.js";
 import { encodeFrame, parseProbeReport } from "../../../src/runners/process/runAs.js";
 import { callRunAs } from "../../../src/runners/process/runAsCall.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
@@ -258,6 +260,34 @@ describe("run_as Linux integration", { skip: !available }, () => {
       });
       assert.equal(run.code, 0, run.stderr);
       assert.equal(run.stdout, "jobs:EACCES threads:EACCES into-threads:EACCES own");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lets a command write its test report, and the host reads it", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "hail-run-as-report-"));
+    try {
+      chmodSync(root, 0o2750);
+      const [scratchDir, hostDir] = [path.join(root, "scratch"), path.join(root, "host")];
+      for (const dir of [scratchDir, hostDir]) mkdirSync(dir, { mode: 0o750 });
+      const env = await commandEnv(
+        {
+          ...{ hostEnv: process.env, platform: "linux", runAs: { user: account ?? "" } },
+          identity: { name: "Hail", email: "bot@example.com" },
+        },
+        { scratchDir, hostDir },
+      );
+      const report = reportPathIn(scratchDir);
+      const xml = '<testsuite><testcase name="adds" classname="sum.test.ts"/></testsuite>';
+      const write = `require("fs").writeFileSync(process.argv[1], process.argv[2])`;
+      const run = await runCommand({
+        ...{ op: "run", command: node, cwd: root, env: Object.entries(env) },
+        args: ["--input-type=commonjs", "-e", write, report, xml],
+        ...{ marker: `run-${process.pid}-report`, nonce: randomUUID() },
+      });
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal((await readReport("junit", report))?.tests[0]?.outcome, "passed");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
