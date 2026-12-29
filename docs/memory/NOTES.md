@@ -450,3 +450,9 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - Both are tested against in-memory fakes only (`test/pipeline/handlers/agentFakes.ts`, built into the harness).
 - `src/cli/compose/agentStep.ts` (`composeAgentStep`) builds `agentStep` for the review role; nothing calls it yet. Open: the fix role (security module to `FixSettings.scanPush`, push policy, fix checkouts), breaker probes, transcripts. `src/cli/compose/checkouts.ts` has the checkout adapters, tested with real git; `src/cli/compose/claimTests.ts` runs the test a claim names, once composition passes `claimTests` (without it no claim is verified). The shared cache needs a cross-process lock. `fix.verify_checks` is read by nothing.
 - The fixer is fed by the internal verdict and by the external reviewers' verdicts at the current head (`fixWork.ts`). Open: failing checks reach it only through a status-check reviewer. Findings are posted as one comment, not as review threads.
+
+## 2026-12-28: Issue build push decisions
+
+- `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
+- Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
+- Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.

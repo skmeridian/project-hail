@@ -223,6 +223,71 @@ describe("judgeBeforePush", () => {
     assert.equal(waiting.outcome, "wait for a place");
     assert.equal(judgeBeforePush({ ...ready, ...moved, maxRechecks: 0 }).outcome, "stop");
   });
+
+  it("ignores unread conditional facts until their branch needs them", () => {
+    assert.equal(judgeBeforePush({ ...ready, mergesCleanly: unread() }).outcome, "publish");
+    const parentDigest = "ab".repeat(32);
+    const child = {
+      parentConsent: known({
+        labelOn: true,
+        appliedBy: maintainer,
+        digest: parentDigest,
+        historyState: "stands" as const,
+        historyDigest: parentDigest,
+      }),
+    };
+    assert.equal(judgeBeforePush({ ...ready, ...child, appliedBy: unread() }).outcome, "publish");
+    assert.equal(judgeBeforePush({ ...ready, appliedBy: unread() }).outcome, "wait");
+
+    const movedAtLimit = { changedFileOnBase: known(true), rechecked: 2 };
+    for (const mergesCleanly of [unread<boolean>(), known(true), known(false)]) {
+      const ruling = judgeBeforePush({ ...ready, ...movedAtLimit, mergesCleanly });
+      if (!mergesCleanly.ok) {
+        assert.equal(ruling.outcome, "wait");
+        assert.notEqual(ruling.outcome, "publish");
+      }
+    }
+
+    for (const extra of [
+      { waitBeganAt: unread<number | null>() },
+      { placeNoticeSent: unread<boolean>() },
+    ]) {
+      const ruling = judgeBeforePush({ ...ready, openCount: known(3), ...extra });
+      assert.equal(ruling.outcome, "wait");
+      assert.notEqual(ruling.outcome, "publish");
+    }
+  });
+
+  it("lets a known stop win over another unread fact", () => {
+    const parentNo = {
+      labelOn: false,
+      appliedBy: maintainer,
+      digest: "parent",
+      historyState: "stands" as const,
+      historyDigest: "parent",
+    };
+    const cases: readonly Partial<PushFacts>[] = [
+      { cancelled: known(true) },
+      { issueOpen: known(false) },
+      { labelOn: known(false) },
+      { enabled: known(false) },
+      { parentConsent: known(parentNo) },
+    ];
+    for (const over of cases) {
+      const ruling = judgeBeforePush({ ...ready, ...over, openCount: unread() });
+      assert.equal(ruling.outcome, "stop");
+    }
+  });
+
+  it("accepts an outsider edit that was restored to the approved text", () => {
+    const ruling = judgeBeforePush({
+      ...ready,
+      digest: known("restored"),
+      optInHistory: known({ state: "stands", digest: "restored" }),
+      plannedDigest: known("restored"),
+    });
+    assert.equal(ruling.outcome, "publish");
+  });
 });
 
 describe("concerns", () => {

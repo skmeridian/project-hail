@@ -156,6 +156,23 @@ export function pullRequestState(reviewRequired: Read<boolean>): OpenState {
  * never built again. Nothing calls this yet.
  */
 export function judgeBeforePush(facts: PushFacts): PushRuling {
+  const parent = facts.parentConsent.ok ? facts.parentConsent.value : null;
+  if (facts.cancelled.ok && facts.cancelled.value) return stop("The build was cancelled.");
+  if (facts.issueOpen.ok && !facts.issueOpen.value) return stop("The issue is not open.");
+  if (facts.labelOn.ok && !facts.labelOn.value) return stop("The build label is not on the issue.");
+  if (facts.enabled.ok && !facts.enabled.value) return stop("Building is off for this repository.");
+  if (
+    parent !== null &&
+    parent.historyState !== "unread" &&
+    (!parent.labelOn ||
+      !maintains(parent.appliedBy) ||
+      parent.historyState !== "stands" ||
+      !isDigest(parent.digest) ||
+      parent.historyDigest === null ||
+      !isDigest(parent.historyDigest) ||
+      parent.digest !== parent.historyDigest)
+  )
+    return stop("The parent's opt-in no longer stands, so this child is not published.");
   if (!facts.unreadFacts.ok)
     return {
       outcome: "wait",
@@ -164,8 +181,26 @@ export function judgeBeforePush(facts: PushFacts): PushRuling {
     };
   const isUnreadRead = (value: unknown): boolean =>
     typeof value === "object" && value !== null && "ok" in value && value.ok === false;
+  const baseMoved = baseCounts(facts);
+  const mergeCheckNeeded =
+    baseMoved === "yes" &&
+    usableCap(facts.maxRechecks) &&
+    whole(facts.rechecked) &&
+    facts.rechecked >= facts.maxRechecks;
+  const placeWait =
+    facts.openCount.ok &&
+    whole(facts.openCount.value) &&
+    usableCap(facts.maxOpenPrs) &&
+    facts.openCount.value >= facts.maxOpenPrs;
   const directUnread = Object.entries(facts)
-    .filter(([name, value]) => name !== "unreadFacts" && isUnreadRead(value))
+    .filter(([name, value]) => {
+      if (name === "unreadFacts" || !isUnreadRead(value)) return false;
+      if (name === "mergesCleanly") return mergeCheckNeeded;
+      // A child follows its parent's opt-in; who set its own label is not asked.
+      if (name === "appliedBy") return parent === null;
+      if (name === "waitBeganAt" || name === "placeNoticeSent") return placeWait;
+      return true;
+    })
     .map(([name]) => name);
   const unread =
     facts.parentConsent.ok &&
