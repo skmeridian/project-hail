@@ -145,9 +145,18 @@ export async function unnotedPart(
   const part = partsOfRound(row).find(({ issue }) => issue === null);
   if (part === undefined || host.issueParts === undefined) return null;
   const since = row.optedAt ?? row.createdAt;
-  const found = await host.issueParts.findByMarker(repo, partMarker(row, part), since);
+  const nobody = { part: part.number, issue: null };
+  let found;
+  try {
+    found = await host.issueParts.findByMarker(repo, partMarker(row, part), since);
+  } catch (error) {
+    // Only what may pass is waited for: the end of the split matters more than this sentence.
+    if (!isHostError(error) || error.kind === "transient" || error.kind === "rate_limited")
+      throw error;
+    return nobody;
+  }
   if (found.outcome === "none") return null;
-  return { part: part.number, issue: found.outcome === "found" ? found.number : null };
+  return found.outcome === "found" ? { part: part.number, issue: found.number } : nobody;
 }
 
 /**
@@ -340,7 +349,10 @@ export async function splitWork(
     const { part: at, code } = stop;
     if (!(await endBehind(row, at))) return moved();
     if (partsOfRound(row).every(({ number }) => number >= at || isBuilt(number))) {
-      const ruling = { concerns: [], partNumber: at };
+      // The one that is missing was looked for in this look already.
+      const unnoted = code === "build-part-missing" ? null : await unnotedPart(scope, row);
+      const left = unnoted === null ? {} : { unnoted };
+      const ruling = { concerns: [], partNumber: at, ...left };
       const sentence = `Part ${String(at)} stopped the split.`;
       return finish(row, "stopped", code, sentence, { ruling, parts });
     }

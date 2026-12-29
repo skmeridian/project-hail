@@ -12,8 +12,12 @@ export interface IssuePollRow {
   readonly state: string | null;
   /** The issue this one is a part of, or null. */
   readonly parentIssue: number | null;
-  /** When the newest look that ended had begun, or null. */
+  /** When the row asks to be looked at again, or null. */
+  readonly nextTryAt: Date | null;
+  /** When the newest look that ended well had begun, or null. */
   readonly lastLook: Date | null;
+  /** When the newest look that failed for good had begun, or null. */
+  readonly lastFailed: Date | null;
   /** A look is queued or running. */
   readonly active: boolean;
 }
@@ -30,8 +34,8 @@ export interface IssuePollInput {
 
 /** How far the host's clock and the database's may be apart. */
 const CLOCK_MARGIN_MS = 60_000;
-/** A part carries no label, so no list tells of a change to it. */
-const PART_LOOK_MS = 30 * 60_000;
+/** The pace where nothing tells of a change, and after a look that failed. */
+const SLOW_MS = 30 * 60_000;
 
 /** The step after the build owns these, and an ended one is looked at only when the host tells of a change. */
 const PUBLISHING: ReadonlySet<string> = new Set(["building", "opening", "open"]);
@@ -44,8 +48,13 @@ const ENDED: ReadonlySet<string> = new Set(["done", "stopped"]);
  *   a look runs may not have been read by it. The look that wrote a comment
  *   therefore causes one more, which writes nothing and began after the
  *   comment, so it ends there.
+ * - A listed issue without a row is asked for at the slow pace, too. A look in
+ *   shadow mode stores nothing, and who may set a label can change: neither
+ *   changes the issue. The same holds for a part, which carries no label.
+ * - After a look that failed for good the issue waits, whatever it needs.
  * - An issue that is missing from the list has lost its label, was closed or is
- *   gone. That follows only from a complete list. The look finds out which.
+ *   gone. That follows only from a complete list. The look finds out which. One that
+ *   can only wait keeps the time that it set.
  * - Those that waited longest come first, so a limit starves nobody.
  */
 export function decideIssuePoll(input: IssuePollInput): readonly number[] {
@@ -55,25 +64,29 @@ export function decideIssuePoll(input: IssuePollInput): readonly number[] {
   const ask = (issue: number, row: IssuePollRow | undefined): void => {
     due.set(issue, row?.lastLook?.getTime() ?? 0);
   };
+  const past = (at: Date | null): boolean =>
+    at === null || input.now.getTime() - at.getTime() >= SLOW_MS;
+  const healed = ({ lastLook, lastFailed }: IssuePollRow): boolean =>
+    lastLook !== null && lastFailed !== null && lastLook > lastFailed;
   const free = (row: IssuePollRow | undefined): boolean =>
-    row?.active !== true && !PUBLISHING.has(row?.state ?? "");
-  const old = ({ lastLook }: IssuePollRow): boolean =>
-    lastLook === null || input.now.getTime() - lastLook.getTime() >= PART_LOOK_MS;
+    row === undefined ||
+    (!row.active && !PUBLISHING.has(row.state ?? "") && (past(row.lastFailed) || healed(row)));
   for (const { number, updatedAt } of input.listed) {
     const row = rows.get(number);
     if (!free(row)) continue;
     const looked = row?.lastLook ?? null;
     const updated = Date.parse(updatedAt ?? "");
-    // Without the time of the change only the regular pace is left.
-    const changed =
-      row === undefined || looked === null || Number.isNaN(updated)
-        ? row === undefined || old(row)
-        : updated > looked.getTime() - CLOCK_MARGIN_MS;
-    if (changed) ask(number, row);
+    const changed = looked === null || updated > looked.getTime() - CLOCK_MARGIN_MS;
+    // Without the time of the change only the slow pace is left.
+    const slow = (row?.state ?? null) === null || Number.isNaN(updated);
+    if (changed || (slow && past(looked))) ask(number, row);
   }
   for (const row of input.rows) {
     if (row.state === null || ENDED.has(row.state) || !free(row) || listed.has(row.issue)) continue;
-    if (row.parentIssue === null ? input.complete : old(row)) ask(row.issue, row);
+    const waits = row.nextTryAt !== null && row.nextTryAt > input.now;
+    const due = row.parentIssue === null ? input.complete && !waits : false;
+    if (due || (past(row.lastLook) && (input.complete || row.parentIssue !== null)))
+      ask(row.issue, row);
   }
   return [...due]
     .sort(([a, before], [b, after]) => before - after || a - b)
@@ -114,15 +127,19 @@ export async function issuePollRows(
     issue: number;
     state: string | null;
     parent_issue: number | null;
+    next_try_at: Date | null;
     last_look: Date | null;
+    last_failed: Date | null;
     active: boolean;
   }>(
-    `SELECT n.issue, i.state, i.parent_issue, seen.last_look, COALESCE(seen.active, false) AS active
+    `SELECT n.issue, i.state, i.parent_issue, i.next_try_at, seen.last_look, seen.last_failed,
+            COALESCE(seen.active, false) AS active
        FROM (SELECT issue FROM build_item WHERE forge = $1 AND repo_id = $2
              UNION SELECT unnest($3::int[])) n
        LEFT JOIN build_item i ON i.forge = $1 AND i.repo_id = $2 AND i.issue = n.issue
       CROSS JOIN LATERAL (
             SELECT max(j.claimed_at) FILTER (WHERE j.state = 'done') AS last_look,
+                   max(j.claimed_at) FILTER (WHERE j.state = 'failed') AS last_failed,
                    bool_or(j.state IN ('queued', 'claimed')) AS active
               FROM job j
              WHERE j.kind = 'run.build-look'
@@ -130,8 +147,9 @@ export async function issuePollRows(
       ORDER BY n.issue`,
     [forge, repoId, [...listed]],
   );
-  return rows.map(({ issue, state, parent_issue, last_look, active }) => ({
-    ...{ issue, state, parentIssue: parent_issue, lastLook: last_look, active },
+  return rows.map((row) => ({
+    ...{ issue: row.issue, state: row.state, parentIssue: row.parent_issue, active: row.active },
+    ...{ nextTryAt: row.next_try_at, lastLook: row.last_look, lastFailed: row.last_failed },
   }));
 }
 

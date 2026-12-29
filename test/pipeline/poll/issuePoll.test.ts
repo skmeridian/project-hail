@@ -21,6 +21,7 @@ const listed = (number: number, updated = 0) => ({
 });
 const row = (issue: number, over: Partial<IssuePollRow> = {}): IssuePollRow => ({
   ...{ issue, state: "waiting", parentIssue: null, lastLook: at(0), active: false },
+  ...{ nextTryAt: null, lastFailed: null },
   ...over,
 });
 const decide = (over: Partial<IssuePollInput>): readonly number[] =>
@@ -47,8 +48,27 @@ describe("which issues a poll asks for", () => {
     assert.deepEqual(decide({ listed: listing, rows: [row(1, { lastLook: at(15) })] }), []);
   });
 
-  it("does not ask again for an issue without a row that was looked at", () => {
-    assert.deepEqual(decide({ listed: [listed(1, -10)], rows: [row(1, { state: null })] }), []);
+  it("comes back at the slow pace to a labelled issue without a row, as after shadow mode", () => {
+    const input = { listed: [listed(1, -10)], rows: [row(1, { state: null })] };
+    assert.deepEqual(decide({ ...input, now: at(29) }), []);
+    assert.deepEqual(decide({ ...input, now: at(30) }), [1]);
+  });
+
+  it("leaves an issue alone for a while after a look that failed for good", () => {
+    const failed = { lastFailed: at(50) };
+    const rows = [row(1, failed), row(2, { ...failed, lastLook: null }), row(3, failed)];
+    const input = { listed: [listed(1, 40), listed(2, 40)], rows };
+    assert.deepEqual(decide(input), []);
+    assert.deepEqual(decide({ ...input, now: at(80) }), [2, 1, 3]);
+    const healed = [row(1, { ...failed, lastLook: at(52) })];
+    assert.deepEqual(decide({ listed: [listed(1, 55)], rows: healed }), [1]);
+  });
+
+  it("keeps the time that a missing issue waits for, but not for ever", () => {
+    const rows = [row(1, { lastLook: at(55), nextTryAt: at(65) })];
+    assert.deepEqual(decide({ rows }), []);
+    assert.deepEqual(decide({ rows, now: at(66) }), [1]);
+    assert.deepEqual(decide({ rows: [row(1, { nextTryAt: at(600) })] }), [1]);
   });
 
   it("asks for an unfinished issue that lost its label, but only by a complete list", () => {
