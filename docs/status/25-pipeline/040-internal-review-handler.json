@@ -2,7 +2,7 @@
   "item": "Internal review handler",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-25",
+  "date": "2026-12-28",
   "evidence": [
     "test/pipeline/handlers/review.test.ts",
     "test/pipeline/handlers/runWatch.test.ts",
@@ -16,6 +16,6 @@
     "test/cli/compose/requiredChecks.test.ts",
     "test/e2e/workerReview.dbtest.ts"
   ],
-  "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. One end-to-end test runs a review through the command, with nothing put in place of its parts but the agent program and the code host. On 2026-12-27 it posted three live reviews with a real session of Grok, on one pull request made for that: it found a planted mistake, and passed the corrected commit and a further one. `review.distinct_from_fixer` is enforced here. `review.base_changes` is tested with real git and a scripted agent; whether a model recognises a superseded change has not been tried. A base that moves after the review is not looked at again.",
+  "limits": "Tested through the real job runner over in-memory stores, a fake agent and the fake code host. `composeAgentStep` builds its ports from the configuration, tested with a scripted agent as a real child process, real git and Postgres. `hail worker --capabilities agent` composes it. One end-to-end test runs a review through the command, with nothing put in place of its parts but the agent program and the code host. On 2026-12-27 it posted three live reviews with a real session of Grok, on one pull request made for that: it found a planted mistake, and passed the corrected commit and a further one. On 2026-12-28 a live worker reviewed again with Grok on a private repository made for that. `review.distinct_from_fixer` is enforced here. `review.base_changes` is tested with real git and a scripted agent; whether a model recognises a superseded change has not been tried. A base that moves after the review is not looked at again.",
   "covers": ["job:run.internal-review"]
 }

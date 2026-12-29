@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) is a self-hosted bot that drives pull requests through a loop of AI coding agents and human gates. This document describes how Hail is put together: the components, how data moves between them, what is stored, and the rules that hold everywhere.
 
-**Status: pre-alpha.** `hail worker` runs the loop **in shadow mode unless a repository says `mode: live`**. The whole loop has run live in tests alone. On 2026-12-27 a worker posted reviews on one pull request on GitHub; no worker has pushed a fix or merged there. This page describes the design, and parts of it are not built; [status.md](status.md) says what works and what the evidence is. Each section says which contract backs it.
+**Status: pre-alpha.** `hail worker` runs the loop **in shadow mode unless a repository says `mode: live`**. The whole loop has run live in tests alone. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. Merging by Hail has not been tried on a real host. This page describes the design, and parts of it are not built; [status.md](status.md) says what works and what the evidence is. Each section says which contract backs it.
 
 ## Design in one paragraph
 

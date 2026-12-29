@@ -6,7 +6,7 @@ Short answers about Project Hail. Where an answer describes behaviour, it descri
 
 ### Can I use it today?
 
-Best to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release. Live mode exists for GitHub. The whole loop has run live in tests alone, and on the real GitHub only the reviews, on one pull request; whoever tries it should [go in steps](deployment.md#going-live-in-steps). [status.md](status.md) says what has been tried.
+Best to [try it in shadow mode](try-shadow-mode.md): it reviews, fixes and decides, and writes nothing to the code host. There is no release. Live mode exists for GitHub. The whole loop has run live in tests alone. On a real host a worker has reviewed, pushed fixes, answered review comments and published its own checks; merging by Hail has not been tried on a real host. Whoever tries it should [go in steps](deployment.md#going-live-in-steps). [status.md](status.md) says what has been tried.
 
 ### What is it, in one sentence?
 
@@ -105,7 +105,7 @@ Preventing that is a core requirement, because the earlier system did. Everythin
 
 ### What if my code host cannot reach my network with webhooks?
 
-Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. It has run against GitHub in shadow mode, where Hail sends nothing; the other code hosts have not been tried.
+Set `forges.<id>.polling.enabled`. A running worker then lists recently updated pull requests and queues the same jobs a webhook would. Polling github.com with a GitHub App ran for about two days, from 2026-12-26 to 2026-12-28, in shadow mode on private repositories, and that run sent nothing. A live worker has since written on github.com. Webhooks from github.com have not been tried. The other code hosts have not been tried.
 
 ## Safety
 
