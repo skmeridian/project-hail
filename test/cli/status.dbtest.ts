@@ -293,9 +293,12 @@ describe("hail status against Postgres", () => {
     await sign("b", "{agent}", "20 minutes", true);
     assert.deepEqual((await worker()).slice(0, 2), ["stopped", 0]);
     await sign("c", "{}", "1 minute", false);
-    assert.match((await worker()).join(), /^running,1,1 worker\(s\) running\. None of them can/u);
+    assert.match(
+      (await worker()).join(),
+      /^running,1,1 worker\(s\) running\. Versions: 0\. None of them can/u,
+    );
     await sign("d", "{agent,workspace}", "4 minutes", false);
-    assert.deepEqual(await worker(), ["running", 2, "2 worker(s) running."]);
+    assert.deepEqual(await worker(), ["running", 2, "2 worker(s) running. Versions: 0, 0."]);
     const one = (await json("octo-org/widgets#12"))["worker"] as { state: string };
     assert.equal(one.state, "running", "the answer about one pull request says it too");
     assert.ok(!(await hail()).text.includes(FORBIDDEN.host));

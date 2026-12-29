@@ -60,7 +60,7 @@ describe("skills/hail-status", () => {
     ];
     const worker = workerOf({
       ...{ readAt: NOW, entries: [], total: 0, counts: new Map() },
-      workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true },
+      workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true, versions: [] },
     });
     const values = [...Object.keys(worker), worker.state, "assumption", "shadow", "false", "null"];
     const known = [...answer.matchAll(/"(\w+)":/gu)].map(([, key = ""]) => key);

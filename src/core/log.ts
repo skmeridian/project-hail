@@ -26,7 +26,7 @@ const MAX_STRING = 8000;
 const MAX_DEPTH = 6;
 
 /** Matches a well-formed event name: dotted lowercase segments, as in `job.done`. */
-const EVENT_NAME = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/u;
+export const EVENT_NAME = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/u;
 
 /**
  * The level of an event, from its last segment. Event names are the stable

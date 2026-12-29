@@ -7,6 +7,10 @@ import type { HailConfig } from "./types.js";
 export interface ConfigFiles {
   /** Reads a file as UTF-8 text. Rejects when it cannot be read. */
   readText(path: string): Promise<string>;
+  /** Names and modification times of regular files directly in a directory. */
+  listFiles?(
+    path: string,
+  ): Promise<readonly { readonly name: string; readonly modifiedAt: Date }[]>;
 }
 
 /** The environment as a lookup of names. Values are read, never logged. */

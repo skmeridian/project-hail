@@ -773,9 +773,13 @@ CREATE OR REPLACE VIEW hail_read.agent_run AS
          hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
 
 -- The worker processes, without the names of their machines and their ids.
+-- A version that does not look like one of Hail's own becomes `unknown`.
 CREATE OR REPLACE VIEW hail_read.worker_presence AS
   SELECT ARRAY(SELECT need FROM unnest(capabilities) need WHERE need IN ('agent', 'workspace')) AS capabilities,
-         last_seen_at, ended_at FROM worker_presence;
+         last_seen_at, ended_at,
+         CASE WHEN version ~ '^[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}(-(alpha|beta|rc|pre)([.][0-9]{1,6})?)?( [(]([0-9a-f]{7,64}|unknown)([+]changed)?[)])?$'
+              THEN version ELSE 'unknown' END AS version,
+         started_at FROM worker_presence;
 
 CREATE OR REPLACE VIEW hail_read.thread_wait AS
   SELECT thread_key, hail_read.code(reason) AS reason, created_at, expires_at FROM thread_wait;

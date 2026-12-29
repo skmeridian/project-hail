@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Installation health
+
+### Current state
+
+- `hail --version` is the package version and the commit written at build time (`dist/cli/commit.txt`). A run from source reads git when it is there. `hail status` names each live worker's version from `worker_presence.version`. No migration.
+- `hail doctor` checks an installation and writes nothing. `hail doctor --quick` runs only the checks that say whether Hail is alive; it says nothing about events, because no time of a successful quiet poll is stored. `hail report` writes one local file and sends nothing.
+- The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
+- A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
+
+### Next steps
+
+- Confirm App post and checks permissions with a read that shows them, when one exists. Today those needs stay a warning.
+- Decide the adapter `home_cleanup` field before the janitor deletes anything in an agent home.
+
+---
+
 ## 2026-12-28: Issues can be read, and nothing uses it yet
 
 ### Current state

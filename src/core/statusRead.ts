@@ -48,6 +48,8 @@ export interface WorkersSeen {
   readonly lastSign: Date | null;
   /** Whether the one seen last ended cleanly, and did not just fall silent. */
   readonly stoppedCleanly: boolean;
+  /** The version of each worker that is alive, oldest first. Empty when none is. */
+  readonly versions: readonly string[];
 }
 
 /** The answer, all of it from one moment. */
@@ -196,16 +198,24 @@ ORDER BY t.updated_at DESC, t.thread_key LIMIT $3`;
 
 /** One row, also over an empty table. `alive` is that of `PgWorkerPresenceStore`; `$1` is its limit. */
 const WORKERS = `
-WITH w AS (SELECT capabilities, last_seen_at, ended_at, ended_at IS NULL
+WITH w AS (SELECT capabilities, version, started_at, last_seen_at, ended_at, ended_at IS NULL
     AND last_seen_at > now() - $1::double precision * interval '1 millisecond' AS alive FROM worker_presence)
 SELECT (count(*) FILTER (WHERE alive))::int AS running,
   COALESCE(bool_or(alive AND 'agent' = ANY (capabilities)), false) AS "withAgent",
   max(last_seen_at) AS "lastSign",
-  COALESCE((SELECT ended_at IS NOT NULL FROM w ORDER BY last_seen_at DESC LIMIT 1), false) AS "stoppedCleanly"
+  COALESCE((SELECT ended_at IS NOT NULL FROM w ORDER BY last_seen_at DESC LIMIT 1), false) AS "stoppedCleanly",
+  COALESCE((SELECT jsonb_agg(version ORDER BY started_at, version) FROM w WHERE alive), '[]'::jsonb) AS versions
 FROM w`;
 
 /** The keys of {@link StatusFacts} that hold a time. */
 const DATES = /^(?:\w+At|at|since|until|lastSign)$/u;
+
+/** Versions as stored. Anything that is not a list of strings counts as none, so a strange row cannot crash the answer. */
+function versionsOf(value: unknown): readonly string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
 
 const revive = (key: string, value: unknown): unknown =>
   DATES.test(key) && typeof value === "string" ? new Date(value) : value;
@@ -236,10 +246,12 @@ export async function readStatus(
       ...[MAX_READ, effects.terminal, effects.merge, effects.fixPush, effects.shadowFlag],
       ...[filter.repo ?? null, HOUSEKEEPING, effects.onRefused, effects.line],
     ]);
-    const seen = await tx.query<WorkersSeen>(WORKERS, [PRESENCE_ALIVE_MS]);
+    const seen = await tx.query<Omit<WorkersSeen, "versions"> & { versions: unknown }>(WORKERS, [
+      PRESENCE_ALIVE_MS,
+    ]);
     const [at, all] = [clock.rows[0]?.at, seen.rows[0]];
     if (at === undefined || all === undefined) throw new Error("status: the database gave no time");
-    return { rows: read.rows, readAt: at, workers: all };
+    return { rows: read.rows, readAt: at, workers: { ...all, versions: versionsOf(all.versions) } };
   });
   const workerRunning = workers.lastSign === null ? null : workers.running > 0;
   const entries = rows.map((row): StatusEntry => {

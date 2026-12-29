@@ -267,7 +267,8 @@ export function endOrphansTask(input: {
 }
 
 /** How often a host is cleaned while workers run on it. */
-const CLEAN_EVERY_MS = 15 * 60_000;
+/** How often a worker with a workspace cleans the host. A janitor older than three of these is late. */
+export const CLEAN_EVERY_MS = 15 * 60_000;
 
 /**
  * The cleaning of one host's disk as scheduled work of its workers. It is due
