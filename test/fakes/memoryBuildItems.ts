@@ -44,12 +44,29 @@ export class MemoryBuildItemStore implements BuildItemStore {
     return asPromise(() => {
       const write = normaliseInsert(row);
       const id = MemoryBuildItemStore.id(row);
-      if (this.rows.has(id)) return false;
+      const current = this.rows.get(id);
+      if (current !== undefined) {
+        this.rows.set(id, clone({ ...current, repo: row.repo }));
+        return false;
+      }
+      if (
+        write.parentIssue !== null &&
+        [...this.rows.values()].some(
+          (existing) =>
+            existing.forge === row.forge &&
+            existing.repoId === row.repoId &&
+            existing.parentIssue === write.parentIssue &&
+            existing.part === write.part,
+        )
+      ) {
+        return false;
+      }
       const at = this.now();
       this.rows.set(
         id,
         clone({
           forge: row.forge,
+          repoId: row.repoId,
           repo: row.repo,
           issue: row.issue,
           ...write,
@@ -82,9 +99,28 @@ export class MemoryBuildItemStore implements BuildItemStore {
         return false;
       }
       const write = normaliseTransition(current, to, patch);
+      if (
+        write.parentIssue !== null &&
+        [...this.rows.values()].some(
+          (existing) =>
+            existing.forge === key.forge &&
+            existing.repoId === key.repoId &&
+            existing.issue !== key.issue &&
+            existing.parentIssue === write.parentIssue &&
+            existing.part === write.part,
+        )
+      ) {
+        return false;
+      }
       this.rows.set(
         id,
-        clone({ ...current, ...write, revision: current.revision + 1, updatedAt: this.now() }),
+        clone({
+          ...current,
+          repo: key.repo,
+          ...write,
+          revision: current.revision + 1,
+          updatedAt: this.now(),
+        }),
       );
       return true;
     });
@@ -95,7 +131,8 @@ export class MemoryBuildItemStore implements BuildItemStore {
       assertBuildKey({ ...repo, issue: parent });
       return [...this.rows.values()]
         .filter(
-          (row) => row.forge === repo.forge && row.repo === repo.repo && row.parentIssue === parent,
+          (row) =>
+            row.forge === repo.forge && row.repoId === repo.repoId && row.parentIssue === parent,
         )
         .sort((left, right) => (left.part ?? 0) - (right.part ?? 0) || left.issue - right.issue)
         .map(clone);
@@ -104,12 +141,12 @@ export class MemoryBuildItemStore implements BuildItemStore {
 
   inFlight(repo: BuildRepo): Promise<readonly BuildItem[]> {
     return asPromise(() => {
-      assertBuildRepo(repo.forge, repo.repo);
+      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
       return [...this.rows.values()]
         .filter(
           (row) =>
             row.forge === repo.forge &&
-            row.repo === repo.repo &&
+            row.repoId === repo.repoId &&
             (row.state === "opening" || row.state === "open"),
         )
         .sort((left, right) => left.issue - right.issue)
@@ -118,7 +155,7 @@ export class MemoryBuildItemStore implements BuildItemStore {
   }
 
   private static id(key: BuildItemKey): string {
-    return `${key.forge}\0${key.repo}\0${String(key.issue)}`;
+    return `${key.forge}\0${key.repoId}\0${String(key.issue)}`;
   }
 }
 

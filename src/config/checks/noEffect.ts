@@ -48,6 +48,8 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.commands.waive", normal: "bot:waive" },
   { path: "repos.*.markers.read_prefixes", normal: [] },
   { path: "repos.*.roles.*.allow_downgrade" },
+  { path: "repos.*.roles.plan" },
+  { path: "repos.*.roles.build" },
   { path: "repos.*.review.incremental", normal: true },
   { path: "repos.*.review.full_every_rounds", normal: 3 },
   {
@@ -56,9 +58,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   },
   { path: "repos.*.review.skip_paths", normal: [] },
   { path: "repos.*.fix.auto_retry", normal: 1 },
-  { path: "repos.*.fix.decide_first", normal: false },
-  { path: "repos.*.fix.decide_first_models", normal: [] },
-  { path: "repos.*.fix.decide_first_minutes", normal: 10 },
   { path: "repos.*.approval.carry_on_base_merge", normal: true },
   { path: "repos.*.merge.allow_emulated_head_guard", normal: false },
   { path: "repos.*.merge.co_author_trailers", normal: true },

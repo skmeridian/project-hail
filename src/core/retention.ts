@@ -157,6 +157,7 @@ export const ANSWERED_KINDS = [
   "base-moved", // Approvals from before a change of the base branch do not count.
   "fix-request-handed-on", // A review started the fixer: it would start it again.
   "fix-request-answered", // What a review asks was settled: it would be work again.
+  "fix-decision-cut", // A person's fix or retry ended reuse of earlier decision facts: they would withhold again.
   "still-needed", // A person said that a superseded change is still needed: Hail would ask again.
   "hold-line-gone", // Taking the line out did not lift this hold: decided once.
 ] as const;
@@ -376,7 +377,7 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
     {
       table: "build_item",
       timeColumn: "updated_at",
-      where: `state IN (${BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ")})`,
+      where: `state IN (${BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ")}) AND issue_state = 'closed' AND (parent_issue IS NULL OR EXISTS (SELECT 1 FROM build_item parent WHERE parent.forge = build_item.forge AND parent.repo_id = build_item.repo_id AND parent.issue = build_item.parent_issue AND parent.state = 'done'))`,
       keepDays: days.buildItem,
     },
   ];
