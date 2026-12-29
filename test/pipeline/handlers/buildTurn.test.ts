@@ -31,7 +31,7 @@ const prompt = {
   },
 };
 /** A turn that nobody counts. */
-const free = (): Promise<void> => Promise.resolve();
+const free = { begin: () => Promise.resolve(), undo: () => Promise.resolve() };
 const settled = async (): Promise<void> => {
   for (let index = 0; index < 20; index += 1) await new Promise((resolve) => setImmediate(resolve));
 };
@@ -61,7 +61,8 @@ function checkout(): BuildCheckout {
     preserve: () => Promise.resolve({ kind: "nothing-to-save" }),
     resume: () => Promise.resolve("none"),
     resumeWork: () => Promise.resolve(true),
-    changed: () => Promise.resolve({ paths: ["src/widget.ts"], added: ["src/widget.ts"] }),
+    changed: () =>
+      Promise.resolve({ paths: ["src/widget.ts"], added: ["src/widget.ts"], shortened: [] }),
     textAt: () => Promise.resolve("export const widget = true;"),
     release: () => Promise.resolve(),
   };
@@ -207,10 +208,11 @@ describe("builder turns", () => {
 
   it("counts a turn right before the agent starts, and none that never starts", async () => {
     let counted = 0;
-    const count = (): Promise<void> => {
-      counted += 1;
+    const add = (by: number) => (): Promise<void> => {
+      counted += by;
       return Promise.resolve();
     };
+    const count = { begin: add(1), undo: add(-1) };
     for (const never of [
       build({ budgetRefuse: true }),
       build({ acquire: () => Promise.resolve(null) }),
@@ -228,10 +230,58 @@ describe("builder turns", () => {
     await state.turns.ask({ kind: "build" }, count);
     const broken = build();
     await assert.rejects(
-      broken.turns.ask({ kind: "build" }, () => Promise.reject(new Error("no database"))),
+      broken.turns.ask(
+        { kind: "build" },
+        {
+          ...free,
+          begin: () => Promise.reject(new Error("no database")),
+        },
+      ),
       /no database/u,
     );
     assert.equal(broken.w.agents.calls.length, 0, "a turn that cannot be counted is not made");
+  });
+
+  it("takes a count back only when certainly no model started", async () => {
+    for (const [ending, left] of [
+      [{ failure: { class: "capacity" }, neverStarted: true }, 0],
+      [{ failure: { class: "usage-exhausted" }, neverStarted: true }, 0],
+      [{ failure: { class: "capacity" } }, 1],
+      [{ failure: { class: "failed" } }, 1],
+    ] as const) {
+      let counted = 0;
+      const state = build();
+      for (let index = 0; index < 4; index += 1) {
+        state.w.agents.script(() => ({ ok: false, finalMessage: "", ...ending }));
+      }
+      const count = {
+        begin: () => Promise.resolve(void (counted += 1)),
+        undo: () => Promise.resolve(void (counted -= 1)),
+      };
+      await state.turns.ask({ kind: "build" }, count).catch(() => null);
+      assert.equal(counted, left, JSON.stringify(ending));
+      await state.turns.close();
+    }
+  });
+
+  it("puts no kept work on a base that is gone", async () => {
+    const gone = build({ acquire: () => Promise.resolve(null) });
+    assert.equal(await gone.turns.resume("work-1"), false);
+    const broken = build({ prepare: false });
+    await assert.rejects(broken.turns.resume("work-1"), TransientError);
+  });
+
+  it("shows the end of a long output, where the reason stands", async () => {
+    const state = build({ maxDataChars: 4_000 });
+    state.w.agents.script(() => ({ finalMessage: "answer" }));
+    const lines = Array.from({ length: 900 }, (_, at) => `line ${String(at)}`);
+    const tell = [...lines, "the reason of the failure"].join("\r\n");
+    await state.turns.ask({ kind: "correct", code: "build-checks-failed", tell }, free);
+    const said = state.w.agents.calls[0]?.request.prompt ?? "";
+    assert.match(said, /fail with your commits/u);
+    assert.match(said, /the beginning of the output is left out/u);
+    assert.match(said, /line 899\nthe reason of the failure/u);
+    assert.doesNotMatch(said, /^line 0$/mu);
   });
 
   it("makes no checkout only to find that nothing was built", async () => {

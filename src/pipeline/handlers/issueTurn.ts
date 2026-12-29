@@ -35,10 +35,17 @@ export interface IssueTurnOptions {
   readonly onTurn: (turnOf: string) => Promise<void>;
 }
 
+/** Where the caller counts its turns. */
+export interface TurnCount {
+  /** Called right before the agent starts, when nothing else can refuse the turn. */
+  begin(): Promise<void>;
+  /** Called when it is certain that no model started after all, as with an overloaded provider. */
+  undo(): Promise<void>;
+}
+
 /** Owns checkout lifetime and maps every accounted run to the planner/build turn contract. */
 export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, "close"> & {
-  /** `starts` is called right before the agent does, when nothing else can refuse the turn. */
-  readonly ask: (prompt: string, starts?: () => Promise<void>) => Promise<PlanTurn>;
+  readonly ask: (prompt: string, count?: TurnCount) => Promise<PlanTurn>;
   readonly processLeft: () => boolean;
   readonly checkout: () => Promise<IssueCheckout | null>;
 } {
@@ -58,7 +65,7 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
     return prepared ? checkout : null;
   };
 
-  const ask = async (prompt: string, starts?: () => Promise<void>): Promise<PlanTurn> => {
+  const ask = async (prompt: string, count?: TurnCount): Promise<PlanTurn> => {
     let available: IssueCheckout | null;
     const turn: TurnInput = {
       jobId: job.id,
@@ -94,13 +101,15 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
         };
       }
       await options.onTurn(ticket.turnOf);
-      await starts?.();
+      await count?.begin();
     } catch (error) {
       await giveBack();
       throw error;
     }
+    const evidence = { mayHaveStarted: false };
     const run: TurnRun = {
       prompt,
+      evidence,
       nonce: options.nonce,
       cwd: available.cwd,
       scratchDir: available.scratchDir,
@@ -121,6 +130,8 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
         return { kind: "failed", reason: "agent-unavailable", transient: true };
       }
       throw error;
+    } finally {
+      if (!evidence.mayHaveStarted) await count?.undo();
     }
     if (ran.kind !== "ran") return { kind: "refused", refusal: ran };
     if (processLeft) return { kind: "failed", reason: "process-left", transient: true };

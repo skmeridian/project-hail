@@ -88,7 +88,7 @@ describe("build checkouts", () => {
     );
   });
 
-  it("returns null when the default branch moved and refuses protected files", async () => {
+  it("works on its base after the default branch moved, and refuses protected files", async () => {
     const ports = await rig.compose();
     const repoRequest = await rig.requestFor();
     const baseSha = await rig.remoteHead("main");
@@ -104,7 +104,22 @@ describe("build checkouts", () => {
       signal: new AbortController().signal,
     };
     await rig.origin.commit("main", { "src/moved.txt": "moved\n" }, "move default branch");
-    assert.equal(await ports.buildCheckouts.acquire(request), null);
+    const behind = await ports.buildCheckouts.acquire(request);
+    assert.ok(behind);
+    try {
+      assert.equal(await behind.head(), baseSha);
+      await commitFiles(rig.root.git, behind.cwd, { "src/mine.txt": "mine\n" }, "mine");
+      const commit = await behind.head();
+      assert.deepEqual((await behind.changed(commit))?.paths, ["src/mine.txt"]);
+      assert.equal((await behind.judge(commit)).kind, "would-push");
+    } finally {
+      await behind.release();
+    }
+    assert.equal(
+      await ports.buildCheckouts.acquire({ ...request, baseSha: "a".repeat(baseSha.length) }),
+      null,
+      "a base that the default branch does not hold",
+    );
 
     const current = await ports.buildCheckouts.acquire({
       ...request,
@@ -179,6 +194,13 @@ describe("build checkouts", () => {
         await other.release();
       }
       await rig.origin.commit("main", { "src/later.txt": "later\n" }, "move the base");
+      const late = await ports.buildCheckouts.acquire({ ...request, jobId: "job-build-10" });
+      assert.ok(late);
+      try {
+        assert.equal(await late.resumeWork(kept.id), true, "the work outlives a moved branch");
+      } finally {
+        await late.release();
+      }
       const moved = await ports.buildCheckouts.acquire({
         ...{ ...request, jobId: "job-build-9", baseSha: await rig.remoteHead("main") },
       });
@@ -216,6 +238,7 @@ describe("build checkouts", () => {
       assert.deepEqual(await host.changed(commit), {
         paths: ["src/link.txt", "src/read-me.txt"],
         added: ["src/link.txt", "src/read-me.txt"],
+        shortened: [],
       });
       assert.equal(await host.textAt("src/read-me.txt", commit), "commit text\n");
       assert.equal(await host.textAt("src/link.txt", commit), null);
@@ -233,6 +256,10 @@ describe("build checkouts", () => {
       assert.ok(renamed.paths.includes(sourcePath));
       assert.ok(renamed.paths.includes(renamedPath));
       assert.ok(renamed.added.includes(renamedPath));
+      await writeFile(path.join(host.cwd, renamedPath), "");
+      assert.equal(await host.commitLeftovers(), true);
+      const emptied = await host.changed(await host.head());
+      assert.deepEqual(emptied?.shortened, [sourcePath]);
     } finally {
       await host.release();
     }
@@ -360,6 +387,7 @@ describe("build checkouts", () => {
     } finally {
       await built.release();
     }
+    await rig.origin.commit("main", { "src/even-later.txt": "later\n" }, "move the base");
     const restored = await ports.buildCheckouts.restore({ ...request, jobId: "job-12" }, commit);
     assert.ok(restored);
     try {

@@ -321,7 +321,8 @@ export class GitWorkspaceManager implements WorkspaceManager {
   /**
    * Fetches the head, proves it is the requested commit, and checks it out
    * on the head branch with a clean tree. Throws {@link HeadMovedError} when
-   * the remote has a different commit. Every call names the host's git
+   * the remote has a different commit, or with `orAncestor` when the commit is
+   * not in the ref's history any more. Every call names the host's git
    * directory, so nothing in the working tree is ever opened as a repository.
    */
   private async refresh(request: WorkspaceRequest, dirs: Dirs): Promise<void> {
@@ -356,7 +357,15 @@ export class GitWorkspaceManager implements WorkspaceManager {
       throw error;
     }
     const tip = await git.text(["rev-parse", "--verify", `${HEAD_REF}^{commit}`], local);
-    if (tip !== request.headSha) throw new HeadMovedError(request.headSha, tip);
+    if (tip !== request.headSha) {
+      const { headSha } = request;
+      // A rewritten branch may not even have brought the commit along.
+      const inHistory =
+        request.orAncestor === true &&
+        (await git.test(["rev-parse", "--verify", "--quiet", `${headSha}^{commit}`], local)) &&
+        (await git.test(["merge-base", "--is-ancestor", headSha, tip], local));
+      if (!inHistory) throw new HeadMovedError(headSha, tip);
+    }
 
     // The repository an earlier agent used is thrown away, never reused or read.
     await removeTree(layout.root, path.join(repoDir, ".git"));

@@ -74,6 +74,8 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         branch: buildBranchName(request.issue, request.round),
         headRef: `refs/heads/${request.defaultBranch}`,
         headSha: request.baseSha,
+        // The default branch moves on while a build runs, and its saved work stays good.
+        orAncestor: true,
         signal: request.signal,
       });
     } catch (error) {
@@ -131,16 +133,19 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
           const paths = facts.files.flatMap(({ path, oldPath }) =>
             oldPath === undefined ? [path] : [oldPath, path],
           );
-          const added = await Promise.all(
-            facts.files.map(async ({ path }) =>
-              (await hostGit.hasFile(workspace, request.baseSha, path, request.signal))
-                ? null
-                : path,
-            ),
+          const listed = await options.git.run(
+            ["ls-tree", "-r", "-z", "--name-only", "--full-tree", request.baseSha],
+            { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal: request.signal },
           );
+          const before = new Set(listed.stdout.split("\0"));
+          const files = facts.files.map(({ path }) => path);
           return {
             paths: [...new Set(paths)],
-            added: added.filter((path): path is string => path !== null),
+            added: files.filter((path) => !before.has(path)),
+            // Null lines are a binary file: what it lost cannot be said.
+            shortened: facts.files.flatMap(({ path, oldPath = path, deletedLines }) =>
+              before.has(oldPath) && deletedLines !== 0 ? [oldPath] : [],
+            ),
           };
         } catch {
           return null;

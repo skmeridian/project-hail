@@ -29,6 +29,16 @@ export interface BuildTestProof {
   readonly head: TestRun;
 }
 
+/** The paths a commit changes against its base. */
+export interface ChangedPaths {
+  /** Every one of them; of a renamed file both names. */
+  readonly paths: readonly string[];
+  /** Those the base does not have. */
+  readonly added: readonly string[];
+  /** Files of the base that lost lines or are gone, by their name on the base. */
+  readonly shortened: readonly string[];
+}
+
 /** Host operations over one agent checkout; publication takes only a saved result. */
 export interface BuildCheckout {
   readonly cwd: string;
@@ -49,16 +59,14 @@ export interface BuildCheckout {
   resume(): Promise<"applied" | "none" | "does-not-apply" | "too-large">;
   /** Applies this kept patch again after a crash. It remains available for another recovery. */
   resumeWork(id: string): Promise<boolean>;
-  /** Changed paths and additions against the build base. Null means unreadable. */
-  changed(
-    commit: string,
-  ): Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
+  /** What the commit changes against the build base. Null means unreadable. */
+  changed(commit: string): Promise<ChangedPaths | null>;
   /** Reads a regular, valid UTF-8 file of at most 256 KiB from the commit tree. */
   textAt(path: string, commit: string): Promise<string | null>;
   release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }
 
-/** Null means the requested default branch tip moved before acquisition. */
+/** Null means the base is not in the default branch's history any more. A branch that only moved on is no reason. */
 export interface BuildCheckoutPort {
   acquire(request: BuildCheckoutRequest): Promise<BuildCheckout | null>;
   /** Restores a stored result only when its base and plan still match. */

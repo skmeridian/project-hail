@@ -17,7 +17,7 @@ function ports(options: Partial<BuildCheckPortOptions> = {}) {
   return createBuildCheckPorts({
     ...{ checkout, approval: null, planDigest: DIGEST, planText: "Change the price." },
     rules: { labels: [], paths: ["src/pay/**"], words: ["price"] },
-    ...{ protectedPaths: [".github/**"], neverDocumentation: ["**/prompts/**"] },
+    ...{ neverDocumentation: ["**/prompts/**"] },
     ...{ maxChangedLines: 100, signal: new AbortController().signal },
     ...options,
   });
@@ -27,10 +27,6 @@ const PATHS = ["src/pay/card.ts", ".GitHub/workflows/ci.yml", "src/other.ts"];
 describe("build check ports", () => {
   it("hold for a changed path or a word that asks for a person, and name it", async () => {
     assert.deepEqual(await ports().holds(PATHS), [
-      {
-        kind: "protected-path",
-        text: "It changes a protected path. (.GitHub/workflows/ci.yml)",
-      },
       {
         kind: "concern",
         text: "It touches a path the repository asks about first. (src/pay/card.ts)",
@@ -45,7 +41,6 @@ describe("build check ports", () => {
       digest: DIGEST,
       concerns: [
         { kind: "path", text: "src/pay/card.ts" },
-        { kind: "path", text: ".github/workflows/ci.yml" },
         { kind: "word", text: "price" },
       ],
     } as const;
@@ -56,13 +51,12 @@ describe("build check ports", () => {
       [true],
     );
     const other = { ...approval, digest: "e".repeat(64) };
-    assert.equal((await ports({ approval: other }).holds(PATHS)).length, 3, "another plan");
+    assert.equal((await ports({ approval: other }).holds(PATHS)).length, 2, "another plan");
   });
 
   it("hold when there are more paths than can be looked at", async () => {
     const many = Array.from({ length: 1001 }, (_, at) => `docs/${String(at)}.md`);
     const holds = await ports({ planText: "" }).holds(many);
-    assert.ok(holds.some(({ kind }) => kind === "protected-path"));
     assert.ok(holds.some(({ kind }) => kind === "concern"));
   });
 

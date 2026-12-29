@@ -348,10 +348,27 @@ export function renderPlanPrompt(input: PlanPromptInput): IssuePrompt {
   return render(input, issueBlocks(input.issue));
 }
 
-function failedBlocks({ failed, maxDataChars }: BuildPromptInput): DataBlock[] {
+/** The end of `text`, from the start of a line when there is one in reach. */
+function endOf(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = text.slice(text.length - Math.max(0, max));
+  const line = end.indexOf("\n");
+  return line >= 0 && line < end.length / 2
+    ? end.slice(line + 1)
+    : end.replace(/^[\udc00-\udfff]/u, "");
+}
+
+const LEFT_OUT = "[the beginning of the output is left out]\n";
+
+/** What failed stands at the end of an output, so its beginning is what is left out. `room` is what the plan left over. */
+function failedBlocks({ failed, maxDataChars }: BuildPromptInput, room: number): DataBlock[] {
   if (failed === undefined) return [];
-  const text = `${FAILED[failed.code]}\n${failed.output}`;
-  return [{ kind: "failed-host-check", text, maxChars: checkOutputRoom(maxDataChars) }];
+  const maxChars = Math.min(checkOutputRoom(maxDataChars), room);
+  const head = `${FAILED[failed.code]}\n`;
+  const output = failed.output.replace(/\r\n?/gu, "\n");
+  const whole = head.length + output.length <= maxChars;
+  const shown = whole ? output : LEFT_OUT + endOf(output, maxChars - head.length - LEFT_OUT.length);
+  return [{ kind: "failed-host-check", text: head + shown, maxChars }];
 }
 
 /**
@@ -378,7 +395,7 @@ export function renderBuildPrompt(input: BuildPromptInput): BuildPromptResult {
       input,
       [
         { kind: "accepted-plan", text: plan, maxChars: ACCEPTED_PLAN_CAP },
-        ...failedBlocks(input),
+        ...failedBlocks(input, budget - plan.length),
         ...issueBlocks(input.issue),
       ],
       planRun(input.plan),

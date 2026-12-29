@@ -44,6 +44,8 @@ interface Script {
   readonly saveTooLarge?: boolean;
   /** No agent is free: the turn ends before it begins. */
   readonly paused?: boolean;
+  /** The provider refuses before a model starts: the turn was counted and is taken back. */
+  readonly overloaded?: boolean;
   /** Called before and after every port, to let a worker die there. */
   readonly at?: (point: string) => void;
 }
@@ -83,13 +85,20 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
     began: port("began", () => {
       world.began += 1;
     }),
+    notBegun: port("notBegun", () => {
+      world.began -= 1;
+    }),
     resume: port("resume", (work: string) => {
       tree = world.kept.get(work) ?? null;
       return tree !== null;
     }),
-    ask: async (_question, spend) => {
+    ask: async (_question, count) => {
       script.at?.("before spend");
-      if (script.paused !== true) await spend();
+      if (script.paused !== true) await count.begin();
+      if (script.overloaded === true) {
+        await count.undo();
+        return { kind: "failed", reason: "agent-unavailable", transient: true };
+      }
       return agent();
     },
     commit: port("commit", () => tree),
@@ -244,6 +253,26 @@ describe("one attempt at building an issue", () => {
     await assert.rejects(worker(world, { checks: [AGAIN], at }).run(), /gone/u);
     assert.equal(world.answer.corrections, 1);
     assert.equal((await worker(world, { checks: [AGAIN] }).run()).kind, "failed");
+  });
+
+  it("spends nothing on a provider that is overloaded, for a first turn and for a correction", async () => {
+    const world = new World();
+    const end = await worker(world, { overloaded: true }).run();
+    assert.deepEqual([end.kind, world.began, world.answer], ["interrupted", 0, null]);
+    const again = [{ kind: "again", code: "build-checks-failed", tell: "1 failed" }] as const;
+    const at = (point: string): void => {
+      if (point === "after check") throw new Error("the worker died");
+    };
+    await assert.rejects(worker(world, { at }).run());
+    const before = world.answer;
+    assert.ok(before !== null);
+    await worker(world, { checks: again, overloaded: true }).run();
+    assert.deepEqual(world.answer, before, "the correction is still there to be made");
+  });
+
+  it("says that the base is gone, and not to try again", async () => {
+    const gone: PlanTurn = { kind: "failed", reason: "base-moved", transient: true };
+    assert.deepEqual(await worker(new World(), { turns: [gone] }).run(), { kind: "base-gone" });
   });
 
   it("checks the new commit after a correction, and saves that one", async () => {

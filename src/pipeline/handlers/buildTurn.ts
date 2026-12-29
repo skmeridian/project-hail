@@ -69,10 +69,10 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
 
   return {
     checkout,
-    ask: async (question, spend) => {
+    ask: async (question, count) => {
       const { prompt, nonce } = options;
       if (question.kind === "repair") {
-        return turns.ask(repairIssuePrompt(question.problem, nonce, question.raw), spend);
+        return turns.ask(repairIssuePrompt(question.problem, nonce, question.raw), count);
       }
       // Every turn is a new session: a correction gets the whole task again, and what failed.
       const failed =
@@ -81,7 +81,7 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
           : {};
       const rendered = renderBuildPrompt({ ...prompt, nonce, ...failed });
       if (!rendered.ok) return { kind: "failed", reason: "prompt-too-large", transient: false };
-      return turns.ask(rendered.prompt.text, spend);
+      return turns.ask(rendered.prompt.text, count);
     },
     commit: async () => {
       if (turns.processLeft()) throw new TransientError("a process still works in the checkout");
@@ -103,8 +103,11 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
       return { kind: "too-large" };
     },
     resume: async (id) => {
-      const host = await checkout();
-      return host.resumeWork(id);
+      const available = await turns.checkout();
+      // The base is gone, so nothing can be put on it. The next turn ends with that.
+      if (made === null) return false;
+      if (available === null) throw new TransientError("the build checkout is not ready");
+      return made.resumeWork(id);
     },
     close: async () => turns.close(),
   };
