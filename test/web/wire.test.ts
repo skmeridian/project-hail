@@ -116,12 +116,35 @@ describe("status wire envelope", () => {
     }
   });
 
-  it("does not repeat an unknown state", () => {
-    const pullRequests = { ...snapshot.pullRequests, counts: { "secret-word": 1 } };
-    const view = { ...snapshot, pullRequests };
-    const parsed = parse({ ...envelope, views: [{ readers: ["123"], snapshot: view }] });
-    assert.ok(!parsed.ok);
-    assert.doesNotMatch(parsed.why, /secret/u);
+  it("does not repeat a key of the counts, whatever is wrong with it", () => {
+    for (const counts of ['{"secret-word":1}', '{"secret-word":0}', '{"secret-word":"x"}']) {
+      const raw = json(envelope).replace('{"needs-you":1}', counts);
+      assert.deepEqual(parseEnvelope(raw), {
+        ok: false,
+        why: "field:views.0.snapshot.pullRequests.counts",
+      });
+    }
+  });
+
+  it("drops a key named after the prototype instead of storing it", () => {
+    const parsed = parseEnvelope(json(envelope).replace('{"needs-you":1}', '{"__proto__":"x"}'));
+    assert.ok(parsed.ok);
+    const counts = parsed.envelope.views[0]?.snapshot.pullRequests.counts ?? null;
+    assert.deepEqual(counts, {});
+    assert.ok(counts !== null && !Object.hasOwn(counts, "__proto__"));
+  });
+
+  it("sends no entries rather than nothing when many views do not fit", () => {
+    const views = (most: number) =>
+      Array.from({ length: 100 }, (_, index) => {
+        const entries = Array.from({ length: most }, () => ({ ...entry, cause: "x".repeat(400) }));
+        const pullRequests = { ...snapshot.pullRequests, total: 50, shown: most, entries };
+        return { readers: [String(index)], snapshot: { ...snapshot, pullRequests } };
+      });
+    const parsed = parseEnvelope(fitEnvelope((most) => ({ ...envelope, views: views(most) })));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.envelope.views[0]?.snapshot.pullRequests.shown, 0);
+    assert.equal(parsed.envelope.views[0]?.snapshot.pullRequests.total, 50);
   });
 
   it("rejects unknown keys at each object level", () => {

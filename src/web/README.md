@@ -17,7 +17,13 @@
 - A snapshot older than 10 minutes is marked. One older than an hour, or more than 5 minutes ahead of the clock, says nothing about now, so its entries are not shown.
 - An optional receiver arrival time is the page's freshness clock. The source `readAt` remains in the envelope for ordering and remains the page's clock when no arrival time is supplied.
 - A wire envelope has schema 1, at most 100 views, and a reader id can occur in only one view. The receiver checks the signature against the unparsed bytes before it parses the bounded JSON. Every object is strict, strings, numbers and lists have fixed limits, and parser errors identify only a fixed reason and field path.
-- `encodeEnvelope` refuses JSON over 256 KiB. `fitEnvelope` asks for 50, 25, 10 and then 5 entries per snapshot; its caller must still handle the final size error.
+- `encodeEnvelope` refuses JSON over 256 KiB. `fitEnvelope` asks for 50, 25, 10, 5 and then no entries per snapshot, so that the worker's state and the counts still arrive.
 - `receive` returns only status classes, never a parser or signature reason. It refuses an envelope whose facts were read before the stored one, or more than 5 minutes from its own clock in either direction. It does not persist or serve snapshots, authenticate readers, or decide who belongs in a view.
 
 Whoever later serves this page has to authenticate readers and pass only the snapshot for their account id to the page. This module does not provide either service.
+
+Conditions for that service:
+
+- It limits the body while it reads it; `receive` sees only a complete one.
+- "Newer than the stored one" and storing it are one step, or two reports that arrive together can store the older one last.
+- Account ids are numbers without the name of their code host, and an envelope does not name its installation. So one receiver serves one installation, and people sign in with one code host only.

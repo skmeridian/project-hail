@@ -85,7 +85,6 @@ const countRecord = (states: readonly string[]) =>
     .superRefine((counts, context) => {
       for (const key of Object.keys(counts)) {
         if (!states.includes(key)) {
-          // The key is not named: it is text of the sender.
           context.addIssue({ code: "custom", message: "state" });
         }
       }
@@ -184,8 +183,12 @@ export function encodeEnvelope(envelope: Envelope): string {
   return raw;
 }
 
+/**
+ * The envelope with as many entries as fit. The last try has none: the state
+ * of the worker and the counts still arrive, and the page says what is missing.
+ */
 export function fitEnvelope(make: (most: number) => Envelope): string {
-  for (const most of [50, 25, 10, 5]) {
+  for (const most of [50, 25, 10, 5, 0]) {
     const raw = JSON.stringify(make(most));
     if (fits(raw)) return raw;
   }
@@ -212,7 +215,10 @@ export function parseEnvelope(raw: string | Uint8Array): ParseEnvelopeResult {
   }
   const parsed = envelopeSchema.safeParse(value);
   if (!parsed.success) {
-    const path = parsed.error.issues[0]?.path.map(String).join(".") ?? "envelope";
+    const steps = parsed.error.issues[0]?.path.map(String) ?? [];
+    // What follows `counts` is a key of the sender's own, which is not repeated.
+    const counts = steps.indexOf("counts");
+    const path = (counts < 0 ? steps : steps.slice(0, counts + 1)).join(".") || "envelope";
     return { ok: false, why: `field:${path}` };
   }
   return { ok: true, envelope: parsed.data };
