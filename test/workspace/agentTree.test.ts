@@ -93,6 +93,26 @@ describe(
       }
     });
 
+    it("closes no live checkout in either mode, and nothing else stays open", async () => {
+      const host = temp();
+      try {
+        const at = (...parts: string[]): string => path.join(host, ...parts);
+        const lives = [at("threads", "a"), at("jobs", "b"), at("threads", "c")];
+        for (const live of lives) {
+          mkdirSync(path.join(live, "git", "objects"), { recursive: true });
+          await shareHostObjects(host, path.join(live, "git"));
+        }
+        mkdirSync(at("transcripts"));
+        chmodSync(at("transcripts"), 0o711);
+        await shareHostObjects(host, path.join(lives[1] ?? "", "git"));
+        for (const live of [...lives, at("jobs"), at("threads")])
+          assert.equal(lstatSync(live).mode & 0o077, 0o011, live);
+        assert.equal(lstatSync(at("transcripts")).mode & 0o077, 0);
+      } finally {
+        rmSync(host, { recursive: true, force: true });
+      }
+    });
+
     it("keeps an already opened sibling job readable when another job shares its objects", async () => {
       const host = temp();
       try {

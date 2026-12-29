@@ -22,6 +22,7 @@ import {
   noNewPrivilegesSentence,
   windowsAccessSentence,
   runAsRefusal,
+  windowsInterop,
   windowsMountPoints,
   ownNodePath,
   shippedLauncherPath,
@@ -389,24 +390,14 @@ async function localWindowsAccess(
       }
     }
   }
-  let interopEnabled: boolean | null = false;
-  for (const file of [
-    "/proc/sys/fs/binfmt_misc/WSLInterop",
-    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
-  ]) {
+  const interopEnabled = await windowsInterop(async (file) => {
     try {
-      interopEnabled = /^enabled\s*$/mu.test(await readFile(file, "utf8"));
-      break;
+      return await readFile(file, "utf8");
     } catch (error) {
-      if (!(
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-      ))
-        interopEnabled = null;
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+      throw error;
     }
-  }
+  });
   return { wsl, driveReadable, interopEnabled };
 }
 
@@ -417,7 +408,8 @@ function runsCode(capabilities: IsolationOptions["capabilities"]): boolean {
 /**
  * With `workspace.run_as`, prove as that user that the App key, the
  * configuration and the environment file cannot be read, that the database
- * cannot be entered as hail, and that the work root can be written. Without
+ * cannot be entered as hail, and that the work root can be walked through
+ * and not written. Without
  * the setting, a live worker is warned. A failure in live mode refuses to
  * start and says what to change.
  *
@@ -526,8 +518,16 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   }
   const writeDir = config.workspace.root;
   const installPaths = new Set<string>();
-  for (const installed of [nodePath, launcherPath]) {
-    let parent = path.resolve(installed);
+  // Whoever can write a folder above the work or host root can put another in its place.
+  const roots = [config.workspace.root, config.workspace.host_root].filter(
+    (root) => root !== undefined,
+  );
+  for (const from of [
+    nodePath,
+    launcherPath,
+    ...roots.map((root) => path.dirname(path.resolve(root))),
+  ]) {
+    let parent = path.resolve(from);
     while (parent !== path.dirname(parent)) {
       installPaths.add(parent);
       parent = path.dirname(parent);

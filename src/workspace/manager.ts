@@ -25,6 +25,7 @@ import type {
   WorkspacePolicy,
   WorkspaceRequest,
 } from "./types.js";
+import { secureWorkFolders } from "./workFolders.js";
 
 const STAMP = "resource.json";
 const HOST_STAMP = "host-resource.json";
@@ -109,6 +110,7 @@ export class GitWorkspaceManager implements WorkspaceManager {
     if (headRef !== null && !isSafeSourceRef(headRef)) {
       throw new TypeError("the head ref is not a plain ref");
     }
+    if (this.options.shareWithAgent === true) await secureWorkFolders(this.options.layout);
     return this.options.policy.mode === "ephemeral"
       ? this.acquireEphemeral(request)
       : this.acquirePerThread(request, this.options.policy.ttlMs);

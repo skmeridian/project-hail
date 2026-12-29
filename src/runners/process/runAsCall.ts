@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 import { encodeFrame, shippedLauncherPath, sudoArgv } from "./runAs.js";
 import type { RunAsFrame } from "./runAs.js";
 
+const MAX_OUTPUT = 65_536;
+
 export async function callRunAs(input: {
   readonly user: string;
   readonly frame: RunAsFrame;
@@ -51,14 +53,17 @@ export async function callRunAs(input: {
     }
     resolveExit?.(null);
   }, input.timeoutMs ?? 30_000);
-  const code = await new Promise<number | null>((resolve) => {
+  let code = await new Promise<number | null>((resolve) => {
     resolveExit = resolve;
     child.on("error", () => resolve(null));
-    child.on("exit", (exit) => resolve(exit));
+    // Not at `exit`: the last output can still be on its way, and an empty answer says "nothing left".
+    child.on("close", (exit) => resolve(exit));
   });
   clearTimeout(timer);
   child.stdin?.destroy();
   const text = (parts: readonly Buffer[]): string =>
-    Buffer.concat(parts).subarray(0, 65_536).toString("utf8");
+    Buffer.concat(parts).subarray(0, MAX_OUTPUT).toString("utf8");
+  // An answer that was cut proves nothing.
+  if (stdout.reduce((sum, { length }) => sum + length, 0) > MAX_OUTPUT) code = null;
   return { code, stdout: text(stdout), stderr: text(stderr), timedOut };
 }

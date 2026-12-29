@@ -217,6 +217,8 @@ export async function withCleanTree<T>(
     left = true;
   };
   try {
+    // Not writable for a group whatever the umask is: an agent user must not swap what is in it.
+    await mkdir(root, { recursive: true, mode: 0o750 });
     for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
     await assertSealed(workspace.gitDir, workspace.gitDirSeal);
     const at = {

@@ -102,7 +102,7 @@ describe("assertRunAs", () => {
           stdout: JSON.stringify({
             readable: [],
             db: "challenged",
-            writable: true,
+            workRoot: "ready",
             protectedHardlinks: true,
           }),
         });
@@ -144,7 +144,7 @@ describe("assertRunAs", () => {
             stdout: JSON.stringify({
               readable: [],
               db: "skipped",
-              writable: true,
+              workRoot: "ready",
               protectedHardlinks: true,
             }),
           });
@@ -180,7 +180,7 @@ describe("assertRunAs", () => {
               stdout: JSON.stringify({
                 readable: ["/etc/hail/github-app.pem"],
                 db: "skipped",
-                writable: true,
+                workRoot: "ready",
                 protectedHardlinks: true,
               }),
             }),
@@ -229,7 +229,7 @@ describe("assertRunAs", () => {
             stdout: JSON.stringify({
               readable: [],
               db: "skipped",
-              writable: true,
+              workRoot: "ready",
               protectedHardlinks: true,
               unownedProcesses: 2,
             }),

@@ -162,10 +162,20 @@ export type RunAsFrame = RunAsCommand | RunAsMarker | RunAsProbe | RunAsOpen;
 
 export type ProbeDb = "authenticated" | "challenged" | "unreachable" | "skipped";
 
+/**
+ * What the agent user can do with the work root. `ready`: walk through it, not
+ * write it, and what the worker makes in it gets a group the agent is in.
+ */
+export type WorkRootProbe = "ready" | "closed" | "writable" | "wrong-group";
+
+function isWorkRootProbe(value: unknown): value is WorkRootProbe {
+  return ["ready", "closed", "writable", "wrong-group"].some((known) => known === value);
+}
+
 export interface ProbeReport {
   readonly readable: readonly string[];
   readonly db: ProbeDb;
-  readonly writable: boolean | "skipped";
+  readonly workRoot: WorkRootProbe | "skipped";
   readonly protectedHardlinks: boolean;
   readonly unownedProcesses?: number;
   readonly unsafeProcessScope?: boolean;
@@ -372,8 +382,8 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
   if (db !== "authenticated" && db !== "challenged" && db !== "unreachable" && db !== "skipped") {
     return null;
   }
-  const writable = value["writable"];
-  if (writable !== true && writable !== false && writable !== "skipped") return null;
+  const workRoot = value["workRoot"];
+  if (workRoot !== "skipped" && !isWorkRootProbe(workRoot)) return null;
   if (typeof value["protectedHardlinks"] !== "boolean") return null;
   const unownedProcesses = value["unownedProcesses"];
   const unsafeProcessScope = value["unsafeProcessScope"];
@@ -433,7 +443,7 @@ export function parseProbeReport(stdout: string): ProbeReport | null {
   return {
     readable: value["readable"],
     db,
-    writable,
+    workRoot,
     protectedHardlinks: value["protectedHardlinks"],
     ...(typeof unownedProcesses === "number" ? { unownedProcesses } : {}),
     ...(typeof unsafeProcessScope === "boolean" ? { unsafeProcessScope } : {}),
@@ -479,7 +489,7 @@ export function runAsRefusal(report: ProbeReport): string | null {
   }
   const install = report.writableInstallPaths ?? [];
   if (install.length > 0) {
-    return `the agent user can write Hail installation path(s) ${install.join(", ")}. Make these paths owned by the worker and not writable by the agent user`;
+    return `the agent user can write path(s) of the Hail installation or above its folders: ${install.join(", ")}. Make these paths owned by the worker and not writable by the agent user`;
   }
   if (report.db === "unreachable") {
     return "the database could not be checked from the agent user after retries. Restore database reachability and authentication before starting this worker";
@@ -497,15 +507,45 @@ export function runAsRefusal(report: ProbeReport): string | null {
       "Change pg_hba.conf so that login is not trusted"
     );
   }
-  if (report.writable === false) {
-    return (
-      "the agent cannot write the work root. Create the group hailwork, add both users, " +
-      "and chmod 2770 the work root so new directories keep that group"
-    );
+  switch (report.workRoot) {
+    case "closed":
+    case "wrong-group":
+      return (
+        "the agent cannot use folders in the work root. Create the group hailwork, add both users, " +
+        "give the work root that group, and chmod 2750 it so new directories keep the group"
+      );
+    case "writable":
+      return (
+        "the agent can write the work root, so it could replace the folders Hail works in. " +
+        "Make the worker its owner and chmod 2750 it; Hail opens only the folders an agent needs"
+      );
+    case "ready":
+    case "skipped":
   }
   if (!report.protectedHardlinks)
     return "the kernel must set /proc/sys/fs/protected_hardlinks to 1";
   return null;
+}
+
+/**
+ * Whether Linux can start Windows programs under WSL. Two entries can switch
+ * it on, so one that is off says nothing about the other. Null: not known.
+ *
+ * @param read the text of one file, or null when it does not exist
+ */
+export async function windowsInterop(
+  read: (file: string) => Promise<string | null>,
+): Promise<boolean | null> {
+  let enabled: boolean | null = false;
+  for (const name of ["WSLInterop", "WSLInterop-late"]) {
+    try {
+      const text = await read(`/proc/sys/fs/binfmt_misc/${name}`);
+      if (text !== null && /^enabled\s*$/mu.test(text)) return true;
+    } catch {
+      enabled = null;
+    }
+  }
+  return enabled;
 }
 
 /** Windows-backed 9p/drvfs mount points from `/proc/mounts` text. */

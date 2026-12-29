@@ -23,6 +23,7 @@ import { callRunAs } from "../../../src/runners/process/runAsCall.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import { RUN_MARKER_ENV } from "../../../src/runners/process/marker.js";
 import { shareAgentTree, shareHostObjects } from "../../../src/workspace/agentTree.js";
+import { secureWorkFolders } from "../../../src/workspace/workFolders.js";
 
 const account = process.env["HAIL_TEST_RUN_AS"];
 // The sudo rule allows the launcher only, so nothing else can be tried here:
@@ -205,6 +206,50 @@ describe("run_as Linux integration", { skip: !available }, () => {
       first.kill("SIGKILL");
       second.kill("SIGKILL");
       third?.kill("SIGKILL");
+    }
+  });
+
+  it("does not let the agent replace a folder above the checkouts", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "hail-run-as-root-"));
+    const look = (): string | undefined => {
+      const { code, stdout, stderr } = invoke({ op: "probe", paths: [], writeDir: root });
+      assert.equal(code, 0, stderr);
+      return parseProbeReport(stdout)?.workRoot;
+    };
+    try {
+      chmodSync(root, 0o2770);
+      assert.equal(look(), "writable");
+      chmodSync(root, 0o700);
+      assert.equal(look(), "closed");
+      chmodSync(root, 0o750);
+      assert.equal(look(), "wrong-group");
+      chmodSync(root, 0o2750);
+      assert.equal(look(), "ready");
+      const folders = { jobs: path.join(root, "jobs"), threads: path.join(root, "threads") };
+      const before = process.umask(0o002);
+      try {
+        await secureWorkFolders(folders);
+      } finally {
+        process.umask(before);
+      }
+      const shared = path.join(folders.jobs, "one", "repo");
+      mkdirSync(shared, { recursive: true });
+      await shareAgentTree(shared);
+      const attempt = `const fs=require("fs"),p=require("path");const out=[];
+        const t=(n,f)=>{try{f();out.push(n)}catch(e){out.push(n+":"+e.code)}};
+        for(const n of ["jobs","threads"])t(n,()=>fs.renameSync(p.join(process.argv[1],n),p.join(process.argv[1],n+"-gone")));
+        t("into-threads",()=>fs.mkdirSync(p.join(process.argv[1],"threads","mine")));
+        t("own",()=>fs.writeFileSync(p.join(process.argv[1],"jobs","one","repo","note"),"x"));
+        process.stdout.write(out.join(" "));`;
+      const run = await runCommand({
+        ...{ op: "run", command: node, args: ["--input-type=commonjs", "-e", attempt, root] },
+        ...{ cwd: shared, env: [["PATH", process.env["PATH"] ?? "/usr/bin:/bin"]] },
+        ...{ marker: `run-${process.pid}-swap`, nonce: randomUUID() },
+      });
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(run.stdout, "jobs:EACCES threads:EACCES into-threads:EACCES own");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

@@ -20,7 +20,17 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, read, writeSync } from "node:fs";
-import { access, chmod, open, readdir, readFile, lstat, readlink, unlink } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  open,
+  readdir,
+  readFile,
+  lstat,
+  readlink,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
 
@@ -34,9 +44,10 @@ import {
   parseFrame,
   postgresStartup,
   zombieHasLiveThreads,
+  windowsInterop,
   windowsMountPoints,
 } from "./runAs.js";
-import type { RunAsCommand, RunAsFrame } from "./runAs.js";
+import type { RunAsCommand, RunAsFrame, WorkRootProbe } from "./runAs.js";
 
 function readExact(fd: number, n: number): Promise<Buffer> {
   const buf = Buffer.alloc(n);
@@ -471,6 +482,21 @@ async function canRead(file: string): Promise<boolean> {
   return true;
 }
 
+/** Looks at the work root as the agent user. */
+async function probeWorkRoot(dir: string): Promise<WorkRootProbe> {
+  const info = await stat(dir).catch(() => null);
+  if (info?.isDirectory() !== true) return "closed";
+  // An owner can give itself the right to write at any time.
+  if (info.uid === process.getuid?.() || (await canWrite(dir))) return "writable";
+  try {
+    await access(dir, constants.X_OK);
+  } catch {
+    return "closed";
+  }
+  const groups = [process.getegid?.(), ...(process.getgroups?.() ?? [])];
+  return (info.mode & 0o2000) !== 0 && groups.includes(info.gid) ? "ready" : "wrong-group";
+}
+
 async function canWrite(dir: string): Promise<boolean> {
   let info;
   try {
@@ -621,7 +647,7 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150));
     }
   }
-  const writable = frame.writeDir === undefined ? "skipped" : await canWrite(frame.writeDir);
+  const workRoot = frame.writeDir === undefined ? "skipped" : await probeWorkRoot(frame.writeDir);
   const protectedHardlinks =
     (await readFile("/proc/sys/fs/protected_hardlinks", "utf8").catch(() => "0")).trim() === "1";
   const launcherGroup = await controlGroup("self");
@@ -643,26 +669,14 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
         if (await canRead(mountPoint)) windowsDriveReadable = true;
       }
     }
-    let interop: string | null = null;
-    for (const file of [
-      "/proc/sys/fs/binfmt_misc/WSLInterop",
-      "/proc/sys/fs/binfmt_misc/WSLInterop-late",
-    ]) {
+    windowsInteropEnabled = await windowsInterop(async (file) => {
       try {
-        interop = await readFile(file, "utf8");
-        break;
+        return await readFile(file, "utf8");
       } catch (error) {
-        if (
-          typeof error === "object" &&
-          error !== null &&
-          "code" in error &&
-          error.code !== "ENOENT"
-        ) {
-          windowsInteropEnabled = null;
-        }
+        if (errorCode(error) === "ENOENT") return null;
+        throw error;
       }
-    }
-    if (interop !== null) windowsInteropEnabled = /^enabled\s*$/mu.test(interop);
+    });
   }
   const groupsText = await readFile("/etc/group", "utf8").catch(() => null);
   const gidsText = await readFile("/proc/self/status", "utf8").catch(() => null);
@@ -711,6 +725,9 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       (parentInfo.mode & 0o1000) !== 0 &&
       parentInfo.uid !== process.getuid?.();
     if (!stickyOwnedByOther && (await canWrite(parent))) writableInstallPaths.push(parent);
+    const info = await lstat(target).catch(() => null);
+    // Only the owner of an entry can replace it in a folder like /tmp.
+    if (info !== null && (info.mode & 0o1000) !== 0 && info.uid !== process.getuid?.()) continue;
     try {
       await access(target, constants.W_OK);
       writableInstallPaths.push(target);
@@ -761,7 +778,7 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       JSON.stringify({
         readable,
         db,
-        writable,
+        workRoot,
         protectedHardlinks,
         unownedProcesses,
         unsafeProcessScope,

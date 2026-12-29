@@ -38,6 +38,7 @@ import {
   sudoersRule,
   zombieHasLiveThreads,
   windowsMountPoints,
+  windowsInterop,
 } from "../../../src/runners/process/runAs.js";
 import type { RunAsFrame } from "../../../src/runners/process/runAs.js";
 
@@ -117,7 +118,7 @@ describe("run_as rules", () => {
       runAsRefusal({
         readable: [],
         db: "skipped",
-        writable: true,
+        workRoot: "ready",
         protectedHardlinks: true,
         sudoRule: "unknown",
       }) ?? "",
@@ -217,14 +218,19 @@ describe("run_as rules", () => {
     });
     assert.equal(accountFromPasswd(passwd, groups, "missing"), null);
     assert.equal(
-      runAsRefusal({ readable: [], db: "unreachable", writable: true, protectedHardlinks: true }),
+      runAsRefusal({
+        readable: [],
+        db: "unreachable",
+        workRoot: "ready",
+        protectedHardlinks: true,
+      }),
       "the database could not be checked from the agent user after retries. Restore database reachability and authentication before starting this worker",
     );
     assert.match(
       runAsRefusal({
         readable: ["/etc/hail/app.pem"],
         db: "skipped",
-        writable: "skipped",
+        workRoot: "skipped",
         protectedHardlinks: true,
       }) ?? "",
       /0600/u,
@@ -233,7 +239,7 @@ describe("run_as rules", () => {
       runAsRefusal({
         readable: [],
         db: "authenticated",
-        writable: true,
+        workRoot: "ready",
         protectedHardlinks: true,
       }) ?? "",
       /pg_hba.conf/u,
@@ -242,19 +248,19 @@ describe("run_as rules", () => {
       runAsRefusal({
         readable: [],
         db: "unreachable",
-        writable: true,
+        workRoot: "ready",
         protectedHardlinks: false,
       }) ?? "",
       /database could not be checked/u,
     );
     assert.match(
-      runAsRefusal({ readable: [], db: "skipped", writable: false, protectedHardlinks: true }) ??
+      runAsRefusal({ readable: [], db: "skipped", workRoot: "closed", protectedHardlinks: true }) ??
         "",
       /hailwork/u,
     );
     assert.equal(
       parseProbeReport(
-        '{"readable":[],"db":"challenged","writable":true,"protectedHardlinks":true}',
+        '{"readable":[],"db":"challenged","workRoot":"ready","protectedHardlinks":true}',
       )?.db,
       "challenged",
     );
@@ -273,7 +279,7 @@ describe("run_as rules", () => {
       runAsRefusal({
         readable: [],
         db: "skipped",
-        writable: true,
+        workRoot: "ready",
         protectedHardlinks: true,
         groupsKnown: false,
       }) ?? "",
@@ -573,7 +579,7 @@ describe("run_as launcher", { skip: !linux }, () => {
     }
   });
 
-  it("probes files it can see and a directory it can write", async () => {
+  it("probes files it can see and says that it can write the work root", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hail-probe-"));
     const present = path.join(dir, "seen");
     writeFileSync(present, "x");
@@ -607,7 +613,7 @@ describe("run_as launcher", { skip: !linux }, () => {
       );
       assert.deepEqual(report?.readable, [present], `${textOf(stdout)} ${textOf(stderr)}`);
       assert.equal(report?.db, "skipped");
-      assert.equal(report?.writable, true);
+      assert.equal(report?.workRoot, "writable");
       assert.equal(typeof report?.protectedHardlinks, "boolean");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -679,3 +685,30 @@ async function waitForGone(pid: number | undefined): Promise<boolean> {
   }
   return !(await alive(pid));
 }
+
+describe("what the start check of the agent user refuses", () => {
+  const report = (workRoot: "ready" | "closed" | "writable" | "wrong-group") => ({
+    ...{ readable: [], db: "skipped" as const, workRoot, protectedHardlinks: true },
+  });
+
+  it("wants a work root the agent can use and cannot write", () => {
+    assert.equal(runAsRefusal(report("ready")), null);
+    assert.match(runAsRefusal(report("writable")) ?? "", /replace the folders.*2750/u);
+    for (const state of ["closed", "wrong-group"] as const)
+      assert.match(runAsRefusal(report(state)) ?? "", /group hailwork.*2750/u);
+  });
+
+  it("reads both switches for Windows programs", async () => {
+    const said =
+      (first: string | null | Error, late: string | null | Error) =>
+      (file: string): Promise<string | null> => {
+        const answer = file.endsWith("-late") ? late : first;
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      };
+    assert.equal(await windowsInterop(said("disabled\n", "enabled\n")), true);
+    assert.equal(await windowsInterop(said(new Error("no"), "enabled\n")), true);
+    assert.equal(await windowsInterop(said("disabled\n", new Error("no"))), null);
+    assert.equal(await windowsInterop(said("disabled\n", null)), false);
+    assert.equal(await windowsInterop(said(null, null)), false);
+  });
+});
