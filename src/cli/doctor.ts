@@ -303,7 +303,7 @@ export function judgeWorker(facts: WorkerFacts, plain: (text: string) => string)
     "worker",
     "problem",
     facts.stoppedCleanly
-      ? "no worker is running and worker.schedule is off. Start hail worker"
+      ? "no worker is running and worker.scheduled is off. Start hail worker"
       : "no worker is running. The last one fell silent without stopping. Start hail worker",
   );
 }
