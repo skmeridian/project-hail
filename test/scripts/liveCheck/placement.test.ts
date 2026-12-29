@@ -17,7 +17,11 @@ describe("live check: where it is not", () => {
     assert.deepEqual(build.include, ["src/**/*.ts"]);
     const context = (await read(".dockerignore")).split(/\r?\n/u);
     assert.ok(context.includes("*"), "nothing enters the image unless it is named");
-    assert.ok(!context.some((line) => /^!.*(?:scripts|\*)/u.test(line)));
+    assert.deepEqual(
+      context.filter((line) => /^\s*!.*(?:scripts|\*)/u.test(line)),
+      ["!scripts/write-build-commit.mjs"],
+      "of the scripts, only the one the build itself runs",
+    );
     const workflows = path.join(import.meta.dirname, "../../../.github/workflows");
     for (const name of await readdir(workflows)) {
       assert.doesNotMatch(await readFile(path.join(workflows, name), "utf8"), /live-check/u);
