@@ -1,0 +1,1 @@
+Changed: Install Hail (`docs/setup.md`) now answers the operator questions on hosts, secrets, checks, sign-in, boot, a shared machine, stages, alerts, backup replay, versions, removal, logs, two bots, Windows and WSL2, and a service beside an older bot, and marks what is not built.
