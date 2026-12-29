@@ -51,6 +51,8 @@ export const HINT_FIELDS = ["author", "authorId", "body"] as const;
  */
 export interface NormalisedPayload {
   readonly pr?: number;
+  /** The key the queue knows the repository by. Set for an issue, whose own key holds the permanent id. */
+  readonly repoKey?: string;
   /** Issue number, when the event is about an issue rather than a pull request. */
   readonly issue?: number;
   readonly headSha?: string;

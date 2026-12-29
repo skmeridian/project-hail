@@ -20,6 +20,8 @@ import type { JsonValue } from "./types.js";
 export const BUILD_ITEM_STATES = [
   "waiting",
   "planning",
+  "ready",
+  "split",
   "question",
   "building",
   "opening",
@@ -54,6 +56,62 @@ const MAX_INT = 2_147_483_647;
 const DAY_MS = 24 * 60 * 60_000;
 const CODE = /^[a-z][a-z0-9-]{0,39}$/u;
 const HASH = /^[a-f0-9]{64}$/u;
+
+/** E5: digest the normalized plan together with all facts that make it specific. */
+export function buildPlanDigest(input: {
+  readonly answer: JsonValue;
+  readonly base: string;
+  readonly issueTextDigest: string;
+  readonly round: number;
+}): string {
+  if (
+    !isFullCommitId(input.base) ||
+    !HASH.test(input.issueTextDigest) ||
+    !positiveInt(input.round)
+  ) {
+    throw new TypeError("build item: plan digest inputs are invalid");
+  }
+  return createHash("sha256")
+    .update(
+      canonicalJson({
+        answer: input.answer,
+        base: input.base,
+        issueTextDigest: input.issueTextDigest,
+        round: input.round,
+      }),
+      "utf8",
+    )
+    .digest("hex");
+}
+
+function canonicalJson(value: JsonValue): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Wait for an unread recorded pull only until the configured unread deadline. */
+export function recordedPullMissing(input: {
+  readonly startedAt: Date;
+  readonly now: Date;
+  readonly unreadWaitMs: number;
+}): "wait" | "recorded-pull-missing" {
+  if (
+    Number.isNaN(input.startedAt.getTime()) ||
+    Number.isNaN(input.now.getTime()) ||
+    !Number.isSafeInteger(input.unreadWaitMs) ||
+    input.unreadWaitMs < 0
+  )
+    throw new TypeError("build item: unread wait inputs are invalid");
+  return input.now.getTime() - input.startedAt.getTime() >= input.unreadWaitMs
+    ? "recorded-pull-missing"
+    : "wait";
+}
 
 export interface BuildItemKey {
   readonly forge: string;
@@ -92,6 +150,15 @@ export interface BuildItem extends BuildItemKey {
   readonly textHash: string | null;
   readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
+  /** How many plans this issue has had, over all rounds. It is also the number of the newest one. */
+  readonly planNumber: number;
+  readonly planDigest: string | null;
+  readonly planBase: string | null;
+  readonly ruling: JsonValue | null;
+  readonly acceptedCommentId: string | null;
+  readonly acceptedTextDigest: string | null;
+  readonly parts: readonly BuildPartProgress[];
+  readonly unreadWaitAt: Date | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -124,6 +191,17 @@ export interface BuildItem extends BuildItemKey {
   readonly updatedAt: Date;
 }
 
+/** Durable split cursor; all entries exist before the first child is created. */
+export interface BuildPartProgress {
+  readonly number: number;
+  /** The round of the parent that asked for this part. */
+  readonly round: number;
+  readonly issue: number | null;
+  readonly created: boolean;
+  readonly linked: boolean;
+  readonly done: boolean;
+}
+
 /** Fields of a new row. Omitted fields are stored as null, except `attempts` (zero) and `revision` (zero). */
 export interface BuildItemInsert extends BuildItemKey {
   readonly state: BuildItemState;
@@ -133,6 +211,14 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly textHash?: string | null;
   readonly textHashAt?: Date | null;
   readonly plan?: JsonValue | null;
+  readonly planNumber?: number;
+  readonly planDigest?: string | null;
+  readonly planBase?: string | null;
+  readonly ruling?: JsonValue | null;
+  readonly acceptedCommentId?: string | null;
+  readonly acceptedTextDigest?: string | null;
+  readonly parts?: readonly BuildPartProgress[];
+  readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
   readonly marker?: string | null;
@@ -170,6 +256,14 @@ export interface BuildItemPatch {
   readonly textHash?: string | null;
   readonly textHashAt?: Date | null;
   readonly plan?: JsonValue | null;
+  readonly planNumber?: number;
+  readonly planDigest?: string | null;
+  readonly planBase?: string | null;
+  readonly ruling?: JsonValue | null;
+  readonly acceptedCommentId?: string | null;
+  readonly acceptedTextDigest?: string | null;
+  readonly parts?: readonly BuildPartProgress[];
+  readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
   readonly marker?: string | null;
@@ -193,7 +287,12 @@ export interface BuildItemPatch {
   readonly issueReadAt?: Date | null;
 }
 
-/** Start a fresh opt-in round while preserving prior pull request numbers. */
+/**
+ * Start a fresh opt-in round while preserving prior pull request numbers. The
+ * number of plans keeps rising, so an approval written for an earlier round
+ * never names a plan of this one. The parts of earlier rounds stay in the
+ * list, so their issues are never created again; new parts continue the count.
+ */
 export function nextBuildRound(
   current: Pick<BuildItem, "round" | "pullNumber" | "pullHistory">,
 ): BuildItemPatch {
@@ -211,6 +310,12 @@ export function nextBuildRound(
     attempts: 0,
     failure: null,
     plan: null,
+    planDigest: null,
+    planBase: null,
+    ruling: null,
+    acceptedCommentId: null,
+    acceptedTextDigest: null,
+    unreadWaitAt: null,
     result: null,
     pullState: null,
     reason: null,
@@ -233,6 +338,15 @@ export interface BuildItemWrite {
   readonly textHash: string | null;
   readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
+  /** How many plans this issue has had, over all rounds. It is also the number of the newest one. */
+  readonly planNumber: number;
+  readonly planDigest: string | null;
+  readonly planBase: string | null;
+  readonly ruling: JsonValue | null;
+  readonly acceptedCommentId: string | null;
+  readonly acceptedTextDigest: string | null;
+  readonly parts: readonly BuildPartProgress[];
+  readonly unreadWaitAt: Date | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -270,7 +384,10 @@ export interface BuildItemStore {
   insert(row: BuildItemInsert): Promise<BuildItemInsertResult>;
   /**
    * Writes only when the row is still `from` at `revision`. False when
-   * another worker won or the row is absent. The same state is allowed, so
+   * another worker won, the row is absent, or `to` is `planning` and another
+   * issue of the repository holds that slot. Read the row again to tell them
+   * apart: a row still at `from` and `revision` waits for the slot, and any
+   * other one has moved on, so the answer is dropped. The same state is allowed, so
    * an order can change without a state change. An invalid row throws
    * `TypeError` and is not a lost race. The revision becomes one greater.
    */
@@ -672,6 +789,7 @@ function assertWrite(issue: number, write: BuildItemWrite): BuildItemWrite {
   checkHash(write.textHash);
   checkTime(write.textHashAt, "text hash time");
   checkPlan(write.plan);
+  checkPlanningMemory(write);
   checkPull(write.pullNumber);
   checkText(write.branch, "branch");
   checkText(write.marker, "marker");
@@ -735,6 +853,32 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.textHash !== undefined) checkHash(patch.textHash);
   if (patch.textHashAt !== undefined) checkTime(patch.textHashAt, "text hash time");
   if (patch.plan !== undefined) checkPlan(patch.plan);
+  if (patch.planNumber !== undefined && patch.planNumber !== 0 && !positiveInt(patch.planNumber)) {
+    throw new TypeError("build item: plan number must be zero or more");
+  }
+  if (patch.planDigest !== undefined && patch.planDigest !== null && !HASH.test(patch.planDigest)) {
+    throw new TypeError("build item: plan digest must be 64 lower-case hex characters");
+  }
+  if (patch.planBase !== undefined && patch.planBase !== null && !isFullCommitId(patch.planBase)) {
+    throw new TypeError("build item: plan base must be a full commit id");
+  }
+  if (patch.ruling !== undefined) checkPlan(patch.ruling);
+  if (
+    patch.acceptedCommentId !== undefined &&
+    patch.acceptedCommentId !== null &&
+    !/^[1-9][0-9]{0,19}$/u.test(patch.acceptedCommentId)
+  ) {
+    throw new TypeError("build item: accepted comment id is invalid");
+  }
+  if (
+    patch.acceptedTextDigest !== undefined &&
+    patch.acceptedTextDigest !== null &&
+    !HASH.test(patch.acceptedTextDigest)
+  ) {
+    throw new TypeError("build item: accepted text digest is invalid");
+  }
+  if (patch.parts !== undefined) checkParts(patch.parts);
+  if (patch.unreadWaitAt !== undefined) checkTime(patch.unreadWaitAt, "unread wait time");
   if (patch.pullNumber !== undefined) checkPull(patch.pullNumber);
   if (patch.branch !== undefined) checkText(patch.branch, "branch");
   if (patch.marker !== undefined) checkText(patch.marker, "marker");
@@ -794,8 +938,50 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.issueReadAt !== undefined) checkTime(patch.issueReadAt, "issue read time");
 }
 
+/** This list prevents a second issue after a crash, so progress that cannot be is refused. */
+function checkParts(parts: readonly BuildPartProgress[]): void {
+  const issues = parts.flatMap((part) => (part.issue === null ? [] : [part.issue]));
+  if (
+    parts.length > 100 ||
+    new Set(issues).size !== issues.length ||
+    parts.some(
+      (part, index) =>
+        part.number !== index + 1 ||
+        !positiveInt(part.round) ||
+        part.round < (parts[index - 1]?.round ?? 1) ||
+        (part.issue !== null && !positiveInt(part.issue)) ||
+        part.created !== (part.issue !== null) ||
+        ((part.linked || part.done) && !part.created),
+    )
+  )
+    throw new TypeError("build item: split progress is invalid");
+}
+
+function checkPlanningMemory(write: BuildItemWrite): void {
+  if (write.planNumber !== 0 && !positiveInt(write.planNumber))
+    throw new TypeError("build item: plan number must be zero or more");
+  if (write.planDigest !== null && !HASH.test(write.planDigest))
+    throw new TypeError("build item: plan digest is invalid");
+  if (write.planBase !== null && !isFullCommitId(write.planBase))
+    throw new TypeError("build item: plan base is invalid");
+  if ((write.acceptedCommentId === null) !== (write.acceptedTextDigest === null))
+    throw new TypeError("build item: accepted comment and digest must be stored together");
+  if (write.acceptedCommentId !== null && !/^[1-9][0-9]{0,19}$/u.test(write.acceptedCommentId))
+    throw new TypeError("build item: accepted comment id is invalid");
+  if (write.acceptedTextDigest !== null && !HASH.test(write.acceptedTextDigest))
+    throw new TypeError("build item: accepted text digest is invalid");
+  checkPlan(write.ruling);
+  checkParts(write.parts);
+  checkTime(write.unreadWaitAt, "unread wait time");
+}
+
 export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
   assertBuildKey(row);
+  if (row.state === "planning") {
+    throw new TypeError(
+      "build item: a new row cannot hold the planning slot; insert, then move it",
+    );
+  }
   return assertWrite(row.issue, {
     state: row.state,
     reason: row.reason ?? null,
@@ -804,6 +990,14 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     textHash: row.textHash ?? null,
     textHashAt: row.textHashAt ?? null,
     plan: row.plan ?? null,
+    planNumber: row.planNumber ?? 0,
+    planDigest: row.planDigest ?? null,
+    planBase: row.planBase ?? null,
+    ruling: row.ruling ?? null,
+    acceptedCommentId: row.acceptedCommentId ?? null,
+    acceptedTextDigest: row.acceptedTextDigest ?? null,
+    parts: row.parts ?? [],
+    unreadWaitAt: row.unreadWaitAt ?? null,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
     marker: row.marker ?? null,
@@ -859,6 +1053,15 @@ export function normaliseTransition(
 ): BuildItemWrite {
   const part = partOf(current, patch);
   const saved = savedOf(current, patch);
+  const planNumber = kept(patch.planNumber, current.planNumber);
+  if (planNumber < current.planNumber) {
+    throw new TypeError("build item: the number of plans never falls");
+  }
+  const digest = kept(patch.planDigest, current.planDigest);
+  if (digest !== null && digest !== current.planDigest && planNumber === current.planNumber) {
+    // Otherwise an approval of the earlier plan would name this one.
+    throw new TypeError("build item: a new plan needs a new number in the same write");
+  }
   return assertWrite(current.issue, {
     state: to,
     reason: kept(patch.reason, current.reason),
@@ -867,6 +1070,14 @@ export function normaliseTransition(
     textHash: kept(patch.textHash, current.textHash),
     textHashAt: kept(patch.textHashAt, current.textHashAt),
     plan: kept(patch.plan, current.plan),
+    planNumber: kept(patch.planNumber, current.planNumber),
+    planDigest: kept(patch.planDigest, current.planDigest),
+    planBase: kept(patch.planBase, current.planBase),
+    ruling: kept(patch.ruling, current.ruling),
+    acceptedCommentId: kept(patch.acceptedCommentId, current.acceptedCommentId),
+    acceptedTextDigest: kept(patch.acceptedTextDigest, current.acceptedTextDigest),
+    parts: kept(patch.parts, current.parts),
+    unreadWaitAt: kept(patch.unreadWaitAt, current.unreadWaitAt),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
     marker: kept(patch.marker, current.marker),

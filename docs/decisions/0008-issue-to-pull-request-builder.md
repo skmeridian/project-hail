@@ -104,6 +104,13 @@ Coded: consent, trust, quoting, the premise, size, concerns, order, the branch, 
 
 The pull request then enters the repository's process. The host puts that pull request's own opt-in label on it and records which maintainer opted the issue in. Both must hold. A label Hail set is not consent. `review.distinct_from_fixer` applies as it does for the fixer. Where no review is required, a person merges, and the pull request stays a draft.
 
+### Implementation clarifications (2026-12-28)
+
+- Issue job keys use the immutable repository id in an `issue:` namespace, so issue and pull request numbers cannot collide and a repository rename keeps the same issue key. The job carries the key the queue knows the repository by, so limits per repository, left-out repositories and turns count issues and pull requests together.
+- A repository has at most one `planning` row, enforced by a partial unique index. Row changes remain revision compare-and-set operations; `ready` and `split` rows are retained while their work is active.
+- A plan digest covers the normalized answer, base commit, issue-text digest and round. The stored digest is not recomputed when a base moves. Plans are numbered over all rounds of an issue, so an approval never names a plan that was made after it.
+- Parts of earlier rounds stay in the list of a split issue and are never created again; new parts continue the numbering.
+
 ### Other code hosts
 
 | Code host      | Issues                                       | Opt-in                             | Open point                                                                                            |

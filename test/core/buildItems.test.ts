@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { BuildItemState } from "../../src/core/buildItems.js";
+import type { BuildItemState, BuildPartProgress } from "../../src/core/buildItems.js";
 import type { OptInEditor, TextEdit, TextHistory } from "../../src/core/buildItems.js";
 import {
   countOpenByHail,
+  buildPlanDigest,
   hashIssueText,
   mayDeleteBuildItem,
   nextBuildRound,
+  normaliseInsert,
   optInStands,
+  recordedPullMissing,
 } from "../../src/core/buildItems.js";
 import { DEFAULT_RETENTION_DAYS, retentionRules } from "../../src/core/retention.js";
 import { MemoryBuildItemStore } from "../fakes/memoryBuildItems.js";
@@ -74,11 +77,69 @@ describe("build items", () => {
         state,
       );
     }
+    for (const state of ["ready", "split"]) {
+      assert.equal(
+        mayDeleteBuildItem({ state, updatedAt: new Date(0), ...closed }, now, 180),
+        false,
+      );
+    }
     const rule = retentionRules(DEFAULT_RETENTION_DAYS).find((item) => item.table === "build_item");
     assert.equal(rule?.timeColumn, "updated_at");
     assert.match(rule?.where ?? "", /issue_state = 'closed'/u);
     assert.equal(rule?.keepDays, 180);
     assert.equal(rule?.pullRequest, undefined);
+  });
+
+  it("refuses progress of a split that cannot be", () => {
+    const key = { forge: "github", repoId: "1", repo: "octo-org/widgets", issue: 7 };
+    const open = { number: 1, round: 1, issue: null, created: false, linked: false, done: false };
+    const made = { ...open, issue: 21, created: true };
+    const insert = (...parts: BuildPartProgress[]) =>
+      normaliseInsert({ ...key, state: "waiting", parts }).parts.length;
+    assert.equal(insert(made, { ...open, number: 2, round: 2 }), 2);
+    for (const parts of [
+      [{ ...open, created: true }],
+      [{ ...open, issue: 21 }],
+      [{ ...open, linked: true }],
+      [{ ...open, done: true }],
+      [made, { ...made, number: 2 }],
+      [
+        { ...open, round: 2 },
+        { ...open, number: 2 },
+      ],
+      [{ ...open, number: 2 }],
+    ])
+      assert.throws(() => insert(...parts), TypeError);
+  });
+
+  it("binds plan digests to base, issue text and round, and bounds unread recorded pulls", () => {
+    const seed = {
+      answer: { files: ["src/a.ts"], summary: "Change" },
+      base: "a".repeat(40),
+      issueTextDigest: "b".repeat(64),
+      round: 1,
+    };
+    const digest = buildPlanDigest(seed);
+    assert.match(digest, /^[a-f0-9]{64}$/u);
+    assert.equal(buildPlanDigest({ ...seed, round: 2 }) === digest, false);
+    assert.equal(buildPlanDigest({ ...seed, base: "c".repeat(40) }) === digest, false);
+    const startedAt = new Date("2026-12-28T00:00:00Z");
+    assert.equal(
+      recordedPullMissing({
+        startedAt,
+        now: new Date(startedAt.getTime() + 999),
+        unreadWaitMs: 1000,
+      }),
+      "wait",
+    );
+    assert.equal(
+      recordedPullMissing({
+        startedAt,
+        now: new Date(startedAt.getTime() + 1000),
+        unreadWaitMs: 1000,
+      }),
+      "recorded-pull-missing",
+    );
   });
 
   it("renews an opt-in only when every later edit was by a maintainer", () => {
@@ -334,6 +395,12 @@ describe("build items", () => {
       attempts: 0,
       failure: null,
       plan: null,
+      planDigest: null,
+      planBase: null,
+      ruling: null,
+      acceptedCommentId: null,
+      acceptedTextDigest: null,
+      unreadWaitAt: null,
       result: null,
       pullState: null,
       reason: null,

@@ -101,6 +101,17 @@ export class MemoryBuildItemStore implements BuildItemStore {
       }
       const write = normaliseTransition(current, to, patch);
       if (
+        to === "planning" &&
+        [...this.rows.values()].some(
+          (existing) =>
+            existing.forge === key.forge &&
+            existing.repoId === key.repoId &&
+            existing.issue !== key.issue &&
+            existing.state === "planning",
+        )
+      )
+        return false;
+      if (
         write.parentIssue !== null &&
         [...this.rows.values()].some(
           (existing) =>
