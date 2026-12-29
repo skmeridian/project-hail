@@ -88,5 +88,6 @@ describe("the name of a pull request or an issue", () => {
     assert.equal(threadKeyOf("octo-org/widgets#12@other", undefined), "octo-org/widgets#12@other");
     assert.equal(threadKeyOf("#12", "octo-org/widgets"), "octo-org/widgets#12");
     assert.equal(threadKeyOf("octo-org/widgets@other#12", undefined), undefined);
+    assert.equal(threadKeyOf("octo-org/widgets#3000000000", undefined), undefined);
   });
 });

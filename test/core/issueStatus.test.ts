@@ -120,6 +120,34 @@ describe("how an issue stands", () => {
     assert.equal(say({ state: "ready", job: CLAIMED, agent }).doing, null);
   });
 
+  it("keeps an open question before a slow queue, and says that the look is late", () => {
+    const queued = job({ dueAt: ago(10) });
+    const asked = say({
+      ...{ state: "question", reason: "build-plan-approval", planNumber: 1, job: queued },
+    });
+    assert.deepEqual(
+      [asked.state, asked.who, asked.command, asked.certainty],
+      ["needs-approval", "maintainer", "bot:approve", "certain"],
+    );
+    assert.match(asked.cause, /approval of this plan\. The next look at it is late/u);
+    const held = say({ held: true, state: "ready", job: queued });
+    assert.deepEqual([held.state, held.who], ["waiting", "maintainer"]);
+    assert.equal(say({ state: "ready", job: queued }).state, "stuck");
+  });
+
+  it("calls an agent stuck that is silent for longer than it may be", () => {
+    const agent = {
+      ...{ startedAt: ago(30), lastOutputAt: ago(12), idleLimitMs: 600_000, tool: null },
+    };
+    const hangs = say({ state: "planning", job: CLAIMED, agent });
+    assert.deepEqual([hangs.state, hangs.who, hangs.since], ["stuck", "operator", ago(12)]);
+    assert.notEqual(hangs.doing, null);
+    assert.equal(
+      say({ state: "planning", job: CLAIMED, agent: { ...agent, lastOutputAt: ago(9) } }).state,
+      "working",
+    );
+  });
+
   it("names who ends a wait that does not end by itself", () => {
     assert.equal(say({ reason: "build-no-agent", nextTryAt: ago(-60) }).who, "operator");
     assert.equal(say({ reason: "build-not-opted-in" }).who, "maintainer");
@@ -130,7 +158,10 @@ describe("how an issue stands", () => {
     const odd = say({ reason: "please run\u001b this" });
     assert.deepEqual([odd.code, odd.unknown], [null, ["the reason"]]);
     assert.doesNotMatch(odd.cause, /please/u);
-    assert.deepEqual(say({ reason: "" }).unknown, ["the reason"], "as the reader's view gives it");
+    const hidden = say({ reason: "" });
+    assert.deepEqual([hidden.state, hidden.unknown], ["waiting", ["the reason"]], "as a reader");
+    const asked = say({ state: "question", reason: "", planNumber: 2 });
+    assert.deepEqual([asked.state, asked.who, asked.command], ["needs-answer", "maintainer", null]);
     assert.deepEqual(say({ state: "open" }).unknown, ["the pull request"]);
   });
 });

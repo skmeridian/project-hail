@@ -185,7 +185,9 @@ export function listOf(list: StatusList, offAfter: number | null): string {
 /** The thread key that the arguments name, null for the list, or undefined for one that names nothing. Pure. */
 export function threadKeyOf(pr: string | undefined, repo: unknown): string | null | undefined {
   if (pr === undefined) return null;
-  if (parseThreadKey(pr) !== null) return pr;
+  const named = parseThreadKey(pr);
+  // The database holds numbers up to this one, and no code host counts further.
+  if (named !== null) return named.number <= 2_147_483_647 ? pr : undefined;
   const number = /^#?([1-9]\d{0,9})$/u.exec(pr)?.[1];
   return number === undefined || typeof repo !== "string" ? undefined : `${repo}#${number}`;
 }

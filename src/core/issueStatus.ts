@@ -1,6 +1,6 @@
 /** How one issue stands that Hail plans and builds. Pure: from stored facts to an answer for a person. */
 import type { BuildItemState } from "./buildItems.js";
-import { doingOf, jobLooksStuck } from "./status.js";
+import { agentLooksSilent, doingOf, jobLooksStuck } from "./status.js";
 import type { StatusFacts } from "./status.js";
 import { explainReason, safeCode } from "./statusReasons.js";
 import type { WhoActs } from "./statusReasons.js";
@@ -111,6 +111,17 @@ const WAITS_FOR: ReadonlyMap<string, WhoActs> = new Map([
   ["build-unsupported", "operator"],
   ["issue-repository-moved", "operator"],
 ]);
+/** States of a row in which an agent can be at work. */
+const AT_WORK: ReadonlySet<BuildItemState> = new Set(["planning", "building", "opening"]);
+/** Answers that wait for a person, or for nothing any more. */
+const PERSONS: ReadonlySet<IssueStatusState> = new Set([
+  "needs-answer",
+  "needs-approval",
+  "stopped",
+  "done",
+]);
+const LATE = " The next look at it is late, so Hail has not read what was written since.";
+const UNKNOWN_REASON = "The reason is not known here. It stands on the issue, or in Hail's log.";
 /** What a state says when the row names no reason. */
 const PLAIN: Readonly<Record<BuildItemState, string>> = {
   waiting: "build-opted-in",
@@ -146,6 +157,16 @@ function lost({ job }: IssueFacts, readAt: Date): Answer | null {
         "No worker has taken up the next look at this issue. All are busy, or none is running.",
         job.dueAt,
       );
+}
+
+/** An agent that gave no output for longer than it may be silent, by the rule for pull requests. */
+function silent({ state, job, agent }: IssueFacts, now: Date): Answer | null {
+  if (!AT_WORK.has(state) || job?.claimed !== true || agent === null) return null;
+  if (!agentLooksSilent(agent, now.getTime())) return null;
+  return stuck(
+    "The AI agent at this issue has given no sign for long. It may hang, or think.",
+    agent.lastOutputAt ?? agent.startedAt,
+  );
 }
 
 function answerOf(facts: IssueFacts, code: string, words: IssueCommandWords): Answer {
@@ -188,24 +209,35 @@ export function issueStatusOf(
 ): IssueStatus {
   const { state, job, agent, held } = facts;
   const own = held && state !== "done" && state !== "stopped" ? "build-held" : facts.reason;
-  const code = own === null || own === "" ? PLAIN[state] : own;
+  const code = own ?? PLAIN[state];
   const said = explainReason(code);
-  const found = lost(facts, now) ?? answerOf(facts, code, words);
+  // Without the reason, neither a place in the line nor a word that helps is guessed.
+  const plain = answerOf(facts, code, words);
+  const row = said.known
+    ? plain
+    : { ...plain, command: null, cause: code === "" ? UNKNOWN_REASON : said.sentence };
+  const late = lost(facts, now);
+  // Where a person has the next word, a slow queue does not take it away.
+  const theirs = PERSONS.has(row.state) || own === "build-held";
+  const found = theirs ? row : (late ?? silent(facts, now) ?? row);
   const waits = code === "build-part-waiting" && found.state === "waiting";
   const next = job !== null ? (job.claimed ? null : job.dueAt) : facts.nextTryAt;
   return {
     state: found.state,
     who: found.who,
-    cause: found.cause ?? said.sentence,
+    cause: `${found.cause ?? said.sentence}${theirs && late !== null ? LATE : ""}`,
     code: found.code === undefined ? safeCode(code) : found.code,
     certainty: found.certainty ?? "certain",
     since: found.since ?? facts.updatedAt,
     nextLookAt: next,
-    doing: found.state === "working" && agent !== null ? doingOf(agent, now.getTime()) : null,
+    doing:
+      AT_WORK.has(state) && job?.claimed === true && agent !== null
+        ? doingOf(agent, now.getTime())
+        : null,
     command: found.command ?? null,
     waitsFor: waits ? facts.waitsFor : null,
     unknown: [
-      ...(facts.reason === "" || (found.cause === undefined && !said.known) ? ["the reason"] : []),
+      ...(said.known ? [] : ["the reason"]),
       ...(state === "open" && facts.pullNumber === null ? ["the pull request"] : []),
       ...(waits && facts.waitsFor === null ? ["which issue it waits for"] : []),
     ],

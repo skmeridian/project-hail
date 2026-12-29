@@ -287,6 +287,12 @@ export function doingOf(agent: NonNullable<StatusFacts["agent"]>, now: number): 
   });
 }
 
+/** Whether an agent has been silent for longer than it may be. */
+export function agentLooksSilent(agent: NonNullable<StatusFacts["agent"]>, now: number): boolean {
+  const output = agent.lastOutputAt ?? agent.startedAt;
+  return now - output.getTime() > (agent.idleLimitMs ?? DEFAULT_IDLE_TIMEOUT_MS);
+}
+
 /** A job that a worker holds: at work, or silent for so long that it looks lost. */
 function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: number): Answer {
   const step = stepName(job.kind);
@@ -301,7 +307,7 @@ function claimed(facts: StatusFacts, job: NonNullable<StatusFacts["job"]>, now: 
   if (agent === null) return nobody("working", `Hail is at work: ${step}.`, job.since);
   const doing = doingOf(agent, now);
   const output = agent.lastOutputAt ?? agent.startedAt;
-  if (now - output.getTime() > (agent.idleLimitMs ?? DEFAULT_IDLE_TIMEOUT_MS)) {
+  if (agentLooksSilent(agent, now)) {
     return {
       doing,
       ...{ state: "stuck", who: "operator", since: output, certainty: "assumption" },
