@@ -175,9 +175,12 @@ describe("database backup", () => {
     assert.equal(calls[4], "sync directory");
     assert.deepEqual(
       calls.filter((call) => call.startsWith("unlink")),
-      ["unlink backups/hail-20261226T000000Z.dump"],
+      [`unlink ${path.join("backups", "hail-20261226T000000Z.dump")}`],
     );
     assert.deepEqual(chooseDrops(names, 2), ["hail-20261226T000000Z.dump"]);
+    // A clock that was wrong once must not cost the dump that was just made.
+    const [made, later] = ["hail-20261227T010000Z.dump", "hail-20991231T000000Z.dump"];
+    assert.deepEqual(chooseDrops([later, made], 1, made), [later]);
     const failed = await applyBackup(plan, {
       spawn: () => Promise.resolve(1),
       chmod: () => Promise.reject(new Error("no")),
@@ -339,7 +342,10 @@ describe("database backup", () => {
     });
     assert.equal(ok, false);
     assert.equal(spawned, false);
-    assert.deepEqual(calls, ["unlink backups/hail-20261227T010000Z.dump.partial", "space"]);
+    assert.deepEqual(calls, [
+      `unlink ${path.join("backups", "hail-20261227T010000Z.dump.partial")}`,
+      "space",
+    ]);
     const refused = backupPlan(
       {
         HAIL_BACKUP_DIR: "backups",

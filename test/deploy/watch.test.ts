@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 
 import {
   TEST_ALERT,
+  decideDoctor,
   commandFileAllowed,
   parseAlertCommand,
   watchRefused,
@@ -215,7 +216,7 @@ describe("doctor watcher", () => {
         return Promise.resolve(false);
       },
     });
-    assert.deepEqual(order, ["alert", "save", "sign"]);
+    assert.deepEqual(order, ["save", "alert", "save", "sign"]);
     assert.equal(result.ok, true);
   });
 
@@ -335,7 +336,8 @@ describe("doctor watcher", () => {
     state = null;
     code = 124;
     assert.equal((await flow()).send, "none");
-    assert.equal(writes, 8);
+    // Saved once before the alerts, and again after each look that had one.
+    assert.equal(writes, 13);
   });
 
   it("alerts by doctor problem id after two looks, repeats daily, and reports each recovery", async () => {
@@ -430,6 +432,50 @@ describe("doctor watcher", () => {
     result = disk("problem");
     await look();
     assert.equal(sent.at(-1), "disk: disk");
+  });
+
+  it("tells a problem at once when the state cannot be kept, and holds the sign of life back when an alert does not get out", async () => {
+    const problem = { checks: [{ id: "disk", level: "problem", detail: "disk low" }] };
+    for (const [writes, reads, alerts] of [
+      [false, true, true],
+      [true, false, true],
+      [false, true, false],
+    ]) {
+      let sent = 0;
+      let signs = 0;
+      const flow = await watchOnce({
+        doctor: () => Promise.resolve({ code: 1, stdout: JSON.stringify(problem) }),
+        readState: () => (reads ? Promise.resolve(null) : Promise.reject(new Error("read"))),
+        alert: () => {
+          sent += 1;
+          return Promise.resolve(alerts === true);
+        },
+        writeState: () => (writes ? Promise.resolve() : Promise.reject(new Error("disk full"))),
+        now: () => 1_000,
+        signOfLife: () => {
+          signs += 1;
+          return Promise.resolve(true);
+        },
+      });
+      assert.equal(sent, 1);
+      assert.equal(signs, alerts === true ? 1 : 0);
+      assert.equal(flow.ok, false);
+    }
+  });
+
+  it("repeats when the last message lies in the future, and closes what one plain line covers", () => {
+    const doctor = (check: object) => ({ code: 1, stdout: JSON.stringify({ checks: [check] }) });
+    const about = [{ kind: "repo", value: "octo-org/widgets" }];
+    const key = `events:${JSON.stringify(about)}`;
+    const state = { entries: { [key]: { looks: 5, lastMessageAt: 9_000 } } };
+    const problem = doctor({ id: "events", level: "problem", detail: "silent", about });
+    assert.equal(decideDoctor(state, problem, 1_000).messages[0]?.kind, "problem");
+    assert.equal(decideDoctor(state, problem, 9_500).messages.length, 0);
+    const fine = decideDoctor(state, doctor({ id: "events", level: "ok", detail: "ok" }), 9_500);
+    assert.deepEqual(
+      fine.messages.map((message) => [message.id, message.kind]),
+      [[key, "recovery"]],
+    );
   });
 
   it("does not sign a look when doctor output is unreadable", async () => {

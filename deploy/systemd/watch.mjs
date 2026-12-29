@@ -134,8 +134,12 @@ function aboutText(check) {
   return about === "" ? "" : ` (${about})`;
 }
 
-/** Advance one look and return every per-id alert and recovery message. */
-export function decideDoctor(state, result, now) {
+/**
+ * Advance one look and return every per-id alert and recovery message. When
+ * the state cannot be kept, `remembers` is false: the looks cannot be counted
+ * then, so a problem is told at once.
+ */
+export function decideDoctor(state, result, now, remembers = true) {
   const previous = state.entries;
   const parsed = doctorProblems(result);
   // Nothing is known about the other checks then, so their entries stay as they are.
@@ -156,7 +160,8 @@ export function decideDoctor(state, result, now) {
   const entries = { ...previous };
   const messages = [];
   for (const [id, old] of Object.entries(previous)) {
-    const check = current.get(id);
+    // One line that names nothing speaks for everything its id was a problem about.
+    const check = current.get(id) ?? current.get(id.split(":", 1)[0]);
     if (check === undefined || check.level === "problem") continue;
     if (old.lastMessageAt === null) {
       // Never told, and gone at the next look: the count starts again.
@@ -174,8 +179,11 @@ export function decideDoctor(state, result, now) {
     const old = previous[id] ?? { looks: 0, lastMessageAt: null };
     const looks = old.looks + 1;
     const immediate = check.id === "database" || check.id === "config";
-    const repeat = old.lastMessageAt !== null && now - old.lastMessageAt >= REPEAT_MS;
-    const firstAlert = old.lastMessageAt === null && (immediate || looks >= 2);
+    // A time in the future comes from a clock that was wrong once; it must not silence the repeat.
+    const repeat =
+      old.lastMessageAt !== null &&
+      (old.lastMessageAt > now || now - old.lastMessageAt >= REPEAT_MS);
+    const firstAlert = old.lastMessageAt === null && (immediate || !remembers || looks >= 2);
     const shouldSend = firstAlert || repeat;
     const detail =
       typeof check.detail === "string" ? check.detail : `doctor check ${id} is a problem`;
@@ -318,26 +326,36 @@ export async function watchOnce(io) {
   } catch {
     state = { entries: {} };
   }
-  const next = decideDoctor(state, result, io.now?.() ?? Date.now());
-  let ok = !stateUnreadable;
+  const now = io.now?.() ?? Date.now();
+  let next = decideDoctor(state, result, now);
+  const store = () =>
+    io.writeState(watchStateText(next.state)).then(
+      () => true,
+      () => false,
+    );
+  let stored = await store();
+  if (!stored || stateUnreadable) next = decideDoctor(state, result, now, false);
+  let delivered = true;
   for (const message of next.messages) {
     const sent = await io.alert(message.kind, message.text).catch(() => false);
-    if (!sent) ok = false;
+    if (!sent) delivered = false;
     else if (message.kind === "recovery") delete next.state.entries[message.id];
     else {
       const entry = next.state.entries[message.id];
-      if (entry !== undefined)
-        next.state.entries[message.id] = { ...entry, lastMessageAt: io.now?.() ?? Date.now() };
+      if (entry !== undefined) next.state.entries[message.id] = { ...entry, lastMessageAt: now };
     }
   }
-  await io.writeState(watchStateText(next.state));
-  if (parsed.readable && io.signOfLife !== undefined)
+  if (next.messages.length > 0) stored = (await store()) && stored;
+  // The sign is the only other way to notice that alerts do not get out.
+  if (parsed.readable && delivered && io.signOfLife !== undefined)
     await io.signOfLife(SIGN_OF_LIFE_TEXT).catch(() => false);
   return {
-    ok,
+    ok: delivered && stored && !stateUnreadable,
     state: next.state,
     send: next.messages[0]?.kind ?? "none",
     stateUnreadable,
+    stored,
+    delivered,
   };
 }
 
@@ -379,7 +397,8 @@ async function main() {
         }),
       readState: () => readFile(stateFile, "utf8"),
       alert: (send, stdin) => (argv === null ? Promise.resolve(false) : sendAlert(argv, stdin)),
-      ...(process.env.HAIL_SIGN_OF_LIFE_COMMAND === undefined ||
+      ...(argv === null ||
+      process.env.HAIL_SIGN_OF_LIFE_COMMAND === undefined ||
       process.env.HAIL_SIGN_OF_LIFE_COMMAND === ""
         ? {}
         : {
@@ -396,20 +415,16 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (!flow.ok && argv === null) {
-    console.error("hail watch: the alert command file cannot be used");
-    process.exitCode = 1;
-    return;
-  }
-  if (flow.stateUnreadable) {
-    console.error("hail watch: the watch state could not be read");
-    process.exitCode = 1;
-    return;
-  }
-  if (!flow.ok) {
-    console.error("hail watch: the alert command failed");
-    process.exitCode = 1;
-  }
+  if (flow.ok) return;
+  if (!flow.delivered)
+    console.error(
+      argv === null
+        ? "hail watch: the alert command file cannot be used"
+        : "hail watch: the alert command failed",
+    );
+  if (flow.stateUnreadable) console.error("hail watch: the watch state could not be read");
+  if (!flow.stored) console.error("hail watch: the watch state could not be written");
+  process.exitCode = 1;
 }
 
 async function writeNew(target, text) {

@@ -1,7 +1,7 @@
 export function parseKeep(raw: unknown): number | null;
 export function backupTimeout(raw: string | undefined): number;
 export function stampName(date: Date): string;
-export function chooseDrops(names: readonly string[], keep: number): string[];
+export function chooseDrops(names: readonly string[], keep: number, made?: string): string[];
 export function libpqEnv(url: string): Record<string, string> | { readonly error: string } | null;
 
 export interface BackupPlan {

@@ -16,6 +16,8 @@ export function watchOnce(io: {
   readonly state: unknown;
   readonly send: string;
   readonly stateUnreadable: boolean;
+  readonly stored: boolean;
+  readonly delivered: boolean;
 }>;
 
 export function watchRefused(platform: string): string | null;
@@ -42,6 +44,7 @@ export function decideDoctor(
   },
   result: { readonly code: number; readonly stdout: string },
   now: number,
+  remembers?: boolean,
 ): {
   readonly state: unknown;
   readonly messages: readonly {

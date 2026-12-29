@@ -58,9 +58,14 @@ export function stampName(date) {
   return `hail-${stamp}.dump`;
 }
 
-/** Finished dumps past `keep`, oldest first. A name that is not a dump is left alone. */
-export function chooseDrops(names, keep) {
-  const dumps = names.filter((name) => DUMP.test(name)).sort();
+/**
+ * Finished dumps past `keep`, oldest first. A name that is not a dump is left
+ * alone. The dump this run `made` counts as the newest, also when a file with
+ * a later date is there because the clock was wrong once.
+ */
+export function chooseDrops(names, keep, made) {
+  const others = names.filter((name) => DUMP.test(name) && name !== made).sort();
+  const dumps = made === undefined || !names.includes(made) ? others : [...others, made];
   return dumps.length <= keep ? [] : dumps.slice(0, dumps.length - keep);
 }
 
@@ -228,7 +233,7 @@ export async function applyBackup(plan, io) {
     }
   }
   const names = await io.readdir(plan.dir);
-  for (const name of chooseDrops(names, plan.keep)) {
+  for (const name of chooseDrops(names, plan.keep, path.basename(plan.finalPath))) {
     await io.unlink(path.join(plan.dir, name)).catch(() => undefined);
   }
   return true;
