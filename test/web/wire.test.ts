@@ -258,6 +258,8 @@ describe("status wire envelope", () => {
     const mutations: readonly unknown[] = [
       { ...envelope, schema: 2 },
       { ...envelope, readAt: "yesterday" },
+      // It would call the older view inside it fresh.
+      { ...envelope, readAt: new Date(AT.getTime() + 1) },
       { ...envelope, everySeconds: 0 },
       { ...envelope, everySeconds: 2_147_483_648 },
       changedView(["x"]),

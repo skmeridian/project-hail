@@ -19,6 +19,7 @@ import { decisionsShowCommand } from "./commands/decisionsShow.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { reportCommand } from "./commands/report.js";
 import { statusCommand } from "./commands/status.js";
+import { publishStatusCommand } from "./commands/publishStatus.js";
 import { configCheckCommand } from "./commands/configCheck.js";
 import { gcCommand } from "./commands/gc.js";
 import {
@@ -55,6 +56,7 @@ export const COMMANDS: readonly Command[] = [
   runsCommand,
   logCommand,
   statusCommand,
+  publishStatusCommand,
   killSwitchStatusCommand,
   killSwitchOnCommand,
   killSwitchOffCommand,

@@ -49,6 +49,21 @@ export function resolveConfig(
   const owned = parsed.routing.owned_repos?.map((slug) => slug.toLowerCase());
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
+  const configured = new Set(Object.keys(parsed.repos).map((slug) => slug.toLowerCase()));
+  const readersSeen = new Set<string>();
+  parsed.website?.push?.readers.forEach(({ accounts, repos: views }, index) => {
+    const at = ["website", "push", "readers", index];
+    accounts.forEach((account, which) => {
+      if (readersSeen.has(account))
+        issues.add([...at, "accounts", which], "is listed already; an account has one view");
+      readersSeen.add(account);
+    });
+    if (views === "all") return;
+    views.forEach((name, which) => {
+      if (!configured.has(name.toLowerCase()))
+        issues.add([...at, "repos", which], "must name a repository under repos");
+    });
+  });
   const repos: Record<string, RepoConfig> = {};
   const slugsSeen = new Map<string, string>();
 

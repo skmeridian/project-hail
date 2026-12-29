@@ -1,0 +1,23 @@
+# Linux only. systemd on Linux. Never installed on a host.
+# The separate publisher uses only its read account and website push secret.
+[Unit]
+Description=Project Hail status publisher
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/publish.env
+ExecStart=/usr/local/bin/hail publish-status
+TimeoutStartSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

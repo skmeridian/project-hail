@@ -1,20 +1,13 @@
 import { parseThreadKey } from "../../util/threadKey.js";
 import { plainVersion } from "../buildVersion.js";
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
-import { configFor } from "../../config/resolve.js";
+import { statusWords, STATUS_EFFECTS } from "../compose/status.js";
 import { stopReminderMs } from "../compose/stopReminder.js";
 import type { Db } from "../../core/db.js";
 import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
 import { workerStateOf } from "../../core/statusSnapshot.js";
 import type { StatusEntry, StatusList } from "../../core/statusRead.js";
-import type { IssueCommandWords } from "../../core/issueStatus.js";
-import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
-import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
-import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
-import { MERGE_EFFECT } from "../../pipeline/handlers/mergeIo.js";
-import { ON_REFUSED_EFFECT } from "../../pipeline/handlers/refusedOn.js";
-import { MERGE_LINE_EFFECT } from "../../pipeline/ordering/line.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_OK, EXIT_USAGE } from "../commands.js";
 import { safeJson } from "../untrustedText.js";
@@ -190,7 +183,7 @@ export function threadKeyOf(pr: string | undefined, repo: unknown): string | nul
 interface Told {
   /** The command words of a repository; null when nobody can say. */
   readonly words: (repo: string) => CommandWords | null;
-  readonly issueWords: (repo: string) => IssueCommandWords | null;
+  readonly issueWords: ReturnType<typeof statusWords>["issueWords"];
   /** After how many milliseconds an `off` counts as standing for long; null: never. */
   readonly offAfter: number | null;
 }
@@ -208,19 +201,7 @@ const NOTHING_TOLD: Told = { words: () => null, issueWords: () => null, offAfter
 async function toldBy({ env, files, stderr }: CliContext, path: string | undefined): Promise<Told> {
   try {
     const { config } = await loadConfig({ env, files, ...(path === undefined ? {} : { path }) });
-    const words = (repo: string): CommandWords | null => {
-      const own = configFor(config, repo);
-      if (own === undefined || own === null) return null;
-      const { retry, extend, unhold, clear_review: clearReview } = own.commands;
-      return { retry, extend, unhold, clearReview, on: own.consent.on };
-    };
-    const issueWords = (repo: string): IssueCommandWords | null => {
-      const own = configFor(config, repo);
-      return own === undefined || own === null
-        ? null
-        : { answer: own.commands.answer, approve: own.commands.approve };
-    };
-    return { words, issueWords, offAfter: stopReminderMs(config) };
+    return { ...statusWords(config), offAfter: stopReminderMs(config) };
   } catch {
     // Without a word when nobody named a configuration: there need not be one.
     const named = [path, env[ENV_FILE], env[ENV_INLINE]].some((one) => (one ?? "") !== "");
@@ -292,11 +273,7 @@ export const statusCommand: Command = {
           ...(typeof repo === "string" ? { repo } : {}),
           ...(issue === null ? {} : { issue }),
         },
-        {
-          ...{ terminal: TERMINAL_NOTICE_EFFECT, merge: MERGE_EFFECT, fixPush: FIX_PUSH_EFFECT },
-          ...{ shadowFlag: SHADOW_EFFECT_FLAG, onRefused: ON_REFUSED_EFFECT },
-          line: MERGE_LINE_EFFECT,
-        },
+        STATUS_EFFECTS,
         words,
         issueWords,
       );
