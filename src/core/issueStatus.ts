@@ -28,6 +28,8 @@ export interface IssueFacts {
   readonly repo: string;
   readonly issue: number;
   readonly state: BuildItemState;
+  /** Whether the build result is saved. The result text stays in the build row. */
+  readonly hasBuildResult: boolean;
   readonly reason: string | null;
   /** When a maintainer set the build label, as the code host said. */
   readonly optedAt: Date | null;
@@ -189,8 +191,16 @@ function answerOf(facts: IssueFacts, code: string, words: IssueCommandWords): An
     case "open":
       return { state: "pull-request-open", who: "nobody" };
     case "planning":
-    case "building":
     case "opening":
+      if (job?.claimed === true) return { state: "working", who: "nobody", since: job.since };
+      return { state: "queued", who: "nobody" };
+    case "building":
+      if (facts.hasBuildResult)
+        return {
+          state: "queued",
+          who: "nobody",
+          cause: "The build result is saved. Hail opens its pull request next.",
+        };
       if (job?.claimed === true) return { state: "working", who: "nobody", since: job.since };
       return { state: "queued", who: "nobody" };
     case "waiting":

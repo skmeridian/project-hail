@@ -10,7 +10,6 @@ import { formatIssueThreadKey } from "../../src/util/threadKey.js";
 import { openTestDb } from "./support/testDb.js";
 import type { TestDb } from "./support/testDb.js";
 
-const REPO_ID = "repo-741";
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const PLAN = "c".repeat(64);
@@ -25,13 +24,15 @@ after(async () => {
   await testDb.close();
 });
 
+/** Each issue is in a repository of its own, because one repository builds one at a time. */
 async function setup(issue: number, state = "building"): Promise<string> {
+  const repoId = `repo-${String(issue)}`;
   await testDb.db.query(
     `INSERT INTO build_item (forge, repo_id, repo, issue, state, round, plan_digest, plan_base)
      VALUES ('main', $1, 'octo-org/widgets', $2, $3, 1, $4, $5)`,
-    [REPO_ID, issue, state, PLAN, BASE],
+    [repoId, issue, state, PLAN, BASE],
   );
-  return formatIssueThreadKey("main", REPO_ID, issue);
+  return formatIssueThreadKey("main", repoId, issue);
 }
 
 const store = () =>

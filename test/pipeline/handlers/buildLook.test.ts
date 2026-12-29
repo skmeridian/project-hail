@@ -11,6 +11,66 @@ import { fakeRunner } from "./agentFakes.js";
 import { BASE, BUILD, LABELLED, MINUTE, PLAN, setup, slug } from "./buildLookFixture.js";
 
 describe("a look at a labelled issue", () => {
+  it("moves exhausted build turns to a question and tells the person once", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12, {
+      state: "ready",
+      turnsBegun: 3,
+      planNumber: 1,
+      planDigest: "a".repeat(64),
+    });
+    const ended = await s.look();
+    const row = await s.row(12);
+    assert.deepEqual(
+      [ended.reason, row.state, row.reason],
+      ["build-turns-spent", "question", "build-turns-spent"],
+    );
+    assert.deepEqual([row.turnsBegun, row.runsLost, row.buildTurn], [0, 0, null]);
+    assert.equal(s.said.length, 1);
+    const comments = s.w.host.peekComments({ kind: "issue", repo: s.repo, number: 12 });
+    assert.match(comments[0]?.body ?? "", /bot:answer/u);
+  });
+  it("keeps the limits of a build over a new plan, and only a person's word begins them again", async () => {
+    for (const [cause, left] of [
+      ["again", [2, 2]],
+      ["text changed", [0, 0]],
+    ] as const) {
+      const s = await setup();
+      s.issue(12);
+      await s.stands(12, {
+        ...{ state: cause === "again" ? "waiting" : "ready", planNumber: 1 },
+        ...{ turnsBegun: 2, runsLost: 2, buildBase: BASE, planDigest: "a".repeat(64) },
+      });
+      if (cause === "text changed") {
+        const at = s.w.clock.now().toISOString();
+        const edits = [{ editorId: known("u-mona"), at: known(at) }];
+        s.issue(12, {
+          body: known("Another text."),
+          bodyEdits: known({ edits, complete: true, lastEditedAt: at }),
+        });
+      }
+      s.answers(PLAN);
+      assert.equal((await s.look()).reason, "build-planned", cause);
+      const row = await s.row(12);
+      assert.deepEqual([row.turnsBegun, row.runsLost, row.buildBase], [...left, null], cause);
+    }
+  });
+
+  it("queues the next look when a person is asked", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.issue(13);
+    await s.stands(12, { state: "ready", runsLost: 3, planNumber: 1 });
+    await s.stands(13);
+    const ended = await s.look();
+    assert.equal(ended.reason, "build-runs-lost");
+    assert.deepEqual(
+      ended.queued.map((payload) => payload["issue"]),
+      [13],
+    );
+  });
+
   it("stores the issue, plans it and leaves the plan ready, with the slot free", async () => {
     const s = await setup();
     s.issue(12);

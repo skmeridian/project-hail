@@ -57,7 +57,7 @@ interface Said {
  * - `ignore`: nothing is stored and nothing is said.
  * - `keep`: another step or a person has the issue; nothing changes.
  * - `wait`: nothing is decided. A row in `planning` leaves the slot for
- *   `waiting`; any other row keeps its state. `at` is stored as the time of
+ *   `waiting`; a row in `building` leaves for `ready`; any other row keeps its state. `at` is stored as the time of
  *   the next try, which also takes the row out of the order until then.
  * - `stop`: ends with one notice. Without a row, one is inserted as stopped,
  *   so that the notice is written once. It needs the time of its label, or a
@@ -68,6 +68,8 @@ interface Said {
 export type LookDecision =
   | (Said & { readonly kind: "ignore" | "keep" | "stop" | "insert" })
   | (Said & { readonly kind: "wait"; readonly at?: Date })
+  | (Said & { readonly kind: "ask" })
+  | (Said & { readonly kind: "build"; readonly cause: BuildCause })
   | (Said & { readonly kind: "new round"; readonly round: number })
   | (Said & { readonly kind: "look at another"; readonly issue: number })
   | (Said & { readonly kind: "plan"; readonly round: number; readonly cause: PlanCause });
@@ -161,23 +163,37 @@ function causeOf(row: BuildItem, outdated: boolean): PlanCause | null {
       return "interrupted";
     case "waiting":
       return row.planNumber === 0 ? "first" : "again";
+    case "ready":
+      return outdated ? "text changed" : "first";
     case "question":
       if (outdated) return "text changed";
       return row.acceptedCommentId === null ? null : "answered";
-    case "ready":
-      return outdated ? "text changed" : null;
     case "split":
-    case "building":
     case "opening":
     case "open":
     case "done":
     case "stopped":
       return null;
+    case "building":
+      return outdated ? "text changed" : row.result === null ? "interrupted" : null;
   }
 }
 
 /** How long an issue with an unread fact stays out of the order before the next look. */
 export const UNREAD_LOOK_MS = 5 * 60_000;
+
+/** After this many builds whose worker was gone, a person is asked. */
+export const MOST_LOST_RUNS = 3;
+/** After this many first turns of the builder without a real end, a person is asked. */
+export const MOST_BEGUN_TURNS = 3;
+
+/** Why an issue is built now: the plan stands, or the worker that built it is gone. */
+export type BuildCause = "first" | "interrupted";
+
+function buildCauseOf(row: BuildItem, cause: PlanCause): BuildCause | null {
+  if (row.state !== "ready" && row.state !== "building") return null;
+  return cause === "first" || cause === "interrupted" ? cause : null;
+}
 
 /** A wait for a fact, with the time of the next look. It never shortens a longer wait. */
 function unreadWait(input: DecideLookInput, code: string, sentence: string): LookDecision {
@@ -190,6 +206,8 @@ function unreadWait(input: DecideLookInput, code: string, sentence: string): Loo
 export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
   return (
     row.state !== "planning" &&
+    // It has the slot already.
+    row.state !== "building" &&
     causeOf(row, false) !== null &&
     row.held === null &&
     (row.nextTryAt === null || row.nextTryAt <= now)
@@ -284,6 +302,11 @@ export function decideLook(input: DecideLookInput): LookDecision {
     return say("stop", "build-failure-repeated", "The same failure happened twice in a row.");
   if (row.attempts >= input.maxAttempts)
     return say("stop", "build-attempts-used", "Every attempt for this issue is used up.");
+  const build = buildCauseOf(row, cause);
+  if (build !== null && row.runsLost >= MOST_LOST_RUNS)
+    return say("ask", "build-runs-lost", "Too many builds of this issue lost their worker.");
+  if (build !== null && row.turnsBegun >= MOST_BEGUN_TURNS)
+    return say("ask", "build-turns-spent", "The builder was asked too often without an end.");
   if (row.nextTryAt !== null && row.nextTryAt > input.now)
     return {
       ...say("wait", "build-retry-later", "The next attempt is not due yet."),
@@ -291,6 +314,8 @@ export function decideLook(input: DecideLookInput): LookDecision {
     };
   const waits = cause === "interrupted" ? null : turn(input, issue.number);
   if (waits !== null) return waits;
+  if (build !== null)
+    return { ...say("build", "build-start", "It is this issue's turn to be built."), cause: build };
   return {
     ...say("plan", "build-plan", "It is this issue's turn to be planned."),
     round: row.round,

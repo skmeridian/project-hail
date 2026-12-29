@@ -18,6 +18,10 @@ export interface Explained {
 const NOBODY: Readonly<Record<string, string>> = {
   "build-agent-failed": "The builder crashed or ran out of time.",
   "build-agent-interrupted": "The builder was not available. Hail tries again soon.",
+  "build-unchecked": "A build check could not be read. Hail waits ten minutes and checks again.",
+  "build-interrupted": "The worker stopped during a build. Hail tries the saved answer again.",
+  "build-saved": "The build result is saved. Hail opens its pull request next.",
+  "build-base-moved": "A named file changed on the base. Hail plans again and builds on the tip.",
   "build-checks-failed": "The repository's own checks do not pass with the change.",
   "build-checks-unread": "The repository's own checks could not be carried out. Hail tries again.",
   "build-no-commit": "The builder says that it built the change, but no file changed.",
@@ -312,6 +316,15 @@ const AUTHOR: Readonly<Record<string, string>> = {
 
 /** What whoever approves, merges and commands can move. */
 const MAINTAINER: Readonly<Record<string, string>> = {
+  "build-runs-lost": "Three workers stopped during the build. A maintainer must answer.",
+  "build-turns-spent": "Three build turns began without a saved result. A maintainer must answer.",
+  "build-agent-blocked": "The builder found a blocker. A maintainer must answer.",
+  "build-agent-too-large":
+    "The builder's change is too large for one pull request. A maintainer must decide what to do.",
+  "build-no-change":
+    "The builder found no change to make. A person should look and close the issue if it is done.",
+  "build-no-change-partial":
+    "The builder found some work, but did not complete the issue. A maintainer must look.",
   "approvals-after-push": "It needs a new approval, because a commit came after the last one.",
   "approvals-missing": "It needs an approval of this commit.",
   "attempts-exhausted": "A step failed too many times, and Hail gave up.",
