@@ -377,12 +377,13 @@ Install the worker template from this build and start the agent-capability worke
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-worker@.service /etc/systemd/system/hail-worker@.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now hail-worker@agent
+sleep 60
 sudo systemctl status hail-worker@agent --no-pager
-systemctl show hail-worker@agent -p ReadWritePaths -p NoNewPrivileges
+systemctl show hail-worker@agent -p NRestarts -p ReadWritePaths -p NoNewPrivileges
 sudo journalctl -u hail-worker@agent -n 100 --no-pager | grep -i -E 'warn|refus'
 ```
 
-**It worked when** systemd reports `active (running)`, the paths are the three of step 9 with `NoNewPrivileges=no`, and the last command prints nothing about `run_as`, the workspace or a readable file. In shadow mode the worker only warns when the agents are not kept apart from Hail's files, and goes on. **Do not go on:** in live mode it would refuse. After three minutes `sudo hail-admin doctor` has no problem lines.
+**It worked when** systemd reports `active (running)` after the minute with `NRestarts=0`, the paths are the three of step 9 with `NoNewPrivileges=no`, and the last command prints nothing about `run_as`, the workspace or a readable file. A worker that finds a problem stops within seconds and systemd starts it again, so `active` right after the start proves nothing: the reason stands in `sudo journalctl -u hail-worker@agent -n 50 --no-pager`. It refuses, in shadow mode too, when the agents are not kept apart from Hail's files. After three minutes `sudo hail-admin doctor` has no problem lines.
 
 **A change of the configuration needs a restart of the worker,** except the ones that stop something (step 14). `hail doctor` reads the file anew each time, so it can be content while the worker still works with the old one:
 
@@ -588,7 +589,7 @@ sudo systemctl start hail-worker@agent hail-watch.timer
 **When the pull, the build or the migration fails,** leave the worker stopped and go back to the version that worked:
 
 ```sh
-sudo git -C /opt/hail switch --detach "$(cat /etc/hail/previous-version)"
+sudo git -C /opt/hail switch --detach "$(sudo cat /etc/hail/previous-version)"
 sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js'
 sudo hail-admin doctor
 ```
@@ -616,6 +617,7 @@ sudo systemctl disable --now hail-worker@agent hail-backup.timer hail-watch.time
 sudo rm -f /etc/systemd/system/hail-worker@.service /etc/systemd/system/hail-backup.service /etc/systemd/system/hail-backup.timer /etc/systemd/system/hail-watch.service /etc/systemd/system/hail-watch.timer /etc/systemd/system/hail-watch-test.service
 sudo rm -rf /etc/systemd/system/hail-worker@agent.service.d
 sudo systemctl daemon-reload
+sudo systemctl reset-failed 'hail-*'
 ```
 
 Remove the App installation and App in GitHub, then remove local Hail data only after deciding whether to keep database backups:
