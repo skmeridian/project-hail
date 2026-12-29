@@ -28,6 +28,7 @@ import { PgVerdictLog } from "../../src/core/verdictsPg.js";
 import { PgWaitStore } from "../../src/core/waits.js";
 import { PgShadowCommitStore } from "../../src/core/shadowCommits.js";
 import { PgShadowDecisionStore } from "../../src/core/shadowDecisions.js";
+import { PgBuildResultStore } from "../../src/core/buildResultsPg.js";
 import { createBudgetLedger } from "../../src/pipeline/budgetLedger.js";
 import {
   PgCommandConsentStore,
@@ -67,6 +68,7 @@ const TABLES = [
   "conflict_try",
   "scan_result",
   "usage_ledger",
+  "build_result",
 ] as const;
 const PAST = new Date(Date.now() - 60_000);
 const RESUME = { followUp: { kind: "run.merge", payload: {} } } as const;
@@ -118,6 +120,7 @@ function stores(fence: WriteFence) {
     budget: new PgRetryBudgetStore(strict, { fence }),
     shadowCommits: new PgShadowCommitStore(strict, { ...state, isShadow: () => true }),
     shadowDecisions: new PgShadowDecisionStore(strict, { ...state, isShadow: () => true }),
+    buildResults: new PgBuildResultStore(strict, { fence }),
     artifacts: createArtifactStore(rowsOf(strict), { fence }),
     usage: createBudgetLedger({
       rules: [],
@@ -341,6 +344,23 @@ const CASES: Readonly<Record<string, Case>> = {
         PAST,
       ),
   },
+  "buildResults.save": {
+    seed: () =>
+      testDb.db.query(
+        `INSERT INTO build_item (forge, repo_id, repo, issue, state)
+         VALUES ('main', '42', 'octo-org/widgets', 1, 'building')`,
+      ),
+    write: (s) =>
+      s.buildResults.save(
+        "issue:main@42#1",
+        {
+          ...{ headSha: "a".repeat(40), parentSha: "b".repeat(40), remoteSha: "b".repeat(40) },
+          bundle: new Uint8Array([1]),
+        },
+        { planDigest: "c".repeat(64), round: 1 },
+        PAST,
+      ),
+  },
   "conflicts.started": { write: tried },
   "conflicts.settled": {
     seed: tried,
@@ -408,6 +428,8 @@ describe("ownership fence: every store write", () => {
   for (const [name, { seed, write }] of Object.entries(CASES)) {
     // Found by its id: the write is fenced for the key the work has now.
     if (name === "artifacts.take") continue;
+    // The key of an issue holds the id of the repository, so a rename leaves it as it is.
+    if (name === "buildResults.save") continue;
     // Kept for the pull request under its new key: "keeps the patch of the run that the rename interrupted".
     if (name === "artifacts.save") continue;
     // These say whose key it is. They pass for the leased repository (it has its old name back).
@@ -726,6 +748,7 @@ describe("a repository takes the name of a renamed one", () => {
     const parkedUnder = async (key: string): Promise<string[]> => {
       const found: string[] = [];
       for (const table of TABLES) {
+        if (table === "build_result") continue;
         // Bound to the repository's immutable id and not to a name, so there is nothing to move.
         if (table === "scan_result") continue;
         const rows = await testDb.db.query(`SELECT 1 FROM ${table} WHERE thread_key = $1`, [key]);

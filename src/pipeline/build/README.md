@@ -24,6 +24,7 @@
 | `judgeProof.ts`      | Whether a named test proves the change, is exempt by file type, or is not proven here                   |
 | `judgeBeforePush.ts` | Publish a stored build, wait for a place, stop, check again up to a limit, or record no change          |
 | `judgeRun.ts`        | Whether a run's commits are published, saved work is continued or kept, or that work is released        |
+| `addedModules.ts`    | Finds a relative module reference in test source that resolves to a path added by the build             |
 | `mayClose.ts`        | When the host may write a closing line. The host writes the only reference to an issue                  |
 | `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split          |
 | `types/results.ts`   | Exhaustive result states for split parts                                                                |

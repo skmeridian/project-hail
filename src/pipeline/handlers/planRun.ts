@@ -120,7 +120,7 @@ export interface PlanRunPorts {
  * The answer as it is stored, and as every attempt reads it: Postgres refuses
  * some characters, and a text over its limit keeps its end, where the result is.
  */
-function kept(text: string): string {
+export function keptAnswer(text: string): string {
   // No character of a string takes more than three bytes.
   return storable(text.slice(-Math.floor(MAX_PLAN_ANSWER_BYTES / 3)));
 }
@@ -183,7 +183,7 @@ async function planOnce(runId: string, ports: PlanRunPorts): Promise<PlanRunResu
   if (first.kind === "refused") return first;
   if (first.kind === "failed") return failed(first);
   // The raw answer is durable first, so a retry never asks the model again.
-  let raw = kept(first.text);
+  let raw = keptAnswer(first.text);
   await ports.storeRaw(runId, { raw, nonce, repaired: false });
   await goOn();
   let parsed = parsePlan(raw, { nonce });
@@ -191,7 +191,7 @@ async function planOnce(runId: string, ports: PlanRunPorts): Promise<PlanRunResu
     const second = await ports.ask(repairPrompt(parsed, nonce, raw));
     if (second.kind === "refused") return second;
     if (second.kind === "failed") return failed(second);
-    raw = kept(second.text);
+    raw = keptAnswer(second.text);
     await ports.storeRaw(runId, { raw, nonce, repaired: true });
     await goOn();
     parsed = parsePlan(raw, { nonce });

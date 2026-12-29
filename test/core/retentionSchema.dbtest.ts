@@ -147,6 +147,9 @@ describe("what limits and earlier-work checks read about a pull request", () => 
     ]);
     const kept = rules.filter((rule) => rule.pullRequest !== undefined).map(({ table }) => table);
     assert.deepEqual([...kept, "shadow_decision"].sort(), [...TABLES].sort());
+    const buildResultRule = rules.find((rule) => rule.table === "build_result");
+    assert.equal(buildResultRule?.keepDays, DEFAULT_RETENTION_DAYS.preservedWork);
+    assert.match(buildResultRule?.where ?? "", /build_item/u);
   });
 
   it("stays while the pull request is open or lately closed, and goes long after it closed", async () => {
