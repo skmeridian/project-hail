@@ -74,6 +74,7 @@ export type LookDecision =
       readonly kind: "open";
       readonly stop: { readonly code: string; readonly sentence: string } | null;
     })
+  | (Said & { readonly kind: "follow" })
   | (Said & { readonly kind: "wait"; readonly at?: Date })
   | (Said & { readonly kind: "ask" })
   | (Said & { readonly kind: "build"; readonly cause: BuildCause })
@@ -247,7 +248,8 @@ function mayGoFirst({ row }: LookRow, input: DecideLookInput): boolean {
 
 /** Whether it is this issue's turn. An issue that waits for something does not hold up the rest. */
 function turn(input: DecideLookInput, issue: number): LookDecision | null {
-  if ((input.rows.find(({ row }) => row.issue === issue)?.rank ?? null) === null)
+  const own = input.rows.find(({ row }) => row.issue === issue);
+  if ((own?.rank ?? null) === null)
     return unreadWait(input, "build-rank-unread", "The place of the issue could not be read.");
   // One that is ready has its place already, so the others that are ready do not take it away.
   const placed = input.row?.state === "ready";
@@ -262,6 +264,12 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
     input.order,
   );
   const mine = ranked.find(({ number }) => number === issue);
+  if (input.row?.state !== "ready" && own?.rank?.waitsFor?.unseen === true)
+    return unreadWait(
+      input,
+      "build-merge-unread",
+      "The merge of the part before this one is not on the default branch yet.",
+    );
   if (mine?.startable !== true)
     return say(
       "wait",
@@ -294,6 +302,11 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
  */
 export function decideLook(input: DecideLookInput): LookDecision {
   const { issue, row } = input;
+  // Only the pull request itself ends it now, whatever became of the issue or
+  // the settings. Every look follows it: a look that comes early was caused by
+  // an event, and one too many only reads.
+  if (row?.state === "open")
+    return say("follow", "build-follow", "The pull request is open, so it is looked at.");
   const opening = (
     stop: { readonly code: string; readonly sentence: string } | null,
   ): LookDecision => ({
@@ -312,8 +325,6 @@ export function decideLook(input: DecideLookInput): LookDecision {
       return opening({ code: "issue-is-pull", sentence: "This number is a pull request." });
     return say("ignore", "issue-is-pull", "This number is a pull request.");
   }
-  // An open pull request belongs to the steps after the build.
-  if (row?.state === "open") return keepAs(row);
   const gone = (code: string, sentence: string): LookDecision => {
     if (row?.state === "opening") return opening({ code, sentence });
     if (row === null) return say("ignore", code, sentence);

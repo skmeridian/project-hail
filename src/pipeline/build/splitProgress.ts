@@ -32,8 +32,8 @@ function linkOf(part: BuildPartProgress, rows: readonly PartRow[]): PartLink | n
   const child = rows.find(({ issue }) => issue === part.issue);
   if (part.issue === null || (child === undefined && !part.done)) return null;
   const said = <T>(value: T) => ({ ok: true as const, value });
-  const merged = child?.pullState === "merged";
-  const done = part.done || merged || child?.state === "done";
+  // One that was merged into another branch is stopped, not done.
+  const done = part.done || child?.state === "done";
   return {
     number: part.issue,
     ...{ built: said(false), merged: said(done), nothingLeft: said(false) },

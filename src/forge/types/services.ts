@@ -67,6 +67,11 @@ export interface MergeOptions {
 /** Pull request reads and writes. Every read throws `HostError` rather than guess. */
 export interface PullRequests {
   get(pr: PrRef): Promise<PullRequest>;
+  /**
+   * Whether `branch` now contains the commit that the merge of this pull request made. False also
+   * while the forge does not name that commit yet. A later revert keeps it true.
+   */
+  mergedInto?(pr: PrRef, branch: string): Promise<boolean>;
   /** Returns every match or throws `HostError("truncated")`; adapters paginate internally. */
   list(repo: RepoRef, filter?: PrFilter): Promise<PullRequest[]>;
   mergeability(pr: PrRef): Promise<Mergeability>;

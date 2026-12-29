@@ -117,6 +117,8 @@ function heading({ state, reason }: IssueNoticeInput): string {
 function action(input: IssueNoticeInput): string[] {
   if (input.reason === "build-open")
     return ["The review goes on there. To stop it, take Hail's label off the pull request."];
+  if (input.reason === "build-pull-goes-on")
+    return ["To stop Hail there, take its label off the pull request, or close it."];
   if (input.reason === "build-merged") return ["Close this issue if no work remains."];
   if (input.state === "question") {
     if (["build-runs-lost", "build-turns-spent", "build-agent-blocked"].includes(input.reason)) {
@@ -176,7 +178,7 @@ function action(input: IssueNoticeInput): string[] {
 /** The ends of a build that nobody understands without what the builder said. */
 const OWN_WORDS: ReadonlySet<string> = new Set([
   ...["build-agent-blocked", "build-agent-too-large"],
-  ...["build-no-change", "build-no-change-partial"],
+  ...["build-no-change", "build-no-change-partial", "build-merged"],
 ]);
 
 /** Render a bounded notice; only command lines constructed here remain active. */
@@ -232,6 +234,8 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
   const { pullNumber = null, branch = null } = input;
   if (input.reason === "build-open" && pullNumber !== null)
     lines.push("", `Hail opened #${String(pullNumber)}.`);
+  else if (input.reason === "build-pull-goes-on" && pullNumber !== null)
+    lines.push("", `Hail goes on with #${String(pullNumber)}.`);
   else if (input.state === "stopped" && pullNumber !== null)
     lines.push("", `Its pull request is #${String(pullNumber)}. Hail leaves it as it is.`);
   else if (input.state === "stopped" && branch !== null)

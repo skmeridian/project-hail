@@ -78,6 +78,20 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(await store.compareAndSet(buildRepo, "planning", 1, "building"), true);
   assert.equal(await store.compareAndSet(buildOther, "waiting", 0, "planning"), false);
 
+  const namedPull = { ...key, issue: 708, pullNumber: 906 };
+  const sameNumberOtherRepo = { ...namedPull, repoId: "repo-99", repo: "octo-org/other" };
+  assert.deepEqual(await store.insert({ ...namedPull, state: "open" }), { outcome: "inserted" });
+  assert.deepEqual(await store.insert({ ...sameNumberOtherRepo, state: "open" }), {
+    outcome: "inserted",
+  });
+  assert.deepEqual(
+    (await store.byPullNumber("github", 906)).map(({ repoId, issue }) => ({ repoId, issue })),
+    [
+      { repoId: "repo-42", issue: 708 },
+      { repoId: "repo-99", issue: 708 },
+    ],
+  );
+
   const [left, right] = await Promise.all([
     store.compareAndSet(key, "waiting", 0, "planning"),
     store.compareAndSet(key, "waiting", 0, "building"),
@@ -254,15 +268,23 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(parts[1]?.placeWaitAt?.getTime(), at.getTime());
   assert.deepEqual(parts[1]?.result, { commit, planDigest, base });
   assert.equal(parts[1]?.resultAt?.getTime(), at.getTime());
-  // One that is open already is not being opened any more.
-  assert.deepEqual(await store.opening(key.forge), []);
+  const before = await store.begun(key.forge);
+  assert.ok(before.every(({ state }) => state === "open"));
   const begun = { ...key, issue: 15 };
   await store.insert({ ...begun, state: "opening", branch: "hail/issue-15", marker: "m" });
   assert.deepEqual(
-    (await store.opening(key.forge)).map((item) => item.issue),
+    (await store.begun(key.forge)).filter(({ state }) => state === "opening").map((r) => r.issue),
     [15],
   );
-  assert.deepEqual(await store.opening("elsewhere"), []);
+  assert.deepEqual(await store.begun("elsewhere"), []);
+  // One that ended on the code host is still followed while it has a next look.
+  const ended = { ...key, issue: 16, state: "stopped", branch: "hail/issue-16" } as const;
+  await store.insert({ ...ended, nextTryAt: at });
+  await store.insert({ ...ended, issue: 17, branch: "hail/issue-17" });
+  assert.deepEqual(
+    (await store.begun(key.forge)).filter(({ state }) => state === "stopped").map((r) => r.issue),
+    [16],
+  );
 
   const last = parts[1];
   assert.ok(last);

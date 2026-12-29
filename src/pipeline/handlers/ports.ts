@@ -331,7 +331,10 @@ export interface PlanningPorts {
   /** How a repository builds, or null when it is not configured. */
   buildFor(repo: RepoRef): BuildSettings | null;
   /** What Hail remembers about each issue. */
-  readonly items: Pick<BuildItemStore, "get" | "insert" | "compareAndSet" | "list" | "opening">;
+  readonly items: Pick<
+    BuildItemStore,
+    "get" | "insert" | "compareAndSet" | "list" | "begun" | "byPullNumber"
+  >;
   /** Moves an issue out of its planning or building slot and queues the next look, both or neither. */
   leaveSlot(input: LeaveSlot): Promise<boolean>;
 }

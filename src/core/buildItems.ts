@@ -479,8 +479,10 @@ export interface BuildItemStore {
   parts(repo: BuildRepo, parent: number): Promise<readonly BuildItem[]>;
   /** Every issue row in the immutable repository, in issue order. */
   list(repo: BuildRepo): Promise<readonly BuildItem[]>;
-  /** Every row of a code host whose pull request is being opened, in all repositories. */
-  opening(forge: string): Promise<readonly BuildItem[]>;
+  /** Every row of a code host whose pull request is being opened or is open, in all repositories. */
+  begun(forge: string): Promise<readonly BuildItem[]>;
+  /** Rows on this forge that name a pull request number; callers verify repository ids. */
+  byPullNumber(forge: string, number: number): Promise<readonly BuildItem[]>;
 }
 
 export type BuildItemInsertResult =

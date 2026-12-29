@@ -40,6 +40,24 @@ const base = (changes: Partial<IssueNoticeInput> = {}): IssueNoticeInput => ({
 import { mentionsTag } from "../../../src/util/tags.js";
 
 describe("renderIssueNotice", () => {
+  it("names work left out when a build pull request is merged", () => {
+    const text = renderIssueNotice(
+      base({
+        reason: "build-merged",
+        state: "done",
+        resultFacts: {
+          summary: "The main change is in.",
+          leftOut: ["Add the second format."],
+          rules: [],
+          tests: [],
+          holds: [],
+          proof: null,
+        },
+      }),
+    );
+    assert.match(text, /Left out: Add the second format/u);
+  });
+
   it("offers an approval only where one counts, and keeps the characters of a file name", () => {
     const asked = renderIssueNotice(
       base({ reason: "build-question", plan: { ...plan, files: ["src/my_file*.ts"] } }),

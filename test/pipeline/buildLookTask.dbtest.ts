@@ -61,8 +61,20 @@ describe("the regular look at issues that wait", () => {
     await item(2, "ready", { tryIn: -1 });
     await item(3, "opening", { tryIn: -1 });
     await item(4, "opening");
+    await item(5, "open", { tryIn: -1 });
     const off = [{ ...WIDGETS, endsOnly: true }];
-    assert.deepEqual((await dueIssues(scratch.db, off)).map(({ issue }) => issue).sort(), [3, 4]);
+    assert.deepEqual(
+      (await dueIssues(scratch.db, off)).map(({ issue }) => issue).sort(),
+      [3, 4, 5],
+    );
+    // A closed pull request that may be opened again, or an end that was not said yet.
+    await item(6, "stopped", { tryIn: -1 });
+    await item(7, "stopped", { tryIn: -1 });
+    await scratch.db.query("UPDATE build_item SET branch = NULL, marker = NULL WHERE issue = 6");
+    assert.deepEqual(
+      (await dueIssues(scratch.db, off)).map(({ issue }) => issue).sort(),
+      [3, 4, 5, 7],
+    );
   });
 
   /** A look at an issue, finished so many minutes ago or in another state. */

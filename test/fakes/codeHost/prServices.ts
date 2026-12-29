@@ -92,6 +92,12 @@ export function fakePullRequests(world: World): PullRequests {
       world.enter("prs.behindBase", pull);
       return Promise.resolve(world.pr(pull.ref).behindBase);
     },
+    // A merge commit of no letters: the branch does not show it yet.
+    mergedInto: (ref, branch) => {
+      world.enter("prs.mergedInto", ref, branch);
+      const { mergeCommit, baseBranch } = world.pr(ref).pr;
+      return Promise.resolve((mergeCommit ?? "") !== "" && baseBranch === branch);
+    },
     closes: (ref) => {
       world.enter("prs.closes", ref);
       const body = world.pr(ref).pr.body;

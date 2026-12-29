@@ -162,13 +162,32 @@ export class MemoryBuildItemStore implements BuildItemStore {
     });
   }
 
-  opening(forge: string): Promise<readonly BuildItem[]> {
+  begun(forge: string): Promise<readonly BuildItem[]> {
     return asPromise(() =>
       [...this.rows.values()]
-        .filter((row) => row.forge === forge && row.state === "opening")
+        .filter(
+          (row) =>
+            row.forge === forge &&
+            (row.state === "opening" ||
+              row.state === "open" ||
+              ((row.state === "stopped" || row.state === "done") &&
+                row.branch !== null &&
+                row.nextTryAt !== null)),
+        )
         .sort((left, right) => left.issue - right.issue)
         .map(clone),
     );
+  }
+
+  byPullNumber(forge: string, number: number): Promise<readonly BuildItem[]> {
+    return asPromise(() => {
+      if (forge.length === 0 || !Number.isSafeInteger(number) || number < 1)
+        throw new TypeError("build item: invalid pull request lookup");
+      return [...this.rows.values()]
+        .filter((row) => row.forge === forge && row.pullNumber === number)
+        .sort((left, right) => left.repoId.localeCompare(right.repoId) || left.issue - right.issue)
+        .map(clone);
+    });
   }
 
   list(repo: BuildRepo): Promise<readonly BuildItem[]> {

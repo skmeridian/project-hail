@@ -274,6 +274,42 @@ describe("GitHub pull requests: the one that brought in a commit", () => {
   });
 });
 
+describe("GitHub pull requests: whether a branch has the merge", () => {
+  it("asks about the commit of the merge, seen from the branch", async () => {
+    for (const [status, has] of [
+      ["identical", true],
+      ["ahead", true],
+      ["behind", false],
+      ["diverged", false],
+    ] as const) {
+      const { transport, prs } = setup();
+      transport.on("GET", `${R}/pulls/${String(pr.number)}`, {
+        json: { merged: true, merge_commit_sha: MERGE },
+      });
+      transport.on("GET", `${R}/compare/${MERGE}...release/2?per_page=1&page=2`, {
+        json: { status },
+      });
+      assert.equal(await prs.mergedInto?.(pr, "release/2"), has, status);
+    }
+  });
+
+  it("says no while there is no merge, or no such commit any more, and takes no shortened one", async () => {
+    const ask = async (json: object) => {
+      const { transport, prs } = setup();
+      transport.on("GET", `${R}/pulls/${String(pr.number)}`, { json });
+      transport.on("GET", `${R}/compare/${MERGE}...main?per_page=1&page=2`, {
+        ...{ status: 404, json: { message: "Not Found" } },
+      });
+      return prs.mergedInto?.(pr, "main");
+    };
+    // Before the merge the commit is one of a test.
+    assert.equal(await ask({ merged: false, merge_commit_sha: MERGE }), false);
+    assert.equal(await ask({ merged: true, merge_commit_sha: null }), false);
+    assert.equal(await ask({ merged: true, merge_commit_sha: MERGE }), false);
+    await assert.rejects(ask({ merged: true, merge_commit_sha: MERGE.slice(0, 12) }), HostError);
+  });
+});
+
 describe("GitHub pull requests: mergeability", () => {
   const node = (
     mergeable: string,
