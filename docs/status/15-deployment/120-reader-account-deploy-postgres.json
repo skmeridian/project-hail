@@ -3,7 +3,7 @@
   "level": "integration",
   "wired": "yes",
   "date": "2026-12-25",
-  "evidence": ["test/cli/reader.dbtest.ts", "docs/ask-hail.md"],
-  "limits": "The shipped file runs on Postgres 17 in tests: the account is refused every table and every write, and the views hold none of the texts put behind them. An administrator runs it by hand, once for each database. The account sees all repositories.",
+  "evidence": ["test/cli/reader.dbtest.ts", "test/cli/issueStatus.dbtest.ts", "docs/ask-hail.md"],
+  "limits": "The shipped file runs on Postgres 17 in tests: the account is refused every table and every write, and the views hold none of the texts put behind them. Of an issue it sees numbers, times and codes, not the plan, the branch or a person. An administrator runs it by hand, once for each database. The account sees all repositories.",
   "covers": ["deploy:postgres"]
 }

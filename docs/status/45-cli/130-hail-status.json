@@ -4,12 +4,16 @@
   "wired": "yes",
   "date": "2026-12-28",
   "evidence": [
+    "src/core/issueStatus.ts",
+    "src/core/issueStatusRead.ts",
+    "test/core/issueStatus.test.ts",
+    "test/cli/issueStatus.dbtest.ts",
     "test/cli/status.dbtest.ts",
     "test/core/status.test.ts",
     "test/core/statusReasons.test.ts",
     "test/cli/reader.dbtest.ts",
     "test/docs/skill.test.ts"
   ],
-  "limits": "Reads Postgres 17 in tests over invented rows, in one read-only transaction: who must act, why, since when and what the agent does now, for shadow and live mode, as lines and as JSON. It says whether a worker is running, not whether that one takes new work, and it cannot tell when the code host was last asked about one pull request. The words of a command come from the configuration when one is found, otherwise they are the defaults and the answer says so. With the reader account of `deploy/postgres/reader.sql` it answers the same, and Postgres refuses that account every table and every write. The skill was tried once by hand with Claude Code, Codex and Grok, over an invented database. The running line names each live worker's version, oldest first; a version that is not plain is shown as ?.",
+  "limits": "Reads Postgres 17 in tests over invented rows, in one read-only transaction: who must act, why, since when and what the agent does now, for shadow and live mode, as lines and as JSON. It says whether a worker is running, not whether that one takes new work, and it cannot tell when the code host was last asked about one pull request. The words of a command come from the configuration when one is found, otherwise they are the defaults and the answer says so. With the reader account of `deploy/postgres/reader.sql` it answers the same, and Postgres refuses that account every table and every write. The skill was tried once by hand with Claude Code, Codex and Grok, over an invented database. The running line names each live worker's version, oldest first; a version that is not plain is shown as ?. Issues that Hail plans and builds are read in the same transaction and shown after the pull requests; the place of an issue in the line is not shown yet.",
   "covers": ["command:status"]
 }

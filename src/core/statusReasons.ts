@@ -26,7 +26,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-held": "The issue is on hold.",
   "build-label-gone": "The build label is no longer on the issue.",
   "build-new-round": "A new label starts a new round.",
-  "build-no-agent": "No agent may plan this issue now. Hail tries again in an hour.",
+  "build-no-agent": "No agent may plan this issue as Hail is set up. Hail tries again in an hour.",
   "build-no-budget": "The budget leaves no room to plan this issue. Hail tries again in an hour.",
   "build-no-room": "A build is running, or the limit of open pull requests is reached.",
   "build-no-usable-plan": "The planner gave no answer that Hail can read.",
