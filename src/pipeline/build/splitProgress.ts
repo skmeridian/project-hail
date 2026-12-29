@@ -5,14 +5,16 @@ import type { PartLink } from "./judgeAttempt.js";
 /** How far a split has come, by the rows of its parts. */
 export type SplitProgress =
   | { readonly kind: "done" }
-  /** One part ended without its work. The parts behind it do not start. */
-  | { readonly kind: "stopped"; readonly part: number }
+  /** One part ended without its work, and every part before it is done. */
+  | { readonly kind: "stopped"; readonly part: number; readonly done: readonly number[] }
   | {
       readonly kind: "going";
       /** Numbers of the parts whose work is done. */
       readonly done: readonly number[];
       /** The issue that may be planned now, or null when one is at work. */
       readonly start: number | null;
+      /** A part that ended without its work while one before it goes on, or null. Those behind it do not start. */
+      readonly stop: number | null;
     };
 
 /** The parts that the newest round of a split asked for, in order. */
@@ -58,10 +60,12 @@ export function splitProgress(
   const numberOf = (issue: number): number =>
     parts.find((part) => part.issue === issue)?.number ?? 0;
   const stopped = rulings.find(({ outcome }) => outcome === "stop");
-  if (stopped !== undefined) return { kind: "stopped", part: numberOf(stopped.number) };
   const done = rulings.filter(({ outcome }) => outcome === "done").map((r) => numberOf(r.number));
+  const stop = stopped === undefined ? null : numberOf(stopped.number);
+  if (stop !== null && parts.every(({ number }) => number >= stop || done.includes(number)))
+    return { kind: "stopped", part: stop, done };
   if (parts.length > 0 && done.length === parts.length) return { kind: "done" };
   const next = rulings.find(({ outcome }) => outcome === "build")?.number;
   const waits = rows.some(({ issue, state }) => issue === next && state === "waiting");
-  return { kind: "going", done, start: next !== undefined && waits ? next : null };
+  return { kind: "going", done, start: next !== undefined && waits ? next : null, stop };
 }

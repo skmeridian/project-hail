@@ -12,7 +12,7 @@ import type { PlanAnswer } from "../types.js";
 import type { BuildScope } from "./buildFacts.js";
 import { factsOf, readBuild } from "./buildFacts.js";
 import { ownershipLost } from "./common.js";
-import { effect } from "./effect.js";
+import { effect, isDone, recordFact } from "./effect.js";
 import { requireAbsent } from "./postAbsent.js";
 
 /** One issue per part, round and plan. */
@@ -132,7 +132,10 @@ async function issueOf(
   }
 }
 
-/** Shows the part under its parent on the code host. It decides nothing, so a refusal is only noted. */
+/**
+ * Shows the part under its parent on the code host. It decides nothing, so a
+ * refusal is noted once and never tried again.
+ */
 async function link(
   scope: BuildScope,
   ctx: HandlerContext,
@@ -143,18 +146,26 @@ async function link(
   const key = {
     ...{ threadKey: ctx.job.threadKey, kind: ISSUE_PART_LINK_EFFECT, key: String(child) },
   };
+  const refusal = { ...key, key: `${key.key}:refused` };
+  if (await isDone(scope.deps, scope, refusal)) return false;
+  const refused = async (reason: string): Promise<false> => {
+    ctx.log.event("build.part-unlinked", { issue: parent, part: child, error: reason });
+    await recordFact(scope.deps, scope, refusal, { reason });
+    return false;
+  };
   const make = () => host.link(scope.repo, parent, child);
   try {
     // The host reads the relation before it writes one, so after an unknown outcome it is simply made again.
     const probe = () => Promise.resolve({ happened: false as const });
     const result = await effect(scope.deps, ctx, scope, key, make, probe);
     if (result.status === "not-owned") throw ownershipLost();
-    return result.status === "done" && result.value.outcome === "linked";
+    if (result.status === "done" && result.value.outcome === "not-linked")
+      return await refused("not-linked");
+    return result.status === "done" || result.status === "already";
   } catch (error) {
     if (!isHostError(error) || error.kind === "transient" || error.kind === "rate_limited")
       throw error;
-    ctx.log.event("build.part-unlinked", { issue: parent, part: child, error: error.kind });
-    return false;
+    return refused(error.kind);
   }
 }
 
@@ -165,6 +176,8 @@ async function link(
  * - Every part has at most one issue, and a part is begun only when the one
  *   before it has its issue and its row. A worker may die between any two
  *   writes: the next look goes on from what is stored.
+ * - A part that ends without its work ends those behind it at once. Those
+ *   before it go on, and only when they are done the parent stops.
  * - Before each new issue the parent is read again. Without its label nothing
  *   more is created.
  * - Hail never closes the parent.
@@ -196,8 +209,8 @@ export async function splitWork(
     await steps.tell(code);
     return end(code, sentence);
   };
-  /** Ends the split at a part. The parts behind it end first, or nothing would ever end them. */
-  const stopAt = async (row: BuildItem, part: number, code: string): Promise<SplitEnd> => {
+  /** Ends the parts behind one that stopped: nothing else would ever end them. False: a row moved on. */
+  const endBehind = async (row: BuildItem, part: number): Promise<boolean> => {
     const behind = partsOfRound(row).filter(({ number }) => number > part);
     for (const { issue } of behind) {
       const child = issue === null ? null : await items.get({ ...scope.key, issue });
@@ -206,10 +219,9 @@ export async function splitWork(
       const patch = { reason: "build-part-stopped", nextTryAt: null, unreadWaitAt: null };
       const key = { ...scope.key, issue: child.issue };
       if (!(await items.compareAndSet(key, child.state, child.revision, "stopped", patch)))
-        return moved();
+        return false;
     }
-    const ruling = { concerns: [], partNumber: part };
-    return finish(row, "stopped", code, `Part ${String(part)} stopped the split.`, { ruling });
+    return true;
   };
 
   let row = await read();
@@ -219,6 +231,8 @@ export async function splitWork(
     const sentence = "The code host cannot create the parts.";
     return finish(row, "question", "build-split-unsupported", sentence);
   }
+  // A part that cannot get its issue or its row. The next look finds it again, so it is not stored.
+  let broken: { readonly part: number; readonly code: string } | null = null;
   for (const { number } of partsOfRound(row)) {
     row = await read();
     const part = row?.parts.find((item) => item.number === number);
@@ -231,13 +245,17 @@ export async function splitWork(
       );
       return steps.move(now, "split", { parts });
     };
-    // One that ended decides below, before anything behind it is created.
-    if (splitProgress(row, await items.list(scope.key)).kind !== "going") break;
+    // Nothing is created behind one that ended.
+    const now = splitProgress(row, await items.list(scope.key));
+    if (now.kind !== "going" || (now.stop !== null && now.stop <= number)) break;
     let { issue } = part;
     if (issue === null) {
       await ctx.heartbeat();
       const found = await issueOf(scope, ctx, host, row, part);
-      if (found === "missing") return stopAt(row, number, "build-part-missing");
+      if (found === "missing") {
+        broken = { part: number, code: "build-part-missing" };
+        break;
+      }
       if (found === "withdrawn") {
         const patch = { nextTryAt: later(scope, DOUBT_MS) };
         if (!(await steps.move(row, "split", patch))) return moved();
@@ -258,8 +276,12 @@ export async function splitWork(
         ...{ optedBy: row.optedBy, optedAt: row.optedAt },
       });
       const child = await items.get(key);
-      if (child?.parentIssue !== row.issue || child.part !== number)
-        return stopAt((await read()) ?? row, number, "build-part-row-conflict");
+      if (child?.parentIssue !== row.issue || child.part !== number) {
+        broken = { part: number, code: "build-part-row-conflict" };
+        break;
+      }
+    }
+    if (!part.linked) {
       await ctx.heartbeat();
       if (await link(scope, ctx, host, row.issue, issue)) {
         if (!(await saved({ linked: true }))) return moved();
@@ -277,16 +299,30 @@ export async function splitWork(
   }
   const progress = splitProgress(row, await items.list(scope.key));
   const { round } = row;
-  const isDone = (number: number): boolean =>
-    progress.kind === "done" || (progress.kind === "going" && progress.done.includes(number));
+  const isBuilt = (number: number): boolean =>
+    progress.kind === "done" || progress.done.includes(number);
   const parts = row.parts.map((part) =>
-    part.round === round && isDone(part.number) ? { ...part, done: true } : part,
+    part.round === round && isBuilt(part.number) ? { ...part, done: true } : part,
   );
-  if (progress.kind === "stopped") return stopAt(row, progress.part, "build-part-stopped");
+  let stop: typeof broken = null;
+  if (progress.kind === "stopped") stop = { part: progress.part, code: "build-part-stopped" };
+  else if (progress.kind === "going" && progress.stop !== null)
+    stop = { part: progress.stop, code: "build-part-stopped" };
+  if (broken !== null && (stop === null || broken.part < stop.part)) stop = broken;
+  if (stop !== null) {
+    const { part: at, code } = stop;
+    if (!(await endBehind(row, at))) return moved();
+    if (partsOfRound(row).every(({ number }) => number >= at || isBuilt(number))) {
+      const ruling = { concerns: [], partNumber: at };
+      const sentence = `Part ${String(at)} stopped the split.`;
+      return finish(row, "stopped", code, sentence, { ruling, parts });
+    }
+  }
   if (progress.kind === "done")
     return finish(row, "done", "build-split-done", "Every part is done.", { parts });
   const patch = { parts, nextTryAt: later(scope, PARTS_MS), unreadWaitAt: null };
   if (!(await steps.move(row, "split", patch))) return moved();
-  const next = progress.start === null ? [] : [steps.look(progress.start)];
+  const start = progress.kind === "going" ? progress.start : null;
+  const next = start === null ? [] : [steps.look(start)];
   return end("build-split", "The parts are being built.", next);
 }

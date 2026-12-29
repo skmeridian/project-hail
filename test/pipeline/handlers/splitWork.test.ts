@@ -15,7 +15,7 @@ const PART = {
   estimatedLines: 2,
   noTest: "documentation",
 };
-const NAMES = ["one", "two", "three"];
+const NAMES = ["one", "two", "three", "four"];
 
 const parts = (count: number, round = 1, first = 1): BuildItem["parts"] =>
   Array.from({ length: count }, (_, index) => ({
@@ -68,6 +68,49 @@ async function put(s: Setup, issue: number, to: BuildItem["state"], reason = "te
 }
 
 describe("an issue that was split", () => {
+  it("goes on from the plan, or from the approval of it, to its first part", async () => {
+    const big = { ...PLAN, estimatedLines: 500, parts: [PART, PART] };
+    for (const whenTooBig of ["split", "ask"] as const) {
+      const s = await setup({ rules: { ...BUILD.rules, whenTooBig } });
+      s.issue(12);
+      s.answers(big);
+      await s.look();
+      let look = await s.look();
+      if (whenTooBig === "ask") {
+        assert.equal((await s.row(12)).state, "question");
+        s.w.clock.advance(MINUTE);
+        s.writes("bot:approve");
+        look = await s.look();
+      }
+      const row = await s.row(12);
+      if (children(s).length === 0) {
+        assert.equal(row.state, "split");
+        assert.ok(row.nextTryAt !== null && row.nextTryAt <= s.w.clock.now(), "found when it dies");
+        assert.ok(asked(look).includes(12));
+        await s.look();
+      }
+      assert.equal(children(s).length, 2, whenTooBig);
+    }
+  });
+
+  it("links a part later when the link failed, and takes a refusal once", async () => {
+    const s = await split(1);
+    s.w.host.fail("issueParts.link", "transient", { times: 1 });
+    await s.look().catch(() => undefined);
+    assert.equal((await rows(s)).length, 1);
+    s.w.clock.advance(31 * MINUTE);
+    await s.look();
+    assert.equal((await s.row(12)).parts[0]?.linked, true);
+
+    const no = await split(1);
+    no.w.host.fail("issueParts.link", "forbidden", { times: 1 });
+    await no.look();
+    no.w.clock.advance(31 * MINUTE);
+    await no.look();
+    const tried = no.w.host.calls.filter(({ op }) => op === "issueParts.link").length;
+    assert.deepEqual([tried, (await no.row(12)).parts[0]?.linked], [1, false]);
+  });
+
   it("gets its parts in order, with rows and links, and says so once", async () => {
     const s = await split();
     const first = await s.look();
@@ -275,6 +318,36 @@ describe("a part of a split", () => {
     assert.match(s.written().at(-1)?.body ?? "", /Part 1 stopped/u);
     await s.look(issueOf(s, 2));
     assert.equal(s.written(issueOf(s, 2)).length, 0);
+  });
+
+  it("that a person closed ends those behind it at once, and those before it go on", async () => {
+    const s = await split(4);
+    await s.look();
+    await put(s, issueOf(s, 1), "planning");
+    await s.w.host.issueParts?.close(s.repo, issueOf(s, 3));
+    await s.look(issueOf(s, 3));
+    const states = async () => (await rows(s)).map(([, , state]) => state);
+    for (const [done, state] of [
+      [1, "planning"],
+      [2, "waiting"],
+    ] as const) {
+      assert.equal((await s.look()).reason, "build-split");
+      assert.deepEqual(
+        [(await states())[done - 1], (await states()).slice(2)],
+        [state, ["stopped", "stopped"]],
+      );
+      assert.deepEqual([(await s.row(12)).state, s.written().length], ["split", 1]);
+      await put(s, issueOf(s, done), "done");
+    }
+    assert.equal((await s.look()).reason, "build-part-stopped");
+    assert.deepEqual(await states(), ["done", "done", "stopped", "stopped"]);
+    const row = await s.row(12);
+    assert.deepEqual(
+      [row.state, row.parts.map(({ done }) => done)],
+      ["stopped", [true, true, false, false]],
+    );
+    assert.match(s.written().at(-1)?.body ?? "", /Part 3 stopped/u);
+    assert.equal(s.written().length, 2);
   });
 
   it("that a person closed counts as stopped, not as done", async () => {

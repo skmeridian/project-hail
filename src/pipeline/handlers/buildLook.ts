@@ -663,7 +663,8 @@ async function rule(
       ...{ code, concerns: covered.map((item) => ({ ...item })) },
       ...(asked && approvedBy !== null ? { askedAfter: approvedBy } : {}),
     },
-    ...{ failure: null, nextTryAt: null, unreadWaitAt: null },
+    // Nobody outside tells of a new split, so the regular look finds it although this job dies.
+    ...{ failure: null, nextTryAt: state === "split" ? scope.now() : null, unreadWaitAt: null },
     ...{ questionCommentId: null, questionAt: null },
     // Each plan has its own question, so the same reason is said again for a new one.
     notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
@@ -672,7 +673,7 @@ async function rule(
   const next = another(look, question);
   if (!(await move(look, row, state, patch, next))) return movedOn(look);
   if (isEnd(state)) await tell(look, code);
-  return done(ctx, code, sentence);
+  return done(ctx, code, sentence, state === "split" ? lookAt(scope, scope.key.issue) : null);
 }
 
 /** The concerns a stored plan had when its question was asked. */
