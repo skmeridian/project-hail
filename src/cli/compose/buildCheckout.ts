@@ -14,6 +14,7 @@ import type {
   BuildCheckout,
   BuildCheckoutPort,
   BuildCheckoutRequest,
+  BuildPushOutcome,
   BuildTestProof,
 } from "../../pipeline/handlers/buildPorts.js";
 import type {
@@ -26,7 +27,7 @@ import type { ChangeMeasure, SizeExclusions } from "../../pipeline/limits/sizeTy
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { GitRunner } from "../../workspace/git.js";
 import type { HostGit, WorkspaceLease, WorkspaceManager } from "../../workspace/types.js";
-import { HeadMovedError } from "../../workspace/types.js";
+import { HeadMovedError, PushOutcomeUnknownError } from "../../workspace/types.js";
 import { placeCommit } from "../../workspace/unpushedCheckout.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
 import { isRepoPath } from "./repoPath.js";
@@ -36,6 +37,7 @@ import type { RunFixSetup } from "./fixSetup.js";
 import type { LoneRunOptions } from "./loneRuns.js";
 import type { RunOutcome, TestTarget } from "./claimTests.js";
 import { toFixOutcome } from "./checkouts.js";
+import type { PushDecision } from "../../security/gate.js";
 
 /** The message of the commit the host makes from what the builder left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "feat: add the rest of the planned change";
@@ -57,6 +59,7 @@ export interface BuildCheckoutOptions {
   readonly runFixSetup?: RunFixSetup;
   readonly sizeExclusionsFor: (repo: RepoRef) => SizeExclusions;
   readonly maxPatchBytes: number;
+  readonly scanPush: (repo: RepoRef, diff: string) => PushDecision;
 }
 
 /** Composes the host-owned checkout for building one issue result. */
@@ -199,6 +202,33 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         accepted = mapped.kind === "would-push" ? mapped.head : null;
         return mapped;
       },
+      publish: async (branch, commit): Promise<BuildPushOutcome> => {
+        const diff = await options.git.text(
+          ["diff", "--binary", "--full-index", request.baseSha, commit, "--"],
+          { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal: request.signal },
+        );
+        const scan = options.scanPush(request.repo, diff);
+        if (!scan.push) {
+          return {
+            kind: "refused",
+            violations: [{ rule: "secret-literal", action: "refuse" }],
+          };
+        }
+        try {
+          const host = options.forges.get(request.repo.forgeId);
+          const credentials = await host.identity.pushCredentials(request.repo);
+          const outcome = await hostGit.pushNewBranch(workspace, {
+            ...{ host, auth: { url: workspace.remoteUrl, credentials } },
+            ...{ branch, base: request.baseSha, commit },
+            baseTip: () => Promise.resolve(request.baseSha),
+            signal: request.signal,
+          });
+          return outcome.kind === "shadowed" ? { ...outcome, kind: "would-push" } : outcome;
+        } catch (error) {
+          if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
+          throw error;
+        }
+      },
       proveTests: async (commit, tests): Promise<readonly BuildTestProof[]> => {
         const runsOf = options.testRuns;
         const results: BuildTestProof[] = [];
@@ -237,19 +267,24 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         }
         return results;
       },
-      save: async (commit) => {
+      save: async (commit, message) => {
         if (accepted !== commit) throw new Error("no judge accepted this commit to save");
         if (options.results === undefined) throw new Error("no build result store is composed");
+        const one = await hostGit.asOneCommit(
+          workspace,
+          { base: request.baseSha, commit, message },
+          request.signal,
+        );
         const bundled = await bundleCommit(
           options.git,
           workspace,
           {
-            headSha: commit,
+            headSha: one,
             remoteSha: request.baseSha,
           },
           { maxBytes: MAX_BUILD_BUNDLE_BYTES, signal: request.signal },
         );
-        if (bundled === "too-large") return "too-large";
+        if (bundled === "too-large") return { kind: "too-large" };
         await options.results.save(
           request.threadKey,
           bundled,
@@ -259,7 +294,7 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
           },
           options.clock.now(),
         );
-        return "kept";
+        return { kind: "kept", commit: one };
       },
       preserve: (reason): Promise<PreserveOutcome> =>
         captureWork(

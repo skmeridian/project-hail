@@ -489,6 +489,11 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       if (found === null) throw new AgentPortUnavailableError("size limits for this repository");
       return toLoopLimits(found).size;
     },
+    scanBuildPush: (repo, diff) => {
+      const found = repoOf(repo);
+      if (found === null) throw new AgentPortUnavailableError("a secret scan for this repository");
+      return scanPushFor(found.security)(diff);
+    },
     ...(runAs === undefined ? {} : { shareAgentTree: true }),
     ...(runAs === undefined
       ? {}
@@ -597,6 +602,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
               return found?.limits.pr.max_changed_lines.max ?? 0;
             },
             maxReplans: (repo) => repoOf(repo)?.build.max_replans ?? 0,
+            titleTemplate: (repo) => repoOf(repo)?.build.pr_title ?? "{title} (#{issue})",
             isTestFile: (repo, file) => pathMatcher(repoOf(repo)?.fix.test_paths ?? [])(file),
             scanPush: (repo, diff) => {
               const found = repoOf(repo);

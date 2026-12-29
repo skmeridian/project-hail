@@ -47,9 +47,12 @@ import type {
   LockfileRegeneration,
   MergeOptions,
   MergeOutcome,
+  OneCommitRequest,
   OpenConflict,
   PushAuth,
   PushCheck,
+  PushNewBranchOutcome,
+  PushNewBranchRequest,
   PushOutcome,
   PushRequest,
   UnresolvedReason,
@@ -297,13 +300,7 @@ export class GitHost implements HostGit {
     auth: GitAuth,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
-    const listed = await this.options.git.run(
-      ["ls-remote", "--", auth.url, `refs/heads/${workspace.branch}`],
-      { ...at(workspace, signal), auth, transfer: true },
-    );
-    const line = splitOutput(listed.stdout, "line")[0];
-    return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
+    return this.remoteHeadOf(workspace, auth, workspace.branch, signal);
   }
 
   async fetchBranch(
@@ -336,6 +333,20 @@ export class GitHost implements HostGit {
     const rebuilt = this.rebuilt.get(workspace);
     if (rebuilt !== undefined) this.rebuilt.set(placed, rebuilt);
     return placed;
+  }
+
+  async asOneCommit(
+    workspace: Workspace,
+    { base, commit, message }: OneCommitRequest,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    assertFullSha(base, "the base");
+    assertFullSha(commit, "the commit");
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const { git, identity } = this.options;
+    const local = at(workspace, signal);
+    const tree = await git.text(["rev-parse", "--verify", `${commit}^{tree}`], local);
+    return git.text(["commit-tree", "-p", base, "-m", message, tree], { ...local, identity });
   }
 
   async sameFiles(
@@ -985,7 +996,10 @@ export class GitHost implements HostGit {
     return facts;
   }
 
-  private refusePush(workspace: Workspace, violations: PushViolation[]): PushOutcome {
+  private refusePush(
+    workspace: Workspace,
+    violations: PushViolation[],
+  ): Extract<PushOutcome, { readonly kind: "refused" }> {
     this.options.log.event("workspace.push.refused", {
       thread: workspace.threadKey,
       rules: [...new Set(violations.map((violation) => violation.rule))],
@@ -1082,6 +1096,115 @@ export class GitHost implements HostGit {
       });
     }
     return { kind: "pushed", head: facts.newHead, files: facts.files.length };
+  }
+
+  async pushNewBranch(
+    workspace: Workspace,
+    request: PushNewBranchRequest,
+  ): Promise<PushNewBranchOutcome> {
+    if (!request.branch.startsWith("hail/"))
+      throw new TypeError("a new branch of the host begins with hail/");
+    assertSafeBranchName(request.branch, "the new branch name");
+    assertFullSha(request.base, "the base");
+    assertFullSha(request.commit, "the commit");
+    const { git, log } = this.options;
+    const { host, signal, auth, branch, base, commit } = request;
+    const { repo } = workspace;
+    const facts = await this.inspectPush(workspace, {
+      host,
+      remoteUrl: auth.url,
+      expected: base,
+      commit,
+      baseTip: request.baseTip,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if ("kind" in facts) {
+      if (facts.kind === "refused") return facts;
+      throw new TypeError("a new branch needs a commit of its own");
+    }
+
+    if (writeModeOf(host, repo) === "live") {
+      assertPushCredential(auth, repo);
+      const listed = await git.run(remoteBranchArgs(auth.url, branch), {
+        ...at(workspace, signal),
+        auth,
+        transfer: true,
+      });
+      const before = readRemoteBranch(splitOutput(listed.stdout, "line"), branch);
+      if (before.refusal !== null) return this.refusePush(workspace, [before.refusal]);
+      if (before.head !== null) {
+        return before.head === commit
+          ? { kind: "already", head: before.head }
+          : { kind: "branch-taken", head: before.head };
+      }
+    }
+
+    try {
+      const sent = await sendWhenLive(
+        host,
+        repo,
+        {
+          op: PUSH_OP,
+          target: `${repo.slug}@${branch}`,
+          detail: { head: facts.newHead, files: facts.files.length },
+        },
+        async () => {
+          assertPushCredential(auth, repo);
+          const target = `refs/heads/${branch}`;
+          // The empty value says that the branch must not exist. So this can only create, also when
+          // somebody else made it since the look above; a plain push would move theirs forward.
+          const absent = `--force-with-lease=${target}:`;
+          await git.run(
+            ["push", "--no-verify", "--atomic", absent, "--", auth.url, `${commit}:${target}`],
+            { ...at(workspace, signal), auth, transfer: true },
+          );
+        },
+      );
+      if (!sent.sent) return { kind: "shadowed", head: commit, files: facts.files.length };
+    } catch (error) {
+      if (error instanceof WriteRefusedError || isLeaseNotHeld(error)) throw error;
+      let after: string | null;
+      try {
+        after = await this.remoteHeadOf(workspace, auth, branch);
+      } catch {
+        throw new PushOutcomeUnknownError(commit, { cause: error });
+      }
+      if (after === commit) {
+        log.event("workspace.pushed", { thread: workspace.threadKey, head: commit });
+        return { kind: "pushed", head: commit, files: facts.files.length };
+      }
+      if (after !== null) return { kind: "branch-taken", head: after };
+      const because = error instanceof GitError ? remoteRefusal(error.stderr) : null;
+      if (because !== null) return { kind: "remote-refused", because };
+      throw error;
+    }
+    let confirmed: string | null;
+    try {
+      confirmed = await this.remoteHeadOf(workspace, auth, branch);
+    } catch (error) {
+      throw new PushOutcomeUnknownError(commit, { cause: error });
+    }
+    if (confirmed === commit) {
+      log.event("workspace.pushed", { thread: workspace.threadKey, head: commit });
+      return { kind: "pushed", head: commit, files: facts.files.length };
+    }
+    if (confirmed !== null) return { kind: "branch-taken", head: confirmed };
+    throw new PushOutcomeUnknownError(commit);
+  }
+
+  private async remoteHeadOf(
+    workspace: Workspace,
+    auth: GitAuth,
+    branch: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+    const listed = await this.options.git.run(
+      ["ls-remote", "--", auth.url, `refs/heads/${branch}`],
+      { ...at(workspace, signal), auth, transfer: true },
+    );
+    const line = splitOutput(listed.stdout, "line")[0];
+    return line === undefined ? null : (line.split(/\s+/u)[0] ?? null);
   }
 }
 

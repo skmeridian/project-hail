@@ -346,6 +346,8 @@ export interface BuildingPorts {
   maxChangedLines(repo: RepoRef): number;
   /** `build.max_replans`: how often a moved base may cause a new plan in one round. */
   maxReplans(repo: RepoRef): number;
+  /** `build.pr_title`, also the subject of the one commit. */
+  titleTemplate(repo: RepoRef): string;
   /** Whether the push policy guards the file as a test. */
   isTestFile(repo: RepoRef, path: string): boolean;
   /** The secret scan of everything a build adds. */

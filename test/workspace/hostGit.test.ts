@@ -66,6 +66,259 @@ describe("GitHost", () => {
     }
   });
 
+  it("creates a hail branch at exactly the saved commit and treats that commit as already done", async () => {
+    const topic = await freshBranch({ "src/new-branch.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/new-branch.txt": "saved\n" },
+        "saved",
+      );
+      const request = {
+        ...{ host: liveHost, auth, branch: "hail/issue-7/round-1", base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      assert.deepEqual(await rig.host.pushNewBranch(lease.workspace, request), {
+        kind: "pushed",
+        head: commit,
+        files: 1,
+      });
+      assert.equal(await remoteSha("hail/issue-7/round-1"), commit);
+      assert.deepEqual(await rig.host.pushNewBranch(lease.workspace, request), {
+        kind: "already",
+        head: commit,
+      });
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("does not replace an existing new branch, including an ancestor of the saved commit", async () => {
+    const topic = await freshBranch({ "src/taken.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/taken.txt": "ours\n" },
+        "ours",
+      );
+      const name = "hail/issue-8/round-1";
+      await origin.branch(name, topic.sha);
+      const before = await remoteSha(name);
+      const request = {
+        ...{ host: liveHost, auth, branch: name, base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      assert.deepEqual(await rig.host.pushNewBranch(lease.workspace, request), {
+        kind: "branch-taken",
+        head: before,
+      });
+      assert.equal(await remoteSha(name), before);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("refuses the default branch and invalid or non-hail branch names before sending", async () => {
+    const topic = await freshBranch({ "src/names.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/names.txt": "next\n" },
+        "next",
+      );
+      const request = {
+        ...{ host: liveHost, auth, base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      await root.git.run(["update-ref", "refs/heads/hail/default", topic.sha], { cwd: origin.url });
+      await root.git.run(["symbolic-ref", "HEAD", "refs/heads/hail/default"], { cwd: origin.url });
+      const defaultBranch = await rig.host.pushNewBranch(lease.workspace, {
+        ...request,
+        branch: "hail/default",
+      });
+      await root.git.run(["symbolic-ref", "HEAD", "refs/heads/main"], { cwd: origin.url });
+      assert.equal(defaultBranch.kind, "refused");
+      await assert.rejects(
+        rig.host.pushNewBranch(lease.workspace, { ...request, branch: "hail/bad name" }),
+        TypeError,
+      );
+      await assert.rejects(
+        rig.host.pushNewBranch(lease.workspace, { ...request, branch: "other/branch" }),
+        TypeError,
+      );
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("applies push policy and requires the exact saved workspace head", async () => {
+    const topic = await freshBranch({ "src/policy.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const changed = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { ".github/workflows/check.yml": "on: push\n" },
+        "policy",
+      );
+      const request = {
+        ...{ host: liveHost, auth, branch: "hail/policy", base: topic.sha, commit: changed },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      const blocked = await rig.host.pushNewBranch(lease.workspace, request);
+      assert.equal(blocked.kind, "refused");
+      assert.equal(
+        blocked.kind === "refused" &&
+          blocked.violations.some(({ rule }) => rule === "protected-path"),
+        true,
+      );
+      const mismatch = await rig.host.pushNewBranch(lease.workspace, {
+        ...request,
+        branch: "hail/mismatch",
+        commit: topic.sha,
+      });
+      assert.equal(mismatch.kind, "refused");
+      assert.equal(
+        mismatch.kind === "refused" &&
+          mismatch.violations.some(({ rule }) => rule === "commit-changed"),
+        true,
+      );
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("only creates: a branch that somebody makes meanwhile stays where it is", async () => {
+    const topic = await freshBranch({ "src/race.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const { path: cwd } = lease.workspace;
+      const commit = await commitFiles(root.git, cwd, { "src/race.txt": "ours\n" }, "ours");
+      const branch = "hail/race";
+      const exec: Exec = {
+        run: async (spec) => {
+          // An ancestor of ours: a plain push would move it forward.
+          if (spec.args.includes("push")) await origin.branch(branch, topic.sha);
+          return root.exec.run(spec);
+        },
+      };
+      const host = new GitHost({
+        git: new GitRunner({ exec, hostEnv: process.env }),
+        ...{ log: new MemoryLogger(), identity: TEST_IDENTITY },
+        ...{ lockfiles: TEST_LOCKFILES, pushPolicy: TEST_POLICY },
+      });
+      const request = {
+        ...{ host: liveHost, auth, branch, base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      assert.deepEqual(await host.pushNewBranch(lease.workspace, request), {
+        ...{ kind: "branch-taken", head: topic.sha },
+      });
+      assert.equal(await remoteSha(branch), topic.sha);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("does not contact a remote in shadow mode", async () => {
+    const topic = await freshBranch({ "src/shadow.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/shadow.txt": "next\n" },
+        "next",
+      );
+      const shadow = guardWrites(fakeHost, () => "shadow", { log: new MemoryLogger() });
+      const before = root.exec.calls.length;
+      const outcome = await rig.host.pushNewBranch(lease.workspace, {
+        ...{ host: shadow, auth, branch: "hail/shadow", base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      });
+      assert.deepEqual(outcome, { kind: "shadowed", head: commit, files: 1 });
+      assert.equal(
+        root.exec.calls
+          .slice(before)
+          .some(({ args }) => args.includes("ls-remote") || args.includes("push")),
+        false,
+      );
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("reads back a branch after a send error and reports an unreadable result as unknown", async () => {
+    const topic = await freshBranch({ "src/readback.txt": "base\n" });
+    const lease = await rig.checkout(topic.name, topic.sha);
+    try {
+      let unreadable = false;
+      const makeHost = (): GitHost => {
+        let sends = 0;
+        const exec: Exec = {
+          run: async (spec) => {
+            const command = spec.args.find((arg) => ["push", "ls-remote"].includes(arg));
+            if (sends > 1 && unreadable && command === "ls-remote")
+              throw new Error("remote unavailable");
+            const result = await root.exec.run(spec);
+            if (command === "push") {
+              sends += 1;
+              throw new Error("connection closed after push");
+            }
+            return result;
+          },
+        };
+        return new GitHost({
+          git: new GitRunner({ exec, hostEnv: process.env }),
+          log: new MemoryLogger(),
+          identity: TEST_IDENTITY,
+          lockfiles: TEST_LOCKFILES,
+          pushPolicy: TEST_POLICY,
+        });
+      };
+      const commit = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/readback.txt": "next\n" },
+        "next",
+      );
+      const request = {
+        ...{ host: liveHost, auth, branch: "hail/readback", base: topic.sha, commit },
+        baseTip: () => Promise.resolve(topic.sha),
+      };
+      const host = makeHost();
+      const confirmed = await host.pushNewBranch(lease.workspace, request);
+      assert.deepEqual(confirmed, { kind: "pushed", head: commit, files: 1 });
+
+      const other = await commitFiles(
+        root.git,
+        lease.workspace.path,
+        { "src/readback.txt": "later\n" },
+        "later",
+      );
+      unreadable = true;
+      const unknown = await host
+        .pushNewBranch(lease.workspace, {
+          ...request,
+          branch: "hail/unknown",
+          commit: other,
+        })
+        .catch((error: unknown) => error);
+      assert.ok(
+        unknown instanceof PushOutcomeUnknownError,
+        unknown instanceof Error ? `${unknown.name}: ${unknown.message}` : JSON.stringify(unknown),
+      );
+    } finally {
+      await lease.release();
+    }
+  });
+
   it("judges a base merge by what it adds to git's own merge, and only the merge asked for", async () => {
     const topic = await freshBranch({ "src/topic.txt": "topic\n" });
     const mergedBase = await origin.commit("main", { ".github/base.yml": "on: push\n" }, "base");

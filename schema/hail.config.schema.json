@@ -1470,6 +1470,13 @@
         "max_replans": { "default": 2, "type": "integer", "minimum": 0, "maximum": 10 },
         "unread_wait": { "default": "1h", "$ref": "#/$defs/__schema3" },
         "place_notice_after": { "default": "2h", "$ref": "#/$defs/__schema3" },
+        "pr_title": {
+          "default": "{title} (#{issue})",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "$ref": "#/$defs/__schema2"
+        },
         "never_documentation": {
           "default": [
             "**/prompts/**",

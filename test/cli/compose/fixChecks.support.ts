@@ -105,6 +105,7 @@ export function checkRig() {
       hostEnv: { ...process.env, HAIL_APP_KEY: PLANTED, GH_TOKEN: PLANTED },
       ...{
         sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
+        scanBuildPush: () => ({ push: true }),
         pushPolicyFor: () => TEST_POLICY,
         lockfilesFor: () => [],
         maxPatchBytes: 100_000,

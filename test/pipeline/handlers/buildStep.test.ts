@@ -32,6 +32,8 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
     acquired: [] as string[],
     saved: [] as string[],
     gone: false,
+    /** The messages of the saved commits. */
+    subjects: [] as string[],
     /** The code host or the disk fails for a moment. */
     broken: false,
     built: false,
@@ -55,14 +57,16 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
         (host.checks.length > 1 ? host.checks.shift() : host.checks[0]) ?? { kind: "none" },
       ),
     judge: () => Promise.resolve({ kind: "would-push", head: HEAD, files: 1 }),
+    publish: () => Promise.resolve({ kind: "already", head: HEAD }),
     proveTests: (_, tests) =>
       Promise.resolve(
         tests.map(({ file, name }) => ({ file, name, base: "assertion-failed", head: "passed" })),
       ),
-    save: (commit) => {
+    save: (commit, message) => {
       host.saved.push(commit);
+      host.subjects.push(message);
       host.onSave();
-      return Promise.resolve("kept");
+      return Promise.resolve({ kind: "kept", commit });
     },
     preserve: () => Promise.resolve({ kind: "saved", id: "work-1", bytes: 1 }),
     resume: () => Promise.resolve("none"),
@@ -98,6 +102,7 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
       },
     }),
     ...{ corrections: () => 1, maxChangedLines: () => 600, maxReplans: () => 2 },
+    titleTemplate: () => "{title} (#{issue})",
     ...{ isTestFile: () => true, scanPush: () => ({ push: true }) },
   };
   Object.assign(s.w.deps.agentStep, { building });
@@ -156,6 +161,8 @@ describe("the build of an issue", () => {
     await t.s.look();
     assert.deepEqual((await t.s.row(12)).result, row.result);
     assert.equal(t.s.runs(), 1);
+    assert.equal(t.host.subjects.length, 1);
+    assert.match(t.host.subjects[0] ?? "", /^\S.* \(#12\)$/u);
   });
 
   it("only says in shadow mode what it would do", async () => {

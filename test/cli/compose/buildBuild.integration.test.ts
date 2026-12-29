@@ -140,7 +140,7 @@ it("runs and saves a real build checkout, then resumes its kept work after a cra
                 tests,
               );
             },
-            save: async (commit) => (await turns.checkout()).save(commit),
+            save: async (commit) => (await turns.checkout()).save(commit, "Widget (#7)"),
           },
         ),
     };
