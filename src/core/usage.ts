@@ -151,6 +151,9 @@ export interface UsageRollup extends UsageTotals {
  * - A run that reports no cost never settles at zero dollars: the row keeps
  *   the cost it held (see {@link settledCost}) and stays `estimated`, so a
  *   runner without prices cannot slip under a cost limit.
+ * - `totals` of a pull request that Hail built holds the runs that planned and
+ *   built it as well, though not as rounds. Every other report shows them under
+ *   the issue, so nothing is counted twice in a sum over all threads.
  * - A reservation counts as spend in `totals` (tokens and cost) until it is
  *   settled, and keeps counting after it expires: spend is never refunded on
  *   a guess.

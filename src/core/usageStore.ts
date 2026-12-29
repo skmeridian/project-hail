@@ -44,13 +44,36 @@ const WHERE = `
   AND ($6::text IS NULL OR role = $6)
   AND ($7::timestamptz IS NULL OR started_at >= $7)`;
 
+/**
+ * {@link WHERE} for what a pull request spent. Hail plans and builds an issue
+ * under the key of the issue, so for a pull request that it built the runs of
+ * that build count too: those since the opt-in, because an earlier round had a
+ * pull request of its own. They stay booked where they are, once.
+ *
+ * `thread.forge` is empty for the default code host, whose id this statement
+ * does not know. The immutable repository id tells the repositories apart.
+ */
+const WHERE_WITH_BUILD = WHERE.replace(
+  "thread_key = $2)",
+  `thread_key = $2 OR run_id IN (
+     SELECT spent.run_id
+       FROM thread own
+       JOIN build_item b ON b.repo_id = own.repo_id AND b.pull_number = own.pr
+                        AND own.forge IN ('', b.forge)
+       JOIN usage_ledger spent
+         ON spent.thread_key = 'issue:' || b.forge || '@' || b.repo_id || '#' || b.issue::text
+        AND (b.opted_at IS NULL OR spent.started_at >= b.opted_at)
+      WHERE own.thread_key = $2))`,
+);
+
 // Sums are cast to float8 so the driver returns numbers, not strings.
 const SUMS = `
   COALESCE(SUM(input_tokens), 0)::float8 AS input_tokens,
   COALESCE(SUM(output_tokens), 0)::float8 AS output_tokens,
   COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd,
   COUNT(*)::int AS agent_runs,
-  (COUNT(DISTINCT (thread_key, round)) FILTER (WHERE round IS NOT NULL))::int AS rounds,
+  (COUNT(DISTINCT (thread_key, round))
+     FILTER (WHERE round IS NOT NULL AND thread_key NOT LIKE 'issue:%'))::int AS rounds,
   COALESCE(SUM(duration_ms), 0)::float8 AS duration_ms,
   COALESCE(bool_or(estimated), false) AS estimated`;
 
@@ -223,7 +246,9 @@ export function createUsageLedger(db: Queryable): UsageLedger {
 
     async totals(filter: UsageFilter): Promise<UsageTotals> {
       const result = await db.query(
-        `SELECT ${SUMS} FROM usage_ledger WHERE ${WHERE}`,
+        `SELECT ${SUMS} FROM usage_ledger WHERE ${
+          filter.threadKey === undefined ? WHERE : WHERE_WITH_BUILD
+        }`,
         params(filter),
       );
       return totalsFrom(result.rows[0]);
