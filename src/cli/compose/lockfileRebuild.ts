@@ -59,8 +59,9 @@ export type RebuildLockfile = (job: RebuildJob) => Promise<string | null>;
  *   process tree is gone before this resolves; a stopped job ends it too.
  * - What it printed is not logged: the pull request's files shape it.
  *
- * The package manager reads the pull request's manifests with the account of
- * the worker. Whether it runs scripts of packages is up to the command.
+ * The package manager reads the pull request's manifests as the worker, or as
+ * `workspace.run_as` when that is set. Whether it runs scripts of packages is
+ * up to the command.
  */
 export function createLockfileRebuild(deps: LockfileRebuildDeps): RebuildLockfile {
   return async ({ rule, onActivity, ...request }) => {

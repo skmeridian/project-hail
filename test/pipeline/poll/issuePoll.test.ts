@@ -21,6 +21,7 @@ const listed = (number: number, updated = 0) => ({
 });
 const row = (issue: number, over: Partial<IssuePollRow> = {}): IssuePollRow => ({
   ...{ issue, state: "waiting", parentIssue: null, lastLook: at(0), active: false },
+  ...{ nextTryAt: null, lastFailed: null },
   ...over,
 });
 const decide = (over: Partial<IssuePollInput>): readonly number[] =>
@@ -47,8 +48,27 @@ describe("which issues a poll asks for", () => {
     assert.deepEqual(decide({ listed: listing, rows: [row(1, { lastLook: at(15) })] }), []);
   });
 
-  it("does not ask again for an issue without a row that was looked at", () => {
-    assert.deepEqual(decide({ listed: [listed(1, -10)], rows: [row(1, { state: null })] }), []);
+  it("comes back at the slow pace to a labelled issue without a row, as after shadow mode", () => {
+    const input = { listed: [listed(1, -10)], rows: [row(1, { state: null })] };
+    assert.deepEqual(decide({ ...input, now: at(29) }), []);
+    assert.deepEqual(decide({ ...input, now: at(30) }), [1]);
+  });
+
+  it("leaves an issue alone for a while after a look that failed for good", () => {
+    const failed = { lastFailed: at(50) };
+    const rows = [row(1, failed), row(2, { ...failed, lastLook: null }), row(3, failed)];
+    const input = { listed: [listed(1, 40), listed(2, 40)], rows };
+    assert.deepEqual(decide(input), []);
+    assert.deepEqual(decide({ ...input, now: at(80) }), [2, 1, 3]);
+    const healed = [row(1, { ...failed, lastLook: at(52) })];
+    assert.deepEqual(decide({ listed: [listed(1, 55)], rows: healed }), [1]);
+  });
+
+  it("keeps the time that a missing issue waits for, but not for ever", () => {
+    const rows = [row(1, { lastLook: at(55), nextTryAt: at(65) })];
+    assert.deepEqual(decide({ rows }), []);
+    assert.deepEqual(decide({ rows, now: at(66) }), [1]);
+    assert.deepEqual(decide({ rows: [row(1, { nextTryAt: at(600) })] }), [1]);
   });
 
   it("asks for an unfinished issue that lost its label, but only by a complete list", () => {
@@ -85,15 +105,31 @@ const GADGETS: RepoRef = { forgeId: "main", slug: "octo-org/gadgets" };
 describe("polling for issues", () => {
   it("reads every page, and says when the list was cut short", async () => {
     const pages: IssuePage[] = [
-      { issues: [listed(1)], next: known("2") },
-      { issues: [listed(2)], next: known(null) },
+      { issues: [listed(1)], next: known("2"), unreadable: 0 },
+      { issues: [listed(2)], next: known(null), unreadable: 0 },
     ];
     let page = 0;
-    const source = sourceOf(() => Promise.resolve(pages[page++] ?? { issues: [], next: unread() }));
+    const source = sourceOf(() =>
+      Promise.resolve(pages[page++] ?? { issues: [], next: unread(), unreadable: 0 }),
+    );
     const all = await readIssueList(source, WIDGETS, "bot:build");
     assert.deepEqual([all.issues.length, all.complete], [2, true]);
     const cut = await readIssueList(source, WIDGETS, "bot:build");
     assert.deepEqual([cut.issues.length, cut.complete], [0, false]);
+    const gap = sourceOf(() =>
+      Promise.resolve({ issues: [listed(1)], next: known(null), unreadable: 1 }),
+    );
+    const { issues, complete } = await readIssueList(gap, WIDGETS, "bot:build");
+    assert.deepEqual([issues.length, complete], [1, false], "nothing is taken as gone");
+  });
+
+  it("asks for the readable issues of a list with a strange entry, and says so in the log", async () => {
+    const { queued, counts, events } = await poll(() =>
+      Promise.resolve({ issues: [listed(7)], next: known(null), unreadable: 1 }),
+    );
+    assert.equal(queued.length, 2);
+    assert.equal(counts?.["failed"], 0);
+    assert.deepEqual(events, ["poll.issues.unreadable", "poll.issues.unreadable"]);
   });
 
   const poll = async (listOpen: IssueSource["listOpen"], ids: (string | null)[] = []) => {
@@ -120,7 +156,7 @@ describe("polling for issues", () => {
 
   it("queues a look under the immutable id of the repository", async () => {
     const { queued, counts } = await poll(() =>
-      Promise.resolve({ issues: [listed(7)], next: known(null) }),
+      Promise.resolve({ issues: [listed(7)], next: known(null), unreadable: 0 }),
     );
     assert.deepEqual(queued, [
       "issue:main@id-octo-org/gadgets#7",
@@ -135,12 +171,12 @@ describe("polling for issues", () => {
       calls += 1;
       return calls === 1
         ? Promise.reject(new HostError("forbidden", "no"))
-        : Promise.resolve({ issues: [listed(7)], next: known(null) });
+        : Promise.resolve({ issues: [listed(7)], next: known(null), unreadable: 0 });
     });
     assert.deepEqual([failing.queued.length, failing.counts], [1, { queued: 1, failed: 1 }]);
     assert.deepEqual(failing.events, ["poll.repo.failed"]);
     const nameless = await poll(
-      () => Promise.resolve({ issues: [listed(7)], next: known(null) }),
+      () => Promise.resolve({ issues: [listed(7)], next: known(null), unreadable: 0 }),
       ["4711", null],
     );
     assert.deepEqual(nameless.counts, { queued: 1, failed: 1 });

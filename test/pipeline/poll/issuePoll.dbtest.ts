@@ -38,11 +38,27 @@ describe("issue poll row and last look query", () => {
     await look(7, "failed", "2026-03-01T13:00:00Z");
     await look(8, "queued", null);
     await look(11, "done", began);
+    const none = { nextTryAt: null, lastFailed: null };
+    const failed = { ...none, lastFailed: new Date("2026-03-01T13:00:00Z") };
     assert.deepEqual(await issuePollRows(db, "main", "4711", [7, 11, 12]), [
-      { issue: 7, state: "waiting", parentIssue: null, lastLook: new Date(began), active: false },
-      { issue: 8, state: "waiting", parentIssue: 7, lastLook: null, active: true },
-      { issue: 11, state: null, parentIssue: null, lastLook: new Date(began), active: false },
-      { issue: 12, state: null, parentIssue: null, lastLook: null, active: false },
+      {
+        issue: 7,
+        state: "waiting",
+        parentIssue: null,
+        lastLook: new Date(began),
+        active: false,
+        ...failed,
+      },
+      { issue: 8, state: "waiting", parentIssue: 7, lastLook: null, active: true, ...none },
+      {
+        issue: 11,
+        state: null,
+        parentIssue: null,
+        lastLook: new Date(began),
+        active: false,
+        ...none,
+      },
+      { issue: 12, state: null, parentIssue: null, lastLook: null, active: false, ...none },
     ]);
   });
 });

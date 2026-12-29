@@ -39,6 +39,19 @@ describe("what hail config check says about the start of a worker", () => {
     assert.match(formatConfigCheck(bare), /hail worker does not start with it \(4\):/u);
   });
 
+  it("accepts run_as in place of the detection-only guarantee, and refuses a user that is not an account name", () => {
+    const workspace = {
+      ...ROOTS,
+      accept_detection_only: false,
+      run_as: { user: "hail-agent", via: "sudo" },
+    };
+    assert.deepEqual(check({ workspace }).startProblems, []);
+    assert.equal(
+      check({ workspace: { ...workspace, run_as: { user: "-root", via: "sudo" } } }).ok,
+      false,
+    );
+  });
+
   it("asks for a sandbox or for the accepted weaker guarantee where an agent writes", () => {
     const workspace = { ...ROOTS, accept_detection_only: false };
     const setting = "workspace.accept_detection_only";

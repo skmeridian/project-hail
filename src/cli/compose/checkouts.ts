@@ -752,7 +752,7 @@ export interface ComposeCheckoutsInput {
    */
   readonly claimTests?: Pick<
     ClaimTestOptions,
-    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor" | "runAs"
   >;
   /**
    * Runs the operator's checks before a push, and the commands that rebuild
@@ -761,7 +761,7 @@ export interface ComposeCheckoutsInput {
    */
   readonly fixChecks?: Pick<
     FixCheckOptions,
-    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor"
+    "processHost" | "tracker" | "inspect" | "platform" | "settingsFor" | "runAs"
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
@@ -771,6 +771,9 @@ export interface ComposeCheckoutsInput {
   readonly claimTestPathsFor?: (repo: RepoRef) => readonly string[];
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
+  /** Checkouts are group-writable for `workspace.run_as`. Absent: the host alone. */
+  readonly shareAgentTree?: boolean;
+  readonly openAgentTree?: (directory: string) => Promise<void>;
 }
 
 /**
@@ -817,6 +820,8 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
     workspaces: new GitWorkspaceManager({
       ...{ ...parts, cache },
       policy: shared?.policy ?? { mode: "ephemeral" },
+      ...(input.shareAgentTree === true ? { shareWithAgent: true } : {}),
+      ...(input.openAgentTree === undefined ? {} : { openAgentTree: input.openAgentTree }),
     }),
     hostGitFor: (repo) =>
       new GitHost({

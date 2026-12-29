@@ -90,12 +90,17 @@ export async function withTrackedProcess<T>(
   const marker = randomUUID();
   // Who starts it. While that process lives, it ends the child itself (`starterLives`).
   const starter = await deps.inspect?.(process.pid).catch(() => null);
+  const meta = {
+    ...(starter ? starterNote({ ...starter, pid: process.pid }) : {}),
+    ...(spec.runAs === undefined ? {} : { runAs: spec.runAs.user }),
+    ...(spec.runAs === undefined ? {} : { directories: [spec.cwd, ...(spec.ownDirs ?? [])] }),
+  };
   const record = await deps.ledger.registerIntent({
     kind: "process",
     host: deps.hostName,
     owner: options.owner,
     marker,
-    ...(starter ? { meta: starterNote({ ...starter, pid: process.pid }) } : {}),
+    ...(Object.keys(meta).length === 0 ? {} : { meta }),
     ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
     ...(options.dependsOn === undefined ? {} : { dependsOn: options.dependsOn }),
   });

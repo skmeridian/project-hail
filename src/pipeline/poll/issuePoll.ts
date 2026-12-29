@@ -1,6 +1,6 @@
 /** Finds issues to look at by reading the host's list. The net under the webhooks, and the way in without them. */
 import type { Db } from "../../core/db.js";
-import type { JobStore, TickTask } from "../../core/types.js";
+import type { JobStore, Logger, TickTask } from "../../core/types.js";
 import { isHostError, RateLimited } from "../../forge/types.js";
 import type { IssueSource, IssueSummary, RepoRef } from "../../forge/types.js";
 import { buildLookJob } from "../handlers/buildLook.js";
@@ -12,8 +12,12 @@ export interface IssuePollRow {
   readonly state: string | null;
   /** The issue this one is a part of, or null. */
   readonly parentIssue: number | null;
-  /** When the newest look that ended had begun, or null. */
+  /** When the row asks to be looked at again, or null. */
+  readonly nextTryAt: Date | null;
+  /** When the newest look that ended well had begun, or null. */
   readonly lastLook: Date | null;
+  /** When the newest look that failed for good had begun, or null. */
+  readonly lastFailed: Date | null;
   /** A look is queued or running. */
   readonly active: boolean;
 }
@@ -30,8 +34,8 @@ export interface IssuePollInput {
 
 /** How far the host's clock and the database's may be apart. */
 const CLOCK_MARGIN_MS = 60_000;
-/** A part carries no label, so no list tells of a change to it. */
-const PART_LOOK_MS = 30 * 60_000;
+/** The pace where nothing tells of a change, and after a look that failed. */
+const SLOW_MS = 30 * 60_000;
 
 /** The step after the build owns these, and an ended one is looked at only when the host tells of a change. */
 const PUBLISHING: ReadonlySet<string> = new Set(["building", "opening", "open"]);
@@ -44,8 +48,13 @@ const ENDED: ReadonlySet<string> = new Set(["done", "stopped"]);
  *   a look runs may not have been read by it. The look that wrote a comment
  *   therefore causes one more, which writes nothing and began after the
  *   comment, so it ends there.
+ * - A listed issue without a row is asked for at the slow pace, too. A look in
+ *   shadow mode stores nothing, and who may set a label can change: neither
+ *   changes the issue. The same holds for a part, which carries no label.
+ * - After a look that failed for good the issue waits, whatever it needs.
  * - An issue that is missing from the list has lost its label, was closed or is
- *   gone. That follows only from a complete list. The look finds out which.
+ *   gone. That follows only from a complete list. The look finds out which. One that
+ *   can only wait keeps the time that it set.
  * - Those that waited longest come first, so a limit starves nobody.
  */
 export function decideIssuePoll(input: IssuePollInput): readonly number[] {
@@ -55,25 +64,29 @@ export function decideIssuePoll(input: IssuePollInput): readonly number[] {
   const ask = (issue: number, row: IssuePollRow | undefined): void => {
     due.set(issue, row?.lastLook?.getTime() ?? 0);
   };
+  const past = (at: Date | null): boolean =>
+    at === null || input.now.getTime() - at.getTime() >= SLOW_MS;
+  const healed = ({ lastLook, lastFailed }: IssuePollRow): boolean =>
+    lastLook !== null && lastFailed !== null && lastLook > lastFailed;
   const free = (row: IssuePollRow | undefined): boolean =>
-    row?.active !== true && !PUBLISHING.has(row?.state ?? "");
-  const old = ({ lastLook }: IssuePollRow): boolean =>
-    lastLook === null || input.now.getTime() - lastLook.getTime() >= PART_LOOK_MS;
+    row === undefined ||
+    (!row.active && !PUBLISHING.has(row.state ?? "") && (past(row.lastFailed) || healed(row)));
   for (const { number, updatedAt } of input.listed) {
     const row = rows.get(number);
     if (!free(row)) continue;
     const looked = row?.lastLook ?? null;
     const updated = Date.parse(updatedAt ?? "");
-    // Without the time of the change only the regular pace is left.
-    const changed =
-      row === undefined || looked === null || Number.isNaN(updated)
-        ? row === undefined || old(row)
-        : updated > looked.getTime() - CLOCK_MARGIN_MS;
-    if (changed) ask(number, row);
+    const changed = looked === null || updated > looked.getTime() - CLOCK_MARGIN_MS;
+    // Without the time of the change only the slow pace is left.
+    const slow = (row?.state ?? null) === null || Number.isNaN(updated);
+    if (changed || (slow && past(looked))) ask(number, row);
   }
   for (const row of input.rows) {
     if (row.state === null || ENDED.has(row.state) || !free(row) || listed.has(row.issue)) continue;
-    if (row.parentIssue === null ? input.complete : old(row)) ask(row.issue, row);
+    const waits = row.nextTryAt !== null && row.nextTryAt > input.now;
+    const due = row.parentIssue === null ? input.complete && !waits : false;
+    if (due || (past(row.lastLook) && (input.complete || row.parentIssue !== null)))
+      ask(row.issue, row);
   }
   return [...due]
     .sort(([a, before], [b, after]) => before - after || a - b)
@@ -84,23 +97,29 @@ export function decideIssuePoll(input: IssuePollInput): readonly number[] {
 const PAGE = 100;
 const MOST_PAGES = 50;
 
-/** All pages, bounded. A list that was cut short is not complete. */
+/** All pages, bounded. A list that was cut short, or has an entry nobody could read, is not complete. */
 export async function readIssueList(
   source: IssueSource,
   repo: RepoRef,
   label: string,
-): Promise<{ readonly issues: readonly IssueSummary[]; readonly complete: boolean }> {
+): Promise<{
+  readonly issues: readonly IssueSummary[];
+  readonly complete: boolean;
+  readonly unreadable: number;
+}> {
   const issues: IssueSummary[] = [];
   let cursor: string | undefined;
+  let unreadable = 0;
   for (let page = 0; page < MOST_PAGES; page += 1) {
     const query = { label, limit: PAGE, ...(cursor === undefined ? {} : { cursor }) };
     const result = await source.listOpen(repo, query);
     issues.push(...result.issues);
-    if (!result.next.known) return { issues, complete: false };
-    if (result.next.value === null) return { issues, complete: true };
+    unreadable += result.unreadable;
+    if (!result.next.known) return { issues, complete: false, unreadable };
+    if (result.next.value === null) return { issues, complete: unreadable === 0, unreadable };
     cursor = result.next.value;
   }
-  return { issues, complete: false };
+  return { issues, complete: false, unreadable };
 }
 
 /** The rows of one repository, and what is known about the looks at them and at `listed`. */
@@ -114,15 +133,19 @@ export async function issuePollRows(
     issue: number;
     state: string | null;
     parent_issue: number | null;
+    next_try_at: Date | null;
     last_look: Date | null;
+    last_failed: Date | null;
     active: boolean;
   }>(
-    `SELECT n.issue, i.state, i.parent_issue, seen.last_look, COALESCE(seen.active, false) AS active
+    `SELECT n.issue, i.state, i.parent_issue, i.next_try_at, seen.last_look, seen.last_failed,
+            COALESCE(seen.active, false) AS active
        FROM (SELECT issue FROM build_item WHERE forge = $1 AND repo_id = $2
              UNION SELECT unnest($3::int[])) n
        LEFT JOIN build_item i ON i.forge = $1 AND i.repo_id = $2 AND i.issue = n.issue
       CROSS JOIN LATERAL (
             SELECT max(j.claimed_at) FILTER (WHERE j.state = 'done') AS last_look,
+                   max(j.claimed_at) FILTER (WHERE j.state = 'failed') AS last_failed,
                    bool_or(j.state IN ('queued', 'claimed')) AS active
               FROM job j
              WHERE j.kind = 'run.build-look'
@@ -130,8 +153,9 @@ export async function issuePollRows(
       ORDER BY n.issue`,
     [forge, repoId, [...listed]],
   );
-  return rows.map(({ issue, state, parent_issue, last_look, active }) => ({
-    ...{ issue, state, parentIssue: parent_issue, lastLook: last_look, active },
+  return rows.map((row) => ({
+    ...{ issue: row.issue, state: row.state, parentIssue: row.parent_issue, active: row.active },
+    ...{ nextTryAt: row.next_try_at, lastLook: row.last_look, lastFailed: row.last_failed },
   }));
 }
 
@@ -160,10 +184,16 @@ const MOST_LOOKS = 50;
  */
 export function createIssuePollTask(deps: IssuePollDeps): TickTask {
   const { forgeId, defaultForgeId } = deps;
-  const pollOne = async (ref: RepoRef, label: string, now: Date): Promise<number> => {
+  const pollOne = async (
+    ref: RepoRef,
+    label: string,
+    { now, log }: { readonly now: Date; readonly log: Logger },
+  ): Promise<number> => {
     const repoId = await deps.stableId(ref);
     if (repoId === null || repoId === "") throw new Error("the repository has no immutable id");
-    const { issues: listed, complete } = await readIssueList(deps.source, ref, label);
+    const { issues: listed, complete, unreadable } = await readIssueList(deps.source, ref, label);
+    if (unreadable > 0)
+      log.event("poll.issues.unreadable", { repo: ref.slug, forge: forgeId, count: unreadable });
     const rows = await deps.rows(
       repoId,
       listed.map(({ number }) => number),
@@ -195,7 +225,7 @@ export function createIssuePollTask(deps: IssuePollDeps): TickTask {
         if (signal.aborted) break;
         const fields = { repo: ref.slug, forge: forgeId };
         try {
-          queued += await pollOne(ref, label, clock.now());
+          queued += await pollOne(ref, label, { now: clock.now(), log });
         } catch (error) {
           if (error instanceof RateLimited) {
             log.event("poll.rate-limited", { ...fields, until: error.resetAt });

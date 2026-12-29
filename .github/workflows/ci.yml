@@ -140,6 +140,25 @@ jobs:
       - name: Smoke-test the built CLI
         run: node dist/cli/main.js --version
 
+  test-run-as:
+    name: test-run-as
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Enable pnpm through corepack
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: HAIL_THROWAWAY_MACHINE=1 bash scripts/test-run-as-throwaway.sh
+
   docker:
     # Builds the container image and runs the CLI inside it. Deliberately NOT
     # listed in the "ci" job's needs: the build pulls from public registries
@@ -241,7 +260,7 @@ jobs:
     # Reads job results only; it needs no token scope at all.
     permissions: {}
     if: always()
-    needs: [supply-chain, lint, test, test-windows, build, secret-scan, changelog]
+    needs: [supply-chain, lint, test, test-windows, build, test-run-as, secret-scan, changelog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

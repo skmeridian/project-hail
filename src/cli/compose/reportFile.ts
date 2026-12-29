@@ -1,10 +1,22 @@
+import { randomUUID } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
 
+import { jobDirsUnder } from "../../runners/process/envPolicy.js";
 import { parseReport } from "./testReport.js";
 import type { ReportFormat, TestReport } from "./testReport.js";
 
 /** The largest report that is read. */
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * A new path for the report of one run. It is in the run's folder for
+ * temporary files, the one place beside the checkout that a command may write
+ * in when it runs as another user.
+ */
+export function reportPathIn(scratchDir: string): string {
+  return path.join(jobDirsUnder(scratchDir).tmp, `report-${randomUUID()}`);
+}
 
 /**
  * What the report says that a command left at `file`, or null when there is no
