@@ -46,6 +46,10 @@ export interface ResultReadOptions {
 export interface ScratchFs {
   /** Creates a directory and its parents. */
   mkdir(dir: string): void;
+  /** Group-writable and setgid, so the agent user can write what the host created. Optional. */
+  share?(dir: string): void;
+  /** Owner-only, so the agent user cannot read a host directory. Optional. */
+  seal?(dir: string): void;
   /**
    * Replaces a file's content, creating it and its directories under `root`.
    *
@@ -148,6 +152,8 @@ async function readResultFile(file: string, options: ResultReadOptions): Promise
 /** The real {@link ScratchFs}. */
 export const nodeScratchFs: ScratchFs = {
   mkdir: (dir) => void mkdirSync(dir, { recursive: true }),
+  share: (dir) => chmodSync(dir, 0o2770),
+  seal: (dir) => chmodSync(dir, 0o700),
   writeFile: (file, content, root) => writeHostFile(file, content, { root, mode: "replace" }),
   readFile: (file, maxBytes) => {
     let handle: number | undefined;

@@ -6,6 +6,7 @@ import { RUN_MARKER_ENV, isRunMarker } from "./marker.js";
 import { nodeExec } from "./tree.js";
 import type { Exec, TreeKiller } from "./tree.js";
 import { launcherMarkerToken } from "./windowsJob.js";
+import { controlGroupOf, parseRunAsProcess } from "./runAs.js";
 
 /** The file reads process inspection needs on Linux. Injected so the parsing is testable anywhere. */
 export interface ProcFs {
@@ -53,6 +54,19 @@ export interface ProcessControlOptions {
   readonly procFs?: ProcFs;
   /** Ends one process outright, without its tree. */
   readonly endProcess?: (pid: number) => void;
+  /**
+   * Asks the agent user to list or end processes that carry a marker. This
+   * user cannot read another user's environment, so the janitor cannot see
+   * those processes itself. `find` prints pids. `reap` ends only that marker.
+   */
+  readonly runAs?: {
+    readonly call: (
+      op: "find" | "reap",
+      marker: string,
+      directories?: readonly string[],
+      workerCgroup?: string | null,
+    ) => Promise<{ readonly code: number | null; readonly stdout: string }>;
+  };
 }
 
 const UNREADABLE = "the state of the process could not be read";
@@ -193,15 +207,56 @@ export function createProcessControl(options: ProcessControlOptions): ProcessCon
     return found;
   };
 
-  return {
-    inspect,
-    findByMarker: async (marker) => {
-      if (!isRunMarker(marker)) return [];
+  const runAs = options.runAs;
+  const findMarked = async (
+    marker: string,
+    directories: readonly string[] = [],
+  ): Promise<ProcessIdentity[]> => {
+    if (runAs === undefined) {
       const identities = await Promise.all(
         (await candidates(marker)).filter((pid) => pid !== process.pid).map(inspect),
       );
       return identities.filter((identity): identity is ProcessIdentity => identity !== null);
+    }
+    const workerCgroup = await readFile("/proc/self/cgroup", "utf8").then(
+      controlGroupOf,
+      () => null,
+    );
+    const result = await runAs.call("find", marker, directories, workerCgroup);
+    if (result.code !== 0) throw new Error("the processes of this host could not be listed");
+    const records = result.stdout.split(/\r?\n/u).filter((line) => line !== "");
+    const parsed = records.map(parseRunAsProcess);
+    const identities = await Promise.all(
+      parsed
+        .filter(({ pid }) => pid !== process.pid)
+        .map(async ({ pid, start }) => {
+          const identity = await inspect(pid);
+          if (identity === null || identity.generation !== `ticks:${start}`) return null;
+          return identity;
+        }),
+    );
+    return identities.filter((identity): identity is ProcessIdentity => identity !== null);
+  };
+
+  return {
+    inspect,
+    findByMarker: async (marker, directories = []) => {
+      if (!isRunMarker(marker)) return [];
+      return findMarked(marker, directories);
     },
+    ...(runAs === undefined
+      ? {}
+      : {
+          reapMarker: async (marker: string, directories = []): Promise<void> => {
+            if (!isRunMarker(marker)) return;
+            const workerCgroup = await readFile("/proc/self/cgroup", "utf8").then(
+              controlGroupOf,
+              () => null,
+            );
+            const result = await runAs.call("reap", marker, directories, workerCgroup);
+            if (result.code !== 0) throw new Error("a left-over process could not be ended");
+          },
+        }),
     killTree: async (pid) => {
       const before = platform === "win32" ? await inspect(pid) : null;
       await options.killer.killTree(pid);

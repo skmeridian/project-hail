@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
@@ -8,7 +7,7 @@ import type { CleanTreeDeps } from "../../workspace/cleanTree.js";
 import type { Workspace } from "../../workspace/types.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { CommandEnd, HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { readReport } from "./reportFile.js";
+import { readReport, reportPathIn } from "./reportFile.js";
 import { withoutCopy } from "./testComparison.js";
 import type { CommandRun } from "./testComparison.js";
 import type { ReportFormat } from "./testReport.js";
@@ -101,7 +100,7 @@ export function withCheckCopy<T>(
     const run = async (command: CheckCommand, event: CheckEvent): Promise<CheckEnd> => {
       let output = "";
       let code: number | null = null;
-      const report = path.join(tree.scratchDir, `report-${randomUUID()}`);
+      const report = reportPathIn(tree.scratchDir);
       const args = command.run.map((arg) =>
         command.report === undefined ? arg : arg.replaceAll("{report}", () => report),
       );
