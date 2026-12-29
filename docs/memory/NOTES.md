@@ -12,6 +12,30 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: An unreadable decision stops
+
+### Current state
+
+- An answer the read-only decision cannot read is asked once more in the same checkout, inside its own time limit, and that second question is stored before it is asked ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)). Still unreadable, or out of time, one `decision-unanswered` notice is posted, nothing is pushed, and the fixer does not run. No decision fact is stored and the finding is not counted as told. A person's fix or retry command is the way past that notice. No capacity, a pause, or a refused ticket waits and is tried again. A readable "leave it" the host cannot prove is still "fix it".
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
+## 2026-12-28: The read-only decision runs before a fix
+
+### Current state
+
+- The fix handler calls the read-only decision ([ADR 0019](../decisions/0019-a-read-only-decision-before-a-fix.md)) when `fix.decide_first` is on. Off by default. A withheld finding stays open and is not given to the fixer. The notice shows the reason, the whole lines, whether the pull request added or changed the file, and when a finding could not be read. An answer carries when the finding, the Spec hash and the files match. The stop is silent only when a posted notice named every open blocking finding, and never when a finding could not be read. A person's `bot:fix` or `bot:retry` skips that round and a decision stored before it is not used again; a later round may ask. When the step will ask, carry or stop, the pull request leaves the merge queue first.
+
+### Next steps
+
+- Measure the step with real models on findings nobody tuned it for before recommending it.
+
+---
+
 ## 2026-12-28: A when rule that names agents keeps their own models
 
 ### Current state

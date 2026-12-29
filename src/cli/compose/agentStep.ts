@@ -277,6 +277,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const readPrompt = input.readPrompt ?? readBundledPrompt;
   const reviewer = await readPrompt(PROMPT_FILES.reviewer);
   const fixer = await readPrompt(PROMPT_FILES.fixer);
+  const decider = await readPrompt(PROMPT_FILES.decider);
   const resolver = await readPrompt(PROMPT_FILES.resolver);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
@@ -315,7 +316,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
     }
   };
   const fixSettingsOf = (repo: RepoConfig): FixSettings | null =>
-    toFixSettings(config, repo, fixer, {
+    toFixSettings(config, repo, fixer, decider, {
       failingChecks: (pull) => failingChecksAt(forges.get(repo.forge), repo, pull),
       registry: input.registry,
     });

@@ -261,6 +261,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "claims-untestable": "The fixes cannot be proved by a test, so Hail stopped.",
   "commit-not-recorded": "The fix could not be stored, so Hail stopped.",
   "consent-off": "Hail was switched off for this pull request.",
+  "decision-unanswered":
+    "The read-only look before a fix got no answer it could read, so nothing was judged.",
   denied: "A command was not accepted.",
   "drift-require-human": "The branch is behind its base branch, and a person has to update it.",
   "eligibility-unverified": "The merge was asked for before the conditions were checked.",

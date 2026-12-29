@@ -15,19 +15,30 @@ import { advisoryRoundOpen, endAdvisoryRound } from "./advisoryFix.js";
 import { openTicket } from "./agentTurn.js";
 import type { TurnInput } from "./agentTurn.js";
 import { readCheckLogs } from "./checkLogs.js";
+import { decideFirst, decisionEngages } from "./decideFirst.js";
+import {
+  claimDecisionSkip,
+  decisionStands,
+  latestDecisionEpoch,
+  namesTold,
+} from "./decisionCut.js";
 import {
   acceptedNoChangeFacts,
   answerThreads,
+  attachNoChangeNotice,
   blocksAsNoChange,
+  everyBlockingTold,
   leftOpenDetail,
+  leftOpenKey,
   noChangeNoticeWhy,
+  noChangeWhat,
   openAnswerFacts,
   postFixSummary,
   renderFixSummary,
   stillOpenFacts,
   storedLeftOpen,
 } from "./fixAfter.js";
-import type { AnswerFact, NoChangeFact, StoredLeftOpen } from "./fixAfter.js";
+import type { AnswerFact, NamedRef, NoChangeFact, StoredLeftOpen } from "./fixAfter.js";
 import { readPr, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { describeEffect, isDone, markDone, standingRow } from "./effect.js";
@@ -150,6 +161,13 @@ interface QueueWork {
  *   facts of the notice, so a later job posts that same notice once. Only a
  *   blocking no-change stops the pull request, and the notice also names the
  *   other blocking findings left open.
+ * - When `fix.decide_first` is on, one read-only call on the fixer's agent
+ *   can withhold a blocking finding. When that call will ask, carry or stop,
+ *   the pull request leaves the merge queue first. It is not a fix round and
+ *   not a fixer retry. An answer that cannot be read is asked once more;
+ *   still unreadable, or out of time, it stops in one notice and the fixer
+ *   does not run. A person's `bot:fix` or `bot:retry` skips that round,
+ *   and a decision stored before the request is not used again.
  * - A declined external finding is recorded as declined, not as that
  *   reviewer's approval. The external stage looks once more; when the
  *   reviewer still asks for changes the loop ends in one notice.
@@ -245,9 +263,9 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       key: `${headSha}:${id}`,
     });
     // By its text too: another review at this head may give the same id to another finding.
-    const leftOpenRow = ({ id, fingerprint }: StoredFinding) => ({
+    const leftOpenRow = (finding: StoredFinding) => ({
       ...{ threadKey, kind: LEFT_OPEN_EFFECT, head: headSha },
-      key: `${headSha}:${id}:${diffHash(JSON.stringify([fingerprint.path, fingerprint.line, fingerprint.titleHash]))}`,
+      key: leftOpenKey(headSha, finding),
     });
     // One row for the head. Its key is the head, so it is not a per-finding row.
     const roundRow = { threadKey, kind: LEFT_OPEN_EFFECT, head: headSha, key: headSha };
@@ -274,11 +292,13 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       except: readonly string[],
       judgedKeys: readonly string[],
     ): Promise<void> => {
-      const stamp = <T extends { readonly finding: string }>(
+      const stamp = <T extends { readonly finding: string; readonly key?: string }>(
         items: readonly T[],
       ): (T & { readonly key: string })[] =>
         items.flatMap((item) => {
-          const finding = work.findings.find((one) => one.id === item.finding);
+          if (item.key !== undefined) return [{ ...item, key: item.key }];
+          const matches = work.findings.filter((one) => one.id === item.finding);
+          const finding = matches.length === 1 ? matches[0] : undefined;
           return finding === undefined ? [] : [{ ...item, key: leftOpenRow(finding).key }];
         });
       const keys = work.findings
@@ -312,20 +332,6 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
           "Decide the open findings: change the code, or merge the pull request yourself.",
           reviewAgain,
         ],
-      );
-    const unchangedNotice = (
-      facts: readonly NoChangeFact[],
-      answers: readonly AnswerFact[] = [],
-    ): Notice =>
-      stopNotice(
-        "gate-blocked",
-        at,
-        {
-          reason: "fixer-no-change",
-          what: "The fixer left a finding unchanged, and the finding stays open.",
-          why: noChangeNoticeWhy(facts, answers, settings.commandTags),
-        },
-        ["Make the change where it belongs.", reviewAgain],
       );
     const trust = fixTrust(kit, scope);
     const forExternal = await advisoryRoundOpen(kit, scope, threadKey, headSha);
@@ -372,6 +378,67 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
             starts: startedBy.length > 0,
           });
     const all = [...work.findings, ...requested.map(({ finding }) => finding)];
+    const unchangedNotice = async (
+      facts: readonly NoChangeFact[],
+      answers: readonly AnswerFact[] = [],
+      except: readonly string[] = [],
+    ): Promise<Notice> => {
+      const latest = await latestDecisionEpoch(kit, scope, threadKey);
+      const told = await namesTold(kit, scope, threadKey, latest);
+      const pool = [...all, ...work.declinedFindings];
+      const nameOf = (id: string, key: string | undefined): NamedRef | undefined => {
+        const byKey =
+          key === undefined ? undefined : pool.find((item) => leftOpenKey(headSha, item) === key);
+        if (byKey !== undefined) {
+          return { key: leftOpenKey(headSha, byKey), print: byKey.fingerprint };
+        }
+        const matches = pool.filter((item) => item.id === id);
+        const finding = matches.length === 1 ? matches[0] : undefined;
+        if (finding === undefined) return undefined;
+        return { key: leftOpenKey(headSha, finding), print: finding.fingerprint };
+      };
+      const namedFacts = facts.map((fact): NoChangeFact & { readonly name?: NamedRef } => {
+        const name = nameOf(fact.finding, fact.key);
+        return name === undefined ? fact : { ...fact, name };
+      });
+      const namedAnswers = answers.map((item): AnswerFact & { readonly name?: NamedRef } => {
+        const name = nameOf(item.finding, undefined);
+        return name === undefined ? item : { ...item, name };
+      });
+      const covered = new Set<string>();
+      for (const fact of namedFacts) {
+        if (fact.name !== undefined) covered.add(fact.name.key);
+      }
+      for (const item of namedAnswers) {
+        if (item.name !== undefined) covered.add(item.name.key);
+      }
+      const blocking = all.filter(
+        (finding) => work.blockingIds.includes(finding.id) && !except.includes(finding.id),
+      );
+      const open = [...blocking, ...work.declinedFindings]
+        .filter(
+          (finding) => !except.includes(finding.id) && !covered.has(leftOpenKey(headSha, finding)),
+        )
+        .map((finding) => ({
+          id: finding.id,
+          name: { key: leftOpenKey(headSha, finding), print: finding.fingerprint },
+        }));
+      const { why, named } = noChangeNoticeWhy(namedFacts, namedAnswers, settings.commandTags, {
+        open,
+        unreadable: work.unreadable,
+        told,
+      });
+      return attachNoChangeNotice(
+        stopNotice(
+          "gate-blocked",
+          at,
+          { reason: "fixer-no-change", what: noChangeWhat(facts), why },
+          ["Make the change where it belongs.", reviewAgain],
+        ),
+        named,
+        latest,
+      );
+    };
     // What an earlier round left open is a person's now. Beside new findings it is not asked again.
     const asksAgain = requested.length > 0 || answerIsAsked(job);
     const fresh = asksAgain ? all : await notLeftOpen(all);
@@ -386,7 +453,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       look.length > 0
         ? { kind: "done", reason: "findings-open", summary, followUps: look }
         : stopWith(openNotice(count), summary);
-    const findings = fresh.length === 0 ? all : fresh;
+    let findings: readonly StoredFinding[] = fresh.length === 0 ? all : fresh;
     if (findings.length === 0 && work.declined + work.unreadable > 0) {
       const unreadable = work.unreadable > 0;
       const reason = unreadable ? "external-unreadable" : "external-declined";
@@ -498,24 +565,68 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     }
     if (!asksAgain && fresh.length === 0) {
       const stored = await remembered();
-      if (stored?.noChange != null) {
-        const openKeys = new Set<string>();
-        for (const finding of all) {
-          if (work.blockingIds.includes(finding.id)) openKeys.add(leftOpenRow(finding).key);
+      const specNow = diffHash((await deps.instructionsFor(pull)).specLines.join("\n"));
+      const latestCut = await latestDecisionEpoch(kit, scope, threadKey);
+      const stale = all.filter((finding) => {
+        const key = leftOpenRow(finding).key;
+        const withheldFact = (stored?.noChange ?? []).find(
+          (fact) => fact.key === key && fact.byDecision === true,
+        );
+        const decided = (stored?.decided ?? []).find((item) => item.key === key);
+        if (withheldFact === undefined && decided === undefined) return false;
+        const stands =
+          (withheldFact !== undefined &&
+            decisionStands(withheldFact.spec, withheldFact.epoch, specNow, latestCut)) ||
+          (decided !== undefined &&
+            decisionStands(decided.spec, decided.epoch, specNow, latestCut));
+        return !stands;
+      });
+      // A decision whose Spec hash no longer matches is asked again. Everything else keeps the old stop.
+      if (stale.length === 0) {
+        // When all findings were already withheld at this head, a person may
+        // re-enter the head in the merge queue after the notice. Keep that
+        // deliberate entry; this no-work return does not dequeue it.
+        if (stored?.noChange != null) {
+          const openKeys = new Set<string>();
+          for (const finding of all) {
+            if (work.blockingIds.includes(finding.id)) openKeys.add(leftOpenRow(finding).key);
+          }
+          for (const finding of work.declinedFindings) openKeys.add(leftOpenRow(finding).key);
+          const picked = stillOpenFacts(stored, openKeys);
+          // No fact still names a blocking finding that is open: the ordinary notice.
+          if (picked.noChange.length > 0) {
+            const told = await namesTold(kit, scope, threadKey, latestCut);
+            const blocking = all.filter((finding) => work.blockingIds.includes(finding.id));
+            if (
+              everyBlockingTold(
+                {
+                  findings: blocking,
+                  declined: work.declinedFindings,
+                  unreadable: work.unreadable,
+                },
+                told,
+                headSha,
+              )
+            ) {
+              await markDone(kit, scope, terminal, { reason: "fixer-no-change" });
+              return {
+                kind: "done",
+                reason: "fixer-no-change",
+                summary: "stopped: fixer-no-change, already told",
+                followUps: [],
+              };
+            }
+            skipped("fixer-no-change");
+            return stopWith(
+              await unchangedNotice(picked.noChange, picked.answered),
+              "an earlier round left these findings unchanged; nothing was run",
+            );
+          }
         }
-        for (const finding of work.declinedFindings) openKeys.add(leftOpenRow(finding).key);
-        const picked = stillOpenFacts(stored, openKeys);
-        // No fact still names a blocking finding that is open: the ordinary notice.
-        if (picked.noChange.length > 0) {
-          skipped("fixer-no-change");
-          return stopWith(
-            unchangedNotice(picked.noChange, picked.answered),
-            "an earlier round left these findings unchanged; nothing was run",
-          );
-        }
+        skipped("findings-open");
+        return leftOpen("an earlier round answered these findings; nothing was run");
       }
-      skipped("findings-open");
-      return leftOpen("an earlier round answered these findings; nothing was run");
+      findings = stale;
     }
     const files = await host.prs.files(pr);
     const diff = await host.prs.diff(pr);
@@ -555,6 +666,43 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       signal: ctx.signal,
       maxBytes: Math.min(checkLog.maxBytes, checkOutputRoom(fix.fix.maxDataChars)),
     });
+    // Once more, directly before the run: what follows is paid for.
+    if (startedBy.length > 0 && !(await wanted())) {
+      skipped("request-gone");
+      return requestGone;
+    }
+    // A queued pull request could merge with the findings still open, and its branch takes no push.
+    // Once, before a decision that will ask, carry or stop, and otherwise before the fixer's ticket.
+    // When this fails, no run and no budget has to be given back.
+    let leftForWork = false;
+    const leaveQueueForWork = async (): Promise<void> => {
+      if (leftForWork || writeModeOf(host, pr.repo) !== "live") return;
+      leftForWork = true;
+      await holdBackForFix(kit, ctx, scope, threadKey, headSha);
+      await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
+    };
+    const skipForRequest = await claimDecisionSkip(kit, scope, threadKey, job.id);
+    const willDecide =
+      decisionEngages(fix.decideFirst.enabled, findings, work.blockingIds, asksAgain) &&
+      !skipForRequest;
+    if (willDecide) await leaveQueueForWork();
+    const looked = await decideFirst(deps, {
+      ...{ ctx, scope, threadKey, pull, headSha, fix, findings, files, asksAgain, at },
+      open: all,
+      blockingIds: work.blockingIds,
+      specLines: instructions.specLines,
+      commandTags: settings.commandTags,
+      actions: ["Make the change where it belongs.", reviewAgain],
+      fixRuns,
+      authorTrusted: repoContentTrusted(consent, pull.headIsFork),
+      raisedBy: () => reviewersAt(history, headSha),
+      skipForRequest,
+      declined: work.declinedFindings,
+      unreadable: work.unreadable,
+    });
+    if (looked.kind === "stop") return looked.outcome;
+    findings = looked.findings;
+    const withheldFacts = looked.withheld;
     const promptInput: FixPromptInput = {
       checkOutput,
       pull,
@@ -568,17 +716,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
       nonce,
       lineAllowance: governed.lineAllowance,
     };
-    // Once more, directly before the run: what follows is paid for.
-    if (startedBy.length > 0 && !(await wanted())) {
-      skipped("request-gone");
-      return requestGone;
-    }
-    // A queued pull request could merge with the findings still open, and its branch takes no push.
-    // Before the ticket: when this fails, no run and no budget has to be given back.
-    if (writeModeOf(host, pr.repo) === "live") {
-      await holdBackForFix(kit, ctx, scope, threadKey, headSha);
-      await leaveMergeQueue(deps, { ctx, scope, threadKey, pull });
-    }
+    await leaveQueueForWork();
     const acquire = (onNewestBase: boolean): Promise<FixCheckout> =>
       deps.fixCheckouts.acquire({
         ...{ pull, headSha, threadKey, jobId: job.id },
@@ -678,10 +816,12 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
             .map(({ finding }) => finding)
         : [];
     const open = work.blockingIds.filter((id) => !handedBack.includes(id)).length + work.unreadable;
-    // Only a blocking finding left unchanged stops the pull request. An advisory one is named in the summary and the round goes on.
+    // Only a blocking finding left unchanged stops the pull request. An advisory one is named
+    // in the summary and the round goes on. A finding the decision withheld counts the same.
     const stopForNoChange =
       mode === "answered" &&
-      judged.some((claim) => blocksAsNoChange(claim, work.blockingIds, handedBack));
+      (withheldFacts.some((fact) => work.blockingIds.includes(fact.finding)) ||
+        judged.some((claim) => blocksAsNoChange(claim, work.blockingIds, handedBack)));
     // The summary goes out before any declined or left-open row. A failed post then retries the
     // round; rows written first would make the retry stop as external-declined and skip the summary.
     if (!stopForNoChange) {
@@ -694,6 +834,7 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
         settings,
         pushed,
         checks,
+        withheldFacts,
       );
       const posted = await postFixSummary(
         deps,
@@ -716,25 +857,45 @@ export function createFixHandler(kit: HandlerDeps): StepHandler {
     if (mode === "answered") {
       if (forExternal) await endAdvisoryRound(kit, scope, threadKey, headSha);
       for (const finding of handedBack) await markDone(kit, scope, declinedRow(finding));
-      const facts = acceptedNoChangeFacts(judged);
+      const facts = [...withheldFacts, ...acceptedNoChangeFacts(judged)];
       const answers = openAnswerFacts(judged, work.blockingIds, handedBack);
       const judgedKeys = judged.flatMap((claim) => {
         const finding = work.findings.find((item) => item.id === claim.finding);
         return finding === undefined ? [] : [leftOpenRow(finding).key];
       });
-      // One row first, naming every finding left open. A crash after it posts this notice
-      // and does not ask a model about those findings.
-      if (stopForNoChange || open > 0) {
-        await rememberLeftOpen(
-          stopForNoChange ? facts : [],
-          stopForNoChange ? answers : [],
-          handedBack,
-          judgedKeys,
-        );
+      // A blocking finding left open is stored, as before. A decision's facts are stored too.
+      // An advisory round with neither is not, so a later round at this head is not stopped.
+      const prior = await remembered();
+      const decisionFacts =
+        withheldFacts.length > 0 ||
+        (prior?.decided?.length ?? 0) > 0 ||
+        (prior?.noChange ?? []).some((fact) => fact.byDecision === true);
+      if (stopForNoChange || open > 0 || decisionFacts) {
+        await rememberLeftOpen(facts, answers, handedBack, judgedKeys);
       }
       if (stopForNoChange) {
+        const latestCut = await latestDecisionEpoch(kit, scope, threadKey);
+        const told = await namesTold(kit, scope, threadKey, latestCut);
+        const blocking = all.filter(
+          (finding) => work.blockingIds.includes(finding.id) && !handedBack.includes(finding.id),
+        );
+        if (
+          everyBlockingTold(
+            { findings: blocking, declined: work.declinedFindings, unreadable: work.unreadable },
+            told,
+            headSha,
+          )
+        ) {
+          await markDone(kit, scope, terminal, { reason: "fixer-no-change" });
+          return {
+            kind: "done",
+            reason: "fixer-no-change",
+            summary: "stopped: fixer-no-change, already told",
+            followUps: [],
+          };
+        }
         return stopWith(
-          unchangedNotice(facts, answers),
+          await unchangedNotice(facts, answers, handedBack),
           `the fixer left a finding unchanged; ${tally}`,
         );
       }

@@ -66,6 +66,7 @@ const GOES: readonly string[] = [
   "fix-answer-ended",
   "fix-author",
   "fix-claims",
+  "fix-decision-unanswered",
   "fix-dequeue",
   "fix-external-declined",
   "fix-left-open",
