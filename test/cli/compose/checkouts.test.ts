@@ -193,6 +193,7 @@ describe("composeCheckouts", () => {
       ...{ repo: pull.ref.repo, threadKey, jobId: "job-9", branch: "main", commit, signal },
     };
     const checkout = await ports.baseCheckouts.acquire(request);
+    assert.ok(checkout);
     const here = { cwd: checkout.cwd };
     assert.equal(await rig.root.git.text(["rev-parse", "HEAD"], here), commit);
     const [row] = rig.tracker.active();
@@ -200,7 +201,7 @@ describe("composeCheckouts", () => {
     await checkout.release();
     assert.deepEqual(rig.tracker.active(), []);
     await rig.origin.commit("main", { "src/later.txt": "later\n" }, "later");
-    await assert.rejects(ports.baseCheckouts.acquire(request), HeadMovedError);
+    assert.equal(await ports.baseCheckouts.acquire(request), null);
     assert.deepEqual(rig.tracker.active(), []);
     assert.equal(rig.pushCredentialCalls(), 0);
   });

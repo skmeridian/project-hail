@@ -10,7 +10,6 @@ import { createPlanTurns } from "../../../src/pipeline/handlers/planTurn.js";
 import type { BaseCheckoutPort } from "../../../src/pipeline/handlers/planTurn.js";
 import { CONSENT_LOOK_MS, RUN_LOOK_MS } from "../../../src/pipeline/handlers/runWatch.js";
 import { formatIssueThreadKey } from "../../../src/util/threadKey.js";
-import { HeadMovedError } from "../../../src/workspace/types.js";
 import { fails, fakeRunner, world } from "./support.js";
 import type { WorldOptions } from "./support.js";
 
@@ -127,7 +126,7 @@ describe("a question to the planner", () => {
       [1, 1, 0],
     );
     const moved = planner({
-      acquire: () => Promise.reject(new HeadMovedError(BASE, "c".repeat(40))),
+      acquire: () => Promise.resolve(null),
     });
     const outcome = await moved.turns.ask("first");
     assert.deepEqual(outcome, { kind: "failed", reason: "base-moved", transient: true });

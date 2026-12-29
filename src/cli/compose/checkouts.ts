@@ -621,13 +621,19 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       acquire: async ({ repo, threadKey, jobId, branch, commit, signal }) => {
         const host = forges.get(repo.forgeId);
         const credentials = await host.identity.gitCredentials(repo);
-        const lease = await workspaces.acquire({
-          ...{ repo, threadKey, branch, signal },
-          ...{ headSha: commit, headRef: null },
-          owner: { kind: "job", id: jobId },
-          remoteUrl: host.repo.cloneUrl(repo),
-          ...(credentials === null ? {} : { credentials }),
-        });
+        let lease: WorkspaceLease;
+        try {
+          lease = await workspaces.acquire({
+            ...{ repo, threadKey, branch, signal },
+            ...{ headSha: commit, headRef: null },
+            owner: { kind: "job", id: jobId },
+            remoteUrl: host.repo.cloneUrl(repo),
+            ...(credentials === null ? {} : { credentials }),
+          });
+        } catch (error) {
+          if (error instanceof HeadMovedError) return null;
+          throw error;
+        }
         const { workspace } = lease;
         return {
           cwd: workspace.path,

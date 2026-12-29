@@ -2,8 +2,6 @@
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import type { ReleaseOptions } from "../../workspace/types.js";
-import { HeadMovedError } from "../../workspace/types.js";
 import { openTicket, runTurn } from "./agentTurn.js";
 import type { TurnInput, TurnRun } from "./agentTurn.js";
 import type { HandlerDeps } from "./deps.js";
@@ -19,12 +17,12 @@ export interface BaseCheckout {
   readonly cwd: string;
   readonly scratchDir: string;
   readonly workspaceId: string;
-  release(options?: ReleaseOptions): Promise<void>;
+  release(options?: { readonly processLeft?: boolean }): Promise<void>;
 }
 
 /** Makes checkouts of the base branch, from the same mirror and ledger as every other one. */
 export interface BaseCheckoutPort {
-  /** @throws when `commit` is no longer the tip of `branch`: a plan starts from what is there now. */
+  /** Null when `commit` is no longer the tip of `branch`: a plan starts from what is there now. */
   acquire(request: {
     readonly repo: RepoRef;
     readonly threadKey: string;
@@ -32,7 +30,7 @@ export interface BaseCheckoutPort {
     readonly branch: string;
     readonly commit: string;
     readonly signal: AbortSignal;
-  }): Promise<BaseCheckout>;
+  }): Promise<BaseCheckout | null>;
 }
 
 type TurnPorts = Parameters<typeof runTurn>[0];
@@ -132,18 +130,22 @@ export function createPlanTurns(options: PlanTurnOptions): Pick<PlanRunPorts, "a
     };
     const ticket = await openTicket(deps, turn);
     if ("kind" in ticket) return { kind: "refused", refusal: ticket };
+    const giveBack = async (): Promise<void> => {
+      await deps.budget.release(ticket.reservationId);
+      await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
+    };
     try {
       checkout ??= await options.checkouts.acquire({
         ...{ repo, threadKey: job.threadKey, jobId: job.id },
         ...{ branch: options.branch, commit: baseCommit, signal: ctx.signal },
       });
     } catch (error) {
-      await deps.budget.release(ticket.reservationId);
-      await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
-      if (error instanceof HeadMovedError) {
-        return { kind: "failed", reason: "base-moved", transient: true };
-      }
+      await giveBack();
       throw error;
+    }
+    if (checkout === null) {
+      await giveBack();
+      return { kind: "failed", reason: "base-moved", transient: true };
     }
     const run: TurnRun = {
       prompt,
