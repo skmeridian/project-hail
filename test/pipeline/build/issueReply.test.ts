@@ -20,6 +20,7 @@ const comment = (text: string, extra: Partial<ReplyComment> = {}): ReplyComment 
   createdAt: "2026-12-28T10:00:01.000Z",
   text,
   truncated: false,
+  minimized: false,
   ...extra,
 });
 const input = (comments: readonly ReplyComment[], changes: Record<string, unknown> = {}) => ({
@@ -81,6 +82,21 @@ describe("issueCommands", () => {
 });
 
 describe("judgeReplies", () => {
+  it("an older command that cannot be read does not hide a newer one", () => {
+    const at = (second: number) => `2026-12-28T10:00:0${String(second)}.000Z`;
+    const cut = comment("bot:approve", { id: "11", createdAt: at(1), truncated: true });
+    const editorUnread = comment("bot:approve", { id: "12", createdAt: at(2), edited: true });
+    const good = comment("bot:approve", { id: "13", createdAt: at(3) });
+    assert.equal(judgeReplies(input([cut, editorUnread, good])).kind, "approved");
+    const newest = { ...editorUnread, id: "14", createdAt: at(4) };
+    assert.equal(judgeReplies(input([good, newest])).kind, "unread");
+  });
+
+  it("a minimized comment is no command, and an unread one may be", () => {
+    assert.equal(judgeReplies(input([comment("bot:approve", { minimized: true })])).kind, "none");
+    assert.equal(judgeReplies(input([comment("bot:approve", { minimized: null })])).kind, "unread");
+  });
+
   it("uses the latest trusted command, with numeric ids inside the same second", () => {
     const older = comment("bot:approve", { id: "11" });
     const latest = comment("bot:answer use a small check", { id: "12" });

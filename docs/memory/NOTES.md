@@ -18,7 +18,7 @@ State:
 
 - `issueTalk.ts` posts each notice on the issue once per reason, round and plan, through the effect ledger. A question names the plan, its concerns and the command that answers it. The row keeps the comment's id and time; only later comments answer it.
 - A maintainer's `bot:approve` approves exactly the stored plan: the rules run again on the same base with that approval, and no agent runs. From the second plan on the number is needed. `bot:answer` (new, `commands.answer`) makes a new plan. The author's and the last editor's roles are read by account id; a comment that cannot be read makes the issue wait.
-- An approval starts a split that was only proposed (`build.oversized: propose`).
+- A split that is only proposed (`build.oversized: propose`) stays a proposal: no approval starts it, `ask` is for that.
 - A comment whose author's account is gone no longer keeps an issue from being planned.
 - An issue that takes no comment (gone, locked) is only logged (`build.notice-refused`).
 - The regular look finds issues by the id of their repository, asked for at each run, so a rename does not lose them.

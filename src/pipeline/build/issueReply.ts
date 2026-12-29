@@ -80,6 +80,8 @@ export interface ReplyComment {
   readonly createdAt: string;
   readonly text: string;
   readonly truncated: boolean;
+  /** Hidden on the code host. Null: unread. */
+  readonly minimized: boolean | null;
 }
 
 export interface JudgeRepliesInput {
@@ -136,7 +138,8 @@ function role(map: JudgeRepliesInput["roles"], id: string): Read<AccountRole> {
   return map.get(id) ?? { ok: false };
 }
 
-function textDigest(text: string): string {
+/** The digest of a reply's words. */
+export function replyDigest(text: string): string {
   return createHash("sha256").update(unixLines(text), "utf8").digest("hex");
 }
 
@@ -144,7 +147,6 @@ function textDigest(text: string): string {
 export const APPROVAL_REASONS: ReadonlySet<string> = new Set([
   "build-plan-approval",
   "build-split-approval",
-  "build-split-proposed",
   "build-needs-approval",
 ]);
 /** Reasons of a question that needs words. */
@@ -154,32 +156,40 @@ export const QUESTION_REASONS: ReadonlySet<string> = new Set([
   "build-part-too-big",
 ]);
 
-/** Newest trusted command wins; missing facts about a possible command remain unread. */
+/** What one comment with a command is worth: a command that counts, nothing, or not readable. */
+function weigh(
+  comment: ReplyComment,
+  { hailAccountIds, roles, tags }: JudgeRepliesInput,
+): IssueCommand | "nothing" | "unread" {
+  const { authorId, editorId, edited, minimized, truncated, text } = comment;
+  if (minimized === true) return "nothing";
+  if (authorId === null) return "unread";
+  if (hailAccountIds.includes(authorId)) return "nothing";
+  const author = role(roles, authorId);
+  if (!author.ok) return "unread";
+  if (!maintains(author.value)) return "nothing";
+  if (edited) {
+    const editor = editorId === null ? null : role(roles, editorId);
+    if (editor?.ok !== true) return "unread";
+    if (!maintains(editor.value)) return "nothing";
+  }
+  if (truncated || minimized === null) return "unread";
+  return issueCommands(text, tags).at(-1) ?? "nothing";
+}
+
+/** Newest trusted command wins. One that cannot be read counts as unread only when it is the newest. */
 export function judgeReplies(input: JudgeRepliesInput): ReplyRuling {
   if (input.question === null) return { kind: "none" };
   if (!input.comments.ok) return { kind: "unread" };
-  const candidates: { comment: ReplyComment; command: IssueCommand }[] = [];
+  const candidates: { comment: ReplyComment; command: IssueCommand | "unread" }[] = [];
   for (const comment of input.comments.value) {
-    const commands = issueCommands(comment.text, input.tags);
-    if (commands.length === 0) continue;
+    if (issueCommands(comment.text, input.tags).length === 0) continue;
     // Only what came after the question counts, so only that can be missing.
     const after = newer(comment, input.question);
     if (after === null) return { kind: "unread" };
     if (!after) continue;
-    if (comment.authorId === null) return { kind: "unread" };
-    if (input.hailAccountIds.includes(comment.authorId)) continue;
-    const author = role(input.roles, comment.authorId);
-    if (!author.ok) return { kind: "unread" };
-    if (!maintains(author.value)) continue;
-    if (comment.edited) {
-      if (comment.editorId === null) return { kind: "unread" };
-      const editor = role(input.roles, comment.editorId);
-      if (!editor.ok) return { kind: "unread" };
-      if (!maintains(editor.value)) continue;
-    }
-    if (comment.truncated) return { kind: "unread" };
-    const last = commands[commands.length - 1];
-    if (last !== undefined) candidates.push({ comment, command: last });
+    const command = weigh(comment, input);
+    if (command !== "nothing") candidates.push({ comment, command });
   }
   candidates.sort((a, b) => {
     const time = Date.parse(a.comment.createdAt) - Date.parse(b.comment.createdAt);
@@ -195,7 +205,8 @@ export function judgeReplies(input: JudgeRepliesInput): ReplyRuling {
   const chosen = candidates[candidates.length - 1];
   if (chosen === undefined) return { kind: "none" };
   const { comment, command } = chosen;
-  const digest = textDigest(comment.text);
+  if (command === "unread") return { kind: "unread" };
+  const digest = replyDigest(comment.text);
   if (command.kind === "answer")
     return {
       kind: "answered",

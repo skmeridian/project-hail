@@ -85,6 +85,7 @@ describe("issueFacts", () => {
     editedAt: u(),
     createdAt: k("2026-01-01T01:00:00Z"),
     text: k({ value: "Use the short name.", truncated: false }),
+    minimized: k(false),
     ...over,
   });
   const promptOf = async (over: Partial<IssueView>, roleKnown = true) => {
