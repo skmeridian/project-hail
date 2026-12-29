@@ -33,7 +33,7 @@ import {
 
 const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opted_at, text_hash, text_hash_at, plan,
             plan_number, plan_digest, plan_base, ruling, accepted_comment_id, accepted_text_digest, parts, unread_wait_at,
-            pull_number, branch, marker, attempts, parent_issue, part, waits_for,
+            bad_answers, plan_turn, plan_turn_at, pull_number, branch, marker, attempts, parent_issue, part, waits_for,
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
             completion, pull_state, result, result_at, place_wait_at, round, pull_history,
             question_comment_id, question_at, notices, next_try_at, issue_state, issue_read_at, revision,
@@ -79,6 +79,9 @@ interface Row {
   readonly result: unknown;
   readonly result_at: Date | string | null;
   readonly place_wait_at: Date | string | null;
+  readonly bad_answers: number;
+  readonly plan_turn: string | null;
+  readonly plan_turn_at: Date | string | null;
   readonly round: number;
   readonly pull_history: number[];
   readonly question_comment_id: string | null;
@@ -213,6 +216,11 @@ function asRow(row: Row): BuildItem {
     result: saved.result,
     resultAt: saved.resultAt,
     placeWaitAt: optionalDate(row.place_wait_at),
+    badAnswers: row.bad_answers,
+    planTurn:
+      row.plan_turn === null || row.plan_turn_at === null
+        ? null
+        : { of: row.plan_turn, at: asDate(row.plan_turn_at) },
     round: row.round,
     pullHistory: row.pull_history,
     questionCommentId: row.question_comment_id,
@@ -302,6 +310,11 @@ function assignments(write: BuildItemWrite, patch: BuildItemPatch, params: SqlPa
     add(params, sets, "accepted_text_digest", write.acceptedTextDigest);
   if (patch.parts !== undefined) add(params, sets, "parts", JSON.stringify(write.parts), "::jsonb");
   if (patch.unreadWaitAt !== undefined) add(params, sets, "unread_wait_at", write.unreadWaitAt);
+  if (patch.badAnswers !== undefined) add(params, sets, "bad_answers", write.badAnswers);
+  if (patch.planTurn !== undefined) {
+    add(params, sets, "plan_turn", write.planTurn?.of ?? null);
+    add(params, sets, "plan_turn_at", write.planTurn?.at ?? null);
+  }
   if (patch.pullNumber !== undefined) add(params, sets, "pull_number", write.pullNumber);
   if (patch.branch !== undefined) add(params, sets, "branch", write.branch);
   if (patch.marker !== undefined) add(params, sets, "marker", write.marker);

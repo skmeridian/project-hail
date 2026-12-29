@@ -103,9 +103,18 @@ export const JOB_FAILED_NOTICE = "job-failed";
 export const defaultFailureNotice: FailureNoticeOf = ({ job }, outcome) =>
   jobFailedNotice(job, outcome.reason ?? "failed");
 
+/**
+ * A failed notice job gets no notice, so notices cannot loop. Nor does a job
+ * about an issue: that notice is a pull request's. The issue's own row holds
+ * the failure, and the look that stops it says so on the issue.
+ */
+function hasNoNotice(job: Job): boolean {
+  return job.kind === "run.notice" || job.threadKey.startsWith("issue:");
+}
+
 /** The notice job of {@link defaultFailureNotice}, for a stop that no worker reported. */
 export function jobFailedNotice(job: Job, reason: string): NewJob | null {
-  if (job.kind === "run.notice") return null;
+  if (hasNoNotice(job)) return null;
   const head = headOf(job);
   return {
     kind: "run.notice",
@@ -160,7 +169,7 @@ function errorClassOf(err: unknown): string {
  * - A failed notice job still gets no notice, so notices cannot loop.
  */
 export function fallbackFailureNotice({ job }: ClaimedJob, builderError: unknown): NewJob | null {
-  if (job.kind === "run.notice") return null;
+  if (hasNoNotice(job)) return null;
   const head = headOf(job);
   return {
     kind: "run.notice",

@@ -155,6 +155,7 @@ describe("issueFacts", () => {
         hailAccountId: "hail",
         settings,
         parent: {
+          parentOpen: { ok: true, value: true },
           parentLabelOn: { ok: true, value: true },
           parentLabelBy: { ok: true, value: maintainer },
           parentMarker: "parent-marker",
@@ -166,5 +167,96 @@ describe("issueFacts", () => {
       });
     assert.equal(mayBuild((await buildPart("hail")).facts).outcome, "go");
     assert.equal(mayBuild((await buildPart("23")).facts).outcome, "stopped");
+  });
+
+  it("keeps a row dependency as an unread wait when parent facts do not name that issue", async () => {
+    const result = await issueFacts({
+      view: view(),
+      row: {
+        forge: "github",
+        repoId: "42",
+        repo: "octo-org/widgets",
+        issue: 7,
+        state: "waiting",
+        reason: null,
+        optedBy: "17",
+        optedAt: new Date(0),
+        textHash: null,
+        textHashAt: null,
+        plan: null,
+        planNumber: 0,
+        planDigest: null,
+        planBase: null,
+        ruling: null,
+        acceptedCommentId: null,
+        acceptedTextDigest: null,
+        parts: [],
+        unreadWaitAt: null,
+        pullNumber: null,
+        branch: null,
+        marker: null,
+        attempts: 0,
+        parentIssue: 6,
+        part: 2,
+        waitsFor: 5,
+        order: null,
+        held: null,
+        failure: null,
+        completion: null,
+        pullState: null,
+        result: null,
+        resultAt: null,
+        placeWaitAt: null,
+        badAnswers: 0,
+        planTurn: null,
+        round: 1,
+        pullHistory: [],
+        questionCommentId: null,
+        questionAt: null,
+        notices: [],
+        nextTryAt: null,
+        issueState: "open",
+        issueReadAt: null,
+        revision: 0,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      },
+      roleOf: () => Promise.resolve({ ok: true as const, value: maintainer }),
+      hailAccountId: "hail",
+      settings,
+      parent: {
+        parentOpen: { ok: true, value: true },
+        parentLabelOn: { ok: true, value: true },
+        parentLabelBy: { ok: true, value: maintainer },
+        parentMarker: "marker",
+        childCreatorId: { ok: true, value: "hail" },
+        childMarker: { ok: true, value: "marker" },
+        waitsFor: { number: 4, state: { ok: true, value: "done" } },
+      },
+      openPullRequest: { ok: true, value: "none" },
+      now: new Date(0),
+    });
+    assert.deepEqual(result.rank.waitsFor, { number: 5, state: { ok: false } });
+  });
+
+  it("keeps parent consent unread when the parent open state is unread", async () => {
+    const result = await issueFacts({
+      view: view(),
+      row: null,
+      roleOf: () => Promise.resolve({ ok: true as const, value: maintainer }),
+      hailAccountId: "hail",
+      settings,
+      parent: {
+        parentOpen: { ok: false },
+        parentLabelOn: { ok: true, value: true },
+        parentLabelBy: { ok: true, value: maintainer },
+        parentMarker: "parent-marker",
+        childCreatorId: { ok: true, value: "hail" },
+        childMarker: { ok: true, value: "parent-marker" },
+      },
+      openPullRequest: { ok: true, value: "none" },
+      now: new Date(0),
+    });
+    assert.deepEqual(result.facts.parentConsent, { ok: false });
   });
 });

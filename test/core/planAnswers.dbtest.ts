@@ -55,6 +55,9 @@ describe("postgres plan answers", () => {
     const late = { ...again, nonce: "planner_test_nonce_3", raw: "too late" };
     await assert.rejects(answers.store({ ...late, ...of, repaired: false }), /identity/u);
     assert.equal((await answers.get("run-plan-71"))?.raw, "a later answer");
+    // Unless the ending cannot be read any more: then the new paid answer counts, without that ending.
+    await answers.store({ ...late, ...of, repaired: false, replacesEnding: true });
+    assert.deepEqual(await answers.get("run-plan-71"), { ...late, repaired: false });
     await db.db.query(
       "DELETE FROM build_item WHERE forge = 'github' AND repo_id = 'plan-answer-repo' AND issue = 71",
     );

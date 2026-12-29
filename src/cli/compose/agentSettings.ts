@@ -6,7 +6,11 @@ import { estimateTokensFromChars } from "../../core/usage.js";
 import { estimateInUnit } from "../../pipeline/budget.js";
 import { estimateOf } from "../../pipeline/budgetLedger.js";
 import type { CheckLogSettings, FixSettings } from "../../pipeline/handlers/fixPorts.js";
-import type { AgentRepoSettings, RoleSettings } from "../../pipeline/handlers/ports.js";
+import type {
+  AgentRepoSettings,
+  BuildSettings,
+  RoleSettings,
+} from "../../pipeline/handlers/ports.js";
 import type { ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type {
   CapabilityProfile,
@@ -292,4 +296,28 @@ export function toPlanSettings(
   const assignment = toRoleAssignment("plan", "read-only", role);
   const maxDataChars = bytes(repo.review.max_diff_size);
   return toRoleSettings(config, assignment, plannerTemplate, maxDataChars, repo.instructions);
+}
+
+/** The `build` section of a repository, with the limits and paths of other sections that bind a plan. */
+export function toBuildSettings(repo: RepoConfig): BuildSettings {
+  const { build, limits, fix } = repo;
+  const { top, priorities, bug } = build.order;
+  return {
+    ...{ enabled: build.enabled, label: build.label, attempts: build.attempts },
+    order: {
+      ...(top === undefined ? {} : { topLabel: top }),
+      priorityLabels: priorities,
+      bugLabel: bug,
+    },
+    maxOpenPrs: build.max_open_prs,
+    unreadWaitMs: parseDuration(build.unread_wait),
+    protectedPaths: fix.protected_paths,
+    concerns: build.ask_first,
+    rules: {
+      ...{ maxChangedLines: limits.pr.max_changed_lines.max, maxFiles: limits.pr.max_files.max },
+      ...{ maxShare: build.max_share, maxParts: build.max_parts },
+      ...{ whenTooBig: build.oversized, splitNotice: build.split_notice },
+      approval: build.plan_approval,
+    },
+  };
 }

@@ -2,7 +2,7 @@ import type { HailConfig } from "../../config/types.js";
 import type { Job, JobKind, Logger } from "../../core/types.js";
 import { RateLimited } from "../../forge/types.js";
 import type { ForgeRegistry, RateBudget, RepoRef } from "../../forge/types.js";
-import { repoOfJob } from "./jobRepo.js";
+import { repoOfJob } from "../../pipeline/jobRepo.js";
 
 /**
  * The jobs that start something new and expensive. All others finish what was

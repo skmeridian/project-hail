@@ -38,6 +38,10 @@ export interface DecideLookInput {
   /** `build.attempts`. */
   readonly maxAttempts: number;
   readonly now: Date;
+  /** Issues the host read as closed. A created part missing its row is finished only when listed here. */
+  readonly closedIssues: ReadonlySet<number>;
+  /** Created parts without a row that the host could not be asked about. */
+  readonly unreadIssues: ReadonlySet<number>;
 }
 
 export type PlanCause = "first" | "again" | "answered" | "text changed" | "interrupted";
@@ -80,6 +84,8 @@ const CODES: Readonly<Record<Exclude<BuildCode, "go">, string>> = {
   "label-gone": "build-label-gone",
   "not-opted-in": "build-not-opted-in",
   "parent-gone": "build-parent-gone",
+  "parent-closed": "build-parent-closed",
+  "parent-not-opted-in": "build-parent-not-opted-in",
   "not-a-part": "build-not-a-part",
   "text-changed": "build-text-changed",
   "plan-outdated": "build-plan-outdated",
@@ -93,13 +99,21 @@ const keepAs = (row: BuildItem): LookDecision =>
   say("keep", `build-${row.state}`, `The issue stays ${row.state}.`);
 
 /** A created part of an earlier split that is still being worked on. */
-function partAtWork(row: BuildItem, rows: readonly LookRow[]): boolean {
+function partAtWork(
+  row: BuildItem,
+  rows: readonly LookRow[],
+  closedIssues: ReadonlySet<number>,
+): boolean {
   return row.parts.some((part) => {
     if (!part.created || part.done) return false;
+    if (part.issue === null) return true;
     const child = rows.find((item) => item.row.issue === part.issue)?.row;
-    return child === undefined || !finished(child);
+    return child === undefined ? !closedIssues.has(part.issue) : !finished(child);
   });
 }
+
+/** How often a new label looks whether the parts of the earlier split are finished. */
+export const PARTS_LOOK_MS = 30 * 60_000;
 
 /** A finished row changes only through a label a maintainer set after it was opted in. */
 function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
@@ -110,12 +124,21 @@ function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const consent = mayBuild({ ...facts, plannedDigest: { ok: true, value: null } });
   if (consent.code === "unread") return unreadWait(input, CODES.unread, consent.reason);
   if (consent.outcome !== "go") return keepAs(row);
-  if (partAtWork(row, input.rows))
-    return say(
-      "keep",
-      "build-parts-at-work",
-      "The new label waits until the parts of the earlier split are finished.",
-    );
+  if (partAtWork(row, input.rows, input.closedIssues)) {
+    if (
+      row.parts.some(({ issue, done }) => !done && issue !== null && input.unreadIssues.has(issue))
+    )
+      return unreadWait(input, CODES.unread, "A part of the earlier split could not be read.");
+    return {
+      ...say(
+        "wait",
+        "build-parts-at-work",
+        "The new label waits until the parts of the earlier split are finished.",
+      ),
+      // Nothing about the parent happens when its last part ends, so it is looked at again.
+      at: new Date(input.now.getTime() + PARTS_LOOK_MS),
+    };
+  }
   return {
     ...say("new round", "build-new-round", "A new label starts a new round."),
     round: row.round + 1,
@@ -156,7 +179,7 @@ function unreadWait(input: DecideLookInput, code: string, sentence: string): Loo
 }
 
 /** Whether a row could take the slot now. Any other one has no place in the order. */
-function wantsSlot({ row }: LookRow, now: Date): boolean {
+export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
   return (
     row.state !== "planning" &&
     causeOf(row, false) !== null &&

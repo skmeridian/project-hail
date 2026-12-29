@@ -46,6 +46,24 @@ describe("github permission lookup", () => {
     });
   }
 
+  it("finds the login of an account that is known by its id alone, and still compares the id", async () => {
+    for (const [id, expected] of [
+      [3001, "write"],
+      [3002, null],
+    ] as const) {
+      const { transport, host } = setup();
+      transport.on("GET", /\/user\/3001$/u, { json: user });
+      transport.on("GET", /\/collaborators\//u, {
+        json: { permission: "write", role_name: "write", user: { ...user, id } },
+      });
+      const answer = host.permissionLookup.permissionOf(repo, { id: "3001", login: "" });
+      if (expected === null) await assert.rejects(answer, HostError);
+      else assert.equal(await answer, expected);
+      assert.equal(transport.calls.length, 2);
+      assert.equal(transport.calls[1], `GET ${PATH}`);
+    }
+  });
+
   const UNREAD: Readonly<Record<string, StubReply | Error>> = {
     "a login that now belongs to another id": {
       json: { permission: "admin", role_name: "admin", user: { ...user, id: 3002 } },
@@ -79,7 +97,6 @@ describe("github permission lookup", () => {
       { id: "", login: "carol" },
       { id: "u-3001", login: "carol" },
       { id: "3001", login: "../../other" },
-      { id: "3001", login: "" },
     ];
     for (const account of odd) {
       const { transport, answer } = ask({ json: {} }, account);

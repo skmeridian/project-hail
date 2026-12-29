@@ -62,6 +62,7 @@ function planner(
     turns: [],
     nonce: "nonce-of-the-plan",
     checkStop: options.checkStop ?? (() => Promise.resolve(null)),
+    onTurn: () => Promise.resolve(),
   });
   return { w, ctx, turns, made, left };
 }
