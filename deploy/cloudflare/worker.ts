@@ -19,7 +19,7 @@ const EMPTY_HEADERS = {
   "referrer-policy": "same-origin",
   "x-robots-tag": "noindex",
   "content-security-policy": STATUS_PAGE_CSP,
-  "strict-transport-security": "max-age=31536000; includeSubDomains",
+  "strict-transport-security": "max-age=31536000",
 };
 
 function settingsOf(env: Env): SiteSettings {

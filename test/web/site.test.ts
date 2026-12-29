@@ -49,7 +49,11 @@ const snapshot: StatusSnapshot = {
 };
 
 function setup(
-  options: { readonly pushSecrets?: readonly string[]; readonly missingSettings?: boolean } = {},
+  options: {
+    readonly pushSecrets?: readonly string[];
+    readonly missingSettings?: boolean;
+    readonly sessionSecret?: string;
+  } = {},
 ): {
   readonly site: ReturnType<typeof createSite>;
   readonly logs: string[];
@@ -67,7 +71,7 @@ function setup(
       : {
           origin: "https://status.example.invalid",
           pushSecrets: options.pushSecrets ?? [PUSH_KEY],
-          sessionSecret: SESSION_KEY,
+          sessionSecret: options.sessionSecret ?? SESSION_KEY,
           githubClientId: "invented-client",
           githubClientSecret: "invented-client-secret",
         },
@@ -235,10 +239,7 @@ describe("website site core", () => {
     assert.equal(response.headers["x-content-type-options"], "nosniff");
     assert.equal(response.headers["x-robots-tag"], "noindex");
     assert.equal(response.headers["referrer-policy"], "same-origin");
-    assert.equal(
-      response.headers["strict-transport-security"],
-      "max-age=31536000; includeSubDomains",
-    );
+    assert.equal(response.headers["strict-transport-security"], "max-age=31536000");
     assert.match(
       String(response.headers["content-security-policy"] ?? ""),
       /frame-ancestors 'none'/u,
@@ -316,6 +317,17 @@ describe("website site core", () => {
       ),
       /Sign in with GitHub/u,
     );
+  });
+
+  it("takes reports but shows nobody anything while the session secret is missing", async () => {
+    const app = setup({ sessionSecret: "" });
+    const raw = new TextEncoder().encode(envelope(NOW));
+    const signed = signBody(PUSH_KEY, NOW, raw);
+    const headers = { "x-hail-time": signed.time, "x-hail-signature": signed.signature };
+    const put = await app.site({ method: "PUT", path: "/snapshot", headers, body: raw });
+    assert.equal(put.status, 204);
+    for (const path of ["/", "/sign-in", "/callback"])
+      assert.equal((await app.site({ method: "GET", path, headers: {} })).status, 503);
   });
 
   it("shows only a missing-view message and rejects foreign-origin sign-out", async () => {

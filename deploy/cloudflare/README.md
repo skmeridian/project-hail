@@ -19,6 +19,8 @@ Install Wrangler as a local, pinned development tool before deploying. From this
 
 To rotate the report secret, set `HAIL_WEBSITE_PUSH_SECRET_NEXT` to a new value, update the sender to use it, then move that value to `HAIL_WEBSITE_PUSH_SECRET` and remove the next setting after reports signed by the old value have stopped. The receiver accepts either usable value while both are set.
 
+Who may look is part of each report. An account taken off the list loses its view with the next report. While no report arrives, for example because the sender is down, the last one and its list stay in force for up to 24 hours. To end that at once, delete `HAIL_WEBSITE_SESSION_SECRET`: the site then shows nobody anything, but still takes reports. Set a new value after the next report has arrived. A new value alone is not enough, because the account could sign in again and see the old report.
+
 To take the site down, remove the Worker deployment and its Durable Object binding and delete the OAuth app. This also removes the stored report.
 
 This Worker has never been uploaded anywhere. The tests use fake runtime objects and do not contact GitHub or Cloudflare. It was tried once by hand in the local simulator of Wrangler with invented data: reports, views, refusals and signing out in a browser. Signing in with GitHub has not been tried.
