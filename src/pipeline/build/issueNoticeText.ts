@@ -14,16 +14,24 @@ export interface IssueNoticeInput {
   readonly plan: PlanAnswer | null;
   readonly ruling: {
     readonly concerns: readonly { readonly kind: string; readonly text: string }[];
+    readonly partNumber?: number;
   } | null;
   readonly tags: { readonly approve: string; readonly answer: string };
   readonly labelName: string;
+  /** The issue this one is a part of. */
+  readonly parentIssue: number | null;
+  readonly partIssues?: readonly {
+    readonly number: number;
+    readonly issue: number | null;
+    readonly linked: boolean;
+  }[];
 }
 
 const MAX_NOTICE = 6_000;
 const MAX_FIELD = 700;
 
 /** Make an untrusted value plain, bounded display text, never a Markdown block. */
-function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
+export function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
   const plain = defuseReferences(redact(value))
     .replace(/[\r\n\u2028\u2029]+/gu, " ")
     // No link, no picture, no block: what an outsider wrote must not look like Hail's own.
@@ -36,7 +44,7 @@ function field(value: string, tags: readonly string[], max = MAX_FIELD): string 
 }
 
 /** A name as code: nothing in it is Markdown, and no character of it is lost but a backtick. */
-function name(value: string, max = 200): string {
+export function name(value: string, max = 200): string {
   const plain = defuseReferences(redact(value))
     .replace(/[`\p{C}\u2028\u2029]+/gu, " ")
     .trim();
@@ -78,8 +86,9 @@ function shortPlan(plan: PlanAnswer | null, tags: readonly string[]): string[] {
   return lines;
 }
 
-function heading(state: BuildItemState): string {
+function heading({ state, reason }: IssueNoticeInput): string {
   if (state === "question") return "## A decision is needed";
+  if (state === "done" && reason === "build-split-done") return "## All parts are done";
   if (state === "done") return "## This issue is already done";
   if (state === "stopped") return "## This build stopped";
   return "## Issue build update";
@@ -87,6 +96,11 @@ function heading(state: BuildItemState): string {
 
 function action(input: IssueNoticeInput): string[] {
   if (input.state === "question") {
+    if (input.reason === "build-split-unsupported") {
+      return [
+        `Create the planned parts by hand, or write \`${input.tags.answer}\` followed by what should happen instead.`,
+      ];
+    }
     const approval =
       input.planNumber === 1 ? input.tags.approve : `${input.tags.approve} ${input.planNumber}`;
     const answer = `Write \`${input.tags.answer}\` followed by your answer. Hail then plans again with it.`;
@@ -94,11 +108,18 @@ function action(input: IssueNoticeInput): string[] {
       ? [`Write \`${approval}\` to approve this plan.`, answer]
       : [answer];
   }
+  if (input.state === "stopped" && input.parentIssue !== null) {
+    return [
+      `The parts behind it do not start. To plan the rest again, a maintainer removes the ${name(input.labelName, 100)} label from #${String(input.parentIssue)} and sets it again.`,
+    ];
+  }
   if (input.state === "stopped") {
     return [
       `A maintainer can remove the ${name(input.labelName, 100)} label and set it again to start a new round.`,
     ];
   }
+  if (input.reason === "build-split-done")
+    return ["Hail does not close this issue. Close it when nothing else is left to do."];
   if (input.state === "done") {
     const evidence = input.plan?.evidence ?? [];
     return [
@@ -122,7 +143,21 @@ function action(input: IssueNoticeInput): string[] {
 export function renderIssueNotice(input: IssueNoticeInput): string {
   const reason = explainReason(input.reason).sentence;
   const tags = [input.tags.approve, input.tags.answer];
-  const lines = [heading(input.state), "", reason];
+  const lines = [heading(input), "", reason];
+  if (input.reason === "build-split-created") {
+    const parts = input.partIssues ?? [];
+    if (parts.length > 0) {
+      lines.push(
+        "",
+        `Parts: ${parts.map(({ issue }) => (issue === null ? "not created" : `#${String(issue)}`)).join(", ")}.`,
+      );
+      if (parts.some(({ linked }) => !linked))
+        lines.push("Some of them may not show as parts here. Hail keeps their order itself.");
+    }
+  }
+  if (input.reason === "build-part-stopped" && input.ruling?.partNumber !== undefined) {
+    lines.push("", `Part ${String(input.ruling.partNumber)} stopped; later parts did not start.`);
+  }
   if (input.state === "question") {
     lines.push("", ...shortPlan(input.plan, tags));
     const concerns = input.ruling?.concerns ?? [];

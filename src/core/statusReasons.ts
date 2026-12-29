@@ -63,7 +63,18 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-ready": "The plan is ready to be built.",
   "build-retry-later": "The next attempt is not due yet.",
   "build-split": "The parts of the issue are being built.",
+  "build-split-created":
+    "The issue is too big for one pull request, so it is built in parts, one after the other.",
+  "build-part-waiting": "This part of a bigger issue waits for its turn.",
   "build-stopped": "The build of this issue was stopped.",
+  "build-split-unsupported":
+    "This issue is too big for one pull request, and Hail cannot create its parts on this code host.",
+  "build-split-paused": "The parent issue is read again before the next part is created.",
+  "build-part-missing": "The issue of a part is gone, so the parts behind it do not start.",
+  "build-part-row-conflict":
+    "The issue of a part is already used for something else, so the split stopped.",
+  "build-part-stopped": "One part of the issue stopped, so the parts behind it do not start.",
+  "build-split-done": "Every part of this issue is done.",
   "build-text-changed": "The issue text changed after the label, so a new label is needed.",
   "build-unsupported": "This code host cannot be asked about issues.",
   "issue-absent": "The issue is gone.",

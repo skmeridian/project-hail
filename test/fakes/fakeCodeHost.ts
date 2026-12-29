@@ -160,6 +160,9 @@ export class FakeCodeHost implements CodeHost {
   /** What happens as soon as the next write left, by operation. */
   private readonly sending = new Map<FakeOp, () => unknown>();
 
+  /** Stands around every write while it is set, so that a test can lose one before or after it is made. */
+  around: ((make: () => Promise<unknown>) => Promise<unknown>) | null = null;
+
   /** Runs `change` once, while the next `op` waits for its turn behind other writes. */
   whileWaiting(op: FakeOp, change: () => unknown): void {
     this.waits.set(op, change);
@@ -185,7 +188,9 @@ export class FakeCodeHost implements CodeHost {
         const after = this.sending.get(op);
         this.sending.delete(op);
         await after?.();
-        return (await Reflect.apply(write, service, args)) as unknown;
+        const make = async (): Promise<unknown> =>
+          (await Reflect.apply(write, service, args)) as unknown;
+        return this.around === null ? make() : this.around(make);
       };
     }
   }
@@ -698,6 +703,11 @@ export class FakeCodeHost implements CodeHost {
   /** The pull request as it is now, without recording a call. */
   peekPr(pr: PrRef): PullRequest {
     return this.world.prView(this.world.pr(pr));
+  }
+
+  /** The issues of a repository as they are now, without recording a call. */
+  peekIssues(repo: RepoRef): Issue[] {
+    return [...this.world.repo(repo).issues.values()].map(({ issue }) => copy(issue));
   }
 
   /** The comments on a target as they are now, without recording a call. */

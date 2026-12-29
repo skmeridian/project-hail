@@ -8,7 +8,7 @@ import { isRecord, reqInt } from "./json.js";
 import type { WritePacer } from "./pacing.js";
 
 /**
- * GitHub writes for the parts of an issue. Nothing calls this yet.
+ * GitHub writes for the parts of an issue. The split handler calls create and link.
  * The shapes were taken from GitHub's documentation and were not run on a host.
  *
  * Finding a marker lists issues Hail itself created
