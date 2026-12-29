@@ -147,6 +147,19 @@ function otherWorkflowOf(
   };
 }
 
+/** What the required checks said, before the settings let anything pass. Pure. */
+function resultsOf(
+  checks: ChecksVerdict["checks"],
+  queueOnly: readonly string[],
+): NonNullable<ChecksInput["results"]> {
+  if (checks.length === 0) return "none";
+  const rest = checks.filter(({ state }) => state !== "success");
+  if (rest.length === 0) return "success";
+  return rest.every(({ name, state }) => state === "skipped" && queueOnly.includes(name))
+    ? "success-or-queue"
+    : "other";
+}
+
 /** The checks module's verdict for the head of `pull`, from the results read just now. Pure. */
 export function checksInputOf(
   repo: RepoConfig,
@@ -154,7 +167,7 @@ export function checksInputOf(
   runs: Readable<readonly CheckRun[]>,
   host: Readable<RequiredChecks> | null = null,
 ): Omit<ChecksInput, "hostRules"> {
-  const { head, verdict, reason, transient, absent, waiting } = requiredChecksOf(
+  const { head, verdict, reason, transient, absent, waiting, checks } = requiredChecksOf(
     repo,
     pull.headSha,
     runs,
@@ -165,7 +178,7 @@ export function checksInputOf(
   const unread = stated?.unread ?? null;
   const unevaluated = reason === "required-workflow" || reason === "unknown-rule";
   return {
-    ...{ head, verdict, reason },
+    ...{ head, verdict, reason, results: resultsOf(checks, repo.checks.queue_only) },
     ...(unbound === null ? {} : { unbound }),
     ...(transient === true ? { transient } : {}),
     ...(waiting.some((check) => check.awaitsPerson) ? { awaitsPerson: true } : {}),

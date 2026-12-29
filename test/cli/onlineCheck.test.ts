@@ -52,6 +52,28 @@ const texts = (issues: OnlineFindings["notes"]) =>
   issues.map(({ path, message }) => `${path}: ${message}`).join("\n");
 
 describe("what the code host says about a trial", () => {
+  it("doubts a check for the merge queue alone that never succeeded there", async () => {
+    const repo = { checks: { queue_only: ["ran", "skipped", "absent"] } };
+    const host = goodHost();
+    const at = host.repoRef(SLUG);
+    assert.match(texts((await ask(host, { repo })).warnings), /queue_only: has no effect/u);
+    host.enableMergeQueue(at, "main");
+    const tip = "c".repeat(40);
+    host.setBranch(at, "main", tip);
+    for (const [name, conclusion] of [
+      ["ran", "success"],
+      ["skipped", "skipped"],
+    ] as const) {
+      host.setCheck(at, tip, { name, status: "completed", conclusion, headSha: tip });
+    }
+    const said = texts((await ask(host, { repo })).warnings);
+    assert.doesNotMatch(said, /queue_only\[0\]/u);
+    assert.match(said, /queue_only\[1\]: did not succeed on the newest commit/u);
+    assert.match(said, /queue_only\[2\]: did not succeed/u);
+    host.fail("checks.atCommit", "forbidden");
+    assert.match(texts((await ask(host, { repo })).warnings), /could not be compared .*forbidden/u);
+  });
+
   it("finds nothing wrong with a repository that is set up, and only reads", async () => {
     const host = goodHost();
     const { problems, warnings, notes } = await ask(host);

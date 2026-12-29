@@ -17,16 +17,17 @@
 - A waiver (`RuleWaiver`) lifts one rule for one pull request at one head until it expires. This module only consumes waivers; granting, authorising (action `waive`, plus `mayWaiveRule`) and storing them belongs to the command and storage code.
 - `rules/params.ts` is mirrored by the configuration module's `rules` section, which may not import this module; a test compares the two, so a change to a rule's parameters is made in both places.
 
-| File         | What it provides                                                                                                                 |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `types.ts`   | `PolicyDefinition`, the rule types, `PolicyApi`, `LoadedPolicy`, `PolicyFault`                                                   |
-| `define.ts`  | `definePolicy`, `validatePolicy`, the `policyApi` instance                                                                       |
-| `paths.ts`   | Glob matching over changed paths                                                                                                 |
-| `guard.ts`   | `callRule` (isolation and fail-closed calls), `faultBlocker`                                                                     |
-| `compose.ts` | `composeGate`, `guardPredicate`                                                                                                  |
-| `rules.ts`   | `reviewLimits`, `skipDecision`, `riskyChanges`, `riskyChangePredicate`, notices                                                  |
-| `load.ts`    | `loadPolicies`, `toSpecifier`                                                                                                    |
-| `list.ts`    | `formatPolicyList`, the text of `hail policy list`                                                                               |
-| `rules/`     | The optional rules catalogue: `RULE_PARAMS`, `RULE_CATALOGUE`, `evaluateRule`, `toRulePredicates`, `RuleWaiver`, `ruleReference` |
+| File            | What it provides                                                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`      | `PolicyDefinition`, the rule types, `PolicyApi`, `LoadedPolicy`, `PolicyFault`                                                   |
+| `define.ts`     | `definePolicy`, `validatePolicy`, the `policyApi` instance                                                                       |
+| `paths.ts`      | Glob matching over changed paths                                                                                                 |
+| `guard.ts`      | `callRule` (isolation and fail-closed calls), `faultBlocker`                                                                     |
+| `compose.ts`    | `composeGate`, `guardPredicate`                                                                                                  |
+| `rules.ts`      | `reviewLimits`, `skipDecision`, `riskyChanges`, `riskyChangePredicate`, notices                                                  |
+| `buildProof.ts` | `buildProofPredicate`: what a pull request that Hail built still has to prove, by the required checks or by a person             |
+| `load.ts`       | `loadPolicies`, `toSpecifier`                                                                                                    |
+| `list.ts`       | `formatPolicyList`, the text of `hail policy list`                                                                               |
+| `rules/`        | The optional rules catalogue: `RULE_PARAMS`, `RULE_CATALOGUE`, `evaluateRule`, `toRulePredicates`, `RuleWaiver`, `ruleReference` |
 
 Status: implemented as a library with unit tests. The catalogue is read from the `rules` section of the configuration and documented in [docs/rules.md](../../docs/rules.md), which a test compares with `ruleReference`; `hail worker` puts its rules in the merge gate. Plugins are not composed yet; see [docs/policy.md](../../docs/policy.md).

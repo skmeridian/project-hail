@@ -31,6 +31,7 @@ import { comparedBase, readBase } from "./baseFacts.js";
 import type { Scope } from "./common.js";
 import { readActivity, readChain } from "./externalChain.js";
 import { readMergeability } from "./baseDrift.js";
+import { readBuildOpen } from "./buildOpen.js";
 import { seated } from "./externalSeat.js";
 import { afterMove, baseMove } from "./baseMoved.js";
 import { baseChange } from "./baseSeen.js";
@@ -507,6 +508,9 @@ export async function readGateFacts(
   ]);
   // One read for the holds and for the reviewers.
   const listed = Promise.resolve().then(() => host.comments.list({ kind: "pr", ...ref }));
+  const built = await attempt(() => readBuildOpen(deps, scope, pull));
+  // Unread: it can be one that has something to prove.
+  const proves = !built.ok || (built.value?.length ?? 0) > 0;
   const [approval, standing, mergeability, checks, talk, bodyTrust, internalVerdict, activity] =
     await Promise.all([
       attempt(() => host.reviews.approvals(ref)),
@@ -515,7 +519,7 @@ export async function readGateFacts(
         const starting = await requestsThatStart(deps, scope, threadKey, pull);
         return { requests, startsFixer: starting.length > 0 };
       }),
-      attempt(() => readMergeability(host, pull, facts.needsUpToDate?.(repo) ?? true)),
+      attempt(() => readMergeability(host, pull, proves || (facts.needsUpToDate?.(repo) ?? true))),
       attempt(async () => {
         const compared = comparedBase(pull.baseBranch, facts.baseBranches(repo));
         return currentChecks(await host.checks.atCommit(repo, head, compared), head);
@@ -573,7 +577,7 @@ export async function readGateFacts(
     return reading.verdict.kind === "waiting" && reading.due.length > 0 ? null : reading.verdict;
   });
 
-  const asked = deps.facts.asksForApproval?.(repo) ?? true;
+  const asked = proves || (deps.facts.asksForApproval?.(repo) ?? true);
   const roles = asked ? await approverRoles(deps, scope, pull, approval) : ROLES_NOT_ASKED;
   const approvals = afterMove(approval, await baseMove(deps, threadKey, pull));
 
@@ -694,6 +698,9 @@ export async function readGateFacts(
       vulnerabilities: scans.vulnerabilities,
       ...(baseChanges === undefined ? {} : { baseChanges, acceptedBaseLoss }),
       budget: budgetInput,
+      ...(built.ok && built.value === null
+        ? {}
+        : { buildOpen: built.ok ? readable(built.value ?? []) : built }),
       ...{ base, pendingInstruction },
       newComments: heard.ok ? readable(pendingOf(heard.value)) : heard,
       externalLate,

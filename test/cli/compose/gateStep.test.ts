@@ -145,6 +145,24 @@ describe("checksInputOf", () => {
     assert.deepEqual([other.verdict, other.awaitsPerson], ["green", undefined]);
   });
 
+  it("says what the required checks really said, whatever the settings let pass", () => {
+    const at = { headSha: HEAD, sourceId: "15368", status: "completed" } as const;
+    const said = (conclusion: "success" | "skipped" | "neutral", queue_only: string[]) =>
+      verdict(
+        { checks: { ...bound.checks, skipped_passes: true, queue_only } },
+        { ok: true, value: [{ ...at, name: "build", conclusion }] },
+      );
+    assert.equal(said("success", []).results, "success");
+    assert.deepEqual(
+      [said("skipped", []).verdict, said("skipped", []).results],
+      ["green", "other"],
+    );
+    assert.equal(said("skipped", ["build"]).results, "success-or-queue");
+    assert.equal(said("neutral", ["build"]).results, "other");
+    const none = verdict({ checks: { allow_no_checks: true } }, { ok: true, value: [run()] });
+    assert.deepEqual([none.verdict, none.results], ["green", "none"]);
+  });
+
   it("is green only for a passing result at this head from the bound producer", () => {
     assert.equal(verdict(bound, { ok: true, value: [run()] }).verdict, "green");
     const other = verdict(bound, { ok: true, value: [run({ sourceId: "999" })] });
