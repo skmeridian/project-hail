@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderPlannerPrompt } from "../../../src/pipeline/handlers/planPrompt.js";
-import type { PlanComment } from "../../../src/pipeline/handlers/planPrompt.js";
+import type { PlanComment } from "../../../src/pipeline/build/brief.js";
 
 const at = "2026-12-28T12:00:00Z";
 
