@@ -10,7 +10,7 @@ import {
   RunnersPausedError,
   TransientError,
 } from "../../core/types.js";
-import { assignFromStore, assignmentLogEvent } from "../../runners/assignment.js";
+import { chooseFromStore, loggedChoice, wantedLabels } from "../../runners/choice.js";
 import { exhaustionEventFor } from "../../runners/breakers.js";
 import { BUDGET_PAUSE } from "../exhaustion.js";
 import { enforcementTable, trustedRepoConfigTable } from "../../runners/registry.js";
@@ -18,6 +18,7 @@ import type {
   AssignmentDecision,
   Bar,
   CapabilityProfile,
+  RoleAssignment,
   RunResult,
   Runner,
 } from "../../runners/types.js";
@@ -93,6 +94,8 @@ export interface Ticket {
   readonly runner: Runner;
   /** Whose turn in the rotation the run uses. */
   readonly turnOf: string;
+  /** The label-resolved assignment used by this turn, also used for exhaustion candidates. */
+  readonly assignment: RoleAssignment;
   readonly model?: string;
   readonly effort?: string;
 }
@@ -138,6 +141,7 @@ type TurnDeps = Pick<
   | "onExhaustion"
   | "hostName"
   | "transcriptFor"
+  | "trustedLabels"
 >;
 
 /**
@@ -184,7 +188,7 @@ export async function openTicket(
   const busy: string[] = [];
   let refusals = 0;
   for (;;) {
-    const decision = await decide(deps, input, busy);
+    const { decision, assignment } = await decide(deps, input, busy);
     if (decision.kind === "halt") return decision;
     const runner = deps.runners.get(decision.runnerId);
     if (runner === undefined) {
@@ -199,10 +203,13 @@ export async function openTicket(
       input.log.event("assignment.reads-outside", { role, runner: runner.id, refusal });
       return { kind: "reads-outside", refusal };
     }
+    // The row stores the model and the effort this run uses. Null effort: nobody
+    // named one. An older row, from before the column, is null too and shows nothing.
     const model = decision.model ?? runner.defaults.model;
+    const effort = decision.effort ?? runner.defaults.effort ?? null;
     const transcriptPath = deps.transcriptFor({ threadKey, role });
     const run: NewAgentRun = {
-      ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null },
+      ...{ jobId: input.jobId, threadKey, role, runner: runner.id, model: model ?? null, effort },
       ...{ host: deps.hostName, resultPath: null, transcriptPath },
     };
     const account = deps.accountOf(runner.id);
@@ -222,7 +229,7 @@ export async function openTicket(
     if (!reserved.ok) {
       await deps.runs.finish(row.id, { state: "exited", exitCode: null, failure: "budget" });
       const { status } = reserved;
-      const subject = { threadKey, role, runner: runner.id };
+      const subject = { threadKey, role, runner: runner.id, assignment };
       if (!(await deps.onExhaustion({ kind: "budget", status }, subject))) {
         return { kind: "budget", status };
       }
@@ -236,6 +243,7 @@ export async function openTicket(
       reservationId: reserved.reservation.id,
       runner,
       turnOf: decision.turnOf,
+      assignment,
       ...(model === undefined ? {} : { model }),
       ...(decision.effort === undefined ? {} : { effort: decision.effort }),
     };
@@ -254,9 +262,21 @@ async function decide(
   deps: TurnDeps,
   input: TurnInput,
   busy: readonly string[],
-): Promise<Exclude<AssignmentDecision, { kind: "paused" }>> {
+): Promise<{
+  readonly decision: Exclude<AssignmentDecision, { kind: "paused" }>;
+  readonly assignment: RoleAssignment;
+}> {
   const { role, threadKey, repo } = input;
-  const decision = await assignFromStore(deps.breakers, { threadKey, repo }, input.now, {
+  const wanted = wantedLabels(input.settings.assignment);
+  let labels: readonly string[] | null = null;
+  if (wanted.length > 0) {
+    try {
+      labels = (await deps.trustedLabels?.(input.threadKey, input.role, wanted)) ?? null;
+    } catch {
+      labels = null;
+    }
+  }
+  const choice = await chooseFromStore(deps.breakers, { threadKey, repo }, input.now, {
     assignment: input.settings.assignment,
     turns: input.turns,
     bars: input.bars,
@@ -267,15 +287,18 @@ async function decide(
     ),
     repoConfigTrusted: input.repoConfigTrusted,
     busy,
+    labels,
   });
+  const { decision } = choice;
+  const assignment = choice.assignment;
   // The place of a busy agent becomes free by itself, so an agent that is kept away does not stand in for it.
   if (decision.kind !== "run" && busy.length > 0) throw accountBusy(input, busy);
   if (decision.kind === "run" && decision.waived !== undefined) {
     const { runnerId: runner, waived: setting } = decision;
     input.log.event("assignment.same-agent", { role, runner, setting });
   }
-  const logged = assignmentLogEvent(role, decision);
-  if (logged !== null) input.log.event(logged.event, logged.fields);
+  const logged = loggedChoice(role, choice);
+  input.log.event(logged.event, logged.fields);
   if (decision.kind === "paused") {
     const { held, retryAt } = decision;
     // A time that has passed and still pauses is a probe nobody made: it does not end by itself.
@@ -286,7 +309,7 @@ async function decide(
       ends && held?.some(({ reason, until }) => reason === BUDGET_PAUSE && until !== null) === true;
     throw new NoAgentNowError(decision.reason, retryAt, { untilReset });
   }
-  return decision;
+  return { decision, assignment };
 }
 
 /**
@@ -404,7 +427,12 @@ export async function runTurn(
       : exhaustionEventFor(ticket.runner.id, failure, ticket.runner.local);
     if (event !== null) {
       const { threadKey, role } = input;
-      await deps.onExhaustion(event, { threadKey, role, runner: ticket.runner.id });
+      await deps.onExhaustion(event, {
+        threadKey,
+        role,
+        runner: ticket.runner.id,
+        assignment: ticket.assignment,
+      });
       ticket = undefined;
       continue;
     }

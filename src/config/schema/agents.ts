@@ -119,6 +119,31 @@ const directAgent = z.strictObject({
 /** One configured agent (runner). */
 export const agent = z.discriminatedUnion("type", [cliAgent, directAgent]);
 
+/** One backup: an agent id, or an agent with its own model and effort. */
+const failoverEntry = z.union([
+  text,
+  z.strictObject({
+    agent: text,
+    model: text.optional(),
+    effort: z.enum(EFFORT_LEVELS).optional(),
+  }),
+]);
+
+/**
+ * The first rule whose labels include one label on the pull request replaces
+ * the fields it sets. A rule that names agents and no model does not keep the
+ * role's model, and it has no pin. It keeps the role's effort, and the role's
+ * failover when it names none. A rule that names no agents keeps the role's
+ * model, pin and failover unless it sets its own.
+ */
+const whenRule = z.strictObject({
+  labels: z.array(text).min(1),
+  agents: z.array(text).min(1).optional(),
+  model: text.optional(),
+  effort: z.enum(EFFORT_LEVELS).optional(),
+  failover: z.array(failoverEntry).optional(),
+});
+
 /** Which agents hold a seat, and how they take turns. Shared by the roles and by a reviewer that is an agent. */
 export const staffing = {
   /** Agent ids in order of preference; rotation walks this list. */
@@ -127,14 +152,19 @@ export const staffing = {
   rotate_every_rounds: count.default(0),
   /** Always use this agent (rotation off). */
   pinned: text.optional(),
-  /** Agents to try, in order, when the chosen one is paused or out of budget. */
-  failover: z.array(text).default([]),
+  /** Agents to try, in order, when the chosen one is paused or out of budget. An id, or `{ agent, model, effort }`. */
+  failover: z.array(failoverEntry).default([]),
   /** The weakest enforcement the role accepts. */
   min_enforcement: z.enum(ENFORCEMENT_LEVELS).optional(),
   /** Per-role overrides of the agent's own settings. */
   model: text.optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
 };
+
+/** One failover entry as the loader returns it. */
+export type FailoverEntry = z.output<typeof failoverEntry>;
+/** One `when` rule as the loader returns it. */
+export type WhenRule = z.output<typeof whenRule>;
 
 /** How one role is staffed. */
 const role = z.strictObject({
@@ -145,6 +175,8 @@ const role = z.strictObject({
    * asked for; the role pauses instead), yes for the others.
    */
   allow_downgrade: z.boolean().optional(),
+  /** Ordered. The first rule with a matching label wins. */
+  when: z.array(whenRule).default([]),
 });
 
 /** The roles an agent runs under. `external`: every agent reviewer of the repository. */
@@ -152,8 +184,10 @@ export const AGENT_ROLES = ["review", "fix", "resolve", "external"] as const;
 
 /**
  * Who does what. The capability profile of each role is fixed, not
- * configurable: `review` is always read-only, `fix` and `resolve` always
- * write only inside the workspace. No role can push or reach the code host.
+ * configurable: `review` and `plan` are always read-only, `fix`, `resolve`
+ * and `build` always write only inside the workspace. No role can push or
+ * reach the code host. Nothing runs `plan` or `build` yet. Omitted, `plan`
+ * uses the `review` assignment and `build` uses the `fix` assignment.
  */
 export const roles = z
   .strictObject({
@@ -161,5 +195,9 @@ export const roles = z
     fix: role.optional(),
     /** Resolves real content conflicts. Omitted: the `fix` assignment is used. */
     resolve: role.optional(),
+    /** Reads only. Omitted: the `review` assignment is used. Nothing runs it yet. */
+    plan: role.optional(),
+    /** Writes only inside its workspace. Omitted: the `fix` assignment is used. Nothing runs it yet. */
+    build: role.optional(),
   })
   .prefault({});

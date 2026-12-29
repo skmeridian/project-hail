@@ -54,6 +54,42 @@ const RUN = {
   onProcessLeft: () => undefined,
 };
 
+test("a ticket stores the effort with the model, and logs the rule in the operator's spelling", async () => {
+  const w = world();
+  const review = reviewRole(w);
+  const settings = {
+    ...review,
+    assignment: {
+      ...review.assignment,
+      model: "example-large",
+      effort: "high",
+      when: [{ labels: ["bug"], agents: ["alpha"] }],
+    },
+  };
+  const deps = {
+    ...agentStepDeps(w.deps),
+    trustedLabels: () => Promise.resolve(["Bug"]),
+  };
+  const ticket = await openTicket(deps, turn(w, { settings }));
+  assert.ok(!("kind" in ticket));
+  const chosen = w.log.events.find((entry) => entry.name === "assignment.chosen");
+  assert.equal(chosen?.fields["runner"], "alpha");
+  const reason = chosen?.fields["reason"];
+  assert.ok(typeof reason === "string");
+  assert.match(reason, /label bug/u);
+  assert.doesNotMatch(reason, /Bug/u);
+  assert.equal(w.runs.started[0]?.model, "alpha-model");
+  assert.equal(w.runs.started[0]?.effort, "high");
+});
+
+test("a run that names no effort stores none", async () => {
+  const w = world();
+  const ticket = await openTicket(agentStepDeps(w.deps), turn(w));
+  assert.ok(!("kind" in ticket));
+  assert.equal(w.runs.started[0]?.effort, null);
+  assert.equal(w.runs.started[0]?.model, "alpha-model");
+});
+
 test("a ticket records the run before it reserves, and reserves before anything runs", async () => {
   const w = world();
   const ticket = await openTicket(agentStepDeps(w.deps), turn(w));

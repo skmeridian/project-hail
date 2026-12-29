@@ -84,6 +84,9 @@ const COMMON_NAMES = new Set([
   "max_attempts",
   // Also a type of rule in a GitHub ruleset, which the host's rules are read by.
   "max_file_size",
+  // The new roles, and an adapter mode of the same words. Nothing runs the roles.
+  "plan",
+  "build",
 ]);
 
 /**

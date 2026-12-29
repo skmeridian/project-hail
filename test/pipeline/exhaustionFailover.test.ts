@@ -74,6 +74,7 @@ describe("failover after exhaustion, through assignment", () => {
       runnerId: "local",
       turnOf: "hosted",
       failoverFrom: "hosted",
+      source: "failover",
     });
     // And it stays that way on a later run, until the breaker ends.
     const later = new Date(NOW.getTime() + 5 * 60_000);
@@ -119,6 +120,7 @@ describe("failover after exhaustion, through assignment", () => {
         runnerId: "local",
         turnOf: "hosted",
         failoverFrom: "hosted",
+        source: "failover",
       });
 
       assert.equal(await store.close("runner", "hosted", "alice"), true);
