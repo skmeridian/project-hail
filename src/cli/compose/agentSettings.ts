@@ -314,6 +314,7 @@ export function toBuildSettings(repo: RepoConfig): BuildSettings {
     unreadWaitMs: parseDuration(build.unread_wait),
     protectedPaths: fix.protected_paths,
     concerns: build.ask_first,
+    neverDocumentation: build.never_documentation,
     rules: {
       ...{ maxChangedLines: limits.pr.max_changed_lines.max, maxFiles: limits.pr.max_files.max },
       ...{ maxShare: build.max_share, maxParts: build.max_parts },

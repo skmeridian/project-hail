@@ -29,6 +29,7 @@ import { PROMPT_FILES } from "../../pipeline/prompts.js";
 import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
 import { leavePlanning } from "../../core/buildSlot.js";
 import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
+import { buildAnswerStore } from "../../pipeline/stores/buildAnswers.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { isSelf } from "../../pipeline/trust.js";
 import type { StoredBodyState } from "../../pipeline/trust.js";
@@ -57,6 +58,8 @@ import {
   toFixSettings,
   toBuildSettings,
   toPlanSettings,
+  toRoleAssignment,
+  toRoleSettings,
   toResolverSettings,
 } from "./agentSettings.js";
 import type { BudgetedRole } from "./agentSettings.js";
@@ -289,6 +292,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
   const decider = await readPrompt(PROMPT_FILES.decider);
   const resolver = await readPrompt(PROMPT_FILES.resolver);
   const planner = await readPrompt(PROMPT_FILES.planner);
+  const builder = await readPrompt(PROMPT_FILES.builder);
   const identity = commitIdentity(config);
   const git = new GitRunner({ exec: new NodeExec(), hostEnv: env });
   const gitVersion = await git.text(["--version"], { cwd: layout.hostRoot });
@@ -560,6 +564,39 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       items: createPgBuildItemStore(db),
       leavePlanning: (input) => leavePlanning(db, input),
     },
+    ...(Object.values(config.repos).some(
+      (repo) => repo.build.enabled && repo.roles.build !== undefined,
+    )
+      ? {
+          building: {
+            settingsFor: (repo) => {
+              const found = repoOf(repo);
+              const role = found?.roles.build;
+              if (
+                found === null ||
+                found === undefined ||
+                !found.build.enabled ||
+                role === undefined
+              )
+                return null;
+              return toRoleSettings(
+                config,
+                toRoleAssignment("build", "workspace-write", role),
+                builder,
+                bytes(found.review.max_diff_size),
+                found.instructions,
+              );
+            },
+            checkouts: composed.buildCheckouts,
+            answers: (of, runId) => buildAnswerStore(new PgPlanAnswers(db), of, runId),
+            corrections: (repo) => repoOf(repo)?.build.corrections ?? 0,
+            maxChangedLines: (repo) => {
+              const found = repoOf(repo);
+              return found?.limits.pr.max_changed_lines.max ?? 0;
+            },
+          },
+        }
+      : {}),
     unpushedCheckouts: {
       acquire: async (request) => {
         refuseUnpushed(request.pull.ref.repo);

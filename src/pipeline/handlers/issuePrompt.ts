@@ -10,6 +10,7 @@ import { MAX_ESTIMATED_LINES } from "../protocol/build.js";
 import { MAX_ITEMS, MAX_LINE_CHARS, MAX_TEXT_CHARS } from "../protocol/schemas.js";
 import type { ParsedResult, PlanAnswer } from "../types.js";
 import type { TrustedInstructions } from "./ports.js";
+import { checkOutputRoom } from "./fixPrompt.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import { repoInstructionParts } from "./repoInstructions.js";
 
@@ -105,7 +106,18 @@ export interface PlanPromptInput {
 /** What a build prompt is built from. */
 export interface BuildPromptInput extends PlanPromptInput {
   readonly plan: AcceptedPlan;
+  /** Why the host did not take the earlier commits, which are still in the workspace. */
+  readonly failed?: { readonly code: BuildCorrection; readonly output: string };
 }
+
+/** What the agent may correct. */
+export type BuildCorrection = "build-checks-failed" | "build-not-proven";
+const FAILED: Readonly<Record<BuildCorrection, string>> = {
+  "build-checks-failed":
+    "The repository's checks fail with your commits and pass without them. Their output:",
+  "build-not-proven":
+    "No test shows that the change does what the plan asks: it has to fail without your change and pass with it. The host found:",
+};
 
 /** A rendered issue prompt, plus the maintainer comments size left out. */
 export interface IssuePrompt extends RenderedPrompt {
@@ -336,6 +348,29 @@ export function renderPlanPrompt(input: PlanPromptInput): IssuePrompt {
   return render(input, issueBlocks(input.issue));
 }
 
+/** The end of `text`, from the start of a line when there is one in reach. */
+function endOf(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = text.slice(text.length - Math.max(0, max));
+  const line = end.indexOf("\n");
+  return line >= 0 && line < end.length / 2
+    ? end.slice(line + 1)
+    : end.replace(/^[\udc00-\udfff]/u, "");
+}
+
+const LEFT_OUT = "[the beginning of the output is left out]\n";
+
+/** What failed stands at the end of an output, so its beginning is what is left out. `room` is what the plan left over. */
+function failedBlocks({ failed, maxDataChars }: BuildPromptInput, room: number): DataBlock[] {
+  if (failed === undefined) return [];
+  const maxChars = Math.min(checkOutputRoom(maxDataChars), room);
+  const head = `${FAILED[failed.code]}\n`;
+  const output = failed.output.replace(/\r\n?/gu, "\n");
+  const whole = head.length + output.length <= maxChars;
+  const shown = whole ? output : LEFT_OUT + endOf(output, maxChars - head.length - LEFT_OUT.length);
+  return [{ kind: "failed-host-check", text: head + shown, maxChars }];
+}
+
 /**
  * Renders the builder's prompt.
  *
@@ -360,6 +395,7 @@ export function renderBuildPrompt(input: BuildPromptInput): BuildPromptResult {
       input,
       [
         { kind: "accepted-plan", text: plan, maxChars: ACCEPTED_PLAN_CAP },
+        ...failedBlocks(input, budget - plan.length),
         ...issueBlocks(input.issue),
       ],
       planRun(input.plan),

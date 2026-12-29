@@ -17,6 +17,7 @@ interface Given {
   readonly judged?: FixPushOutcome;
   readonly paths?: readonly string[] | null;
   readonly added?: readonly string[];
+  readonly shortened?: readonly string[];
   readonly checks?: CheckRun;
   readonly runs?: Readonly<Record<string, readonly [TestRun, TestRun]>>;
   readonly text?: string | null;
@@ -50,7 +51,13 @@ function ports(given: Given = {}) {
         ),
     },
     changed: (commit) =>
-      seen("changed", commit, paths === null ? null : { paths, added: given.added ?? [] }),
+      seen(
+        "changed",
+        commit,
+        paths === null
+          ? null
+          : { paths, added: given.added ?? [], shortened: given.shortened ?? [] },
+      ),
     holds: (files) => Promise.resolve(files.includes("src/price.ts") ? [HOLD] : []),
     surroundings: (files) =>
       Promise.resolve({
@@ -123,6 +130,24 @@ describe("the host's checks of a built commit", () => {
     const weak = await ask({ runs: { [TEST.file]: ["passed", "passed"] } });
     assert.ok(weak.result.kind === "again");
     assert.equal(weak.result.code, "build-not-proven");
+  });
+
+  it("holds a change of tests only that takes lines out of one", async () => {
+    const paths = ["test/widget.test.ts"];
+    const added = await ask({ paths });
+    assert.ok(added.result.kind === "good");
+    assert.deepEqual([added.result.proof.outcome, added.result.holds], ["exempt", []]);
+    const cut = await ask({ paths, shortened: paths });
+    assert.ok(cut.result.kind === "good");
+    assert.deepEqual(cut.result.holds, [
+      {
+        kind: "concern",
+        text: "It changes only tests and takes lines out of one. (test/widget.test.ts)",
+      },
+    ]);
+    const proven = await ask({ paths: [...paths, "src/widget.ts"], shortened: paths });
+    assert.ok(proven.result.kind === "good");
+    assert.deepEqual(proven.result.holds, [], "a test proves this one");
   });
 
   it("needs one test that proves it, among all that were named", async () => {

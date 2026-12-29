@@ -5,6 +5,8 @@ import type { BuildAnswer, ParsedResult, ProvingTest } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import type { BuildCheckResult, BuildHold } from "./buildCheck.js";
 import { keptAnswer, PlanStoppedError } from "./planRun.js";
+import type { BuildCorrection } from "./issuePrompt.js";
+import type { TurnCount } from "./issueTurn.js";
 import type { PlanStop, PlanTurn } from "./planRun.js";
 
 type BadAnswer = Extract<ParsedResult<never>, { readonly ok: false }>;
@@ -15,7 +17,7 @@ export type BuildQuestion =
   /** Its last answer had no result that can be read. */
   | { readonly kind: "repair"; readonly problem: BadAnswer; readonly raw: string }
   /** The host's checks did not pass. `tell` can hold output of the repository's code: untrusted text. */
-  | { readonly kind: "correct"; readonly code: string; readonly tell: string };
+  | { readonly kind: "correct"; readonly code: BuildCorrection; readonly tell: string };
 
 /** A paid answer together with the work it speaks of. */
 export interface StoredBuildAnswer {
@@ -53,6 +55,8 @@ export type BuildEnd =
    * with a check that always runs out of time: the caller limits how long.
    */
   | { readonly kind: "unchecked"; readonly code: string }
+  /** The base is not in the default branch's history any more. What was stored for it is of no use. */
+  | { readonly kind: "base-gone" }
   /** Nothing about the issue: try again later. A stored answer is then used again. */
   | { readonly kind: "interrupted"; readonly code: string };
 
@@ -72,24 +76,27 @@ export interface BuildRunPorts {
    * yet to be counted in, so the caller limits how many of them it allows.
    */
   readonly began: () => Promise<void>;
+  /** Takes the last `began` back: no model started. */
+  readonly notBegun: () => Promise<void>;
   /** Replaces the stored answer, in one statement. */
   readonly storeAnswer: (answer: StoredBuildAnswer) => Promise<void>;
   /** Puts exactly this kept work into the checkout. False: it is gone or does not apply. */
   readonly resume: (work: string) => Promise<boolean>;
   /**
-   * Calls `spend` when an agent, a budget and a checkout are there, right
-   * before the agent starts: a pause spends nothing, and a crash during the
-   * turn does. Throws {@link PlanStoppedError} when the run was ended because
+   * Counts the turn when an agent, a budget and a checkout are there, right
+   * before the agent starts, and takes it back when certainly no model
+   * started: a pause and an overload spend nothing, a crash during the turn
+   * does. Throws {@link PlanStoppedError} when the run was ended because
    * the issue was withdrawn, closed, held or changed.
    */
-  readonly ask: (question: BuildQuestion, spend: () => Promise<void>) => Promise<PlanTurn>;
+  readonly ask: (question: BuildQuestion, count: TurnCount) => Promise<PlanTurn>;
   /**
    * Commits what the agent left in the tree and names the head. Null: the
    * files are those of the base. Throws when a process may still write there.
    */
   readonly commit: () => Promise<string | null>;
-  /** Looks for secrets in everything the commit adds. */
-  readonly holdsSecret: (commit: string) => Promise<boolean>;
+  /** Looks for secrets in everything the commits add. `incomplete`: not all of it could be scanned. */
+  readonly secrets: () => Promise<"none" | "found" | "incomplete">;
   /** Stores the work as a patch outside the checkout. */
   readonly keep: () => Promise<KeptWork>;
   readonly check: (commit: string, tests: readonly ProvingTest[]) => Promise<BuildCheckResult>;
@@ -119,7 +126,7 @@ export interface BuildRunInput {
  * - Corrections and the one repair are counted in the stored answer before
  *   the turn begins. So an attempt pays for a limited number of turns, however
  *   often it is interrupted.
- * - Work with a secret in it is stored nowhere.
+ * - Work with a secret in it, or that could not be scanned, is stored nowhere.
  * - Every check sees the commit that is saved. After another turn all of them
  *   run again for the new one.
  * - The person's word is read last, right before the result is saved.
@@ -139,8 +146,10 @@ async function cleanCommit(
   ports: BuildRunPorts,
 ): Promise<{ readonly commit: string | null } | { readonly end: BuildEnd }> {
   const commit = await ports.commit();
-  if (commit === null || !(await ports.holdsSecret(commit))) return { commit };
-  return { end: { kind: "refused", code: "build-secret-found", rules: [] } };
+  const secrets = commit === null ? "none" : await ports.secrets();
+  if (secrets === "none") return { commit };
+  const code = secrets === "found" ? "build-secret-found" : "build-scan-incomplete";
+  return { end: { kind: "refused", code, rules: [] } };
 }
 
 type Asked =
@@ -158,12 +167,16 @@ async function ask(
     corrections: (before?.corrections ?? 0) + (question.kind === "correct" ? 1 : 0),
     repairs: (before?.repairs ?? 0) + (question.kind === "repair" ? 1 : 0),
   };
-  const spend = async (): Promise<void> => {
-    await (before === null ? ports.began() : ports.storeAnswer({ ...before, ...spent }));
-  };
+  const count: TurnCount =
+    before === null
+      ? { begin: () => ports.began(), undo: () => ports.notBegun() }
+      : {
+          begin: () => ports.storeAnswer({ ...before, ...spent }),
+          undo: () => ports.storeAnswer(before),
+        };
   let turn: PlanTurn | PlanStoppedError;
   try {
-    turn = await ports.ask(question, spend);
+    turn = await ports.ask(question, count);
   } catch (error) {
     if (!(error instanceof PlanStoppedError)) throw error;
     turn = error;
@@ -177,6 +190,7 @@ async function ask(
   const kept: KeptWork = clean.commit === null ? { kind: "kept", work: null } : await ports.keep();
   if (turn instanceof PlanStoppedError) return { end: { kind: "stopped", reason: turn.reason } };
   if (turn.kind === "failed") {
+    if (turn.reason === "base-moved") return { end: { kind: "base-gone" } };
     const kind = turn.transient ? "interrupted" : "failed";
     return {
       end: { kind, code: turn.transient ? "build-agent-interrupted" : "build-agent-failed" },

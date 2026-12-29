@@ -112,7 +112,7 @@ export interface CheckoutPortOptions {
   hostGitFor(repo: RepoRef): HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save"> &
-    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take" | "entry">>;
   /** What the size limits of a repository leave out. */
   sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   /** Where the commit of a shadow run is kept. */
@@ -719,7 +719,7 @@ export interface ComposeCheckoutsInput {
   readonly forges: Pick<ForgeRegistry, "get">;
   readonly tracker: ResourceTracker;
   readonly artifacts: Pick<ArtifactStore, "save"> &
-    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take" | "entry">>;
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
   readonly buildResults?: BuildResultStore;
   readonly clock: Clock;

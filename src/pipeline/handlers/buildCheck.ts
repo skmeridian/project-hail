@@ -3,15 +3,16 @@ import { addedModuleNeeded } from "../build/addedModules.js";
 import { judgeProof } from "../build/judgeProof.js";
 import type { ProofFacts, ProofRuling } from "../build/judgeProof.js";
 import type { ProvingTest } from "../types.js";
-import type { BuildCheckout, BuildTestProof } from "./buildPorts.js";
+import type { BuildCheckout, BuildTestProof, ChangedPaths } from "./buildPorts.js";
+import type { BuildCorrection } from "./issuePrompt.js";
 
 /**
- * Why the pull request is to be opened on hold. A person lifts `concern` and
- * `protected-path`. The others say nothing against the change: they are over when the required checks of the pull request are
- * green on the base as it is then. The text is for people, never for a log.
+ * Why the pull request is to be opened on hold. Only a person lifts a
+ * `concern`. The others say nothing against the change: they are over when the required checks of the pull request are green on the base as it is
+ * then. The text is for people, never for a log.
  */
 export interface BuildHold {
-  readonly kind: "concern" | "protected-path" | "red-base" | "known-failures" | "not-proven";
+  readonly kind: "concern" | "red-base" | "known-failures" | "not-proven";
   readonly text: string;
 }
 
@@ -20,7 +21,7 @@ export type BuildCheckResult =
   /** The agent may correct it. `tell` can hold output of the repository's code: untrusted text. */
   | {
       readonly kind: "again";
-      readonly code: "build-checks-failed" | "build-not-proven";
+      readonly code: BuildCorrection;
       readonly tell: string;
     }
   /** Another turn does not cure it. `rules` are the names of the host's own rules. */
@@ -37,11 +38,9 @@ export type ProofSurroundings = Pick<
 /** Every method answers for exactly the commit it is given. */
 export interface BuildCheckPorts {
   readonly checkout: Pick<BuildCheckout, "measure" | "judge" | "runChecks" | "proveTests">;
-  /** What the commit changes against the base, and which of it is new. Null: not known. */
-  readonly changed: (
-    commit: string,
-  ) => Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
-  /** Concerns and protected paths of the changed files that the approved plan did not name. */
+  /** What the commit changes against the base. Null: not known. */
+  readonly changed: (commit: string) => Promise<ChangedPaths | null>;
+  /** Concerns about the changed files that the approved plan did not name. A protected path is refused by `judge`. */
   readonly holds: (paths: readonly string[]) => Promise<readonly BuildHold[]>;
   readonly surroundings: (paths: readonly string[]) => Promise<ProofSurroundings>;
   /** The text of a file at the commit. Null: it is not a file there, or too large to read. */
@@ -99,7 +98,7 @@ async function proofOf(
   ports: BuildCheckPorts,
   commit: string,
   tests: readonly ProvingTest[],
-  changed: { readonly paths: readonly string[]; readonly added: readonly string[] },
+  changed: ChangedPaths,
 ): Promise<ProofRuling> {
   const around = await ports.surroundings(changed.paths);
   const none: ProofFacts = {
@@ -181,5 +180,15 @@ export async function checkBuild(
   }
   const later: BuildHold[] =
     proof.outcome === "not proven here" ? [{ kind: "not-proven", text: proof.reason }] : [];
-  return { kind: "good", proof, holds: [...holds, ...checks.holds, ...later] };
+  // Nothing shows that such a change is right, and it may have taken a test away.
+  const cut: BuildHold[] =
+    proof.outcome === "exempt" && proof.class === "tests" && changed.shortened.length > 0
+      ? [
+          {
+            kind: "concern",
+            text: `It changes only tests and takes lines out of one. (${changed.shortened.slice(0, 3).join(", ")})`,
+          },
+        ]
+      : [];
+  return { kind: "good", proof, holds: [...holds, ...cut, ...checks.holds, ...later] };
 }
