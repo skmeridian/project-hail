@@ -478,7 +478,11 @@ describe("hail status against Postgres", () => {
     const absent = await ask(`${REPO}#999`);
     assert.deepEqual(await ask(other), absent);
     assert.deepEqual(await ask(quiet), absent, "it never asked for Hail");
+    // Another code host, and one whose id differs in letter case only.
     const elsewhere = await thread(4, { forge: "other" });
+    await thread(5, { forge: "Lab" });
+    const lab = { defaultForge: "main", list: [{ forge: "lab", slug: REPO }] };
+    assert.deepEqual((await readStatus(scratch.db, { repos: lab }, EFFECTS)).entries, []);
     assert.deepEqual((await ask()).keys, [mine], "the same name on another code host");
     assert.deepEqual(await ask(elsewhere), absent);
     assert.deepEqual(Object.keys((await json(quiet)).pullRequests[0] ?? {}), [

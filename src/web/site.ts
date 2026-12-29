@@ -135,10 +135,12 @@ function missing(settings: SiteSettings, route: string): string[] {
       names.push("HAIL_WEBSITE_PUSH_SECRET");
   } else {
     if (validOrigin(settings.origin) === null) names.push("HAIL_WEBSITE_ORIGIN");
-    if (settings.sessionSecret === undefined || settings.sessionSecret.length < 32)
+    // Whoever sends reports must not be able to sign a session as well.
+    const { sessionSecret = "", pushSecrets = [] } = settings;
+    if (sessionSecret.length < 32 || pushSecrets.includes(sessionSecret))
       names.push("HAIL_WEBSITE_SESSION_SECRET");
-    if (settings.githubClientId === undefined) names.push("HAIL_WEBSITE_GITHUB_CLIENT_ID");
-    if (settings.githubClientSecret === undefined) names.push("HAIL_WEBSITE_GITHUB_CLIENT_SECRET");
+    if ((settings.githubClientId ?? "") === "") names.push("HAIL_WEBSITE_GITHUB_CLIENT_ID");
+    if ((settings.githubClientSecret ?? "") === "") names.push("HAIL_WEBSITE_GITHUB_CLIENT_SECRET");
   }
   return names;
 }
@@ -364,7 +366,12 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
     const footer = html`<form method="post" action="/sign-out">
       <button type="submit">Sign out</button>
     </form>`;
-    const body = statusPage(snapshot, { now, arrivedAt: stored.arrivedAt, footer });
+    // It only narrows the view that was chosen for the account.
+    const repo = new URLSearchParams(request.headers["query"] ?? "").get("repo");
+    const body = statusPage(snapshot, {
+      ...{ now, arrivedAt: stored.arrivedAt, footer },
+      ...(repo === null ? {} : { repo }),
+    });
     return response(200, body, {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": STATUS_PAGE_CSP.replace(

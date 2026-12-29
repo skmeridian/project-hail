@@ -152,6 +152,8 @@ describe("issue status reader", () => {
       ["other"],
     );
     assert.equal((await both({ repos: seen("octo-org/gadgets"), issue: one })).issueTotal, 0);
+    const upper = { defaultForge: "main", list: [{ forge: "MAIN", slug: "octo-org/widgets" }] };
+    assert.equal((await both({ repos: upper, issue: one })).issueTotal, 0);
     const mine = await both({ repos: seen("Octo-Org/Widgets"), issue: one });
     assert.deepEqual(
       mine.issues.map(({ facts }) => facts.forge),

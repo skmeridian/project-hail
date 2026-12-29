@@ -4,14 +4,14 @@ This Worker accepts signed status reports and serves each signed-in GitHub accou
 
 Set these Worker secrets or variables by name:
 
-| Name                                | Purpose                                                  |
-| ----------------------------------- | -------------------------------------------------------- |
-| `HAIL_WEBSITE_ORIGIN`               | The exact public HTTPS origin, without a trailing slash. |
-| `HAIL_WEBSITE_PUSH_SECRET`          | Current report signing secret, at least 32 characters.   |
-| `HAIL_WEBSITE_PUSH_SECRET_NEXT`     | Optional second report secret during rotation.           |
-| `HAIL_WEBSITE_SESSION_SECRET`       | Cookie signing secret, at least 32 characters.           |
-| `HAIL_WEBSITE_GITHUB_CLIENT_ID`     | GitHub OAuth app client id.                              |
-| `HAIL_WEBSITE_GITHUB_CLIENT_SECRET` | GitHub OAuth app client secret.                          |
+| Name                                | Purpose                                                                           |
+| ----------------------------------- | --------------------------------------------------------------------------------- |
+| `HAIL_WEBSITE_ORIGIN`               | The exact public HTTPS origin, without a trailing slash.                          |
+| `HAIL_WEBSITE_PUSH_SECRET`          | Current report signing secret, at least 32 characters.                            |
+| `HAIL_WEBSITE_PUSH_SECRET_NEXT`     | Optional second report secret during rotation.                                    |
+| `HAIL_WEBSITE_SESSION_SECRET`       | Cookie signing secret, at least 32 characters, never the same as a report secret. |
+| `HAIL_WEBSITE_GITHUB_CLIENT_ID`     | GitHub OAuth app client id.                                                       |
+| `HAIL_WEBSITE_GITHUB_CLIENT_SECRET` | GitHub OAuth app client secret.                                                   |
 
 Create a GitHub OAuth app with the callback URL `<HAIL_WEBSITE_ORIGIN>/callback`. Request no scope. Sign-in reads the numeric account id from GitHub and does not retain the access token.
 

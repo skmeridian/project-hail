@@ -199,7 +199,7 @@ FROM thread t
 LEFT JOIN LATERAL (SELECT shadow, opted_in_at FROM opt_in WHERE opt_in.thread_key = t.thread_key
   ORDER BY created_at DESC, shadow LIMIT 1) o ON true
 LEFT JOIN (${SWITCHED_OFF}) f ON f.thread_key = t.thread_key
-WHERE ($1::text[] IS NULL OR (lower(t.repo || CASE t.forge WHEN '' THEN '' ELSE '@' || t.forge END) = ANY ($1)
+WHERE ($1::text[] IS NULL OR (lower(t.repo) || CASE t.forge WHEN '' THEN '' ELSE '@' || t.forge END = ANY ($1)
        AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL OR EXISTS (SELECT 1 FROM effect e WHERE ${MERGED}))))
   AND ($8::text IS NULL OR lower(t.repo) = lower($8))
   AND CASE WHEN $2::text IS NULL THEN t.closed_at IS NULL AND (o.shadow IS NOT NULL OR f.thread_key IS NOT NULL)
@@ -245,7 +245,7 @@ type IssueWordsOf = (repo: string) => IssueCommandWords | null;
 /** The names of threads: a pull request on the default code host does not name it. */
 const keysOf = (repos: SeenRepos | null): string[] | null =>
   repos?.list.map(({ forge, slug }) =>
-    (forge === repos.defaultForge ? slug : `${slug}@${forge}`).toLowerCase(),
+    forge === repos.defaultForge ? slug.toLowerCase() : `${slug.toLowerCase()}@${forge}`,
   ) ?? null;
 
 async function find(

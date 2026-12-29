@@ -53,6 +53,8 @@ function setup(
     readonly pushSecrets?: readonly string[];
     readonly missingSettings?: boolean;
     readonly sessionSecret?: string;
+    readonly githubClientId?: string;
+    readonly githubClientSecret?: string;
   } = {},
 ): {
   readonly site: ReturnType<typeof createSite>;
@@ -72,8 +74,8 @@ function setup(
           origin: "https://status.example.invalid",
           pushSecrets: options.pushSecrets ?? [PUSH_KEY],
           sessionSecret: options.sessionSecret ?? SESSION_KEY,
-          githubClientId: "invented-client",
-          githubClientSecret: "invented-client-secret",
+          githubClientId: options.githubClientId ?? "invented-client",
+          githubClientSecret: options.githubClientSecret ?? "invented-client-secret",
         },
     now: () => time,
     transact: async <T>(
@@ -207,6 +209,12 @@ describe("website site core", () => {
       /No report|Hail is running|Hail is not running|It is not known/u,
     );
     assert.match(String(page.body), /octo-org\/widgets#7/u);
+    const only = async (query: string) =>
+      String(
+        (await app.site({ method: "GET", path: "/", headers: { cookie: session, query } })).body,
+      );
+    assert.match(await only("repo=octo-org%2Fwidgets"), /octo-org\/widgets#7/u);
+    assert.doesNotMatch(await only("repo=octo-org%2Fgadgets"), /octo-org\/widgets#7/u);
     assert.deepEqual(app.logs, ["site.report.stored", "site.signin.done"]);
   });
 
@@ -317,6 +325,18 @@ describe("website site core", () => {
       ),
       /Sign in with GitHub/u,
     );
+  });
+
+  it("does not serve pages while a setting is empty or the session secret signs reports too", async () => {
+    for (const wrong of [
+      { sessionSecret: PUSH_KEY },
+      { sessionSecret: SESSION_KEY, pushSecrets: [PUSH_KEY, SESSION_KEY] },
+      { githubClientId: "" },
+      { githubClientSecret: "" },
+    ]) {
+      const page = await setup(wrong).site({ method: "GET", path: "/", headers: {} });
+      assert.equal(page.status, 503, Object.keys(wrong).join());
+    }
   });
 
   it("takes reports but shows nobody anything while the session secret is missing", async () => {
