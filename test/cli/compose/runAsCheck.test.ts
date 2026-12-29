@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { parseConfig } from "../../../src/config/parse.js";
-import { assertRunAs } from "../../../src/cli/compose/startChecks.js";
+import { assertRunAs as check } from "../../../src/cli/compose/startChecks.js";
 import type { RunAsProbe } from "../../../src/runners/process/runAs.js";
 import { minimal } from "../../config/fixtures.js";
 
@@ -29,6 +29,10 @@ function config(mode: "live" | "shadow" = "live") {
     }),
   );
 }
+
+/** The folders of the configuration are invented, so no link is followed unless a test says so. */
+const assertRunAs: typeof check = (settings, options) =>
+  check(settings, { realPath: (file) => Promise.resolve(file), ...options });
 
 const caps = new Set(["agent", "workspace"] as const);
 
@@ -77,6 +81,37 @@ describe("assertRunAs", () => {
         launcherExists: () => Promise.resolve(true),
       }),
       /Windows and macOS/u,
+    );
+  });
+
+  it("looks at the real folder behind a link, and above both", linuxOnly, async () => {
+    let seen: RunAsProbe | undefined;
+    const start = (realPath: (file: string) => Promise<string>) =>
+      assertRunAs(config(), {
+        ...{ capabilities: caps, warn: () => undefined, platform: "linux", pid: 4242, env: {} },
+        ...{ hailUser: "hail", userName: "hail", nodePath: "/usr/bin/node" },
+        launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
+        launcherExists: () => Promise.resolve(true),
+        fileExists: () => Promise.resolve(false),
+        realPath,
+        probe: (_user, frame) => {
+          seen = frame;
+          const report = {
+            readable: [],
+            db: "skipped",
+            workRoot: "ready",
+            protectedHardlinks: true,
+          };
+          return Promise.resolve({ code: 0, stdout: JSON.stringify(report) });
+        },
+      });
+    await start((file) => Promise.resolve(file.replace("/srv/hail", "/data/disk")));
+    assert.equal(seen?.writeDir, "/data/disk/work");
+    for (const dir of ["/srv/hail", "/srv", "/data/disk", "/data"])
+      assert.ok(seen.installPaths?.includes(dir), dir);
+    await assert.rejects(
+      start(() => Promise.reject(new Error("no such folder"))),
+      /could not be looked up/u,
     );
   });
 

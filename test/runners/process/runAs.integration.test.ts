@@ -225,6 +225,16 @@ describe("run_as Linux integration", { skip: !available }, () => {
       assert.equal(look(), "wrong-group");
       chmodSync(root, 0o2750);
       assert.equal(look(), "ready");
+      const link = `${root}-link`;
+      symlinkSync(root, link);
+      try {
+        chmodSync(root, 0o2770);
+        const linked = invoke({ op: "probe", paths: [], writeDir: link });
+        assert.equal(parseProbeReport(linked.stdout)?.workRoot, "closed");
+      } finally {
+        rmSync(link);
+        chmodSync(root, 0o2750);
+      }
       const folders = { jobs: path.join(root, "jobs"), threads: path.join(root, "threads") };
       const before = process.umask(0o002);
       try {
