@@ -47,23 +47,26 @@ const refused = (code: string, rules: readonly string[] = []): BuildCheckResult 
   ...{ kind: "refused", code, rules },
 });
 
-/** The answer when the repository's own checks do not pass, else null. */
-async function failedChecks(
+/**
+ * The repository's own checks: the answer that ends the look, or what a person
+ * has to know. A base that is red already is no fault of the change and is
+ * soon mended, so the build is not thrown away: its pull request is held.
+ */
+async function ownChecks(
   ports: BuildCheckPorts,
   commit: string,
-): Promise<BuildCheckResult | null> {
+): Promise<BuildCheckResult | { readonly kind: "go"; readonly holds: readonly string[] }> {
   const run = await ports.checkout.runChecks(commit, ports.signal);
   switch (run.kind) {
     case "none":
     case "passed":
-      return null;
+      return { kind: "go", holds: [] };
     case "failed":
       return { kind: "again", code: "build-checks-failed", tell: run.output };
-    // The base fails it as well, or nobody could find out: no turn of the agent changes that.
     case "not-the-fix":
-      return refused("build-checks-fail-on-base", [run.name]);
+      return { kind: "go", holds: [`The check "${run.name}" fails without this change as well.`] };
     case "held":
-      return refused("build-checks-held");
+      return { kind: "go", holds: ["Tests fail that failed before this change as well."] };
     case "undecided":
     case "unknown":
       return unread("build-checks-unread");
@@ -149,10 +152,10 @@ export async function checkBuild(
   if (changed === null || changed.paths.length === 0) return unread("build-paths-unread");
   const holds = await ports.holds(changed.paths);
 
-  const failed = await failedChecks(ports, commit);
-  if (failed !== null) return failed;
+  const checks = await ownChecks(ports, commit);
+  if (checks.kind !== "go") return checks;
   const proof = await proofOf(ports, commit, tests, changed);
   return proof.outcome === "not proven"
     ? { kind: "again", code: "build-not-proven", tell: proof.reason }
-    : { kind: "good", proof, holds };
+    : { kind: "good", proof, holds: [...holds, ...checks.holds] };
 }

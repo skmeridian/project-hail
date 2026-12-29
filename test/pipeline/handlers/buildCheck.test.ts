@@ -114,9 +114,8 @@ describe("the host's checks of a built commit", () => {
       ...{ kind: "again", code: "build-checks-failed", tell: "1 failed" },
     });
     const old = await ask({ checks: { kind: "not-the-fix", name: "unit" } });
-    assert.deepEqual(old.result, {
-      ...{ kind: "refused", code: "build-checks-fail-on-base", rules: ["unit"] },
-    });
+    assert.ok(old.result.kind === "good", "a red base is no fault of the change");
+    assert.deepEqual(old.result.holds, ['The check "unit" fails without this change as well.']);
     const weak = await ask({ runs: { [TEST.file]: ["passed", "passed"] } });
     assert.ok(weak.result.kind === "again");
     assert.equal(weak.result.code, "build-not-proven");

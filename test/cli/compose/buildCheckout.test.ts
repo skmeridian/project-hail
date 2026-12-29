@@ -81,6 +81,7 @@ describe("build checkouts", () => {
     } finally {
       await restored.release();
     }
+    assert.equal(await ports.buildCheckouts.restore({ ...request, round: 2 }, commit), null);
     assert.equal(
       await ports.buildCheckouts.restore({ ...request, planDigest: "other-plan" }, commit),
       null,

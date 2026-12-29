@@ -283,7 +283,8 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         stored === undefined ||
         stored === null ||
         stored.remoteSha !== request.baseSha ||
-        stored.planDigest !== request.planDigest
+        stored.planDigest !== request.planDigest ||
+        stored.round !== request.round
       )
         return null;
       const lease = await acquireLease(request);

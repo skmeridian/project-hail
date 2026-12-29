@@ -18,9 +18,7 @@ export interface Explained {
 const NOBODY: Readonly<Record<string, string>> = {
   "build-agent-failed": "The builder crashed or ran out of time.",
   "build-agent-interrupted": "The builder was not available. Hail tries again soon.",
-  "build-checks-fail-on-base": "The repository's own checks fail without this change as well.",
   "build-checks-failed": "The repository's own checks do not pass with the change.",
-  "build-checks-held": "The repository's settings hold back what its checks reported.",
   "build-checks-unread": "The repository's own checks could not be carried out. Hail tries again.",
   "build-no-commit": "The builder says that it built the change, but no file changed.",
   "build-no-usable-answer": "The builder gave no answer that Hail can read.",

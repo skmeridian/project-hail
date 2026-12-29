@@ -39,6 +39,8 @@ interface Script {
   readonly secret?: boolean;
   readonly keepTooLarge?: boolean;
   readonly saveTooLarge?: boolean;
+  /** No agent is free: the turn ends before it begins. */
+  readonly paused?: boolean;
   /** Called before and after every port, to let a worker die there. */
   readonly at?: (point: string) => void;
 }
@@ -62,6 +64,14 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
         return Promise.reject(error instanceof Error ? error : new Error("odd"));
       }
     };
+  const agent = port("ask", () => {
+    if (script.paused === true) throw new Error("every agent is paused");
+    const turn = turns[asks++] ?? text(nonce);
+    if (turn !== "no-files") tree = `files-${String(++world.turns)}`;
+    if (turn === "no-files") return text(nonce);
+    if (typeof turn === "string") throw new PlanStoppedError(turn);
+    return turn;
+  });
   const ports: BuildRunPorts = {
     stored: port("stored", () => world.answer),
     storeAnswer: port("storeAnswer", (answer: StoredBuildAnswer) => {
@@ -71,13 +81,11 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
       tree = world.kept.get(work) ?? null;
       return tree !== null;
     }),
-    ask: port("ask", () => {
-      const turn = turns[asks++] ?? text(nonce);
-      if (turn !== "no-files") tree = `files-${String(++world.turns)}`;
-      if (turn === "no-files") return text(nonce);
-      if (typeof turn === "string") throw new PlanStoppedError(turn);
-      return turn;
-    }),
+    ask: async (_question, spend) => {
+      script.at?.("before spend");
+      if (script.paused !== true) await spend();
+      return agent();
+    },
     commit: port("commit", () => tree),
     holdsSecret: port("holdsSecret", () => script.secret === true),
     keep: port("keep", () => {
@@ -144,7 +152,7 @@ describe("one attempt at building an issue", () => {
       [
         "checks nobody can read",
         { checks: [{ kind: "unread", code: "build-checks-unread" }] },
-        ...(["interrupted", "build-checks-unread", 1] as const),
+        ...(["unchecked", "build-checks-unread", 1] as const),
       ],
       [
         "policy",
@@ -169,15 +177,43 @@ describe("one attempt at building an issue", () => {
     assert.deepEqual([world.answer, world.kept.size], [null, 0]);
   });
 
-  it("repairs an unreadable answer once, for every turn of the agent", async () => {
+  it("repairs an unreadable answer once in an attempt", async () => {
     const nonce = "build_nonce_0001";
     const bad: PlanTurn = { kind: "answer", text: "I am done!" };
     const one = worker(new World(), {
       turns: [bad, text(nonce), bad, text(nonce)],
       checks: [AGAIN, GOOD],
     });
-    assert.equal((await one.run()).kind, "saved");
-    assert.equal(one.asks(), 4);
+    assert.deepEqual(await one.run(), { kind: "failed", code: "build-no-usable-answer" });
+    assert.equal(one.asks(), 3);
+  });
+
+  it("pays for a limited number of turns, however often it is interrupted", async () => {
+    const world = new World();
+    const unread: BuildCheckResult = { kind: "unread", code: "build-checks-unread" };
+    let paid = 0;
+    const kinds: string[] = [];
+    for (let run = 0; run < 5; run += 1) {
+      const one = worker(world, { checks: run === 0 ? [unread] : [AGAIN, unread] });
+      kinds.push((await one.run()).kind);
+      paid += one.asks();
+    }
+    assert.deepEqual(kinds, ["unchecked", "unchecked", "failed", "failed", "failed"]);
+    assert.equal(paid, 2, "one build and one correction");
+  });
+
+  it("counts a turn that a worker died in, and none that a pause kept from starting", async () => {
+    const world = new World();
+    await worker(world, { checks: [{ kind: "unread", code: "build-checks-unread" }] }).run();
+    const paused = worker(world, { checks: [AGAIN], paused: true });
+    await assert.rejects(paused.run(), /paused/u);
+    assert.equal(world.answer?.corrections, 0);
+    const at = (point: string): void => {
+      if (point === "before ask") throw new Error("worker gone");
+    };
+    await assert.rejects(worker(world, { checks: [AGAIN], at }).run(), /gone/u);
+    assert.equal(world.answer.corrections, 1);
+    assert.equal((await worker(world, { checks: [AGAIN] }).run()).kind, "failed");
   });
 
   it("checks the new commit after a correction, and saves that one", async () => {
