@@ -7,7 +7,7 @@
  * the real modules (the code host, the stores, the workspace manager, the
  * agent executor); nothing here names a concrete implementation.
  */
-import type { BuildItemKey, BuildItemState, BuildItemStore } from "../../core/buildItems.js";
+import type { BuildItemStore } from "../../core/buildItems.js";
 import type { LeavePlanning } from "../../core/buildSlot.js";
 import type { ConcernRules } from "../build/concerns.js";
 import type { PlanRules } from "../build/judgePlan.js";
@@ -332,7 +332,6 @@ export interface PlanningPorts {
   readonly items: Pick<BuildItemStore, "get" | "insert" | "compareAndSet" | "list">;
   /** Moves an issue out of `planning` and queues the next look, both or neither. */
   leavePlanning(input: LeavePlanning): Promise<boolean>;
-  readonly notices: IssueNoticePort;
 }
 
 /** The `build` section of one repository, resolved. */
@@ -342,28 +341,12 @@ export interface BuildSettings {
   readonly order: BuildOrder;
   readonly maxOpenPrs: number;
   readonly attempts: number;
+  /** The command words that answer Hail on an issue. */
+  readonly tags: { readonly approve: string; readonly answer: string };
   readonly unreadWaitMs: number;
   readonly protectedPaths: readonly string[];
   readonly concerns: ConcernRules;
   readonly rules: PlanRules;
-}
-
-/** Something a person should read on the issue. */
-export interface IssueNotice {
-  readonly key: BuildItemKey;
-  readonly round: number;
-  readonly planNumber: number;
-  readonly state: BuildItemState;
-  /** Stored reason code. */
-  readonly reason: string;
-}
-
-/**
- * Says something on an issue. Called again after a crash with the same
- * notice, so an implementation must find what it wrote before.
- */
-export interface IssueNoticePort {
-  say(notice: IssueNotice): Promise<void>;
 }
 
 /**

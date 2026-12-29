@@ -27,6 +27,7 @@ const input = (over: Partial<DecidePlanInput> = {}): DecidePlanInput => ({
   issueText: "Please add the behavior.",
   labels: { ok: true, value: [] },
   planDigest: digest,
+  approval: null,
   rules: {
     maxChangedLines: 10,
     maxFiles: 2,

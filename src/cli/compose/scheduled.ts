@@ -31,6 +31,7 @@ import {
   BUILD_LOOK_EVERY_MS,
   createBuildLookTask,
   dueIssues,
+  knownRepos,
 } from "../../pipeline/buildLookTask.js";
 import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
@@ -182,7 +183,12 @@ export function buildLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
   if (repos.length === 0) return [];
   return [
     createBuildLookTask({
-      due: () => dueIssues(db, repos),
+      due: async () => {
+        const idOf = async (ref: RepoRef) =>
+          (await forges.get(ref.forgeId).repo.stableId?.(ref)) ?? null;
+        const { known, unread } = await knownRepos(repos, idOf);
+        return { issues: await dueIssues(db, known), unread };
+      },
       jobs: ingestQueueOf(config, db),
       defaultForgeId: forges.defaultForgeId,
     }),

@@ -91,7 +91,7 @@ describe("mayBuild", () => {
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
-            hailAccountId: "hail-1",
+            hailAccountIds: ["hail-1"],
             childMarker: "parent-1",
             parentMarker: "parent-1",
           }),
@@ -108,7 +108,7 @@ describe("mayBuild", () => {
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
-            hailAccountId: "hail-1",
+            hailAccountIds: ["hail-1"],
             childMarker: "parent-1",
             parentMarker: "parent-1",
           }),
@@ -125,7 +125,7 @@ describe("mayBuild", () => {
             labelOn: true,
             appliedBy: contributor,
             childCreatorId: "hail-1",
-            hailAccountId: "hail-1",
+            hailAccountIds: ["hail-1"],
             childMarker: "parent-1",
             parentMarker: "parent-1",
           }),
@@ -142,7 +142,7 @@ describe("mayBuild", () => {
             labelOn: true,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
-            hailAccountId: "hail-1",
+            hailAccountIds: ["hail-1"],
             childMarker: "parent-1",
             parentMarker: "parent-1",
           }),
@@ -158,7 +158,7 @@ describe("mayBuild", () => {
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
-            hailAccountId: "hail-1",
+            hailAccountIds: ["hail-1"],
             childMarker: "parent-1",
             parentMarker: "parent-1",
           }),
@@ -175,7 +175,7 @@ describe("mayBuild", () => {
       labelOn: true,
       appliedBy: maintainer,
       childCreatorId: "hail-1",
-      hailAccountId: "hail-1",
+      hailAccountIds: ["hail-1"],
       childMarker: "parent-1",
       parentMarker: "parent-1",
     };
@@ -633,11 +633,17 @@ describe("judgePlan", () => {
 
   it("uses approval only for the matching plan, while its own question still needs clarification", () => {
     const approved: PlanFacts = {
-      ...plan({ needsApproval: known(true) }),
+      ...plan(),
       approval: known({ digest: "plan-1" }),
     };
-    assert.equal(judgePlan(approved, rules).outcome, "build");
-    const splitRules = { ...rules, whenTooBig: "ask" as const };
+    const always = { ...rules, approval: { mode: "always" as const, labels: [] } };
+    assert.equal(judgePlan(approved, always).outcome, "build");
+    // What is still needed came up after the approval.
+    assert.equal(
+      judgePlan({ ...approved, needsApproval: known(true) }, always).outcome,
+      "question",
+    );
+    const splitRules = { ...always, whenTooBig: "ask" as const };
     assert.equal(
       judgePlan(
         {
@@ -652,11 +658,15 @@ describe("judgePlan", () => {
       ).outcome,
       "split",
     );
-    assert.equal(judgePlan({ ...approved, question: known(true) }, rules).outcome, "question");
-    assert.equal(judgePlan({ ...approved, digest: known("moved") }, rules).outcome, "question");
+    assert.equal(judgePlan({ ...approved, question: known(true) }, always).outcome, "question");
     assert.equal(
-      judgePlan({ ...approved, approval: known({ digest: "" }), digest: known("") }, rules).outcome,
-      "question",
+      judgePlan({ ...approved, digest: known("moved") }, always).outcome,
+      "wait for approval",
+    );
+    assert.equal(
+      judgePlan({ ...approved, approval: known({ digest: "" }), digest: known("") }, always)
+        .outcome,
+      "wait for approval",
     );
   });
 

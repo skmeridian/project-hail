@@ -24,6 +24,8 @@ export interface BuildScope {
   readonly key: BuildItemKey;
   readonly settings: RepoSettings;
   readonly build: BuildSettings;
+  /** The ownership epoch the job started under; `effect()` refuses to write under another. */
+  readonly epoch: number;
   readonly now: () => Date;
 }
 
@@ -138,7 +140,7 @@ export function factsOf(
 ): Promise<IssueFacts> {
   return issueFacts({
     ...{ view: view ?? { kind: "unread" as const }, row, roleOf, openPullRequest },
-    hailAccountId: scope.deps.self(scope.repo.forgeId).accountIds[0] ?? "",
+    hailAccountIds: scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== ""),
     settings: { enabled: scope.build.enabled, label: scope.build.label },
     parent: row?.parentIssue === undefined || row.parentIssue === null ? null : UNREAD_PARENT,
     now: scope.now(),

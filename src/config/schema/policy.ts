@@ -104,6 +104,8 @@ export const commands = z
     extend: tag.default("bot:extend"),
     /** Approves a risky change at the current head, where the forge has no commit-bound approval. */
     approve: tag.default("bot:approve"),
+    /** On an issue: answers a question of Hail. The words after it are the answer, and Hail plans again with it. */
+    answer: tag.default("bot:answer"),
     /** Waives one optional rule for this pull request at the current head: the tag, then the rule id. */
     waive: tag.default("bot:waive"),
     /** Holds a merge, in the description or a comment. The default words hold as well after a rename. */

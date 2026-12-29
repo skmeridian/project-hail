@@ -165,7 +165,7 @@ describe("decideLook", () => {
       labelOn: true,
       appliedBy: { accountId: "17", role: "maintainer" as const },
       childCreatorId: "hail",
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       childMarker: "parent-marker",
       parentMarker: "parent-marker",
     };

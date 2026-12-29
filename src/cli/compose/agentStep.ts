@@ -529,13 +529,6 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
       items: createPgBuildItemStore(db),
       leavePlanning: (input) => leavePlanning(db, input),
-      // Only logged until Hail writes on issues.
-      notices: {
-        say: ({ key, state, reason, round }) => {
-          log.event("build.notice", { issue: key.issue, state, reason, round });
-          return Promise.resolve();
-        },
-      },
     },
     unpushedCheckouts: {
       acquire: async (request) => {

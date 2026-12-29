@@ -111,6 +111,7 @@ describe("GitHub issue reads", () => {
       json: [
         {
           id: 5,
+          node_id: "IC_5",
           user: { id: 33 },
           created_at: "2026-12-01T02:00:00Z",
           updated_at: "2026-12-01T03:00:00Z",
@@ -229,6 +230,7 @@ describe("GitHub issue reads", () => {
       json: [
         {
           id: 6,
+          node_id: "IC_6",
           user: null,
           created_at: "2026-12-01T02:00:00Z",
           updated_at: "2026-12-01T02:00:00Z",
@@ -263,6 +265,7 @@ describe("GitHub issue reads", () => {
       json: [
         {
           id: 17,
+          node_id: "IC_17",
           user: null,
           body: "A comment",
           created_at: "2026-12-01T02:00:00Z",
@@ -270,6 +273,7 @@ describe("GitHub issue reads", () => {
         },
         {
           id: 18,
+          node_id: "IC_18",
           user: { login: "octocat" },
           body: "Another one",
           created_at: "2026-12-01T02:00:00Z",
@@ -284,24 +288,24 @@ describe("GitHub issue reads", () => {
             lastEditedAt: null,
             author: user(11),
             editor: null,
-            comments: {
-              nodes: [
-                {
-                  fullDatabaseId: "17",
-                  lastEditedAt: "2026-12-01T03:00:00Z",
-                  author: { __typename: "User", login: "ghost", databaseId: null },
-                  editor: null,
-                },
-                {
-                  fullDatabaseId: "18",
-                  lastEditedAt: "2026-12-01T03:00:00Z",
-                  author: user(11),
-                  editor: { __typename: "User", login: "octocat" },
-                },
-              ],
-            },
           },
         },
+        nodes: [
+          {
+            fullDatabaseId: "17",
+            isMinimized: false,
+            lastEditedAt: "2026-12-01T03:00:00Z",
+            author: { __typename: "User", login: "ghost", databaseId: null },
+            editor: null,
+          },
+          {
+            fullDatabaseId: "18",
+            isMinimized: false,
+            lastEditedAt: "2026-12-01T03:00:00Z",
+            author: user(11),
+            editor: { __typename: "User", login: "octocat" },
+          },
+        ],
       }),
     );
     const result = await source(transport).read({ repo, number: 7 });
@@ -349,12 +353,14 @@ describe("GitHub issue reads", () => {
       json: [
         {
           id: 5,
+          node_id: "IC_5",
           user: { id: 33 },
           created_at: "2026-12-01T02:00:00Z",
           updated_at: "2026-12-01T03:00:00Z",
         },
         {
           id: 6,
+          node_id: "IC_6",
           user: { id: 33 },
           created_at: "2026-12-01T02:00:00Z",
           updated_at: "2026-12-01T05:00:00Z",
@@ -362,6 +368,7 @@ describe("GitHub issue reads", () => {
       ],
     });
     transport.onGraphql("lastEditedAt", (variables) => {
+      assert.deepEqual(variables["comments"], ["IC_5", "IC_6"]);
       assert.equal(variables["owner"], "octo-org");
       assert.equal(variables["name"], "widgets");
       assert.equal(variables["number"], 7);
@@ -371,24 +378,24 @@ describe("GitHub issue reads", () => {
             lastEditedAt: null,
             author: user(11),
             editor: null,
-            comments: {
-              nodes: [
-                {
-                  fullDatabaseId: "5",
-                  lastEditedAt: null,
-                  author: user(33),
-                  editor: null,
-                },
-                {
-                  fullDatabaseId: "6",
-                  lastEditedAt: "2026-12-04T00:00:00Z",
-                  author: user(33),
-                  editor: user(55, "bob"),
-                },
-              ],
-            },
           },
         },
+        nodes: [
+          {
+            fullDatabaseId: "5",
+            isMinimized: false,
+            lastEditedAt: null,
+            author: user(33),
+            editor: null,
+          },
+          {
+            fullDatabaseId: "6",
+            isMinimized: false,
+            lastEditedAt: "2026-12-04T00:00:00Z",
+            author: user(33),
+            editor: user(55, "bob"),
+          },
+        ],
       });
     });
     const read = await source(transport).read({ repo, number: 7 });
@@ -407,6 +414,7 @@ describe("GitHub issue reads", () => {
       editedAt: { known: false },
       createdAt: { known: true, value: "2026-12-01T02:00:00Z" },
       text: { known: false },
+      minimized: { known: true, value: false },
     });
     assert.deepEqual(read.issue.comments[1]?.editorId, { known: true, value: "55" });
     assert.deepEqual(read.issue.comments[1]?.editedAt, {
@@ -432,9 +440,9 @@ describe("GitHub issue reads", () => {
             lastEditedAt: null,
             author: user(99),
             editor: null,
-            comments: { nodes: [] },
           },
         },
+        nodes: [],
       }),
     );
     const mismatched = await source(mismatch).read({ repo, number: 7 });
@@ -454,9 +462,9 @@ describe("GitHub issue reads", () => {
             lastEditedAt: "2026-12-03T00:00:00Z",
             author: user(11),
             editor: { __typename: "Organization", login: "octo-org", databaseId: 7 },
-            comments: { nodes: [] },
           },
         },
+        nodes: [],
       }),
     );
     const editedRead = await source(edited).read({ repo, number: 7 });
@@ -492,7 +500,7 @@ describe("GitHub issue reads", () => {
     });
   });
 
-  it("does not apply comment editors from a later page", async () => {
+  it("reads the editors of a later page of comments too", async () => {
     const transport = new StubTransport();
     const base = `/repos/octo-org/widgets/issues/7`;
     transport.on("GET", base, { json: issue });
@@ -501,6 +509,7 @@ describe("GitHub issue reads", () => {
       json: [
         {
           id: 5,
+          node_id: "IC_5",
           user: { id: 33 },
           created_at: "2026-12-01T02:00:00Z",
           updated_at: "2026-12-01T02:00:00Z",
@@ -514,26 +523,25 @@ describe("GitHub issue reads", () => {
             lastEditedAt: "2026-12-03T00:00:00Z",
             author: user(11),
             editor: user(44, "bob"),
-            comments: {
-              nodes: [
-                {
-                  fullDatabaseId: "5",
-                  lastEditedAt: "2026-12-04T00:00:00Z",
-                  author: user(33),
-                  editor: user(55, "bob"),
-                },
-              ],
-            },
           },
         },
+        nodes: [
+          {
+            fullDatabaseId: "5",
+            isMinimized: false,
+            lastEditedAt: "2026-12-04T00:00:00Z",
+            author: user(33),
+            editor: user(55, "bob"),
+          },
+        ],
       }),
     );
     const read = await source(transport).read({ repo, number: 7 }, { commentCursor: "2" });
     assert.equal(read.kind, "issue");
     if (read.kind !== "issue") return;
     assert.deepEqual(read.issue.bodyTouch.editorId, { known: true, value: "44" });
-    assert.deepEqual(read.issue.comments[0]?.editorId, { known: false });
-    assert.deepEqual(read.issue.comments[0]?.edited, { known: true, value: false });
+    assert.deepEqual(read.issue.comments[0]?.editorId, { known: true, value: "55" });
+    assert.deepEqual(read.issue.comments[0]?.edited, { known: true, value: true });
   });
 
   it("reads every title rename, and leaves them unread when the timeline does not finish", async () => {
@@ -631,9 +639,9 @@ describe("GitHub issue reads", () => {
                 { editedAt: "2026-12-03T00:00:00Z", editor: user(44, "alice") },
               ],
             },
-            comments: { nodes: [] },
           },
         },
+        nodes: [],
       }),
     );
     const read = await source(transport).read({ repo, number: 7 });
@@ -685,9 +693,9 @@ describe("GitHub issue reads", () => {
               pageInfo: { hasNextPage: true },
               nodes: [{ editedAt: "2026-12-04T00:00:00Z", editor: user(55, "bob") }],
             },
-            comments: { nodes: [] },
           },
         },
+        nodes: [],
       }),
     );
     const unfinished = await source(more).read({ repo, number: 7 });

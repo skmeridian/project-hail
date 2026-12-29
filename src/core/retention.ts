@@ -159,6 +159,7 @@ export const ANSWERED_KINDS = [
   "fix-request-answered", // What a review asks was settled: it would be work again.
   "fix-decision-cut", // A person's fix or retry ended reuse of earlier decision facts: they would withhold again.
   "still-needed", // A person said that a superseded change is still needed: Hail would ask again.
+  "issue.reply", // The answer to a command that did not fit: Hail would answer it again.
   "hold-line-gone", // Taking the line out did not lift this hold: decided once.
 ] as const;
 const ANSWERED = `effect.kind IN (${ANSWERED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
