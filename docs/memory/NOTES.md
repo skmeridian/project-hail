@@ -487,3 +487,8 @@ Every module under `src/` holds tested library code. Module READMEs carry the de
 - `judgeBeforePush` waits only on unread facts needed by its current branch. An unread merge result is ignored until a base move reaches the recheck limit; place-wait timing facts are ignored until the open pull request cap is reached. A known stop wins over other unread facts.
 - Label consent is bound to the approved title/body digest. An outsider edit that is later restored to that exact text still stands; current text that differs requires a new label.
 - Added focused regressions in `test/pipeline/build/gates.test.ts`; the rules remain pure and unwired.
+
+## 2026-12-28: Issue planner run helpers
+
+- Added an isolated planner prompt and one-run recovery shell, strict pinned-base evidence/path validation, and the `plan` seat in the live read-only reading lock.
+- Nothing calls the planner; it makes no issue or code-host writes. Focused tests cover prompt provenance, validation, one repair, same-run recovery, cancellation and checkout release.

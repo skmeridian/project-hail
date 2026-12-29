@@ -34,4 +34,4 @@
 
 After changing the schema, run `pnpm schema:write` and update `docs/configuration.md`; tests fail when the published JSON Schema or the reference page disagrees with the code.
 
-Status: schema, loader, per-repository resolution and `checkConfig` are implemented and tested. The mappers from configuration to each module's options are in `src/cli/compose`; no command calls them yet. `hail config check` (in `src/cli/commands/configCheck.ts`) prints what `checkConfig` and `formatConfigCheck` produce.
+Status: schema, loader, per-repository resolution and `checkConfig` are implemented and tested. The `plan` role reuses role staffing and is checked as read-only for agent fit and reading-outside locks. Planner execution is not wired. The mappers from configuration to each module's options are in `src/cli/compose`; no command calls them yet. `hail config check` (in `src/cli/commands/configCheck.ts`) prints what `checkConfig` and `formatConfigCheck` produce.

@@ -14,7 +14,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Issue to pull request
 
-`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). Nothing calls them. The roles `plan` and `build`, and a website to look at issues and pull requests and to change the order, are planned and are not built.
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` and `handlers/planRun.ts` provide an isolated prompt and run shell, and `build/validatePlan.ts` checks parsed plans against facts from a pinned base checkout. No handler calls them. The role `plan` is checked for read-only agent fit and reading-outside locks; `build` and a website remain unwired.
 
 | File                 | What it holds                                                                                                         |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- |
