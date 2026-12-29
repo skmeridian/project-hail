@@ -5,7 +5,7 @@
  * by a placeholder assigned the first time that identifier is seen.
  */
 import { EVENT_NAME } from "../core/log.js";
-import { FULL_COMMIT_ID } from "../util/commitId.js";
+import { FORMATTED_VERSION } from "./buildVersion.js";
 import { toJsonSchema } from "../config/jsonSchema.js";
 import type { Check, SubjectKind } from "./doctor.js";
 
@@ -13,10 +13,6 @@ import type { Check, SubjectKind } from "./doctor.js";
 export const LOG_TAIL = 2000;
 
 /** A version this program would print. Anything else is `unreadable`. */
-const VERSION_TEXT = new RegExp(
-  `^[0-9]+\\.[0-9]+\\.[0-9]+ \\((?:${FULL_COMMIT_ID}|unknown)(?:\\+changed)?\\)$`,
-  "u",
-);
 
 const OS = new Set(["linux", "darwin", "win32", "freebsd", "openbsd", "aix", "sunos", "android"]);
 const ARCH = new Set(["x64", "arm64", "arm", "ia32", "ppc64", "s390x"]);
@@ -128,7 +124,7 @@ export class PlaceholderBook {
 
 /** The version, or `unreadable` when it is not the shape `hail --version` prints. */
 export function reportVersion(version: string): string {
-  return VERSION_TEXT.test(version) ? version : "unreadable";
+  return FORMATTED_VERSION.test(version) ? version : "unreadable";
 }
 
 /** Platform tokens, or `other` when one is not in the list this file knows. */

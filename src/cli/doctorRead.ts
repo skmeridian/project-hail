@@ -76,3 +76,21 @@ export async function readLastEvents(
   }
   return found;
 }
+
+/** The roles whose every agent is paused now, or all of them while everything is paused. */
+export async function readPausedRoles(
+  db: Queryable,
+  roles: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<string[]> {
+  const result = await db.query<{ scope: string; scope_id: string }>(
+    `SELECT scope, scope_id FROM breaker
+      WHERE scope IN ('runner', 'global') AND (until IS NULL OR until > now())`,
+  );
+  const everything = result.rows.some((row) => row.scope === "global");
+  const paused = new Set(
+    result.rows.filter((row) => row.scope === "runner").map((row) => row.scope_id),
+  );
+  return [...roles]
+    .filter(([, ids]) => ids.size > 0 && (everything || [...ids].every((id) => paused.has(id))))
+    .map(([role]) => role);
+}

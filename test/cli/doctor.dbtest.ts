@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { eventVia, readLastEvents } from "../../src/cli/doctorRead.js";
+import { eventVia, readLastEvents, readPausedRoles } from "../../src/cli/doctorRead.js";
 import { openTestDb } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 
@@ -39,5 +39,24 @@ describe("readLastEvents", () => {
       assert.ok(found.get(repo)?.some((row) => row.via === via));
     }
     assert.equal(found.has("octo-org/missing"), false);
+  });
+
+  it("names a role only when every one of its agents is paused now", async () => {
+    const roles = new Map([
+      ["review", new Set(["one", "two"])],
+      ["fix", new Set(["one"])],
+    ]);
+    const pause = (scope: string, id: string, until: string) =>
+      scratch.db.query(
+        `INSERT INTO breaker (scope, scope_id, reason, opened_at, until)
+         VALUES ($1, $2, 'usage-limit', now(), now() + $3::interval)`,
+        [scope, id, until],
+      );
+    assert.deepEqual(await readPausedRoles(scratch.db, roles), []);
+    await pause("runner", "one", "1 hour");
+    await pause("runner", "two", "-1 hour");
+    assert.deepEqual(await readPausedRoles(scratch.db, roles), ["fix"]);
+    await pause("global", "", "1 hour");
+    assert.deepEqual(await readPausedRoles(scratch.db, roles), ["review", "fix"]);
   });
 });

@@ -23,6 +23,7 @@ export interface Check {
   readonly level: Level;
   readonly detail: string;
   readonly about: readonly Subject[];
+  readonly notChecked?: boolean;
 }
 
 /** What a configured mode can need from a code host. The words are Hail's. */
@@ -32,10 +33,19 @@ export const NEEDS = ["read", "post", "push", "merge", "checks"] as const;
 export type Need = (typeof NEEDS)[number];
 
 /** The checks `hail doctor --quick` runs. The watcher uses only these. */
-export const QUICK_IDS = ["config", "database", "worker", "disk", "memory"] as const;
+export const QUICK_IDS = [
+  "config",
+  "database",
+  "worker",
+  "disk",
+  "memory",
+  "work",
+  "agents",
+  "writes",
+] as const;
 
 /** A clean stop this recent is a schedule, not an outage. */
-export const IDLE_OK_MS = 24 * 60 * 60 * 1000;
+export const WORKER_START_GRACE_MS = 15 * 60 * 1000;
 
 /** An event older than this is worth a warning. */
 export const EVENT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -71,6 +81,7 @@ export function formatDoctor(checks: readonly Check[], json: boolean): string {
       level: check.level,
       detail: check.detail,
       about: check.about.map((item) => ({ kind: item.kind, value: item.value })),
+      ...(check.notChecked === true ? { notChecked: true } : {}),
     })),
   };
   return `${JSON.stringify(body, null, 2)}\n`;
@@ -149,6 +160,68 @@ export interface WorkerFacts {
   readonly stoppedCleanly: boolean;
   readonly now: Date;
   readonly expectedVersion?: string;
+  readonly scheduled?: boolean;
+  readonly needsAgent?: boolean;
+  readonly withAgent?: boolean;
+}
+
+/** Queue progress facts; a fresh claimed heartbeat means long work is alive. */
+export interface WorkFacts {
+  readonly due: number;
+  readonly busyHeartbeat: boolean;
+  readonly lastActivityAt: Date | null;
+  readonly oldestDueAt?: Date | null;
+  readonly now: Date;
+}
+
+export const WORK_STALLED_MS = 30 * 60 * 1000;
+
+export interface QuickSettingsFacts {
+  readonly pausedRoles: readonly string[];
+  readonly killSwitch: boolean;
+}
+
+/** Operator-controlled pauses are warnings because they explain lack of writes. */
+export function judgeQuickSettings(facts: QuickSettingsFacts): Check[] {
+  return [
+    ...(facts.pausedRoles.length === 0
+      ? [line("agents", "ok", "at least one configured agent is available")]
+      : facts.pausedRoles.map((role) =>
+          line(
+            "agents",
+            "warning",
+            `every agent for role ${role} is paused. Run hail breaker list`,
+            [subject("id", role)],
+          ),
+        )),
+    line(
+      "writes",
+      facts.killSwitch ? "warning" : "ok",
+      facts.killSwitch
+        ? "the kill switch is on; merges are stopped. Run hail kill-switch status"
+        : "the kill switch is off",
+    ),
+  ];
+}
+
+/** Due work is stuck only when no job has progressed and no claimed job is beating. */
+export function judgeWork(facts: WorkFacts): Check {
+  if (facts.due === 0 || facts.busyHeartbeat)
+    return line("work", "ok", "due jobs are moving or none are waiting");
+  const reference = [facts.lastActivityAt, facts.oldestDueAt]
+    .filter((value): value is Date => value !== null && value !== undefined)
+    .reduce<Date | null>(
+      (latest, value) => (latest === null || value > latest ? value : latest),
+      null,
+    );
+  const quiet = reference === null || facts.now.getTime() - reference.getTime() > WORK_STALLED_MS;
+  return quiet
+    ? line(
+        "work",
+        "problem",
+        "jobs have been due with no progress for 30 minutes. Check worker services and hail status",
+      )
+    : line("work", "ok", "due jobs have recent activity");
 }
 
 /** The newest finished nightly dump, or why it cannot be checked. */
@@ -165,14 +238,31 @@ export function judgeBackup(facts: BackupFacts): Check {
   if (facts.state === "unreadable")
     return line("backup", "problem", "the backup directory could not be read");
   if (facts.state !== "seen") return line("backup", "problem", "the backup check failed");
+  if (facts.ageMs < 0)
+    return line("backup", "problem", "the newest finished database backup has a future timestamp");
   if (facts.ageMs > 26 * 60 * 60 * 1000)
     return line("backup", "problem", "the newest finished database backup is older than 26 hours");
   return line("backup", "ok", "the newest finished database backup is recent");
 }
 
+/** Parse the UTC timestamp from a finished dump name, never from filesystem mtime. */
+export function backupNameTime(name: string): Date | null {
+  const match = /^hail-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\.dump$/u.exec(name);
+  if (match === null) return null;
+  const date = new Date(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /** The worker check. A version that is not a plain Hail version is printed as `?`. */
 export function judgeWorker(facts: WorkerFacts, plain: (text: string) => string): Check {
   if (facts.running > 0) {
+    if (facts.needsAgent === true && facts.withAgent === false) {
+      return line(
+        "worker",
+        "problem",
+        "workers are alive, but none can run an AI agent. Start hail worker --capabilities agent",
+      );
+    }
     const versions = facts.versions.map(plain);
     const listed = versions.length === 0 ? "unknown" : versions.join(", ");
     if (
@@ -195,24 +285,26 @@ export function judgeWorker(facts: WorkerFacts, plain: (text: string) => string)
     return line("worker", "problem", "no worker has signed in. Start hail worker");
   }
   const age = facts.now.getTime() - facts.lastSign.getTime();
-  if (facts.stoppedCleanly && age <= IDLE_OK_MS) {
+  if (facts.stoppedCleanly && facts.scheduled === true) {
     return line(
       "worker",
       "warning",
-      "no worker is running. The last one stopped cleanly within a day, which is normal on a schedule",
+      "no worker is running. Its clean stop is expected because worker.scheduled is enabled",
     );
   }
-  if (facts.stoppedCleanly) {
+  if (age <= WORKER_START_GRACE_MS) {
     return line(
       "worker",
-      "problem",
-      "no worker is running, and the last clean stop was more than a day ago. Start hail worker",
+      "warning",
+      "no worker is running yet; the last sign was within the 15 minute start grace period",
     );
   }
   return line(
     "worker",
     "problem",
-    "no worker is running. The last one fell silent without stopping. Start hail worker",
+    facts.stoppedCleanly
+      ? "no worker is running and worker.schedule is off. Start hail worker"
+      : "no worker is running. The last one fell silent without stopping. Start hail worker",
   );
 }
 
@@ -241,10 +333,14 @@ function judgeSpace(id: "disk" | "memory", setting: string, facts: SpaceFacts): 
     return line(id, "problem", `free space could not be read (${setting})`);
   }
   if (facts.state === "below") {
+    const consequence =
+      id === "disk"
+        ? "jobs that need a checkout wait in the queue"
+        : "the worker waits before starting another heavy job";
     return line(
       id,
-      "problem",
-      `free space is below ${setting}. Free some space or lower the floor`,
+      "warning",
+      `free space is below ${setting}; ${consequence}. Free space or lower the floor`,
     );
   }
   return line(id, "ok", `free space is at or above ${setting}`);
@@ -683,5 +779,8 @@ export function unread(id: string): Check {
 
 /** A check that needs a configuration which did not load. */
 export function notChecked(id: string): Check {
-  return line(id, "problem", "not checked because the configuration did not load");
+  return {
+    ...line(id, "problem", "not checked because the configuration did not load"),
+    notChecked: true,
+  };
 }

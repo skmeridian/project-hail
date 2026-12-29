@@ -313,6 +313,12 @@
       },
       "additionalProperties": false
     },
+    "worker": {
+      "default": {},
+      "type": "object",
+      "properties": { "scheduled": { "default": false, "type": "boolean" } },
+      "additionalProperties": false
+    },
     "cleanup": {
       "default": {},
       "type": "object",

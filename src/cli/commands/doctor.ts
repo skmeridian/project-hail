@@ -34,6 +34,7 @@ import { CLEAN_EVERY_MS } from "../compose/cleanup.js";
 import { shownAccess } from "../compose/forges.js";
 import { bytes } from "../compose/host.js";
 import { agentsInUse } from "../compose/machineCheck.js";
+import { seatAgentIds } from "../../config/seats.js";
 import { versionProbe } from "../compose/versionProbe.js";
 import { composeRunners } from "../compose/runners.js";
 import { composeSecrets } from "../compose/secrets.js";
@@ -41,6 +42,7 @@ import { servedRepos } from "../compose/startChecks.js";
 import {
   EVENT_STALE_MS,
   PLAIN_PROBE,
+  backupNameTime,
   doctorExit,
   formatDoctor,
   grantsFromApp,
@@ -54,10 +56,17 @@ import type {
   RepoAccess,
   SecretFacts,
   SpaceFacts,
+  WorkFacts,
+  QuickSettingsFacts,
 } from "../doctor.js";
 import { gatherDoctor } from "../doctorGather.js";
 import type { DoctorPorts } from "../doctorGather.js";
-import { janitorFromHostSigns, newestWorkerStoppedCleanly, readLastEvents } from "../doctorRead.js";
+import {
+  janitorFromHostSigns,
+  newestWorkerStoppedCleanly,
+  readLastEvents,
+  readPausedRoles,
+} from "../doctorRead.js";
 import { fileSecrets, inspectFile } from "../doctorFiles.js";
 import { SCHEMA } from "./breaker.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
@@ -218,6 +227,9 @@ export function installation(
       return {
         running: alive.length,
         versions: alive.map((row) => row.version),
+        withAgent: alive.some((row) => row.capabilities.has("agent")),
+        needsAgent: loaded !== null && agentsInUse(loaded).size > 0,
+        scheduled: loaded?.worker.scheduled ?? false,
         expectedVersion: context.version,
         lastSign: list.reduce<Date | null>(
           (best, row) => (best === null || row.lastSeenAt > best ? row.lastSeenAt : best),
@@ -225,6 +237,55 @@ export function installation(
         ),
         stoppedCleanly: newestWorkerStoppedCleanly(list),
         now,
+      };
+    },
+    async work(): Promise<WorkFacts> {
+      const base = await open();
+      const result = await base.query<{
+        due: number;
+        busy: boolean;
+        activity: Date | null;
+        now: Date;
+        due_at: Date | null;
+      }>(`SELECT count(*) FILTER (WHERE state = 'queued' AND available_at <= now())::int AS due,
+                 bool_or(state = 'claimed' AND heartbeat_at > now() - interval '2 minutes') AS busy,
+                 GREATEST(max(claimed_at), max(finished_at)) AS activity,
+                 min(available_at) FILTER (WHERE state = 'queued' AND available_at <= now()) AS due_at,
+                 now() AS now
+            FROM job`);
+      const row = result.rows[0];
+      return {
+        due: row?.due ?? 0,
+        busyHeartbeat: row?.busy ?? false,
+        lastActivityAt: row?.activity ?? null,
+        oldestDueAt: row?.due_at ?? null,
+        now: row?.now ?? context.clock.now(),
+      };
+    },
+    async quickSettings(): Promise<QuickSettingsFacts> {
+      const base = await open();
+      const pausedRoles: string[] = [];
+      if (loaded !== null) {
+        const roles = new Map<string, Set<string>>();
+        for (const slug of servedRepos(loaded)) {
+          const repo = loaded.repos[slug];
+          if (repo === undefined) continue;
+          for (const role of ["review", "fix", "resolve"] as const) {
+            const seat = repo.roles[role];
+            if (seat === undefined) continue;
+            const ids = seatAgentIds(seat);
+            if (ids.length > 0) roles.set(role, new Set([...(roles.get(role) ?? []), ...ids]));
+          }
+        }
+        pausedRoles.push(...(await readPausedRoles(base, roles)));
+      }
+      const switched = await base.query<{ on: boolean }>(
+        `SELECT COALESCE((SELECT value <> 'false'::jsonb FROM runtime_config
+           WHERE key = 'merge.kill_switch'), false) AS on`,
+      );
+      return {
+        pausedRoles,
+        killSwitch: switched.rows[0]?.on ?? false,
       };
     },
     async disk() {
@@ -398,27 +459,38 @@ export function installation(
       return facts;
     },
     async events() {
-      if (loaded === null) return [{ state: "no-repo" }];
-      const repos = servedRepos(loaded);
+      const config = loaded;
+      if (config === null) return [{ state: "no-repo" }];
+      const repos = servedRepos(config);
       if (repos.length === 0) return [{ state: "no-repo" }];
       try {
         const base = await open();
         const [found, now] = [await readLastEvents(base, repos), await nowOf(base)];
         return repos.map((repo) => {
-          const repoConfig = loaded?.repos[repo];
+          const repoConfig = config.repos[repo];
           const webhookExpected =
-            repoConfig !== undefined && loaded?.forges[repoConfig.forge]?.webhook.enabled === true;
+            repoConfig !== undefined && config.forges[repoConfig.forge]?.webhook.enabled === true;
           const pollingExpected =
-            repoConfig !== undefined && loaded?.forges[repoConfig.forge]?.polling.enabled === true;
+            repoConfig !== undefined && config.forges[repoConfig.forge]?.polling.enabled === true;
           const rows = found.get(repo.toLowerCase()) ?? [];
           if (rows.length === 0)
-            return { state: "none" as const, repo, webhookExpected, pollingExpected };
+            return {
+              state: "none" as const,
+              repo,
+              webhookExpected,
+              pollingExpected,
+            };
           const newest = (via: "webhook" | "poll") => rows.find((row) => row.via === via);
           const webhook = newest("webhook");
           const poll = newest("poll");
           const row = webhook ?? poll;
           if (row === undefined)
-            return { state: "none" as const, repo, webhookExpected, pollingExpected };
+            return {
+              state: "none" as const,
+              repo,
+              webhookExpected,
+              pollingExpected,
+            };
           const ageMs = now.getTime() - row.at.getTime();
           const webhookAgeMs =
             webhook === undefined ? undefined : now.getTime() - webhook.at.getTime();
@@ -499,16 +571,18 @@ export function installation(
       if (context.files.listFiles === undefined) return { state: "unreadable" };
       try {
         const files = await context.files.listFiles(dir);
-        const dumps = files.filter((file) => /^hail-\d{8}T\d{6}Z\.sql$/u.test(file.name));
+        const dumps = files.flatMap((file) => {
+          const at = backupNameTime(file.name);
+          return at === null ? [] : [at];
+        });
         const newest = dumps.reduce<Date | null>(
-          (latest, file) =>
-            latest === null || file.modifiedAt > latest ? file.modifiedAt : latest,
+          (latest, at) => (latest === null || at > latest ? at : latest),
           null,
         );
         if (newest === null) return { state: "none" };
         return {
           state: "seen",
-          ageMs: Math.max(0, context.clock.now().getTime() - newest.getTime()),
+          ageMs: context.clock.now().getTime() - newest.getTime(),
         };
       } catch {
         return { state: "unreadable" };

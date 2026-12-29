@@ -6,7 +6,7 @@ import { budgets, exhaustion } from "./budgets.js";
 import { checks, merge, queue, sync } from "./delivery.js";
 import { forge } from "./forges.js";
 import { limits } from "./limits.js";
-import { cleanup, jobs, notices, reconcile, retention, workspace } from "./host.js";
+import { cleanup, jobs, notices, reconcile, retention, worker, workspace } from "./host.js";
 import {
   approval,
   commands,
@@ -115,6 +115,7 @@ export const root = z.strictObject({
   budgets,
   exhaustion,
   workspace,
+  worker,
   cleanup,
   retention,
   jobs,

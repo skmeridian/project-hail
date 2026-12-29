@@ -7,14 +7,20 @@ import path from "node:path";
 import { isFullCommitId, FULL_COMMIT_ID } from "../util/commitId.js";
 
 /** A package version this repository ships, or a pre-release of that shape. */
-const PACKAGE = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/u;
+const PACKAGE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+/** One formatted version shared by display, worker comparison and reports. */
+export const FORMATTED_VERSION = new RegExp(
+  `^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)? \\((?:${FULL_COMMIT_ID}|unknown)(?:\\+changed)?\\)$`,
+  "u",
+);
 
 /**
  * A version string Hail itself stored or a program reported. A line that
  * does not match is not repeated: it could be anything a process printed.
  */
 const PLAIN = new RegExp(
-  `^(?:[0-9]+\\.[0-9]+\\.[0-9]+(?: \\((?:${FULL_COMMIT_ID}|unknown)(?:\\+changed)?\\))?|unknown|[0-9A-Za-z][0-9A-Za-z._+-]{0,40})$`,
+  `^(?:${FORMATTED_VERSION.source.slice(1, -1)}|unknown|[0-9A-Za-z][0-9A-Za-z._+-]{0,40})$`,
   "u",
 );
 

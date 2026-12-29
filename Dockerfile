@@ -26,6 +26,7 @@ ENV HAIL_BUILD_COMMIT=${HAIL_BUILD_COMMIT}
 RUN corepack pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
+COPY scripts/write-build-commit.mjs ./scripts/write-build-commit.mjs
 RUN corepack pnpm build
 
 # --- runtime ------------------------------------------------------------------

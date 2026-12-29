@@ -400,6 +400,12 @@ A list must end with `pause` or `stop`. `failover` and `downgrade` may have nowh
 
 Local disk is cache and scratch only. All state is in the database, so anything under the work root may be deleted at any time without losing work.
 
+## `worker`
+
+| Key         | Default | Meaning                                                                                                                                                         |
+| ----------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scheduled` | `false` | Set `true` only when a service or scheduler intentionally starts workers intermittently. `hail doctor` accepts a clean stop as expected only with this setting. |
+
 ## `cleanup`
 
 | Key                          | Default | Meaning                                                                                                                                           |
