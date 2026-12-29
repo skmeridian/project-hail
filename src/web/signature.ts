@@ -3,6 +3,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/u;
 const TIME_SHAPE = /^(0|[1-9]\d{0,11})$/u;
 const MAX_SKEW_SECONDS = 300;
+/** Header carrying the signed Unix time. */
+export const HAIL_TIME_HEADER = "x-hail-time";
+/** Header carrying the HMAC of the exact request bytes. */
+export const HAIL_SIGNATURE_HEADER = "x-hail-signature";
 
 export function signBody(
   secret: string,

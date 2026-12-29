@@ -1,0 +1,12 @@
+# Linux only. systemd on Linux. Never installed on a host.
+# Starts one status publication every two minutes; missed runs are not replayed.
+[Unit]
+Description=Publish Project Hail status
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+
+[Timer]
+OnCalendar=*:0/2
+Persistent=false
+
+[Install]
+WantedBy=timers.target

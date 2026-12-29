@@ -1,5 +1,58 @@
 import { z } from "zod";
 import { count, duration, positiveInt, size, text } from "./primitives.js";
+import { tryParseDuration } from "../../util/duration.js";
+import { isValidRepoSlug } from "../../util/threadKey.js";
+
+/** Optional destination and account-specific views for an external status page. */
+export const website = z.strictObject({
+  push: z
+    .strictObject({
+      url: z
+        .string()
+        .url()
+        .refine((value) => {
+          try {
+            const url = new URL(value);
+            return (
+              url.protocol === "https:" &&
+              url.username === "" &&
+              url.password === "" &&
+              url.search === "" &&
+              url.hash === ""
+            );
+          } catch {
+            return false;
+          }
+        }, "must be an HTTPS URL without user, password, query or fragment"),
+      every: duration
+        .refine((value) => {
+          const ms = tryParseDuration(value);
+          return ms !== null && ms >= 2 * 60_000 && ms <= 30 * 60_000;
+        }, "must be from 2m to 30m")
+        .default("2m"),
+      readers: z
+        .array(
+          z.strictObject({
+            accounts: z
+              .array(
+                // The status page knows accounts by number only.
+                z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"),
+              )
+              .min(1)
+              .max(200),
+            repos: z.union([
+              z.literal("all"),
+              z
+                .array(z.string().refine(isValidRepoSlug, "must be a repository as under repos"))
+                .min(1),
+            ]),
+          }),
+        )
+        .min(1)
+        .max(100),
+    })
+    .optional(),
+});
 
 /**
  * Where agent work happens on disk. Local disk is cache and scratch only:

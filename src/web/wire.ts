@@ -155,6 +155,12 @@ const envelopeSchema = z
   .superRefine((value, context) => {
     const readers = new Set<string>();
     value.views.forEach((view, viewIndex) => {
+      // The envelope's time is the earliest one: nothing in it is older than it says.
+      if (view.snapshot.readAt < value.readAt)
+        context.addIssue({
+          ...{ code: "custom", path: ["views", viewIndex, "snapshot", "readAt"] },
+          message: "readAt",
+        });
       view.readers.forEach((reader, readerIndex) => {
         if (readers.has(reader)) {
           context.addIssue({

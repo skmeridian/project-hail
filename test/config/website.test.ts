@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { it } from "node:test";
+import { checkConfig } from "../../src/config/check.js";
+
+const minimal = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
+const withPush = (readers: string): string =>
+  `${minimal}\nwebsite:\n  push:\n    url: https://status.example.com/snapshot\n    every: 2m\n    readers:\n${readers}`;
+
+it("checks website reader ids, uniqueness, and configured repository names", () => {
+  assert.equal(checkConfig(`${minimal}\nwebsite: {}\n`).ok, true);
+  const valid = checkConfig(
+    withPush('      - accounts: ["1001"]\n        repos: [OCTO-ORG/widgets]\n'),
+  );
+  assert.equal(valid.ok, true);
+  const tooLong = checkConfig(
+    withPush(`      - accounts: ["${"1".repeat(21)}"]\n        repos: all\n`),
+  );
+  assert.equal(tooLong.ok, false);
+  assert.match(tooLong.problems.map(({ message }) => message).join(" "), /at most 20/u);
+  const duplicate = checkConfig(
+    withPush(
+      '      - accounts: ["1001"]\n        repos: all\n      - accounts: ["1001"]\n        repos: all\n',
+    ),
+  );
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.problems.map(({ message }) => message).join(" "), /one view/u);
+  const twice = checkConfig(withPush('      - accounts: ["1001", "1001"]\n        repos: all\n'));
+  assert.equal(twice.ok, false);
+  const often = withPush('      - accounts: ["1001"]\n        repos: all\n').replace("2m", "1m");
+  assert.equal(checkConfig(often).ok, false, "more often than the timer");
+  const missing = checkConfig(
+    withPush('      - accounts: ["1001"]\n        repos: [octo-org/missing]\n'),
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.problems.map(({ message }) => message).join(" "), /under repos/u);
+});

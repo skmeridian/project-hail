@@ -8,6 +8,13 @@ import { connectDb } from "../../src/core/db.js";
 import type { SqlParam } from "../../src/core/db.js";
 import { readStatus } from "../../src/core/statusRead.js";
 import { formatIssueThreadKey } from "../../src/util/threadKey.js";
+import { ENV_READ_DATABASE_URL } from "../../src/cli/commands/status.js";
+import {
+  ENV_WEBSITE_PUSH_SECRET,
+  publishStatusCommand,
+} from "../../src/cli/commands/publishStatus.js";
+import { parseEnvelope } from "../../src/web/wire.js";
+import { testContext } from "./support.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 
@@ -139,6 +146,51 @@ describe("issue status reader", () => {
       ["other"],
     );
     assert.equal((await both({ repos: ["octo-org/gadgets"], issue: one })).issueTotal, 0);
+  });
+
+  it("is enough for the report to a website, and each view has only its own repositories", async () => {
+    const minimal = await readFile(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
+    const config = `${minimal.replace("repos:\n", "repos:\n  octo-org/gadgets: {}\n")}
+website:
+  push:
+    url: https://status.example.com/snapshot
+    readers:
+      - { accounts: ["1001"], repos: all }
+      - { accounts: ["1002"], repos: [octo-org/gadgets] }
+`;
+    let sent = "";
+    const { context, err } = testContext({
+      env: {
+        [ENV_READ_DATABASE_URL]: "reader-url",
+        [ENV_WEBSITE_PUSH_SECRET]: "invented-test-secret-with-more-than-32-characters",
+      },
+      files: { readText: () => Promise.resolve(config), listFiles: () => Promise.resolve([]) },
+      connectDb: () => ({
+        query: reader.query.bind(reader),
+        transaction: reader.transaction.bind(reader),
+        retry: reader.retry.bind(reader),
+        close: () => Promise.resolve(),
+      }),
+      fetch: (_, init) => {
+        sent = init.body ?? "";
+        return Promise.resolve({
+          ...{ status: 200, headers: { forEach: () => undefined } },
+          text: () => Promise.resolve(""),
+        });
+      },
+    });
+    const none = { positionals: {}, flags: {}, help: false };
+    assert.equal(await publishStatusCommand.run(context, none), 0, err());
+    const parsed = parseEnvelope(sent);
+    assert.ok(parsed.ok);
+    const repos = parsed.envelope.views.map(({ snapshot }) => [
+      ...new Set(snapshot.issues.entries.map(({ repository }) => repository)),
+    ]);
+    assert.deepEqual(
+      repos.map((all) => all.toSorted()),
+      [["octo-org/gadgets", "octo-org/widgets"], ["octo-org/gadgets"]],
+    );
+    assert.ok(!sent.includes(SECRET));
   });
 
   it("shows the reader no text, no person and no branch", async () => {
