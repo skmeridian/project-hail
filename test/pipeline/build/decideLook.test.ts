@@ -127,6 +127,8 @@ describe("decideLook", () => {
     assert.equal(at({ issue: { kind: "pull" } }), "ignore");
     assert.equal(at({ issue: { kind: "issue", number: 7, state: "closed" } }), "ignore");
     assert.equal(at({ facts: { ...facts, labelOn: yes(false) } }), "ignore");
+    const unreadTime = again({ optedInAt: { ok: false } });
+    assert.deepEqual([unreadTime.kind, unreadTime.code], ["wait", "issue-facts-unread"]);
     const stranger = yes({ accountId: "23", role: "contributor" as const });
     assert.equal(at({ facts: { ...facts, appliedBy: stranger } }), "ignore");
     assert.equal(at({}), "insert");

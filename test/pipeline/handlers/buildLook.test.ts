@@ -235,6 +235,11 @@ describe("a look at a labelled issue", () => {
     const job = buildLookJob(s.repo, "another-id", 12, s.repo.forgeId);
     assert.equal((await s.w.run(job)).job.outcome?.reason, "issue-repository-moved");
     assert.equal(s.runs(), 0);
+    const moved = { ...s.key(12), repoId: "another-id" };
+    const opted = { optedAt: new Date(LABELLED), optedBy: "u-mona" };
+    await s.items.insert({ ...moved, state: "waiting", ...opted, nextTryAt: s.w.clock.now() });
+    await s.w.run(job);
+    assert.ok(((await s.items.get(moved))?.nextTryAt ?? 0) > s.w.clock.now(), "it is put off");
   });
 
   it("asks a person once when the plan has a question, and says a new plan's question again", async () => {
@@ -564,6 +569,46 @@ describe("a planner that does not come to a plan", () => {
       [(await s.row(12)).attempts, s.said.map(({ reason }) => reason)],
       [0, ["issue-facts-unread"]],
     );
+  });
+
+  it("says it once although the queue tries again before the next try is due", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12);
+    s.w.host.fail("repo.branchHead", "transient", { times: 1000 });
+    for (let look = 0; look < 100; look += 1) {
+      await s.look();
+      s.w.clock.advance(45_000);
+    }
+    assert.deepEqual(
+      [(await s.row(12)).attempts, s.said.map(({ reason }) => reason)],
+      [0, ["issue-facts-unread"]],
+    );
+  });
+
+  it("writes nothing about an error in shadow mode", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.w.mode = "shadow";
+    s.w.host.fail("prs.list", new Error("nothing can read this"));
+    assert.deepEqual([(await s.look()).result, await s.items.get(s.key(12))], ["failed", null]);
+    await s.stands(12);
+    const { revision } = await s.row(12);
+    assert.equal((await s.look()).result, "failed");
+    assert.equal((await s.row(12)).revision, revision);
+  });
+
+  it("puts off every row whose next try has come, whatever its state, when the look fails", async () => {
+    for (const state of ["stopped", "done", "ready", "split", "open"] as const) {
+      const s = await setup();
+      s.issue(12);
+      await s.stands(12, { state, nextTryAt: s.w.clock.now() });
+      s.w.host.fail("prs.list", new Error("nothing can read this"));
+      await s.look();
+      const row = await s.row(12);
+      assert.equal(row.state, state);
+      assert.ok(row.nextTryAt !== null && row.nextTryAt > s.w.clock.now(), state);
+    }
   });
 
   it("counts a paid run that ends in an error that passes", async () => {
