@@ -48,6 +48,8 @@ export function agentSeats(
   };
   return [
     ...seat("review", "read-only", roles.review),
+    // Only where building is on: nobody has to accept a role that never runs.
+    ...seat("plan", "read-only", repo.build.enabled ? (roles.plan ?? roles.review) : undefined),
     ...seat("fix", "workspace-write", roles.fix),
     ...seat("resolve", "workspace-write", conflictRole(repo) ?? undefined),
     // Every reviewer of the external review that is an agent.

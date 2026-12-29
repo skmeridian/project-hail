@@ -99,6 +99,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "no-change": "The fixer pushed nothing, and findings of this commit stay open.",
   "no-check": "Hail published no check at this commit.",
   "no-checks-allowed": "No checks are required, and the settings allow that.",
+  "no-answer": "The planner returned no usable answer for this issue.",
   "no-comment": "There was no comment to read.",
   "no-conflict": "The conflict is gone.",
   "no-hold": "The step named no hold, so nobody was reminded.",

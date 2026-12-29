@@ -8,6 +8,7 @@ import type { ConfigIssue } from "../../src/config/errors.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { assertIssue, minimal, widgets } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
+import { assignmentForLabels } from "../../src/runners/choice.js";
 
 const checkConfig = (source: unknown) => checkWith(source, staffingOf);
 
@@ -203,5 +204,33 @@ describe("role choice in configuration", () => {
     assert.equal(repo.roles.plan?.model, "example-small");
     assert.deepEqual(repo.roles.build?.agents, ["alpha"]);
     assert.equal(parseConfig(minimal()).repos["octo-org/widgets"]?.roles.plan, undefined);
+  });
+
+  it("resolves a planner label rule with its own agent, model and effort", () => {
+    const repo = widgets(
+      configured(
+        {
+          review: { agents: ["alpha"] },
+          fix: { agents: ["alpha"] },
+          plan: {
+            agents: ["alpha"],
+            model: "example-base",
+            effort: "low",
+            when: [
+              { labels: ["careful"], agents: ["beta"], model: "example-plan", effort: "high" },
+            ],
+          },
+        },
+        pathAgents,
+      ),
+    );
+    const settings = repo.roles.plan ?? assert.fail("plan role should load");
+    const assignment = assignmentForLabels(toRoleAssignment("plan", "read-only", settings), [
+      "careful",
+    ]);
+    assert.deepEqual(
+      [assignment.runners, assignment.model, assignment.effort],
+      [["beta"], "example-plan", "high"],
+    );
   });
 });
