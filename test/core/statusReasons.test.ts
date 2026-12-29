@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { READER_SQL, withLists } from "../../scripts/reader-codes.js";
-import { CONDITIONS, explainReason } from "../../src/core/statusReasons.js";
+import { CONDITIONS, explainReason, publicCode } from "../../src/core/statusReasons.js";
 import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
 import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
 import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
@@ -108,6 +108,25 @@ describe("explainReason", () => {
     }
     const budget = explainReason(`budget-${word}`);
     assert.deepEqual([budget.known, budget.sentence.includes("launch")], [true, false]);
+  });
+
+  it("lets out no name that the operator gave to a budget, whatever is around it", () => {
+    for (const [code, out] of [
+      ["budget-secret-launch", "budget"],
+      ["budget-secret-launch-again", "budget-again"],
+      ["budget-secret-launch-expired", "budget-expired"],
+      ["no-progress-budget-secret-launch", "no-progress-budget"],
+      ["no-progress-budget-secret-launch-expired-again", "no-progress-budget-expired-again"],
+      ["budget-tokens", "budget-tokens"],
+      ["external-pending-expired", "external-pending-expired"],
+      ["base-changes-lost-0123456789ab", "base-changes-lost"],
+      ["duplicate-part-19", "duplicate-part-19"],
+      ["secret-launch", null],
+      ["Some text", null],
+    ] as const) {
+      assert.equal(publicCode(code), out, code);
+      if (out !== null) assert.ok(explainReason(out).known, out);
+    }
   });
 
   it("says in words which limit was reached", () => {

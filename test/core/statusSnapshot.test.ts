@@ -248,6 +248,28 @@ describe("status snapshot", () => {
     assert.equal(statusPage(result, { now }).includes(mark), false);
   });
 
+  it("holds no name of a budget and no strange command", () => {
+    const source = list();
+    const first = source.entries[0];
+    assert.ok(first);
+    const of = (code: string, command: string) => {
+      const entry = {
+        ...first,
+        status: { ...first.status, state: "needs-you" as const, code, command },
+      };
+      return snapshotOf({ ...source, entries: [entry] }, { everySeconds: 30 });
+    };
+    for (const code of ["budget-launch", "budget-launch-again", "no-progress-budget-launch"]) {
+      const text = JSON.stringify(of(code, "comment: go"));
+      assert.equal(text.includes("launch"), false, code);
+      assert.match(text, /"code":"[^"]*budget/u);
+    }
+    assert.equal(of("hold", "comment: go").pullRequests.entries[0]?.command, "comment: go");
+    for (const strange of ["x".repeat(301), "a\u202eb"]) {
+      assert.equal(of("hold", strange).pullRequests.entries[0]?.command, null);
+    }
+  });
+
   it("says of a review only whose it was, how it ended and whether it is of this version", () => {
     const source = list();
     const first = source.entries[0];

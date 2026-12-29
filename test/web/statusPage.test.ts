@@ -14,7 +14,13 @@ const after = (minutes: number): Date => new Date(AT.getTime() + minutes * 60_00
 const ENTRY: SnapshotEntry = {
   ...{ kind: "pull-request", repository: "octo-org/widgets", number: 9, state: "needs-you" },
   ...{ who: "maintainer", cause: "A fixed sentence.", code: null, assumed: false },
-  ...{ since: after(-1500), next: null, doingSince: null, reviews: [], command: "bot:retry" },
+  ...{
+    since: after(-1500),
+    next: null,
+    doingSince: null,
+    reviews: [],
+    command: "comment: bot:retry",
+  },
   ...{ shadow: false, pullRequest: null, parent: null, part: null, parts: [], waitsFor: null },
 };
 const ISSUE: SnapshotEntry = { ...ENTRY, kind: "issue", number: 12, state: "split", command: null };
@@ -46,14 +52,14 @@ describe("status page", () => {
     assert.match(text, /A maintainer has to act\. It looks like this: A fixed sentence\./u);
     assert.match(
       text,
-      /Since 1 d 1 h ago .*Hail looks again in 5 min .*To move it, write bot:retry/u,
+      /Since 1 d 1 h ago .*Hail looks again in 5 min .*What to do comment: bot:retry/u,
     );
   });
 
   it("shows no markup as text and leaves out what is not known", () => {
     const text = page([{ ...ENTRY, since: null, command: null }]);
     assert.equal(text.includes("&lt;"), false);
-    assert.doesNotMatch(words(text), /Since|To move it|null|undefined|not known/iu);
+    assert.doesNotMatch(words(text), /Since|What to do|null|undefined|not known/iu);
   });
 
   it("tells the parts, the reviews of this version and shadow mode", () => {
@@ -123,6 +129,19 @@ describe("status page", () => {
     assert.match(words(page([])), /Hail works on nothing now\./u);
   });
 
+  it("says that nothing waits for a person only when it shows everything", () => {
+    const quiet = [{ ...ENTRY, state: "queued" }] as const;
+    const at = (more: number): string => words(statusPage(snapshot(quiet, more), { now: AT }));
+    assert.match(at(0), /Nothing waits for a person\./u);
+    assert.doesNotMatch(at(1), /Nothing waits/u);
+    assert.match(at(1), /Nothing of what this page shows waits for a person\./u);
+  });
+
+  it("tells for an issue where the words are to be written", () => {
+    const text = words(page([{ ...ISSUE, state: "needs-answer", command: "bot:answer" }]));
+    assert.match(text, /What to do comment on the issue: bot:answer/u);
+  });
+
   it("marks an old snapshot, and shows no entry and no worker of one that is too old", () => {
     const at = (minutes: number): string =>
       words(statusPage(snapshot([ENTRY]), { now: after(minutes) }));
@@ -130,6 +149,9 @@ describe("status page", () => {
     assert.match(at(11), /may be out of date.*A fixed sentence\./u);
     assert.doesNotMatch(at(11), /Hail is running/u);
     assert.match(at(61), /How things stand now is not known\. Hail last reported 1 h 1 min ago/u);
+    assert.match(at(-5), /Hail is running\./u);
+    assert.match(at(-6), /How things stand now is not known/u);
+    assert.doesNotMatch(at(-6), /A fixed sentence|Hail is running/u);
     assert.doesNotMatch(at(61), /A fixed sentence|Hail is running|works on nothing/u);
   });
 

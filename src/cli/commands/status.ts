@@ -4,7 +4,6 @@ import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
 import { configFor } from "../../config/resolve.js";
 import { stopReminderMs } from "../compose/stopReminder.js";
 import type { Db } from "../../core/db.js";
-import {} from "../../core/status.js";
 import type { CommandWords } from "../../core/status.js";
 import { readStatus } from "../../core/statusRead.js";
 import { workerStateOf } from "../../core/statusSnapshot.js";

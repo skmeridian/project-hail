@@ -54,6 +54,8 @@ const VERDICTS = { pass: "passed", changes: "asks for changes", other: "gave no 
 const MINUTE = 60_000;
 /** From when a snapshot is called old, and from when it says nothing about now. */
 const OLD_MS = 10 * MINUTE;
+/** How far ahead a snapshot may be: two clocks are never quite the same. */
+const AHEAD_MS = 5 * MINUTE;
 const USELESS_MS = 60 * MINUTE;
 
 /** A length of time in words, such as `2 d 3 h`. */
@@ -101,6 +103,12 @@ function reviewsOf({ reviews }: SnapshotEntry): string | null {
   return now.map(({ source, verdict }) => `${source}: ${VERDICTS[verdict]}`).join("; ");
 }
 
+/** For a pull request the snapshot has the whole sentence, for an issue only the words. */
+function todoOf({ kind, command }: SnapshotEntry): Markup | string | null {
+  if (command === null || kind === "pull-request") return command;
+  return html`comment on the issue: <code>${command}</code>`;
+}
+
 function card(entry: SnapshotEntry, now: Date): Markup {
   const [group, words] = STATES[entry.state];
   const kind = entry.kind === "issue" ? "Issue" : "Pull request";
@@ -114,7 +122,7 @@ function card(entry: SnapshotEntry, now: Date): Markup {
     row("Waits for", entry.waitsFor === null ? null : `issue #${String(entry.waitsFor)}`),
     row("Part", parent === null ? null : `${String(part ?? "?")} of issue #${String(parent)}`),
     row("Parts", partsOf(entry)),
-    row("To move it, write", entry.command === null ? null : html`<code>${entry.command}</code>`),
+    row("What to do", todoOf(entry)),
   ];
   return html`<li class="card ${group}">
     <h3>${entry.repository}#${entry.number}</h3>
@@ -126,12 +134,19 @@ function card(entry: SnapshotEntry, now: Date): Markup {
   </li>`;
 }
 
-function section(group: Group, entries: readonly SnapshotEntry[], now: Date): Markup | null {
+function section(
+  group: Group,
+  entries: readonly SnapshotEntry[],
+  now: Date,
+  complete: boolean,
+): Markup | null {
   const own = entries.filter(({ state }) => STATES[state][0] === group);
   if (own.length === 0 && group !== "person") return null;
   const list =
     own.length === 0
-      ? html`<p>Nothing waits for a person.</p>`
+      ? html`<p>
+          ${complete ? "Nothing waits for a person." : "Nothing of what this page shows waits for a person."}
+        </p>`
       : html`<ul class="cards">
           ${own.map((entry) => card(entry, now))}
         </ul>`;
@@ -170,15 +185,15 @@ function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Marku
   </p>`;
   return html`${filter(repositories, chosen)}
     <main>
-      ${entries.length === 0 ? none : GROUPS.map((group) => section(group, entries, now))}${more}
+      ${entries.length === 0 ? none : GROUPS.map((group) => section(group, entries, now, missing === 0))}${more}
     </main>`;
 }
 
 /**
  * The page for one snapshot. `repo` shows only that repository, by its exact name.
  *
- * Invariant: a snapshot that is older than an hour says nothing about how
- * things stand now, so its entries are not shown.
+ * Invariant: a snapshot that is older than an hour, or from the future, says
+ * nothing about how things stand now, so its entries are not shown.
  */
 export function statusPage(
   snapshot: StatusSnapshot,
@@ -187,10 +202,11 @@ export function statusPage(
   const { now, title = "Hail", repo } = options;
   const age = now.getTime() - snapshot.readAt.getTime();
   const read = moment(snapshot.readAt, now);
-  const useless = age > USELESS_MS;
+  const useless = age > USELESS_MS || age < -AHEAD_MS;
   const alive = useless
     ? html`<p class="warning">
-        <strong>How things stand now is not known.</strong> Hail last reported ${read}.
+        <strong>How things stand now is not known.</strong>
+        ${age < 0 ? "The time of the last report is ahead of the clock." : html`Hail last reported ${read}.`}
       </p>`
     : age > OLD_MS
       ? html`<p class="warning">

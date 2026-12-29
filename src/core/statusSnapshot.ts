@@ -4,9 +4,11 @@
  * It may leave the machine. So each key is written out here, and what is not
  * in this file does not get out: codes, Hail's own sentences, numbers, times
  * and names of repositories. Never a title, a branch, a comment, a file, a
- * person, a machine, or a name that the operator gave to an agent or reviewer.
+ * person, a machine, or a name that the operator gave to an agent, a reviewer
+ * or a budget. The one exception is `command`: it holds the command word of the
+ * repository, because a person needs that word to act.
  */
-import { explainReason, safeCode } from "./statusReasons.js";
+import { explainReason, publicCode } from "./statusReasons.js";
 import type { WhoActs } from "./statusReasons.js";
 import { SILENT_WORKER_MS, STATUS_STATES } from "./status.js";
 import type { StatusState } from "./status.js";
@@ -57,6 +59,7 @@ export interface StatusSnapshot {
     readonly state: "running" | "stopped" | "lost" | "unknown";
     readonly lastSign: Date | null;
   };
+  /** `total` counts all; `counts` only what {@link StatusList} read, at most its limit. */
   readonly pullRequests: {
     readonly total: number;
     readonly shown: number;
@@ -85,9 +88,9 @@ function reviewSource(source: string): SnapshotEntry["reviews"][number]["source"
 const reviewVerdict = (verdict: string): SnapshotEntry["reviews"][number]["verdict"] =>
   verdict === "pass" || verdict === "changes" ? verdict : "other";
 
-function knownCode(code: string | null): string | null {
-  return code !== null && explainReason(code).known ? safeCode(code) : null;
-}
+/** What a person can do. It holds a word that the repository chose, so its length and signs are looked at. */
+const plainCommand = (command: string | null): string | null =>
+  command === null || command.length > 300 || /\p{C}/u.test(command) ? null : command;
 
 /** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. */
 export function workerStateOf({
@@ -118,7 +121,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     who: status.who,
     cause:
       status.code !== null && !explainReason(status.code).known ? UNKNOWN_REASON : status.cause,
-    code: knownCode(status.code),
+    code: status.code === null ? null : publicCode(status.code),
     assumed: status.certainty === "assumption",
     since: status.since,
     next: status.next?.at ?? null,
@@ -129,7 +132,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
       forThisHead: head === facts.head,
       at,
     })),
-    command: status.state === "not-opted-in" ? null : status.command,
+    command: status.state === "not-opted-in" ? null : plainCommand(status.command),
     kind: "pull-request",
     shadow: facts.shadow,
     waitsFor: null,
@@ -143,14 +146,15 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     number: facts.issue,
     state: status.state,
     who: status.who,
-    cause: status.code !== null && knownCode(status.code) === null ? UNKNOWN_REASON : status.cause,
-    code: knownCode(status.code),
+    cause:
+      status.code !== null && !explainReason(status.code).known ? UNKNOWN_REASON : status.cause,
+    code: status.code === null ? null : publicCode(status.code),
     assumed: status.certainty === "assumption",
     since: status.since,
     next: status.nextLookAt,
     doingSince: status.doing === null ? null : (facts.agent?.startedAt ?? null),
     reviews: [],
-    command: status.command,
+    command: plainCommand(status.command),
     kind: "issue",
     shadow: null,
     waitsFor: status.waitsFor,
