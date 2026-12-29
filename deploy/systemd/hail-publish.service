@@ -13,6 +13,8 @@ Group=hail
 EnvironmentFile=/etc/hail/publish.env
 ExecStart=/usr/local/bin/hail publish-status
 TimeoutStartSec=60
+# It has nothing to finish: the next report comes with the timer.
+TimeoutStopSec=5
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

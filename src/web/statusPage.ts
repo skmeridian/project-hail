@@ -52,11 +52,20 @@ const WORKER: Readonly<Record<StatusSnapshot["worker"]["state"], string>> = {
 const VERDICTS = { pass: "passed", changes: "asks for changes", other: "gave no verdict" };
 
 const MINUTE = 60_000;
-/** From when a snapshot is called old, and from when it says nothing about now. */
+/** From when a snapshot is called old at the least, and from when it says nothing about now. */
 const OLD_MS = 10 * MINUTE;
 /** How far ahead a snapshot may be: two clocks are never quite the same. */
 const AHEAD_MS = 5 * MINUTE;
 const USELESS_MS = 60 * MINUTE;
+
+/** A report that comes seldom is late only after two were missed. */
+function limitsOf({ everySeconds }: StatusSnapshot): {
+  readonly old: number;
+  readonly useless: number;
+} {
+  const old = Math.max(OLD_MS, 2.5 * everySeconds * 1000);
+  return { old, useless: Math.max(USELESS_MS, 2 * old) };
+}
 
 /** A length of time in words, such as `2 d 3 h`. */
 function span(ms: number): string {
@@ -186,7 +195,7 @@ function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Marku
 /**
  * The page for one snapshot. `repo` shows only that repository, by its exact name.
  *
- * Invariant: a snapshot that is older than an hour, or from the future, says
+ * Invariant: a snapshot that is older than an hour, or than five of its own intervals, or from the future, says
  * nothing about how things stand now, so its entries are not shown.
  */
 export function statusPage(
@@ -197,19 +206,21 @@ export function statusPage(
     readonly title?: string;
     /** When the snapshot came in from another machine, by the clock of this one. Its age counts from then. */
     readonly arrivedAt?: Date;
+    readonly footer?: Markup;
   },
 ): string {
-  const { now, title = "Hail", repo, arrivedAt } = options;
+  const { now, title = "Hail", repo, arrivedAt, footer } = options;
   const reportedAt = arrivedAt ?? snapshot.readAt;
   const age = now.getTime() - reportedAt.getTime();
   const read = moment(reportedAt, now);
-  const useless = age > USELESS_MS || age < -AHEAD_MS;
+  const limits = limitsOf(snapshot);
+  const useless = age > limits.useless || age < -AHEAD_MS;
   const alive = useless
     ? html`<p class="warning">
         <strong>How things stand now is not known.</strong>
         ${age < 0 ? "The time of the last report is ahead of the clock." : html`Hail last reported ${read}.`}
       </p>`
-    : age > OLD_MS
+    : age > limits.old
       ? html`<p class="warning">
           <strong>This may be out of date.</strong> Hail last reported ${read}.
         </p>`
@@ -230,7 +241,7 @@ export function statusPage(
           <h1>${title}</h1>
           ${alive}
         </header>
-        ${content}
+        ${content} ${footer === undefined ? null : html`<footer>${footer}</footer>`}
       </body>
     </html> `.toString();
 }

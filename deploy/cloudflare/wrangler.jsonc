@@ -1,0 +1,13 @@
+{
+  "name": "hail-status-site",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "preview_urls": false,
+  // The address of the sign-in answer holds a code, so the platform must not log addresses.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "durable_objects": {
+    "bindings": [{ "name": "HAIL_SITE", "class_name": "HailSiteStore" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HailSiteStore"] }],
+}

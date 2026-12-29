@@ -1,16 +1,17 @@
 # web
 
-**Responsibility:** the status page and the pure, checked wire format for a snapshot. They read nothing and serve or send nothing.
+**Responsibility:** the status page and the checked wire format for a snapshot, plus the platform-independent website request handler. The handler uses ports for storage, GitHub OAuth HTTP, time, and logs.
 
 **Allowed dependencies:** `core` (types and pure helpers) and `util`; Node built-ins and the existing `zod` dependency.
 
-| File                 | What it provides                                                             |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `statusPage.ts`      | `statusPage`: the page for one snapshot, by repository when asked            |
-| `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else |
-| `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing            |
-| `signature.ts`       | HMAC-SHA-256 signing and constant-time verification over raw bytes           |
-| `receive.ts`         | Ordered signature, parse and freshness checks, plus reader view lookup       |
+| File                 | What it provides                                                              |
+| -------------------- | ----------------------------------------------------------------------------- |
+| `statusPage.ts`      | `statusPage`: the page for one snapshot, by repository when asked             |
+| `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else  |
+| `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing             |
+| `signature.ts`       | HMAC-SHA-256 signing and constant-time verification over raw bytes            |
+| `receive.ts`         | Ordered signature, parse and freshness checks, plus reader view lookup        |
+| `site.ts`            | HTTP-independent website routes, session checks, report receipt and rendering |
 
 - The page shows only what is in the snapshot. What may be in it is decided in one place, `src/core/statusSnapshot.ts`.
 - Every value goes through `html` of `src/util/html.ts`, which escapes it. No script, no form, no outside address.
@@ -20,10 +21,10 @@
 - `encodeEnvelope` refuses JSON over 256 KiB. `fitEnvelope` asks for 50, 25, 10, 5 and then no entries per snapshot, so that the worker's state and the counts still arrive.
 - `receive` returns only status classes, never a parser or signature reason. It refuses an envelope whose facts were read before the stored one, or more than 5 minutes from its own clock in either direction. It does not persist or serve snapshots, authenticate readers, or decide who belongs in a view.
 
-Whoever later serves this page has to authenticate readers and pass only the snapshot for their account id to the page. This module does not provide either service.
+`site.ts` authenticates GitHub sessions and asks `viewFor` for the account on every page request. The Cloudflare adapter lives in `deploy/cloudflare` and owns the durable report store. It has not been uploaded to Cloudflare.
 
 Conditions for that service:
 
-- It limits the body while it reads it; `receive` sees only a complete one.
+- The platform adapter limits the body while it reads it; `receive` sees only a complete one.
 - "Newer than the stored one" and storing it are one step, or two reports that arrive together can store the older one last.
-- Account ids are numbers without the name of their code host, and an envelope does not name its installation. So one receiver serves one installation, and people sign in with one code host only.
+- Account ids are numbers without the name of their code host, and an envelope does not name its installation. One receiver serves one installation, and people sign in with GitHub only.

@@ -7,9 +7,17 @@ export interface IssueStatusEntry {
   readonly status: IssueStatus;
 }
 
+/** Repositories by code host and name: the same name on another code host is another repository. */
+export interface SeenRepos {
+  /** The code host that the keys of pull requests do not name. */
+  readonly defaultForge: string;
+  /** Names in any letter case; the id of a code host exactly. */
+  readonly list: readonly { readonly forge: string; readonly slug: string }[];
+}
+
 export interface IssueReadFilter {
   /** As in `StatusFilter`: the repositories the asker may see. Null: all. */
-  readonly repos: readonly string[] | null;
+  readonly repos: SeenRepos | null;
   readonly repo?: string;
   /** One issue, whatever its state. Omitted: the unfinished ones and those that stopped lately. */
   readonly number?: number;
@@ -52,7 +60,7 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
   )::text AS facts
 FROM build_item b
 CROSS JOIN LATERAL (SELECT 'issue:' || b.forge || '@' || b.repo_id || '#' || b.issue AS key) k
-WHERE ($1::text[] IS NULL OR lower(b.repo) = ANY ($1))
+WHERE ($1::text[] IS NULL OR lower(b.repo) || '@' || b.forge = ANY ($1))
   AND ($2::text IS NULL OR lower(b.repo) = lower($2))
   AND ($5::text IS NULL OR b.forge = $5)
   AND CASE WHEN $3::integer IS NOT NULL THEN b.issue = $3
@@ -79,7 +87,10 @@ export async function readIssueStatuses(
   wordsOf: (repo: string) => IssueCommandWords | null = () => null,
 ): Promise<{ readonly entries: readonly IssueStatusEntry[]; readonly total: number }> {
   const { rows } = await tx.query<{ total: number; facts: string }>(READ_ISSUES, [
-    ...[filter.repos?.map((repo) => repo.toLowerCase()) ?? null, filter.repo ?? null],
+    ...[
+      filter.repos?.list.map(({ forge, slug }) => `${slug.toLowerCase()}@${forge}`) ?? null,
+      filter.repo ?? null,
+    ],
     ...[filter.number ?? null, MAX_ISSUE_READ, filter.forge ?? null],
   ]);
   const entries = rows.map((row): IssueStatusEntry => {
