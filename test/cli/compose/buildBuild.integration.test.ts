@@ -109,6 +109,7 @@ it("runs and saves a real build checkout, then resumes its kept work after a cra
           { nonce: NONCE, corrections: 0, planTest: null },
           {
             ...turns,
+            began: () => Promise.resolve(),
             stored: () => Promise.resolve(answerState.value),
             storeAnswer: (value) => {
               answerState.value = value;

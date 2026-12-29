@@ -172,7 +172,10 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
       runChecks: async (commit, signal): Promise<CheckRun> => {
         if (options.runFixChecks === undefined)
           throw new Error("no runner of the checks is composed");
-        return options.runFixChecks({ workspace, commit, proofs: [], signal, ...forJob });
+        return options.runFixChecks({
+          ...{ workspace, commit, proofs: [], signal, compareWith: request.baseSha },
+          ...forJob,
+        });
       },
       judge: async (commit): Promise<FixPushOutcome> => {
         if (await hostGit.sameFiles(workspace, request.baseSha, commit, request.signal)) {
@@ -343,7 +346,8 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         stored === undefined ||
         stored === null ||
         stored.remoteSha !== request.baseSha ||
-        stored.planDigest !== request.planDigest
+        stored.planDigest !== request.planDigest ||
+        stored.round !== request.round
       )
         return null;
       const lease = await acquireLease(request);
@@ -351,7 +355,9 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
       try {
         await unbundleCommit(options.git, lease.workspace, stored, request.signal);
         const placed = await placeCommit(options.git, lease.workspace, commit, request.signal);
-        return makeCheckout(request, { ...lease, workspace: placed });
+        // As after the build itself: everything is still compared with the base, not with the result.
+        const workspace = { ...placed, headSha: request.baseSha };
+        return makeCheckout(request, { ...lease, workspace });
       } catch (error) {
         await lease.release();
         if (error instanceof BundleDamagedError) return null;

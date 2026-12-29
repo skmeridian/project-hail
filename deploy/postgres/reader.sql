@@ -101,9 +101,7 @@ build-already-done,
 build-attempts-used,
 build-base-unread,
 build-building,
-build-checks-fail-on-base,
 build-checks-failed,
-build-checks-held,
 build-checks-unread,
 build-disabled,
 build-done,
@@ -154,6 +152,7 @@ build-rank-unread,
 build-ready,
 build-retry-later,
 build-row-moved,
+build-scan-incomplete,
 build-secret-found,
 build-size-unread,
 build-split,
@@ -851,6 +850,19 @@ Agent,Bash,BashOutput,Edit,Glob,Grep,KillShell,MultiEdit,NotebookEdit,Read,Skill
 CREATE OR REPLACE VIEW hail_read.agent_run AS
   SELECT job_id, thread_key, started_at, last_activity_at, finished_at,
          hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
+
+-- The issues that Hail plans and builds: numbers, times and codes. Not the
+-- plan, the parts' texts, the branch, or who asked, answered or ordered.
+CREATE OR REPLACE VIEW hail_read.build_item AS
+  SELECT forge, repo_id, repo, issue, state, hail_read.code(reason) AS reason, opted_at, updated_at,
+         next_try_at, question_at, plan_number, pull_number, parent_issue, part, waits_for, attempts, round,
+         CASE WHEN held IS NOT NULL THEN 'held' END AS held,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+              'number', CASE WHEN jsonb_typeof(p->'number') = 'number' THEN p->'number' END,
+              'round', CASE WHEN jsonb_typeof(p->'round') = 'number' THEN p->'round' END,
+              'issue', CASE WHEN jsonb_typeof(p->'issue') = 'number' THEN p->'issue' END,
+              'done', p->'done' = 'true')), '[]') FROM jsonb_array_elements(parts) p) AS parts
+    FROM build_item;
 
 -- The worker processes, without the names of their machines and their ids.
 -- A version that does not look like one of Hail's own becomes `unknown`.

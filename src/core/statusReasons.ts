@@ -18,9 +18,7 @@ export interface Explained {
 const NOBODY: Readonly<Record<string, string>> = {
   "build-agent-failed": "The builder crashed or ran out of time.",
   "build-agent-interrupted": "The builder was not available. Hail tries again soon.",
-  "build-checks-fail-on-base": "The repository's own checks fail without this change as well.",
   "build-checks-failed": "The repository's own checks do not pass with the change.",
-  "build-checks-held": "The repository's settings hold back what its checks reported.",
   "build-checks-unread": "The repository's own checks could not be carried out. Hail tries again.",
   "build-no-commit": "The builder says that it built the change, but no file changed.",
   "build-no-usable-answer": "The builder gave no answer that Hail can read.",
@@ -28,6 +26,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-over-limit": "The change is larger than one pull request may be.",
   "build-paths-unread": "The changed files could not be read. Hail tries again.",
   "build-policy-refused": "Hail's rules for what it may push refuse the change.",
+  "build-scan-incomplete":
+    "The secret scan could not read all of the change, so it was thrown away.",
   "build-secret-found":
     "The change holds something that looks like a secret, so it was thrown away.",
   "build-size-unread": "The size of the change could not be read. Hail tries again.",
@@ -42,7 +42,7 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-held": "The issue is on hold.",
   "build-label-gone": "The build label is no longer on the issue.",
   "build-new-round": "A new label starts a new round.",
-  "build-no-agent": "No agent may plan this issue now. Hail tries again in an hour.",
+  "build-no-agent": "No agent may plan this issue as Hail is set up. Hail tries again in an hour.",
   "build-no-budget": "The budget leaves no room to plan this issue. Hail tries again in an hour.",
   "build-no-room": "A build is running, or the limit of open pull requests is reached.",
   "build-no-usable-plan": "The planner gave no answer that Hail can read.",

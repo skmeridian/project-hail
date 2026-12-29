@@ -169,9 +169,9 @@ Rules the agent steps keep:
 
 ## Build composition files
 
-| File                          | What it provides                                                              |
-| ----------------------------- | ----------------------------------------------------------------------------- |
-| `handlers/buildCheckPorts.ts` | Build concern and proof facts from the checkout and approved plan             |
-| `handlers/buildTurn.ts`       | Builder prompts, accounted turns, checkout lifetime, secret scan and recovery |
-| `handlers/issueTurn.ts`       | Shared accounted issue turns and the planner stop watch                       |
-| `stores/buildAnswers.ts`      | Build run ids and stored answers with their kept-work id                      |
+| File                          | What it provides                                                       |
+| ----------------------------- | ---------------------------------------------------------------------- |
+| `handlers/buildCheckPorts.ts` | What `checkBuild` asks: holds and the facts around the proof           |
+| `handlers/buildTurn.ts`       | The ports of `runBuild` that need the agent or its checkout            |
+| `handlers/issueTurn.ts`       | One paid turn on an issue, for the planner and the builder             |
+| `stores/buildAnswers.ts`      | The id of a build question, and its stored answer with work and counts |

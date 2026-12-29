@@ -336,12 +336,12 @@ export interface PlanningPorts {
   leavePlanning(input: LeavePlanning): Promise<boolean>;
 }
 
-/** Composition for builds; no handler or poller uses it until the next piece. */
+/** What building an issue needs. No handler uses it yet. */
 export interface BuildingPorts {
   settingsFor(repo: RepoRef): RoleSettings | null;
   readonly checkouts: BuildCheckoutPort;
   readonly answers: BuildAnswerStore;
-  /** `build.max_rechecks`: the maximum number of correction turns after failed checks. */
+  /** `build.corrections`: how often the agent may correct a build that the checks refused. */
   corrections(repo: RepoRef): number;
   maxChangedLines(repo: RepoRef): number;
 }
@@ -423,7 +423,7 @@ export interface AgentStepPorts {
   readonly checkouts: CheckoutPort;
   /** What planning an issue needs. Absent: this process plans none. */
   readonly planning?: PlanningPorts;
-  /** Build turns and checks, composed here but not invoked by this piece. */
+  /** What building an issue needs. Absent: no repository builds here. */
   readonly building?: BuildingPorts;
   /** Checkouts of the commits shadow mode keeps. */
   readonly unpushedCheckouts: UnpushedCheckoutPort;

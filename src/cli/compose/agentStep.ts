@@ -589,7 +589,7 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
             },
             checkouts: composed.buildCheckouts,
             answers: (of, runId) => buildAnswerStore(new PgPlanAnswers(db), of, runId),
-            corrections: (repo) => repoOf(repo)?.build.max_rechecks ?? 0,
+            corrections: (repo) => repoOf(repo)?.build.corrections ?? 0,
             maxChangedLines: (repo) => {
               const found = repoOf(repo);
               return found?.limits.pr.max_changed_lines.max ?? 0;

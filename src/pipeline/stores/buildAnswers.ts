@@ -1,5 +1,7 @@
 /** Durable raw build answers on the planner's bounded answer table. */
 import { createHash } from "node:crypto";
+import { z } from "zod";
+
 import type { PgPlanAnswers } from "../../core/planAnswers.js";
 import type { JsonObject } from "../../core/types.js";
 import type { StoredBuildAnswer } from "../handlers/buildRun.js";
@@ -50,14 +52,14 @@ export function buildAnswerStore(
     stored: async () => {
       const row = await answers.get(runId);
       if (row === null) return null;
-      const work = keptWork(row.final);
-      return work === undefined
-        ? null
-        : { raw: row.raw, nonce: row.nonce, repaired: row.repaired, work };
+      const rest = restOf(row.final);
+      return rest === null ? null : { raw: row.raw, nonce: row.nonce, ...rest };
     },
     storeAnswer: async (answer: StoredBuildAnswer) => {
-      const final: JsonObject = { work: answer.work };
-      await answers.store({ ...answer, ...of, runId, final, replacesEnding: true });
+      const { raw, nonce, work, corrections, repairs } = answer;
+      const final: JsonObject = { work, corrections, repairs };
+      const repaired = repairs > 0;
+      await answers.store({ ...of, runId, raw, nonce, repaired, final, replacesEnding: true });
     },
   };
 }
@@ -67,10 +69,10 @@ export type BuildAnswerStore = (
   runId: string,
 ) => Pick<BuildRunPorts, "stored" | "storeAnswer">;
 
-/** Exact one-key shape required in `final`; all other JSON is unreadable. */
-function keptWork(final: unknown): string | null | undefined {
-  if (typeof final !== "object" || final === null || Array.isArray(final)) return undefined;
-  const object = final as Record<string, unknown>;
-  if (Object.keys(object).length !== 1 || !Object.hasOwn(object, "work")) return undefined;
-  return object["work"] === null || typeof object["work"] === "string" ? object["work"] : undefined;
-}
+/** What the column `final` holds for a build. Any other shape is no answer of a build. */
+const REST = z.strictObject({
+  work: z.string().min(1).nullable(),
+  corrections: z.int().min(0),
+  repairs: z.int().min(0),
+});
+const restOf = (final: unknown): z.infer<typeof REST> | null => REST.safeParse(final).data ?? null;

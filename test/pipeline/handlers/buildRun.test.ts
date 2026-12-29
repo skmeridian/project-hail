@@ -9,8 +9,9 @@ import { PlanStoppedError } from "../../../src/pipeline/handlers/planRun.js";
 import type { PlanStop, PlanTurn } from "../../../src/pipeline/handlers/planRun.js";
 
 const PLAN_TEST = { file: "test/widget.test.ts", name: "turns the widget" };
+const HOLD = { kind: "concern", text: "touches money" } as const;
 const proof = { outcome: "proven", reason: "It failed before." } as const;
-const GOOD: BuildCheckResult = { kind: "good", proof, holds: ["touches money"] };
+const GOOD: BuildCheckResult = { kind: "good", proof, holds: [HOLD] };
 const AGAIN: BuildCheckResult = { kind: "again", code: "build-checks-failed", tell: "1 failed" };
 const text = (nonce: string, outcome = "built", summary = "Done."): PlanTurn => {
   const partial = outcome === "blocked" || outcome === "too-large";
@@ -29,6 +30,8 @@ class World {
   answer: StoredBuildAnswer | null = null;
   readonly kept = new Map<string, string>();
   readonly saved = new Set<string>();
+  /** First turns that began. */
+  began = 0;
   /** The files that agents made; each turn makes new ones. */
   turns = 0;
 }
@@ -36,9 +39,11 @@ interface Script {
   readonly turns?: readonly (PlanTurn | PlanStop | "no-files")[];
   readonly checks?: readonly BuildCheckResult[];
   readonly stops?: readonly (PlanStop | null)[];
-  readonly secret?: boolean;
+  readonly secrets?: "none" | "found" | "incomplete";
   readonly keepTooLarge?: boolean;
   readonly saveTooLarge?: boolean;
+  /** No agent is free: the turn ends before it begins. */
+  readonly paused?: boolean;
   /** Called before and after every port, to let a worker die there. */
   readonly at?: (point: string) => void;
 }
@@ -62,24 +67,33 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
         return Promise.reject(error instanceof Error ? error : new Error("odd"));
       }
     };
+  const agent = port("ask", () => {
+    if (script.paused === true) throw new Error("every agent is paused");
+    const turn = turns[asks++] ?? text(nonce);
+    if (turn !== "no-files") tree = `files-${String(++world.turns)}`;
+    if (turn === "no-files") return text(nonce);
+    if (typeof turn === "string") throw new PlanStoppedError(turn);
+    return turn;
+  });
   const ports: BuildRunPorts = {
     stored: port("stored", () => world.answer),
     storeAnswer: port("storeAnswer", (answer: StoredBuildAnswer) => {
       world.answer = answer;
     }),
+    began: port("began", () => {
+      world.began += 1;
+    }),
     resume: port("resume", (work: string) => {
       tree = world.kept.get(work) ?? null;
       return tree !== null;
     }),
-    ask: port("ask", () => {
-      const turn = turns[asks++] ?? text(nonce);
-      if (turn !== "no-files") tree = `files-${String(++world.turns)}`;
-      if (turn === "no-files") return text(nonce);
-      if (typeof turn === "string") throw new PlanStoppedError(turn);
-      return turn;
-    }),
+    ask: async (_question, spend) => {
+      script.at?.("before spend");
+      if (script.paused !== true) await spend();
+      return agent();
+    },
     commit: port("commit", () => tree),
-    holdsSecret: port("holdsSecret", () => script.secret === true),
+    secrets: port("secrets", () => script.secrets ?? "none"),
     keep: port("keep", () => {
       if (script.keepTooLarge === true) return { kind: "too-large" } as const;
       const work = `work-${String(world.kept.size + 1)}`;
@@ -112,11 +126,11 @@ describe("one attempt at building an issue", () => {
     const one = worker(world);
     const end = await one.run();
     assert.deepEqual(one.calls, [
-      ...["checkStop", "stored", "ask", "commit", "holdsSecret", "keep", "storeAnswer"],
+      ...["checkStop", "stored", "began", "ask", "commit", "secrets", "keep", "storeAnswer"],
       ...["check", "checkStop", "save", "close"],
     ]);
     assert.ok(end.kind === "saved");
-    assert.deepEqual([end.commit, end.holds], ["files-1", ["touches money"]]);
+    assert.deepEqual([end.commit, end.holds], ["files-1", [HOLD]]);
     assert.deepEqual(world.answer?.work, "work-1");
   });
 
@@ -137,14 +151,15 @@ describe("one attempt at building an issue", () => {
       ["taken back at the start", { stops: ["label-gone"] }, "stopped", undefined, 0],
       ["taken back meanwhile", { turns: ["closed"] }, "stopped", undefined, 1],
       ["taken back at the end", { stops: [null, "hold"] }, "stopped", undefined, 1],
-      ["a secret", { secret: true }, "refused", "build-secret-found", 0],
+      ["a secret", { secrets: "found" }, "refused", "build-secret-found", 0],
+      ["half a scan", { secrets: "incomplete" }, "refused", "build-scan-incomplete", 0],
       ["a huge patch", { keepTooLarge: true }, "refused", "build-work-too-large", 0],
       ["a huge result", { saveTooLarge: true }, "refused", "build-work-too-large", 1],
       ["checks", { checks: [AGAIN, AGAIN] }, "failed", "build-checks-failed", 2],
       [
         "checks nobody can read",
         { checks: [{ kind: "unread", code: "build-checks-unread" }] },
-        ...(["interrupted", "build-checks-unread", 1] as const),
+        ...(["unchecked", "build-checks-unread", 1] as const),
       ],
       [
         "policy",
@@ -165,19 +180,70 @@ describe("one attempt at building an issue", () => {
 
   it("stores nothing at all of work that holds a secret", async () => {
     const world = new World();
-    await worker(world, { secret: true }).run();
+    await worker(world, { secrets: "found" }).run();
+    await worker(world, { secrets: "incomplete" }).run();
     assert.deepEqual([world.answer, world.kept.size], [null, 0]);
   });
 
-  it("repairs an unreadable answer once, for every turn of the agent", async () => {
+  it("keeps the end of an answer that is too long to be stored, where the result is", async () => {
+    const world = new World();
+    const good = text("build_nonce_0001");
+    assert.ok(good.kind === "answer");
+    const long: PlanTurn = { kind: "answer", text: "x".repeat(2_000_000) + good.text };
+    assert.equal((await worker(world, { turns: [long] }).run()).kind, "saved");
+    assert.ok((world.answer?.raw.length ?? 0) < 1_048_576);
+  });
+
+  it("repairs an unreadable answer once in an attempt", async () => {
     const nonce = "build_nonce_0001";
     const bad: PlanTurn = { kind: "answer", text: "I am done!" };
     const one = worker(new World(), {
       turns: [bad, text(nonce), bad, text(nonce)],
       checks: [AGAIN, GOOD],
     });
-    assert.equal((await one.run()).kind, "saved");
-    assert.equal(one.asks(), 4);
+    assert.deepEqual(await one.run(), { kind: "failed", code: "build-no-usable-answer" });
+    assert.equal(one.asks(), 3);
+  });
+
+  it("pays for a limited number of turns, however often it is interrupted", async () => {
+    const world = new World();
+    const unread: BuildCheckResult = { kind: "unread", code: "build-checks-unread" };
+    let paid = 0;
+    const kinds: string[] = [];
+    for (let run = 0; run < 5; run += 1) {
+      const one = worker(world, { checks: run === 0 ? [unread] : [AGAIN, unread] });
+      kinds.push((await one.run()).kind);
+      paid += one.asks();
+    }
+    assert.deepEqual(kinds, ["unchecked", "unchecked", "failed", "failed", "failed"]);
+    assert.equal(paid, 2, "one build and one correction");
+  });
+
+  it("notes every first turn before the agent starts, also one that a worker dies in", async () => {
+    const world = new World();
+    const at = (point: string): void => {
+      if (point === "after ask") throw new Error("out of memory");
+    };
+    for (let run = 0; run < 3; run += 1) {
+      await assert.rejects(worker(world, { at }).run(), /memory/u);
+    }
+    assert.equal(world.began, 3);
+    await assert.rejects(worker(world, { paused: true }).run(), /paused/u);
+    assert.equal(world.began, 3, "a pause begins nothing");
+  });
+
+  it("counts a turn that a worker died in, and none that a pause kept from starting", async () => {
+    const world = new World();
+    await worker(world, { checks: [{ kind: "unread", code: "build-checks-unread" }] }).run();
+    const paused = worker(world, { checks: [AGAIN], paused: true });
+    await assert.rejects(paused.run(), /paused/u);
+    assert.equal(world.answer?.corrections, 0);
+    const at = (point: string): void => {
+      if (point === "before ask") throw new Error("worker gone");
+    };
+    await assert.rejects(worker(world, { checks: [AGAIN], at }).run(), /gone/u);
+    assert.equal(world.answer.corrections, 1);
+    assert.equal((await worker(world, { checks: [AGAIN] }).run()).kind, "failed");
   });
 
   it("checks the new commit after a correction, and saves that one", async () => {

@@ -44,32 +44,42 @@ describe("postgres build answers", () => {
     await answers.storeAnswer({
       raw: "first",
       nonce: "build_nonce_1",
-      repaired: false,
+      corrections: 0,
+      repairs: 0,
       work: "work-1",
     });
     assert.deepEqual(await answers.stored(), {
       raw: "first",
       nonce: "build_nonce_1",
-      repaired: false,
+      corrections: 0,
+      repairs: 0,
       work: "work-1",
     });
     await answers.storeAnswer({
       raw: "replacement",
       nonce: "build_nonce_2",
-      repaired: true,
+      corrections: 2,
+      repairs: 1,
       work: null,
     });
     assert.deepEqual(await answers.stored(), {
       raw: "replacement",
       nonce: "build_nonce_2",
-      repaired: true,
+      corrections: 2,
+      repairs: 1,
       work: null,
     });
+    await db.db.query("UPDATE plan_answer SET final = $2::jsonb WHERE run_id = $1", [
+      runId,
+      JSON.stringify({ work: "work-1" }),
+    ]);
+    assert.equal(await answers.stored(), null, "a row without its counts is no answer");
     await assert.rejects(
       buildAnswerStore(new PgPlanAnswers(db.db), { ...identity, issue: 82 }, runId).storeAnswer({
         raw: "foreign",
         nonce: "build_nonce_3",
-        repaired: false,
+        corrections: 0,
+        repairs: 0,
         work: null,
       }),
       /identity/u,

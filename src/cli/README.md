@@ -8,6 +8,8 @@
 
 **Exit codes:** 0 success, 1 the command ran and reports a failure, 2 usage error.
 
+`hail status` reads pull requests and issues in one read-only snapshot and asks no code host. The place of an issue in the line is not shown yet.
+
 **Rules for a command:** it takes everything from its `CliContext` and never reads `process`; it never prints an option's value, an environment value or the text of an unexpected error (the parser echoes option names only, and `runCli` reports an unexpected failure by its kind).
 
 **`compose/`** holds the pure mappers from a loaded configuration to each module's options (`toAuthzOptions`, `toTrustPolicy`, `toConsentPolicy`, `toChecksConfig`, `toMergeConfig`, `toPushPolicy`, `toBudgetRules`, `toExhaustionConfig`, `toReviewStages`, `toLoopLimits`, `toGateReviewConfig`, `toJanitorPolicy`, `toRetentionDays`, `toRetryPolicy`, `toSecretDeclarations`, `toPolicyPlugins`). They live here, not in `src/config`, because they import the modules they map to and configuration may import only `src/util` and `src/secrets`. `changeSource` is the one part that does IO: it joins the code host and the host's own checkout behind the port the size limits are measured through. A mapper never resolves a login to an account id and never reads a secret.

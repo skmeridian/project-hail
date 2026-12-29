@@ -36,7 +36,9 @@ export interface IssueTurnOptions {
 }
 
 /** Owns checkout lifetime and maps every accounted run to the planner/build turn contract. */
-export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, "ask" | "close"> & {
+export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, "close"> & {
+  /** `starts` is called right before the agent does, when nothing else can refuse the turn. */
+  readonly ask: (prompt: string, starts?: () => Promise<void>) => Promise<PlanTurn>;
   readonly processLeft: () => boolean;
   readonly checkout: () => Promise<IssueCheckout | null>;
 } {
@@ -46,22 +48,18 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
   const look = deps.readingLook();
   let checkout: IssueCheckout | null = null;
   let processLeft = false;
-  let prepared = false;
-  let prepareAttempted = false;
+  /** Whether the checkout can be worked in; null: not tried yet. It is tried once. */
+  let prepared: boolean | null = null;
 
   const ensureCheckout = async (): Promise<IssueCheckout | null> => {
     checkout ??= await options.acquire();
     if (checkout === null) return null;
-    if (!prepared && options.prepare !== undefined) {
-      if (prepareAttempted) return null;
-      prepareAttempted = true;
-      if (!(await options.prepare(checkout))) return null;
-      prepared = true;
-    }
-    return checkout;
+    prepared ??= (await options.prepare?.(checkout)) ?? true;
+    return prepared ? checkout : null;
   };
 
-  const ask = async (prompt: string): Promise<PlanTurn> => {
+  const ask = async (prompt: string, starts?: () => Promise<void>): Promise<PlanTurn> => {
+    let available: IssueCheckout | null;
     const turn: TurnInput = {
       jobId: job.id,
       threadKey: job.threadKey,
@@ -71,6 +69,7 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
       profile: options.profile,
       settings,
       turns: options.turns,
+      // The checkout starts from the default branch, which only people with write access change.
       repoConfigTrusted: true,
       bars: [],
       look,
@@ -85,7 +84,7 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
       await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
     };
     try {
-      const available = await ensureCheckout();
+      available = await ensureCheckout();
       if (available === null) {
         await giveBack();
         return {
@@ -95,6 +94,7 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
         };
       }
       await options.onTurn(ticket.turnOf);
+      await starts?.();
     } catch (error) {
       await giveBack();
       throw error;
@@ -102,9 +102,9 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
     const run: TurnRun = {
       prompt,
       nonce: options.nonce,
-      cwd: checkout?.cwd ?? "",
-      scratchDir: checkout?.scratchDir ?? "",
-      workspaceId: checkout?.workspaceId ?? "",
+      cwd: available.cwd,
+      scratchDir: available.scratchDir,
+      workspaceId: available.workspaceId,
       headSha: options.headSha,
       watch: watchRuns(options.deps.kit, ctx, [planCheck(repo, options.checkStop)]),
       onActivity: () => ctx.activity(),
@@ -116,8 +116,10 @@ export function createIssueTurns(options: IssueTurnOptions): Pick<PlanRunPorts, 
     try {
       ran = await runTurn(deps, turn, run, ticket);
     } catch (error) {
-      if (error instanceof TransientError)
+      // An overloaded provider or a failed start. A pause goes on to the queue.
+      if (error instanceof TransientError) {
         return { kind: "failed", reason: "agent-unavailable", transient: true };
+      }
       throw error;
     }
     if (ran.kind !== "ran") return { kind: "refused", refusal: ran };

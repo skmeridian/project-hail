@@ -10,6 +10,8 @@ const COMMIT = "a1".repeat(20);
 const TEST = { file: "test/widget.test.ts", name: "turns the widget" };
 const OTHER = { file: "test/other.test.ts", name: "does more" };
 
+const HOLD = { kind: "concern", text: "src/price.ts" } as const;
+
 interface Given {
   readonly lines?: number;
   readonly judged?: FixPushOutcome;
@@ -49,7 +51,7 @@ function ports(given: Given = {}) {
     },
     changed: (commit) =>
       seen("changed", commit, paths === null ? null : { paths, added: given.added ?? [] }),
-    holds: (files) => Promise.resolve(files.includes("src/price.ts") ? ["src/price.ts"] : []),
+    holds: (files) => Promise.resolve(files.includes("src/price.ts") ? [HOLD] : []),
     surroundings: (files) =>
       Promise.resolve({
         changedPaths: { ok: true, value: files },
@@ -72,7 +74,7 @@ describe("the host's checks of a built commit", () => {
   it("is good when the test fails without the change, and says what holds it", async () => {
     const { result, calls } = await ask({ paths: ["src/price.ts"] });
     assert.ok(result.kind === "good");
-    assert.deepEqual([result.proof.outcome, result.holds], ["proven", ["src/price.ts"]]);
+    assert.deepEqual([result.proof.outcome, result.holds], ["proven", [HOLD]]);
     assert.deepEqual(calls, ["measure", "judge", "changed", "runChecks", "proveTests"]);
   });
 
@@ -114,9 +116,10 @@ describe("the host's checks of a built commit", () => {
       ...{ kind: "again", code: "build-checks-failed", tell: "1 failed" },
     });
     const old = await ask({ checks: { kind: "not-the-fix", name: "unit" } });
-    assert.deepEqual(old.result, {
-      ...{ kind: "refused", code: "build-checks-fail-on-base", rules: ["unit"] },
-    });
+    assert.ok(old.result.kind === "good", "a red base is no fault of the change");
+    assert.deepEqual(old.result.holds, [
+      { kind: "red-base", text: 'The check "unit" fails without this change as well.' },
+    ]);
     const weak = await ask({ runs: { [TEST.file]: ["passed", "passed"] } });
     assert.ok(weak.result.kind === "again");
     assert.equal(weak.result.code, "build-not-proven");
@@ -132,6 +135,22 @@ describe("the host's checks of a built commit", () => {
     assert.equal((await ask({}, [])).result.kind, "again", "no test at all");
   });
 
+  it("lets no other test hide one that fails with the change", async () => {
+    for (const other of [
+      ["cannot-run", "cannot-run"],
+      ["assertion-failed", "passed"],
+    ] as const) {
+      const fails = ["assertion-failed", "assertion-failed"] as const;
+      const runs = { [TEST.file]: other, [OTHER.file]: fails };
+      for (const tests of [
+        [TEST, OTHER],
+        [OTHER, TEST],
+      ]) {
+        assert.equal((await ask({ runs }, tests)).result.kind, "again");
+      }
+    }
+  });
+
   it("runs no test for documentation, and leaves to CI what cannot run here", async () => {
     const words = await ask({ paths: ["docs/use.md"] }, []);
     assert.ok(words.result.kind === "good" && words.result.proof.outcome === "exempt");
@@ -139,6 +158,10 @@ describe("the host's checks of a built commit", () => {
     const later = await ask({ runs: { [TEST.file]: ["cannot-run", "cannot-run"] } });
     assert.ok(later.result.kind === "good");
     assert.equal(later.result.proof.outcome, "not proven here");
+    assert.deepEqual(
+      later.result.holds.map(({ kind }) => kind),
+      ["not-proven"],
+    );
   });
 
   it("accepts a test that does not load without a file of the change, and only then", async () => {

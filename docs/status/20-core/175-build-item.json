@@ -12,6 +12,6 @@
     "test/core/buildItems.test.ts",
     "test/core/buildItems.contract.ts"
   ],
-  "limits": "The memory store and pure rules are unit-tested. The Postgres contract and retention are tested against a real database. Every row can be listed by immutable repository id for repository-wide ranking, but nothing in the pipeline calls the store yet. Rows follow immutable repository id through a rename. Compare-and-set matches state and revision; a partial unique index permits one planning row per repository. Ready and split rows are not retention candidates. Leaving `planning` queues the look for the next issue in the same transaction. Migration 250 was edited before any release.",
+  "limits": "The memory store and pure rules are unit-tested. The Postgres contract and retention are tested against a real database. Rows follow immutable repository id through a rename. Compare-and-set matches state and revision; a partial unique index permits one planning row per repository. Ready and split rows are not retention candidates. Leaving `planning` queues the look for the next issue in the same transaction. Migration 250 was edited before any release.",
   "covers": []
 }

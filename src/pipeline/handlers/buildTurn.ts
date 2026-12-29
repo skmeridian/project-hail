@@ -3,16 +3,14 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { BuildPromptInput } from "./issuePrompt.js";
-import { correctBuildPrompt, renderBuildPrompt, repairIssuePrompt } from "./issuePrompt.js";
+import { renderBuildPrompt, repairIssuePrompt } from "./issuePrompt.js";
 import { createIssueTurns } from "./issueTurn.js";
-import type { IssueCheckout } from "./issueTurn.js";
 import type { PlanStop } from "./planRun.js";
 import type { RoleSettings } from "./ports.js";
-import type { BuildCheckoutPort, BuildCheckoutRequest } from "./buildPorts.js";
-import type { BuildQuestion, BuildRunPorts, KeptWork } from "./buildRun.js";
+import type { BuildCheckout, BuildCheckoutPort, BuildCheckoutRequest } from "./buildPorts.js";
+import type { BuildRunPorts, KeptWork } from "./buildRun.js";
 import type { AgentStepDeps } from "./ports.js";
 import type { PushScan } from "./fixPorts.js";
-import type { BuildCheckout } from "./buildPorts.js";
 
 type TurnDeps = Parameters<typeof createIssueTurns>[0]["deps"];
 
@@ -34,7 +32,7 @@ export interface BuildTurnOptions {
 
 export type BuildTurns = Pick<
   BuildRunPorts,
-  "ask" | "commit" | "holdsSecret" | "keep" | "resume" | "close"
+  "ask" | "commit" | "secrets" | "keep" | "resume" | "close"
 > & {
   readonly checkout: () => Promise<BuildCheckout>;
 };
@@ -71,29 +69,32 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
 
   return {
     checkout,
-    ask: async (question) => {
-      let prompt: string;
-      if (question.kind === "build") {
-        const rendered = renderBuildPrompt({ ...options.prompt, nonce: options.nonce });
-        if (!rendered.ok) return { kind: "failed", reason: "prompt-too-large", transient: false };
-        prompt = rendered.prompt.text;
-      } else if (question.kind === "repair") {
-        prompt = repairIssuePrompt(question.problem, options.nonce, question.raw);
-      } else {
-        prompt = correctBuildPrompt(question.code, question.tell, options.nonce);
+    ask: async (question, spend) => {
+      const { prompt, nonce } = options;
+      if (question.kind === "repair") {
+        return turns.ask(repairIssuePrompt(question.problem, nonce, question.raw), spend);
       }
-      return turns.ask(prompt);
+      // Every turn is a new session: a correction gets the whole task again, and what failed.
+      const failed =
+        question.kind === "correct"
+          ? { failed: { code: question.code, output: question.tell } }
+          : {};
+      const rendered = renderBuildPrompt({ ...prompt, nonce, ...failed });
+      if (!rendered.ok) return { kind: "failed", reason: "prompt-too-large", transient: false };
+      return turns.ask(rendered.prompt.text, spend);
     },
     commit: async () => {
       if (turns.processLeft()) throw new TransientError("a process still works in the checkout");
-      const host = await checkout();
-      await host.commitLeftovers();
-      const head = await host.head();
+      // Nothing was checked out, so no agent ran.
+      if (made === null) return null;
+      await made.commitLeftovers();
+      const head = await made.head();
       return head === options.request.baseSha ? null : head;
     },
-    holdsSecret: async () => {
-      const host = await checkout();
-      return !options.scanPush(await host.pendingDiff()).push;
+    secrets: async () => {
+      const scan = options.scanPush(await (await checkout()).pendingDiff());
+      if (scan.push) return "none";
+      return scan.reason === "scan-incomplete" ? "incomplete" : "found";
     },
     keep: async (): Promise<KeptWork> => {
       const result = await (await checkout()).preserve("build-interrupted");
@@ -108,6 +109,3 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
     close: async () => turns.close(),
   };
 }
-
-export type BuildTurnQuestion = BuildQuestion;
-export type BuildIssueCheckout = IssueCheckout;

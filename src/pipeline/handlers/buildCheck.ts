@@ -4,14 +4,25 @@ import { judgeProof } from "../build/judgeProof.js";
 import type { ProofFacts, ProofRuling } from "../build/judgeProof.js";
 import type { ProvingTest } from "../types.js";
 import type { BuildCheckout, BuildTestProof } from "./buildPorts.js";
+import type { BuildCorrection } from "./issuePrompt.js";
+
+/**
+ * Why the pull request is to be opened on hold. A person lifts `concern` and
+ * `protected-path`. The others say nothing against the change: they are over
+ * when the required checks of the pull request are green on the base as it is
+ * then. The text is for people, never for a log.
+ */
+export interface BuildHold {
+  readonly kind: "concern" | "protected-path" | "red-base" | "known-failures" | "not-proven";
+  readonly text: string;
+}
 
 export type BuildCheckResult =
-  /** `holds`: why the pull request is to be opened on hold. Text for people, never for a log. */
-  | { readonly kind: "good"; readonly proof: ProofRuling; readonly holds: readonly string[] }
+  | { readonly kind: "good"; readonly proof: ProofRuling; readonly holds: readonly BuildHold[] }
   /** The agent may correct it. `tell` can hold output of the repository's code: untrusted text. */
   | {
       readonly kind: "again";
-      readonly code: "build-checks-failed" | "build-not-proven";
+      readonly code: BuildCorrection;
       readonly tell: string;
     }
   /** Another turn does not cure it. `rules` are the names of the host's own rules. */
@@ -33,7 +44,7 @@ export interface BuildCheckPorts {
     commit: string,
   ) => Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
   /** Concerns and protected paths of the changed files that the approved plan did not name. */
-  readonly holds: (paths: readonly string[]) => Promise<readonly string[]>;
+  readonly holds: (paths: readonly string[]) => Promise<readonly BuildHold[]>;
   readonly surroundings: (paths: readonly string[]) => Promise<ProofSurroundings>;
   /** The text of a file at the commit. Null: it is not a file there, or too large to read. */
   readonly textAt: (path: string, commit: string) => Promise<string | null>;
@@ -47,23 +58,36 @@ const refused = (code: string, rules: readonly string[] = []): BuildCheckResult 
   ...{ kind: "refused", code, rules },
 });
 
-/** The answer when the repository's own checks do not pass, else null. */
-async function failedChecks(
+/**
+ * The repository's own checks: the answer that ends the look, or what a person
+ * has to know. A base that is red already is no fault of the change and is
+ * soon mended, so the build is not thrown away: its pull request is held.
+ */
+async function ownChecks(
   ports: BuildCheckPorts,
   commit: string,
-): Promise<BuildCheckResult | null> {
+): Promise<BuildCheckResult | { readonly kind: "go"; readonly holds: readonly BuildHold[] }> {
   const run = await ports.checkout.runChecks(commit, ports.signal);
   switch (run.kind) {
     case "none":
     case "passed":
-      return null;
+      return { kind: "go", holds: [] };
     case "failed":
       return { kind: "again", code: "build-checks-failed", tell: run.output };
-    // The base fails it as well, or nobody could find out: no turn of the agent changes that.
     case "not-the-fix":
-      return refused("build-checks-fail-on-base", [run.name]);
+      return {
+        kind: "go",
+        holds: [
+          { kind: "red-base", text: `The check "${run.name}" fails without this change as well.` },
+        ],
+      };
     case "held":
-      return refused("build-checks-held");
+      return {
+        kind: "go",
+        holds: [
+          { kind: "known-failures", text: "Tests fail that failed before this change as well." },
+        ],
+      };
     case "undecided":
     case "unknown":
       return unread("build-checks-unread");
@@ -98,6 +122,8 @@ async function proofOf(
       head: { ok: true, value: run.head },
       missingModule: { ok: true, value: missing },
     });
+    // A test that ran and did not pass is not made good by another one.
+    if (run.head !== "passed" && run.head !== "cannot-run") return ruling;
     if (index === 0 || RANK[ruling.outcome] < RANK[best.outcome]) best = ruling;
   }
   return best;
@@ -149,10 +175,13 @@ export async function checkBuild(
   if (changed === null || changed.paths.length === 0) return unread("build-paths-unread");
   const holds = await ports.holds(changed.paths);
 
-  const failed = await failedChecks(ports, commit);
-  if (failed !== null) return failed;
+  const checks = await ownChecks(ports, commit);
+  if (checks.kind !== "go") return checks;
   const proof = await proofOf(ports, commit, tests, changed);
-  return proof.outcome === "not proven"
-    ? { kind: "again", code: "build-not-proven", tell: proof.reason }
-    : { kind: "good", proof, holds };
+  if (proof.outcome === "not proven") {
+    return { kind: "again", code: "build-not-proven", tell: proof.reason };
+  }
+  const later: BuildHold[] =
+    proof.outcome === "not proven here" ? [{ kind: "not-proven", text: proof.reason }] : [];
+  return { kind: "good", proof, holds: [...holds, ...checks.holds, ...later] };
 }

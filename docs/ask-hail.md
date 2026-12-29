@@ -1,12 +1,14 @@
 # Ask Hail
 
-`hail status` says how the pull requests stand: who must act, why, since when, and what a person can write to move them. You can type it, and your own AI assistant can run it for you. It reads Hail's database, changes nothing and asks no code host.
+`hail status` says how the pull requests stand, and the issues that Hail plans and builds: who must act, why, since when, and what a person can write to move them. You can type it, and your own AI assistant can run it for you. It reads Hail's database, changes nothing and asks no code host.
 
 ```sh
-hail status                                # all open pull requests, those that need somebody first
-hail status octo-org/widgets#12            # one of them, also a closed one
+hail status                                # pull requests and issues, those that need somebody first
+hail status octo-org/widgets#12            # one pull request or issue, also a closed one
 hail status --repo octo-org/widgets --json # for scripts and assistants
 ```
+
+The list holds the open pull requests, the unfinished issues, and the issues that stopped in the last seven days. The place of an issue in the line is not shown yet.
 
 ```
 octo-org/widgets#12: a maintainer must act. The pull request changes more files than the limit allows.
