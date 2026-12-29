@@ -1,0 +1,158 @@
+/** What the host checks on one built commit, in order. No agent call and no write. */
+import { addedModuleNeeded } from "../build/addedModules.js";
+import { judgeProof } from "../build/judgeProof.js";
+import type { ProofFacts, ProofRuling } from "../build/judgeProof.js";
+import type { ProvingTest } from "../types.js";
+import type { BuildCheckout, BuildTestProof } from "./buildPorts.js";
+
+export type BuildCheckResult =
+  /** `holds`: why the pull request is to be opened on hold. Text for people, never for a log. */
+  | { readonly kind: "good"; readonly proof: ProofRuling; readonly holds: readonly string[] }
+  /** The agent may correct it. `tell` can hold output of the repository's code: untrusted text. */
+  | {
+      readonly kind: "again";
+      readonly code: "build-checks-failed" | "build-not-proven";
+      readonly tell: string;
+    }
+  /** Another turn does not cure it. `rules` are the names of the host's own rules. */
+  | { readonly kind: "refused"; readonly code: string; readonly rules: readonly string[] }
+  /** Nobody can say. It is neither good nor bad, and the same commit is checked again later. */
+  | { readonly kind: "unread"; readonly code: string };
+
+/** The parts of the proof that do not come from running a test. */
+export type ProofSurroundings = Pick<
+  ProofFacts,
+  "changedPaths" | "dependencyApproval" | "neverDocumentation" | "testTampered"
+>;
+
+/** Every method answers for exactly the commit it is given. */
+export interface BuildCheckPorts {
+  readonly checkout: Pick<BuildCheckout, "measure" | "judge" | "runChecks" | "proveTests">;
+  /** What the commit changes against the base, and which of it is new. Null: not known. */
+  readonly changed: (
+    commit: string,
+  ) => Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
+  /** Concerns and protected paths of the changed files that the approved plan did not name. */
+  readonly holds: (paths: readonly string[]) => Promise<readonly string[]>;
+  readonly surroundings: (paths: readonly string[]) => Promise<ProofSurroundings>;
+  /** The text of a file at the commit. Null: it is not a file there, or too large to read. */
+  readonly textAt: (path: string, commit: string) => Promise<string | null>;
+  /** The most changed lines of a pull request. */
+  readonly maxChangedLines: number;
+  readonly signal: AbortSignal;
+}
+
+const unread = (code: string): BuildCheckResult => ({ kind: "unread", code });
+const refused = (code: string, rules: readonly string[] = []): BuildCheckResult => ({
+  ...{ kind: "refused", code, rules },
+});
+
+/** The answer when the repository's own checks do not pass, else null. */
+async function failedChecks(
+  ports: BuildCheckPorts,
+  commit: string,
+): Promise<BuildCheckResult | null> {
+  const run = await ports.checkout.runChecks(commit, ports.signal);
+  switch (run.kind) {
+    case "none":
+    case "passed":
+      return null;
+    case "failed":
+      return { kind: "again", code: "build-checks-failed", tell: run.output };
+    // The base fails it as well, or nobody could find out: no turn of the agent changes that.
+    case "not-the-fix":
+      return refused("build-checks-fail-on-base", [run.name]);
+    case "held":
+      return refused("build-checks-held");
+    case "undecided":
+    case "unknown":
+      return unread("build-checks-unread");
+  }
+}
+
+const RANK = { proven: 0, exempt: 1, "not proven here": 2, "not proven": 3 } as const;
+
+/** The best ruling over the tests the builder named, or the plan's own when it named none. */
+async function proofOf(
+  ports: BuildCheckPorts,
+  commit: string,
+  tests: readonly ProvingTest[],
+  changed: { readonly paths: readonly string[]; readonly added: readonly string[] },
+): Promise<ProofRuling> {
+  const around = await ports.surroundings(changed.paths);
+  const none: ProofFacts = {
+    ...around,
+    ...{ test: { ok: false }, base: { ok: false }, head: { ok: false } },
+    ...{ missingModule: { ok: false }, addedModules: { ok: true, value: changed.added } },
+  };
+  let best = judgeProof(none);
+  if (best.outcome === "exempt") return best;
+  const named = tests.map(({ file, name }) => ({ file, name, needsAddedModule: false }));
+  const runs = named.length === 0 ? [] : await ports.checkout.proveTests(commit, named);
+  for (const [index, run] of runs.entries()) {
+    const missing = await missingModule(ports, commit, run, changed.added);
+    const ruling = judgeProof({
+      ...none,
+      test: { ok: true, value: run.name },
+      base: { ok: true, value: missing === null ? run.base : "missing-import" },
+      head: { ok: true, value: run.head },
+      missingModule: { ok: true, value: missing },
+    });
+    if (index === 0 || RANK[ruling.outcome] < RANK[best.outcome]) best = ruling;
+  }
+  return best;
+}
+
+/**
+ * The added file that the test needs and the base does not have, or null.
+ * The host reads it from the test itself: the agent's word on it is no fact.
+ */
+async function missingModule(
+  ports: BuildCheckPorts,
+  commit: string,
+  run: BuildTestProof,
+  added: readonly string[],
+): Promise<string | null> {
+  if (run.base !== "load-failed" || run.head !== "passed") return null;
+  const text = await ports.textAt(run.file, commit);
+  return text === null ? null : addedModuleNeeded({ path: run.file, text }, added);
+}
+
+/**
+ * Checks one commit whose id does not change any more: size, the host's rules
+ * for what may be pushed, the repository's own checks, and the proof that a
+ * test fails without the change. The secret scan comes earlier, before
+ * anything is stored (see `runBuild`).
+ *
+ * Invariant: `good` only when every one of them was read and passed. The
+ * cheap ones come first, and code of the commit runs only after the host's
+ * rules accepted it.
+ */
+export async function checkBuild(
+  ports: BuildCheckPorts,
+  commit: string,
+  tests: readonly ProvingTest[],
+): Promise<BuildCheckResult> {
+  const { changedLines } = await ports.checkout.measure(commit);
+  if (!Number.isSafeInteger(changedLines) || changedLines < 0) return unread("build-size-unread");
+  if (changedLines > ports.maxChangedLines) return refused("build-over-limit");
+
+  const judged = await ports.checkout.judge(commit);
+  if (judged.kind === "nothing-to-push") return refused("build-no-commit");
+  if (judged.kind === "refused") {
+    return refused("build-policy-refused", [...new Set(judged.violations.map(({ rule }) => rule))]);
+  }
+  if (judged.kind === "remote-refused") return refused("build-policy-refused", [judged.because]);
+  if (!("head" in judged) || judged.head !== commit) return unread("build-paths-unread");
+
+  const changed = await ports.changed(commit);
+  if (changed === null || changed.paths.length === 0) return unread("build-paths-unread");
+  const holds = await ports.holds(changed.paths);
+
+  const failed = await failedChecks(ports, commit);
+  if (failed !== null) return failed;
+  const proof = await proofOf(ports, commit, tests, changed);
+  return proof.outcome === "not proven"
+    ? { kind: "again", code: "build-not-proven", tell: proof.reason }
+    : { kind: "good", proof, holds };
+}

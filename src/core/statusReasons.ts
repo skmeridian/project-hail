@@ -16,6 +16,22 @@ export interface Explained {
 
 /** What waits for a machine, or tells how a step ended. */
 const NOBODY: Readonly<Record<string, string>> = {
+  "build-agent-failed": "The builder crashed or ran out of time.",
+  "build-agent-interrupted": "The builder was not available. Hail tries again soon.",
+  "build-checks-fail-on-base": "The repository's own checks fail without this change as well.",
+  "build-checks-failed": "The repository's own checks do not pass with the change.",
+  "build-checks-held": "The repository's settings hold back what its checks reported.",
+  "build-checks-unread": "The repository's own checks could not be carried out. Hail tries again.",
+  "build-no-commit": "The builder says that it built the change, but no file changed.",
+  "build-no-usable-answer": "The builder gave no answer that Hail can read.",
+  "build-not-proven": "No test fails without the change and passes with it.",
+  "build-over-limit": "The change is larger than one pull request may be.",
+  "build-paths-unread": "The changed files could not be read. Hail tries again.",
+  "build-policy-refused": "Hail's rules for what it may push refuse the change.",
+  "build-secret-found":
+    "The change holds something that looks like a secret, so it was thrown away.",
+  "build-size-unread": "The size of the change could not be read. Hail tries again.",
+  "build-work-too-large": "The work is too large to be kept.",
   "build-attempts-used": "Every attempt for this issue is used up.",
   "build-base-unread": "The base branch could not be read. Hail looks again.",
   "build-building": "The issue is being built.",
