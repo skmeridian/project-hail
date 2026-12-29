@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -13,7 +12,7 @@ import { pathMatcher } from "../../workspace/glob.js";
 import type { ClaimedTest, RunClaimedTest } from "./checkouts.js";
 import { commandEnv, runHostCommand } from "./hostCommands.js";
 import type { HostCommand, HostCommandDeps } from "./hostCommands.js";
-import { readReport } from "./reportFile.js";
+import { readReport, reportPathIn } from "./reportFile.js";
 import { fileFailed, GROUP_SEPARATOR, testsNamed } from "./testReport.js";
 import type { ReportFormat } from "./testReport.js";
 
@@ -195,7 +194,7 @@ export function createTestRuns(options: ClaimTestOptions): (target: TestTarget) 
       }
     }
     const root = await packageRootOf(tree.repoDir, claim.test);
-    const report = path.join(tree.scratchDir, `report-${randomUUID()}`);
+    const report = reportPathIn(tree.scratchDir);
     const file = root === "" ? claim.test : claim.test.slice(root.length + 1);
     const run = fillCommand(command.run, { file, name: claim.testName, report }, platform);
     if (run === null) return broken("the test's name cannot be passed to a command");

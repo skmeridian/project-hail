@@ -230,6 +230,14 @@ describe("processRemover", () => {
     assert.deepEqual(processes.killed, []);
   });
 
+  it("treats a legacy process row without metadata as having no directories", async () => {
+    const processes = new FakeProcesses();
+    const outcome = await processRemover(processes)(
+      row({ locator: "", marker: "run-7f3a", meta: undefined as never }),
+    );
+    assert.deepEqual(outcome, { removed: true, note: "no such process" });
+  });
+
   it("finds a child by its marker when its creator died before recording the pid", async () => {
     const processes = new FakeProcesses();
     processes.live.set(700, { generation: "a", marker: "run-7f3a" });
@@ -238,6 +246,16 @@ describe("processRemover", () => {
     const outcome = await processRemover(processes)(row({ locator: "", marker: "run-7f3a" }));
     assert.equal(outcome.removed, true);
     assert.deepEqual(processes.killed, [700, 701]);
+  });
+
+  it("searches by marker when the recorded process is already gone", async () => {
+    const processes = new FakeProcesses();
+    processes.live.set(700, { generation: "a", marker: "run-7f3a" });
+    const outcome = await processRemover(processes)(
+      row({ locator: "4242", generation: "started-100", marker: "run-7f3a" }),
+    );
+    assert.equal(outcome.removed, true);
+    assert.deepEqual(processes.killed, [700]);
   });
 
   it("treats a missing process as already removed, and rejects a locator that is not a pid", async () => {

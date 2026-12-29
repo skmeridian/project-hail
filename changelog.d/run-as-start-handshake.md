@@ -1,0 +1,2 @@
+Fixed: `workspace.run_as` now distinguishes a program that started from a `sudo` or launcher failure. A run without the launcher's start notice ends with a launch error and no program exit code; cancellation and timeout before startup keep their original result.
+Fixed: With `workspace.run_as`, an agent user that shares the worker's group can read the git objects it needs, the clean-up ends only the run's own process group, and a stopped run keeps its exit code.
