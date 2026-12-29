@@ -159,13 +159,13 @@ website:
         repos: all
 ```
 
-| Key                       | Default | What it does                                                                                                                                              |
-| ------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `push.url`                | none    | Where `hail publish-status` sends the report. HTTPS only, without user, password, query or fragment.                                                      |
-| `push.every`              | `2m`    | How often a report comes, from `1m` to `30m`. The page uses it to say when a report is late. It does not start anything; the timer does.                  |
-| `push.readers`            | none    | Who may see what. 1 to 100 entries, and each is one view of its own. Whoever is taken out sees nothing from the next report on.                           |
-| `push.readers[].accounts` | none    | 1 to 200 account ids (digits), all of one code host: the one the page signs people in with. An account can be in one entry only.                          |
-| `push.readers[].repos`    | none    | `all`, or a list of repositories under `repos`. `all` are the ones that are enabled and whose `mode` is not `off`; the others are left out of a list too. |
+| Key                       | Default | What it does                                                                                                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `push.url`                | none    | Where `hail publish-status` sends the report. HTTPS only, without user, password, query or fragment.                                                                                 |
+| `push.every`              | `2m`    | How often a report comes, from `2m` to `30m`. The page uses it to say when a report is late. It starts nothing: `hail-publish.timer` does, every 2 minutes, so change both together. |
+| `push.readers`            | none    | Who may see what. 1 to 100 entries, and each is one view of its own. Whoever is taken out sees nothing from the next report on.                                                      |
+| `push.readers[].accounts` | none    | 1 to 200 account ids (digits), all of one code host: the one the page signs people in with. An account can be in one entry only.                                                     |
+| `push.readers[].repos`    | none    | `all`, or a list of repositories under `repos`. `all` are the ones that are enabled and whose `mode` is not `off`; the others are left out of a list too.                            |
 
 The command needs two settings from the environment and never takes another: `HAIL_READ_DATABASE_URL`, the [account that only reads](ask-hail.md), and `HAIL_WEBSITE_PUSH_SECRET`, at least 32 characters, which signs each report.
 

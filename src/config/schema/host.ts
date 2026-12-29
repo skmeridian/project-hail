@@ -27,8 +27,8 @@ export const website = z.strictObject({
       every: duration
         .refine((value) => {
           const ms = tryParseDuration(value);
-          return ms !== null && ms >= 60_000 && ms <= 30 * 60_000;
-        }, "must be from 1m to 30m")
+          return ms !== null && ms >= 2 * 60_000 && ms <= 30 * 60_000;
+        }, "must be from 2m to 30m")
         .default("2m"),
       readers: z
         .array(

@@ -32,16 +32,20 @@ const BAD_ROW = {
   ...{ reviews: [], done: [], polled: null },
 };
 
-function dbFake(
-  reads: { count: number; filters: unknown[] } = { count: 0, filters: [] },
-  row?: object,
-): Db {
+interface Reads {
+  count: number;
+  filters: unknown[];
+  timeout?: boolean;
+}
+
+function dbFake(reads: Reads = { count: 0, filters: [] }, row?: object): Db {
   const query = <R extends object>(
     sql: string,
     params: readonly (
       string | number | boolean | null | Date | readonly string[] | readonly number[] | Uint8Array
     )[] = [],
   ): Promise<QueryResult<R>> => {
+    if (sql.startsWith("SET statement_timeout")) reads.timeout = true;
     if (sql.includes("SELECT now() AS at"))
       return Promise.resolve({
         rows: [{ at: new Date("2026-01-01T00:00:00.000Z") } as R],
@@ -84,7 +88,7 @@ const args: ParsedArgs = { positionals: {}, flags: {}, help: false };
 
 describe("hail publish-status", () => {
   it("sends exact signed bytes that receive accepts, with one read per reader entry", async () => {
-    const reads: { count: number; filters: unknown[] } = { count: 0, filters: [] };
+    const reads: Reads = { count: 0, filters: [] };
     let request: { url: string; init: Parameters<CliContext["fetch"]>[1] } | undefined;
     const ctx = testContext({
       env: { [ENV_READ_DATABASE_URL]: "reader-url", [ENV_WEBSITE_PUSH_SECRET]: secret },
@@ -106,6 +110,7 @@ describe("hail publish-status", () => {
     });
     assert.equal(await publishStatusCommand.run(ctx.context, args), 0);
     assert.equal(reads.count, 2);
+    assert.equal(reads.timeout, true, "a read that hangs ends");
     assert.deepEqual(reads.filters, [["octo-org/widgets"], []]);
     assert.equal(request?.init.method, "PUT");
     assert.equal(request?.init.redirect, "manual");

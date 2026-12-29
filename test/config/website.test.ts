@@ -27,6 +27,8 @@ it("checks website reader ids, uniqueness, and configured repository names", () 
   assert.match(duplicate.problems.map(({ message }) => message).join(" "), /one view/u);
   const twice = checkConfig(withPush('      - accounts: ["1001", "1001"]\n        repos: all\n'));
   assert.equal(twice.ok, false);
+  const often = withPush('      - accounts: ["1001"]\n        repos: all\n').replace("2m", "1m");
+  assert.equal(checkConfig(often).ok, false, "more often than the timer");
   const missing = checkConfig(
     withPush('      - accounts: ["1001"]\n        repos: [octo-org/missing]\n'),
   );

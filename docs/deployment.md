@@ -59,7 +59,7 @@ GitHub does not tell Hail what a fine-grained token may do, so a worker starts w
 
 ## Publishing status to a website
 
-`hail publish-status` makes one read-only snapshot and one signed `PUT`. Its systemd service has a separate `/etc/hail/publish.env` containing only `HAIL_READ_DATABASE_URL`, `HAIL_WEBSITE_PUSH_SECRET` and `HAIL_CONFIG_FILE`; its timer starts every two minutes and does not replay missed runs. Set `website.push` in the configuration as described in [configuration](configuration.md#website). The receiving website program does not exist yet. The service and timer have never been installed on a host.
+`hail publish-status` makes one read-only snapshot and one signed `PUT`. Its systemd service has a separate `/etc/hail/publish.env` containing only `HAIL_READ_DATABASE_URL`, `HAIL_WEBSITE_PUSH_SECRET` and `HAIL_CONFIG_FILE`; its timer starts every two minutes and does not replay missed runs. The file belongs to root with mode 0600; systemd reads it before it changes to the user. With another `website.push.every`, set the same time in the timer. Set `website.push` in the configuration as described in [configuration](configuration.md#website). The receiving website program does not exist yet. The service and timer have never been installed on a host.
 
 ## Three roles, one program
 

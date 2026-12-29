@@ -93,8 +93,11 @@ export const publishStatusCommand: Command = {
     try {
       const db = context.connectDb({
         ...{ connectionString: readUrl, maxConnections: 1, schema: "hail_read" },
+        connectTimeoutMs: 10_000,
       });
       try {
+        // Started by hand nothing else ends a read that hangs.
+        await db.query("SET statement_timeout = 10000");
         const { words, issueWords } = statusWords(config);
         for (const { accounts, repos } of push.readers) {
           const filter = { repos: reposFor(config, repos) };
