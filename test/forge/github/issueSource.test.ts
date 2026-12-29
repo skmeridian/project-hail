@@ -70,6 +70,13 @@ describe("GitHub issue reads", () => {
     assert.match(transport.calls[0] ?? "", /per_page=2/u);
   });
 
+  it("leaves out one entry it cannot read and counts it", async () => {
+    const transport = new StubTransport();
+    transport.on("GET", /\/issues\?/u, { json: [{ ...issue, number: "seven" }, issue, null] });
+    const page = await source(transport).listOpen(repo, { label: "hail", limit: 3 });
+    assert.deepEqual([page.issues.map((item) => item.number), page.unreadable], [[7], 2]);
+  });
+
   it("treats a missing link as the last page and an unreadable one as unknown", async () => {
     const quiet = new StubTransport();
     quiet.on("GET", /\/issues\?/u, { json: [] });

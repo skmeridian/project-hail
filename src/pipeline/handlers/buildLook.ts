@@ -79,11 +79,12 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
   if (settings === null || build?.enabled !== true) {
     return ignore(ctx, EVENT, "build-disabled", "building is off for the repository");
   }
-  const grant = await ownership(deps, repo);
-  if (!grant.allowed) {
-    if (grant.notNow === true) throw ownershipLost();
+  const denied = ({ notNow }: { readonly notNow?: boolean }): Outcome => {
+    if (notNow === true) throw ownershipLost();
     return ignore(ctx, EVENT, "not-owned", "this installation may not act on the repository");
-  }
+  };
+  const grant = await ownership(deps, repo);
+  if (!grant.allowed) return denied(grant);
   const host = deps.forges.get(repo.forgeId);
   if (host.issueSource === undefined || host.repo.stableId === undefined) {
     return ignore(ctx, EVENT, "build-unsupported", "the code host cannot be asked about issues");
@@ -98,7 +99,11 @@ async function scopeOf(deps: HandlerDeps, ctx: HandlerContext): Promise<BuildSco
     if (writeModeOf(host, repo) === "live") await putOff(scope, ctx);
     return ignore(ctx, EVENT, "issue-repository-moved", "the name belongs to another repository");
   }
-  return scope;
+  // The lease above was found by the name alone. With the id it is refused when it was given for
+  // another repository that had this name, and every later question about this job carries the id.
+  const exact = { ...repo, id: thread.repoId };
+  const again = await ownership(deps, exact);
+  return again.allowed ? { ...scope, repo: exact, epoch: again.epoch } : denied(again);
 }
 
 /** Nothing can be done about this issue now. Its row is not asked for again before a while. */
