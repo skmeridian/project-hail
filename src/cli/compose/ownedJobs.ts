@@ -3,7 +3,7 @@ import { REPOSITORY_NOT_LISTED, RepositoryNotListedError } from "../../core/type
 import type { ClaimedJob, ClassifiedError, Job, Logger, Outcome } from "../../core/types.js";
 import type { OwnershipFence } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { repoOfJob } from "./jobRepo.js";
+import { repoOfJob } from "../../pipeline/jobRepo.js";
 
 /**
  * "Not now" for a job whose repository this instance does not hold at the

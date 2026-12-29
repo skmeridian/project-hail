@@ -33,6 +33,9 @@ export interface BaseCheckoutPort {
   }): Promise<BaseCheckout | null>;
 }
 
+/** The planner's questions. */
+export type PlanTurns = Pick<PlanRunPorts, "ask" | "close">;
+
 type TurnPorts = Parameters<typeof runTurn>[0];
 
 /** What {@link createPlanTurns} needs for one issue and one commit. */
@@ -50,6 +53,8 @@ export interface PlanTurnOptions {
   readonly turns: readonly string[];
   readonly nonce: string;
   readonly checkStop: () => Promise<PlanStop | null>;
+  /** Told whose turn it is before the agent starts, so that a crash does not forget it. */
+  readonly onTurn: (turnOf: string) => Promise<void>;
 }
 
 /**
@@ -99,7 +104,7 @@ export function planCheck(
  * - A checkout that a process still works in is given back as such, and the
  *   answer of that run does not count.
  */
-export function createPlanTurns(options: PlanTurnOptions): Pick<PlanRunPorts, "ask" | "close"> {
+export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
   const { ctx, repo, baseCommit, settings } = options;
   const { job, log, clock } = ctx;
   const deps = {
@@ -135,6 +140,7 @@ export function createPlanTurns(options: PlanTurnOptions): Pick<PlanRunPorts, "a
       await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
     };
     try {
+      await options.onTurn(ticket.turnOf);
       checkout ??= await options.checkouts.acquire({
         ...{ repo, threadKey: job.threadKey, jobId: job.id },
         ...{ branch: options.branch, commit: baseCommit, signal: ctx.signal },

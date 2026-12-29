@@ -1,3 +1,4 @@
+import type { IssueSource } from "../../src/forge/types.js";
 import { RateLimited } from "../../src/forge/types.js";
 import type { Actor, EditState, BranchSync, ChangedFile, CheckRun } from "../../src/forge/types.js";
 import type {
@@ -101,6 +102,7 @@ export class FakeCodeHost implements CodeHost {
   readonly mergeQueue?: MergeQueue;
   readonly editHistory?: EditHistory;
   readonly issueParts?: IssueParts;
+  readonly issueSource?: IssueSource;
   readonly permissionLookup?: PermissionLookup;
   /** What `writeSpacing` answers. */
   spacing = 0;
@@ -149,6 +151,7 @@ export class FakeCodeHost implements CodeHost {
     if (options.services?.ci !== false) this.ci = fakeCiPipelines(world);
     if (options.services?.ciReruns !== false) this.ciReruns = fakeCiReruns(world);
     if (options.permissionLookup !== undefined) this.permissionLookup = options.permissionLookup;
+    if (options.issueSource !== undefined) this.issueSource = options.issueSource;
     this.sendInTurn();
   }
 
