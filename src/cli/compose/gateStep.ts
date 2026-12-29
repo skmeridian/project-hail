@@ -244,7 +244,7 @@ export function composeGateStep(input: GateStepInput): MergeStepPorts {
     if (found?.forge !== repo.forgeId) throw new GatePartUnavailableError("an unlisted repository");
     return found;
   };
-  const usage = createUsageLedger(db);
+  const usage = createUsageLedger(db, config.default_forge);
   const budgets = createBudgetPolicy(toBudgetRules(config), usage);
   const { policies } = toExhaustionConfig(config);
   const stops = (scope: string): boolean =>

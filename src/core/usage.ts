@@ -296,7 +296,9 @@ export function sumUsage(entries: readonly LedgerEntry[]): UsageTotals {
     costUsd += entry.costUsd ?? 0;
     durationMs += entry.durationMs;
     estimated ||= entry.estimated;
-    if (entry.round !== null) rounds.add(`${entry.threadKey}\u0000${String(entry.round)}`);
+    // What a round of an issue is called is an attempt; only a pull request has rounds.
+    if (entry.round !== null && !entry.threadKey.startsWith("issue:"))
+      rounds.add(`${entry.threadKey}\u0000${String(entry.round)}`);
   }
   return {
     tokens: inputTokens + outputTokens,

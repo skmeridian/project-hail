@@ -50,8 +50,8 @@ const WHERE = `
  * that build count too: those since the opt-in, because an earlier round had a
  * pull request of its own. They stay booked where they are, once.
  *
- * `thread.forge` is empty for the default code host, whose id this statement
- * does not know. The immutable repository id tells the repositories apart.
+ * A repository id is unique within one code host only. `thread.forge` is
+ * empty for the default one, whose id is `$8`.
  */
 const WHERE_WITH_BUILD = WHERE.replace(
   "thread_key = $2)",
@@ -59,7 +59,7 @@ const WHERE_WITH_BUILD = WHERE.replace(
      SELECT spent.run_id
        FROM thread own
        JOIN build_item b ON b.repo_id = own.repo_id AND b.pull_number = own.pr
-                        AND own.forge IN ('', b.forge)
+                        AND b.forge = COALESCE(NULLIF(own.forge, ''), $8)
        JOIN usage_ledger spent
          ON spent.thread_key = 'issue:' || b.forge || '@' || b.repo_id || '#' || b.issue::text
         AND (b.opted_at IS NULL OR spent.started_at >= b.opted_at)
@@ -151,7 +151,7 @@ export interface TransactionalDb extends Queryable {
 }
 
 /** Builds the usage ledger over a database connection. Requires `migrations/110_usage.sql` and the `thread` table. */
-export function createUsageLedger(db: Queryable): UsageLedger {
+export function createUsageLedger(db: Queryable, defaultForgeId: string): UsageLedger {
   return {
     async currentNames(threadKey: string, repo: string) {
       return (await currentThread(db, threadKey)) ?? { threadKey, repo };
@@ -249,7 +249,7 @@ export function createUsageLedger(db: Queryable): UsageLedger {
         `SELECT ${SUMS} FROM usage_ledger WHERE ${
           filter.threadKey === undefined ? WHERE : WHERE_WITH_BUILD
         }`,
-        params(filter),
+        filter.threadKey === undefined ? params(filter) : [...params(filter), defaultForgeId],
       );
       return totalsFrom(result.rows[0]);
     },
@@ -353,12 +353,12 @@ export type ExclusiveLedger = <T>(
  */
 export function exclusiveLedger(
   db: TransactionalDb,
-  { fence }: FencedStoreOptions,
+  { fence, defaultForgeId }: FencedStoreOptions & { readonly defaultForgeId: string },
 ): ExclusiveLedger {
   return (threadKey, fn) =>
     db.transaction(async (tx) => {
       await fence(tx, threadKey);
       await tx.query(LOCK_LEDGER);
-      return fn(createUsageLedger(tx));
+      return fn(createUsageLedger(tx, defaultForgeId));
     });
 }
