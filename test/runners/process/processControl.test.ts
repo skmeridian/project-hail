@@ -214,6 +214,28 @@ describe("process control (Linux rules, scripted /proc)", () => {
     assert.deepEqual(found.map((identity) => identity.pid).sort(), [4242, 4243]);
     assert.deepEqual(await control.findByMarker("x; rm -rf"), []);
   });
+
+  it("parses launcher pid:start output and drops a reused pid", async () => {
+    const control = createProcessControl({
+      killer: noKill,
+      platform: "linux",
+      exec: noExec,
+      procFs: procFs({
+        "/proc/4242/stat": stat(4242, 1000),
+        "/proc/4243/stat": stat(4243, 1005),
+      }),
+      runAs: { call: () => Promise.resolve({ code: 0, stdout: "4242:1000\n4243:9\n" }) },
+    });
+    assert.deepEqual(await control.findByMarker(MARKER), [{ pid: 4242, generation: "ticks:1000" }]);
+    const malformed = createProcessControl({
+      killer: noKill,
+      platform: "linux",
+      exec: noExec,
+      procFs: procFs({}),
+      runAs: { call: () => Promise.resolve({ code: 0, stdout: "unparseable\n" }) },
+    });
+    await assert.rejects(malformed.findByMarker(MARKER), /could not be listed/u);
+  });
 });
 
 describe("process control (Windows rules, scripted tools)", () => {

@@ -49,6 +49,20 @@ export interface SpawnSpec {
    * Asked only where the system does not say whether the children work.
    */
   readonly openCallSince?: () => number | null;
+  /**
+   * Start the command as this Linux user, through `sudo -n -u` and Hail's
+   * launcher. The environment travels on the control pipe, not in the
+   * argument list. Absent: the command runs as the worker.
+   */
+  readonly runAs?: {
+    readonly user: string;
+    /** Replaces `process.execPath`. Tests only. */
+    readonly node?: string;
+    /** Replaces the shipped launcher. Tests only. */
+    readonly launcher?: string;
+    /** Replaces `sudo`. Tests only. */
+    readonly sudo?: string;
+  };
 }
 
 /** One process of a tree, for a person to read. Never its command line, which can hold anything. */
