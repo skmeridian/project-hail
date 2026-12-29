@@ -400,6 +400,50 @@ describe("a planner that does not come to a plan", () => {
     assert.ok(row.nextTryAt !== null && row.nextTryAt > s.w.clock.now());
   });
 
+  it("comes back by itself when the first look at an issue fails for good", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.w.host.fail("prs.list", new Error("nothing can read this"));
+    const { reason, queued } = await s.look();
+    assert.deepEqual([reason, queued[0]?.["issue"]], ["build-look-failed", 12]);
+    assert.equal(await s.items.get(s.key(12)), null);
+  });
+
+  it("says once that an error before planning lasts, and counts nothing", async () => {
+    const s = await setup();
+    s.issue(12);
+    await s.stands(12);
+    s.w.host.fail("repo.branchHead", new Error("nothing can read this"));
+    for (let look = 0; look < 9; look += 1) {
+      assert.equal((await s.look()).result, "failed");
+      s.w.clock.advance(11 * MINUTE);
+    }
+    assert.deepEqual(
+      [(await s.row(12)).attempts, s.said.map(({ reason }) => reason)],
+      [0, ["issue-facts-unread"]],
+    );
+  });
+
+  it("counts a paid run that ends in an error that passes", async () => {
+    const s = await setup();
+    s.issue(12);
+    s.answers(PLAN);
+    s.w.host.fail("repo.fileAt", "transient");
+    assert.equal((await s.look()).result, "retry");
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.attempts, row.failure], ["waiting", 1, null]);
+  });
+
+  it("a row that is kept waits for nothing", async () => {
+    const s = await setup();
+    s.issue(12);
+    const past = new Date(s.w.clock.now().getTime() - MINUTE);
+    await s.stands(12, { state: "stopped", nextTryAt: past, unreadWaitAt: past });
+    await s.look();
+    const row = await s.row(12);
+    assert.deepEqual([row.state, row.nextTryAt, row.unreadWaitAt], ["stopped", null, null]);
+  });
+
   it("knows after a crash whose turn was used", async () => {
     const s = await setup();
     s.issue(12);
