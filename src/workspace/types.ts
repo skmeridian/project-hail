@@ -90,6 +90,11 @@ export interface WorkspaceRequest {
    */
   readonly headRef?: string | null;
   /**
+   * True: `headSha` may also be an earlier commit of the fetched ref. For work
+   * that began at a branch's tip and goes on after the branch has moved.
+   */
+  readonly orAncestor?: boolean;
+  /**
    * When the janitor may remove an ephemeral workspace whatever its owner's
    * state. Required in effect for an owner without a lease (`thread`,
    * `host`): nothing else would ever end what a crash left behind.

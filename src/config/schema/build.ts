@@ -147,6 +147,11 @@ export const build = z
     /** Attempts per opt-in, from 1 to 10. Nothing calls it yet. */
     attempts: countBetween(1, 10).default(2),
     /**
+     * How often the agent may correct its own build after the host's checks
+     * refused it, per attempt. From 0 to 5. Nothing calls it yet.
+     */
+    corrections: countBetween(0, 5).default(2),
+    /**
      * How many times a stored build is checked again when a file it changes,
      * or the check configuration, changes on the base. From 1 to 10. At the
      * limit it is published when it still merges cleanly. Nothing calls it yet.

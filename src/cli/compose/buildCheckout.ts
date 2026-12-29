@@ -47,7 +47,7 @@ export interface BuildCheckoutOptions {
   readonly hostGitFor: (repo: RepoRef) => HostGit;
   readonly git: GitRunner;
   readonly artifacts: Pick<ArtifactStore, "save"> &
-    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take" | "entry">>;
   readonly results?: BuildResultStore;
   readonly clock: Clock;
   readonly log: Logger;
@@ -74,6 +74,8 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         branch: buildBranchName(request.issue, request.round),
         headRef: `refs/heads/${request.defaultBranch}`,
         headSha: request.baseSha,
+        // The default branch moves on while a build runs, and its saved work stays good.
+        orAncestor: true,
         signal: request.signal,
       });
     } catch (error) {
@@ -117,6 +119,48 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
       commitLeftovers: () => hostGit.commitLeftovers(workspace, LEFTOVERS_MESSAGE, request.signal),
       pendingDiff: () => hostGit.pendingDiff(workspace, request.signal),
       head: () => hostGit.head(workspace, request.signal),
+      changed: async (commit) => {
+        try {
+          const facts = await readChangeFacts(
+            options.git,
+            { ...workspace, headSha: commit },
+            {
+              baseSha: request.baseSha,
+              lockfiles: options.sizeExclusionsFor(request.repo).lockfiles,
+              signal: request.signal,
+            },
+          );
+          const paths = facts.files.flatMap(({ path, oldPath }) =>
+            oldPath === undefined ? [path] : [oldPath, path],
+          );
+          const listed = await options.git.run(
+            ["ls-tree", "-r", "-z", "--name-only", "--full-tree", request.baseSha],
+            { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal: request.signal },
+          );
+          const before = new Set(listed.stdout.split("\0"));
+          const files = facts.files.map(({ path }) => path);
+          return {
+            paths: [...new Set(paths)],
+            added: files.filter((path) => !before.has(path)),
+            // Null lines are a binary file: what it lost cannot be said.
+            shortened: facts.files.flatMap(({ path, oldPath = path, deletedLines }) =>
+              before.has(oldPath) && deletedLines !== 0 ? [oldPath] : [],
+            ),
+          };
+        } catch {
+          return null;
+        }
+      },
+      textAt: async (file, commit) => {
+        try {
+          const result = await hostGit.readFile(workspace, commit, file, request.signal);
+          if (result.kind !== "text" || Buffer.byteLength(result.text, "utf8") > 256 * 1024)
+            return null;
+          return result.text;
+        } catch {
+          return null;
+        }
+      },
       measure: async (commit): Promise<ChangeMeasure> => {
         const exclusions = options.sizeExclusionsFor(request.repo);
         const facts = await readChangeFacts(
@@ -265,6 +309,27 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
           request.signal,
         );
         return applied.kind === "applied" ? "applied" : "does-not-apply";
+      },
+      resumeWork: async (id) => {
+        if (options.artifacts.entry === undefined || options.artifacts.read === undefined)
+          return false;
+        const saved = await options.artifacts.entry(id);
+        if (
+          saved === null ||
+          saved.threadKey !== request.threadKey ||
+          saved.baseSha !== request.baseSha
+        )
+          return false;
+        if (saved.bytes > options.maxPatchBytes) return false;
+        const patch = await options.artifacts.read(id);
+        if (patch === null) return false;
+        const applied = await applyPreservedWork(
+          options.git,
+          workspace,
+          { baseSha: saved.baseSha, patch },
+          request.signal,
+        );
+        return applied.kind === "applied";
       },
     };
   };

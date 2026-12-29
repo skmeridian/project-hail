@@ -56,6 +56,10 @@ export class FakeArtifactStore implements ArtifactStore {
     return Promise.resolve(open[0] ?? null);
   }
 
+  entry(id: string): Promise<PreservedWorkEntry | null> {
+    return Promise.resolve(this.entries.get(id) ?? null);
+  }
+
   read(id: string): Promise<Uint8Array | null> {
     const entry = this.entries.get(id);
     const patch = this.patches.get(id);

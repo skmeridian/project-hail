@@ -81,6 +81,14 @@ export function artifactStoreContract(name: string, make: () => Promise<Artifact
       assert.deepEqual(await store.read("w2"), PATCH); // still readable by the run that took it
     });
 
+    it("finds an entry by its id, also one that a run has taken", async () => {
+      await store.save(work("w1"));
+      await store.take("w1", "run-next", at("2026-03-01T12:00:00Z"));
+      const entry = await store.entry("w1");
+      assert.deepEqual([entry?.id, entry?.baseSha, entry?.takenBy], ["w1", "000aaa", "run-next"]);
+      assert.equal(await store.entry("missing"), null);
+    });
+
     it("selects the newest untaken patch made against the requested base", async () => {
       await store.save(work("w1"));
       await store.save(work("w2", { baseSha: "bbb222", createdAt: at("2026-03-01T12:00:00Z") }));

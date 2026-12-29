@@ -36,6 +36,7 @@ describe("build settings", () => {
     assert.equal(build.split_notice, "comment");
     assert.equal(build.max_open_prs, 3);
     assert.equal(build.attempts, 2);
+    assert.equal(build.corrections, 2);
     assert.equal(build.max_rechecks, 2);
     assert.equal(build.max_replans, 2);
     assert.equal(build.unread_wait, "1h");
@@ -90,6 +91,7 @@ describe("build settings", () => {
       [{ attempts: 0 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ attempts: 11 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
+      [{ corrections: 6 }, "defaults.build.corrections", /from 0 to 5/u],
       [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ max_replans: 11 }, "defaults.build.max_replans", /from 0 to 10/u],
       [{ unread_wait: "4m" }, "defaults.build.unread_wait", /from 5m to 24h/u],

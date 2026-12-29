@@ -36,6 +36,7 @@ export const BUILD: BuildSettings = {
   order: { priorityLabels: ["P0", "P1"], bugLabel: "bug" },
   protectedPaths: [".gitattributes"],
   concerns: { labels: [], paths: [], words: [] },
+  neverDocumentation: [],
   rules: {
     ...{ maxChangedLines: 600, maxFiles: 40, maxShare: 0.5, maxParts: 5 },
     ...{ whenTooBig: "split", splitNotice: "comment" },

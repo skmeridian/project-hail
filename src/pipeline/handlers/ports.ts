@@ -42,6 +42,8 @@ import type { HandlerDeps, StagePolicy } from "./deps.js";
 import type { PlanRunPorts } from "./planRun.js";
 import type { BaseCheckoutPort } from "./planTurn.js";
 import type { FixCheckout, FixCheckoutPort, FixSettings } from "./fixPorts.js";
+import type { BuildCheckoutPort } from "./buildPorts.js";
+import type { BuildAnswerStore } from "../stores/buildAnswers.js";
 import type { ResolvePorts, SyncStepPorts } from "./syncPorts.js";
 
 /** The stage policy of a repository, with what happens to the findings of an advisory internal review. */
@@ -334,6 +336,16 @@ export interface PlanningPorts {
   leavePlanning(input: LeavePlanning): Promise<boolean>;
 }
 
+/** What building an issue needs. No handler uses it yet. */
+export interface BuildingPorts {
+  settingsFor(repo: RepoRef): RoleSettings | null;
+  readonly checkouts: BuildCheckoutPort;
+  readonly answers: BuildAnswerStore;
+  /** `build.corrections`: how often the agent may correct a build that the checks refused. */
+  corrections(repo: RepoRef): number;
+  maxChangedLines(repo: RepoRef): number;
+}
+
 /** The `build` section of one repository, resolved. */
 export interface BuildSettings {
   readonly enabled: boolean;
@@ -346,6 +358,7 @@ export interface BuildSettings {
   readonly unreadWaitMs: number;
   readonly protectedPaths: readonly string[];
   readonly concerns: ConcernRules;
+  readonly neverDocumentation: readonly string[];
   readonly rules: PlanRules;
 }
 
@@ -410,6 +423,8 @@ export interface AgentStepPorts {
   readonly checkouts: CheckoutPort;
   /** What planning an issue needs. Absent: this process plans none. */
   readonly planning?: PlanningPorts;
+  /** What building an issue needs. Absent: no repository builds here. */
+  readonly building?: BuildingPorts;
   /** Checkouts of the commits shadow mode keeps. */
   readonly unpushedCheckouts: UnpushedCheckoutPort;
   /** Checkouts for write-profile runs, which the host commits in and pushes from. */

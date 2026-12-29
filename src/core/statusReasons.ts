@@ -26,6 +26,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "build-over-limit": "The change is larger than one pull request may be.",
   "build-paths-unread": "The changed files could not be read. Hail tries again.",
   "build-policy-refused": "Hail's rules for what it may push refuse the change.",
+  "build-scan-incomplete":
+    "The secret scan could not read all of the change, so it was thrown away.",
   "build-secret-found":
     "The change holds something that looks like a secret, so it was thrown away.",
   "build-size-unread": "The size of the change could not be read. Hail tries again.",

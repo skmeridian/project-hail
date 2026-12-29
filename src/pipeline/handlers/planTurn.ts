@@ -1,16 +1,17 @@
 /** The planner's accounted agent runs: a read-only checkout of the base commit and at most two questions. */
-import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
 import type { RepoRef } from "../../forge/types.js";
-import { openTicket, runTurn } from "./agentTurn.js";
-import type { TurnInput, TurnRun } from "./agentTurn.js";
+import { createIssueTurns } from "./issueTurn.js";
 import type { HandlerDeps } from "./deps.js";
 import type { AgentStepDeps, RoleSettings } from "./ports.js";
+import type { runTurn } from "./agentTurn.js";
 import { PlanStoppedError } from "./planRun.js";
-import type { PlanRunPorts, PlanStop, PlanTurn } from "./planRun.js";
-import { CONSENT_LOOK_MS, CONSENT_RETRY_MS, watchRuns } from "./runWatch.js";
+import type { PlanRunPorts, PlanStop } from "./planRun.js";
+import { CONSENT_LOOK_MS, CONSENT_RETRY_MS } from "./runWatch.js";
 import type { RunCheckFactory } from "./runWatch.js";
 import { ownershipLost } from "./common.js";
+
+type TurnPorts = Parameters<typeof runTurn>[0];
 
 /** A checkout of one commit of the base branch. No pull request is involved. */
 export interface BaseCheckout {
@@ -35,8 +36,6 @@ export interface BaseCheckoutPort {
 
 /** The planner's questions. */
 export type PlanTurns = Pick<PlanRunPorts, "ask" | "close">;
-
-type TurnPorts = Parameters<typeof runTurn>[0];
 
 /** What {@link createPlanTurns} needs for one issue and one commit. */
 export interface PlanTurnOptions {
@@ -105,97 +104,27 @@ export function planCheck(
  *   answer of that run does not count.
  */
 export function createPlanTurns(options: PlanTurnOptions): PlanTurns {
-  const { ctx, repo, baseCommit, settings } = options;
-  const { job, log, clock } = ctx;
-  const deps = {
-    ...options.deps,
-    trustedLabels: () => Promise.resolve(options.labels),
-  };
-  const look = deps.readingLook();
-  let checkout: BaseCheckout | null = null;
-  let processLeft = false;
-
-  const ask = async (prompt: string): Promise<PlanTurn> => {
-    const turn: TurnInput = {
-      jobId: job.id,
-      threadKey: job.threadKey,
-      repo: repo.slug,
-      repository: repo,
-      role: "plan",
-      profile: "read-only",
-      settings,
-      turns: options.turns,
-      // The checkout holds the base branch, which only people with write access change.
-      repoConfigTrusted: true,
-      bars: [],
-      look,
-      queuedAt: job.createdAt,
-      now: clock.now(),
-      log,
-    };
-    const ticket = await openTicket(deps, turn);
-    if ("kind" in ticket) return { kind: "refused", refusal: ticket };
-    const giveBack = async (): Promise<void> => {
-      await deps.budget.release(ticket.reservationId);
-      await deps.runs.finish(ticket.runId, { state: "exited", exitCode: null, failure: null });
-    };
-    try {
-      checkout ??= await options.checkouts.acquire({
-        ...{ repo, threadKey: job.threadKey, jobId: job.id },
-        ...{ branch: options.branch, commit: baseCommit, signal: ctx.signal },
-      });
-    } catch (error) {
-      await giveBack();
-      throw error;
-    }
-    if (checkout === null) {
-      await giveBack();
-      return { kind: "failed", reason: "base-moved", transient: true };
-    }
-    try {
-      await options.onTurn(ticket.turnOf);
-    } catch (error) {
-      await giveBack();
-      throw error;
-    }
-    const run: TurnRun = {
-      prompt,
-      nonce: options.nonce,
-      cwd: checkout.cwd,
-      scratchDir: checkout.scratchDir,
-      workspaceId: checkout.workspaceId,
-      headSha: baseCommit,
-      watch: watchRuns(options.deps.kit, ctx, [planCheck(repo, options.checkStop)]),
-      onActivity: () => ctx.activity(),
-      onProcessLeft: () => {
-        processLeft = true;
-      },
-    };
-    let ran;
-    try {
-      ran = await runTurn(deps, turn, run, ticket);
-    } catch (error) {
-      // An overloaded provider or a failed start. A pause goes on to the queue.
-      if (error instanceof TransientError) {
-        return { kind: "failed", reason: "agent-unavailable", transient: true };
-      }
-      throw error;
-    }
-    if (ran.kind !== "ran") return { kind: "refused", refusal: ran };
-    const { result } = ran;
-    if (processLeft) return { kind: "failed", reason: "process-left", transient: true };
-    if (result.ok) return { kind: "answer", text: result.finalMessage };
-    if (result.timedOut) return { kind: "failed", reason: "timeout", transient: false };
-    if (result.idleKilled) return { kind: "failed", reason: "idle", transient: true };
-    return { kind: "failed", reason: result.failure.class, transient: false };
-  };
-
-  return {
-    ask,
-    close: async () => {
-      const made = checkout;
-      checkout = null;
-      await made?.release({ processLeft });
-    },
-  };
+  return createIssueTurns({
+    deps: options.deps,
+    ctx: options.ctx,
+    repo: options.repo,
+    role: "plan",
+    profile: "read-only",
+    settings: options.settings,
+    labels: options.labels,
+    turns: options.turns,
+    nonce: options.nonce,
+    headSha: options.baseCommit,
+    checkStop: options.checkStop,
+    acquire: () =>
+      options.checkouts.acquire({
+        repo: options.repo,
+        threadKey: options.ctx.job.threadKey,
+        jobId: options.ctx.job.id,
+        branch: options.branch,
+        commit: options.baseCommit,
+        signal: options.ctx.signal,
+      }),
+    onTurn: options.onTurn,
+  });
 }

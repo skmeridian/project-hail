@@ -1423,6 +1423,7 @@
         "split_notice": { "default": "comment", "type": "string", "enum": ["comment", "none"] },
         "max_open_prs": { "default": 3, "type": "integer", "minimum": 1, "maximum": 20 },
         "attempts": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
+        "corrections": { "default": 2, "type": "integer", "minimum": 0, "maximum": 5 },
         "max_rechecks": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
         "max_replans": { "default": 2, "type": "integer", "minimum": 0, "maximum": 10 },
         "unread_wait": { "default": "1h", "$ref": "#/$defs/__schema3" },
