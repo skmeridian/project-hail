@@ -62,6 +62,8 @@ export const BITBUCKET_CAPABILITIES: ForgeCapabilities = Object.freeze({
   editHistory: false,
   reviewerRequest: true,
   branchSync: false,
+  issueSource: false,
+  issueParts: false,
 });
 
 /**

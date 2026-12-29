@@ -2,6 +2,8 @@ import type { ForgeCapabilities } from "./capabilities.js";
 import type { ForgeKind } from "./domain.js";
 import type { BranchSync, CiPipelines, CiReruns, EditHistory } from "./optional.js";
 import type { MergeQueue, PermissionLookup, RepoGraph } from "./optional.js";
+import type { IssueParts } from "./issueParts.js";
+import type { IssueSource } from "./issueSource.js";
 import type { Checks, Comments, Identity, Issues, Labels, PullRequests } from "./services.js";
 import type { RepoMeta, ReviewThreads, Reviews } from "./services.js";
 import type { WebhookSource } from "./webhook.js";
@@ -45,6 +47,10 @@ export interface CodeHost {
   readonly labels?: Labels;
   /** Needed only by the planned issue-to-pull-request builder. */
   readonly issues?: Issues;
+  /** Reads an issue for that builder. Nothing calls it yet. Present when `issueSource` is set. */
+  readonly issueSource?: IssueSource;
+  /** Creates the parts of an issue. Nothing calls it yet. Present when `issueParts` is set. */
+  readonly issueParts?: IssueParts;
   readonly branchSync?: BranchSync;
   readonly graph?: RepoGraph;
   /** Read-only CI access. */

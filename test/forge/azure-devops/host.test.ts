@@ -51,6 +51,8 @@ describe("azure devops host", () => {
       editHistory: false,
       reviewerRequest: true,
       branchSync: false,
+      issueSource: false,
+      issueParts: false,
     });
     assert.equal(host.labels !== undefined, host.capabilities.labels);
     assert.equal(host.threads.setResolved !== undefined, host.capabilities.threadResolve);

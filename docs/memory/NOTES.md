@@ -12,6 +12,22 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ---
 
+## 2026-12-28: Issues can be read, and nothing uses it yet
+
+### Current state
+
+- `issueSource` reads GitHub issues with who set each label, every edit and the comments. `issueParts` creates, finds, links and closes the issues of a split. Labels and renames come from the GraphQL timeline, so many comments do not hide them; that query was tried once on a public issue. The intake is off and nothing calls any of it. The routes come from GitHub's documentation and were not run on GitHub.
+
+### Next steps
+
+- A handler for `run.build-look`, then turn the intake on.
+
+### Open questions
+
+- Whether a GitHub Enterprise Server answers 404 for sub-issues as the public documentation describes.
+
+---
+
 ## 2026-12-28: Issues that may be built are remembered
 
 ### Current state

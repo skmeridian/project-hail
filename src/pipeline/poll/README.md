@@ -10,6 +10,7 @@
 | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | `types.ts`         | The cursor (plain JSON), the `PollCursorStore` interface, the observation types                                  |
 | `events.ts`        | `pollEvent`: the one place polling forms thread keys, dedupe keys and delivery ids                               |
+| `issues.ts`        | `labelledIssueEvent`: the same `run.build-look` job as an issue webhook. Not called while intake is off          |
 | `diff.ts`          | `diffRepo`: the pure comparison of cursor and observation                                                        |
 | `pgCursorStore.ts` | `PgPollCursorStore`: the cursors in Postgres (`migrations/141_poll_cursor.sql`), compare-and-set on the revision |
 | `task.ts`          | IO shells: `observeRepo`, `pollRepo`, and `createPollTask` (tick task `ingest.poll`)                             |

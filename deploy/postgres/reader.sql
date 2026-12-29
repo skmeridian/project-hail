@@ -652,6 +652,7 @@ threads-resolved-unreadable,
 threads-to-fixer,
 threads-unanswered,
 threads-unresolved,
+timeline-too-large,
 trusted-author-failed,
 trusted-author-pending,
 trusted-author-rate-limited,
@@ -749,7 +750,7 @@ CREATE OR REPLACE VIEW hail_read.command_consent AS
 
 CREATE OR REPLACE VIEW hail_read.job AS
   SELECT id, CASE WHEN kind IN ('run.cleanup-workspace', 'run.external-agent', 'run.external-review',
-           'run.fixer', 'run.internal-review', 'run.measure', 'run.merge', 'run.notice',
+           'run.build-look', 'run.fixer', 'run.internal-review', 'run.measure', 'run.merge', 'run.notice',
            'run.resolve-conflict', 'run.review-check', 'run.scan', 'run.update-branch') THEN kind ELSE 'event' END AS kind,
          thread_key, state, available_at, claimed_at, heartbeat_at, finished_at, created_at,
          hail_read.code(wait_reason) AS wait_reason,

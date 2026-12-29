@@ -8,7 +8,7 @@
 
 - The HMAC is verified over the raw bytes before any parsing; a request that fails verification is rejected without being parsed.
 - Never runs agents and never holds state outside Postgres.
-- Makes no decision. A verified event becomes exactly the delivery and the job that `deliveryOf` and `jobOf` derive; routing and consent happen later, in a worker.
+- Makes no decision. A verified event becomes exactly the delivery and the job that `deliveryOf` and `jobOf` derive; routing and consent happen later, in a worker. Issue events are normalised in the forge adapter and ignored until intake is on. Ingest does not write a build-item row.
 - No response and no log line carries the request body, a signature, an error message or a stack trace.
 
 ## Files
@@ -42,7 +42,7 @@ A `503` is safe to send again (GitHub does so only when somebody asks it to): in
 
 The handler also answers `GET /health` with a plain `200`, so a serverless host can route a liveness check to the same function. It has no database state to report there.
 
-Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `repo.unconfigured.warn` (the repository is not served), `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`.
+Log events: `webhook.received`, then exactly one of `webhook.accepted`, `webhook.duplicate`, `webhook.ignored`, `repo.unconfigured.warn` (the repository is not served), `webhook.rejected` (with `status` and `reason`) or `webhook.store_unavailable`. An issue event with no immutable repository id logs `issue.repository_id.missing` instead, without issue text.
 
 ## The HTTP server
 

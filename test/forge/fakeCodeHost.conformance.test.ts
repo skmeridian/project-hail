@@ -105,6 +105,8 @@ const minimal: ForgeCapabilities = {
   editHistory: false,
   reviewerRequest: false,
   branchSync: false,
+  issueSource: false,
+  issueParts: false,
 };
 
 describeCodeHostConformance({
