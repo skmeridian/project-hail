@@ -49,6 +49,7 @@ curl -fsSL https://deb.nodesource.com/gpgkey/nodesource.gpg.key | sudo gpg --dea
 echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 sudo apt-get install -y nodejs postgresql-client-17
+sudo systemctl enable --now docker
 ```
 
 Install the agent CLIs that you chose with their makers' instructions, for all users of the machine: `/usr/local/bin` or `/usr/bin` must hold the program, and not somebody's home directory. Hail does not install them.
@@ -104,6 +105,7 @@ Match User hail-agent
 ```
 
 ```sh
+sudo install -d -m 0755 /run/sshd
 sudo sshd -t
 sudo systemctl restart ssh
 ```
@@ -155,7 +157,13 @@ EOF
 
 ## 6. Sign in the agents
 
-Install the agent CLIs before doing this. Sign in over SSH as `hail-agent`. Hail's SSH account is only for the person doing vendor authentication. Agent processes run as `hail-agent` and cannot read the App key under `/etc/hail`.
+Install the agent CLIs that you will use for all users of the machine. With npm, for the two that the configuration below names:
+
+```sh
+sudo npm install -g @anthropic-ai/claude-code @openai/codex
+```
+
+Sign in over SSH as `hail-agent`. Hail's SSH account is only for the person doing vendor authentication. Agent processes run as `hail-agent` and cannot read the App key under `/etc/hail`.
 
 ```sh
 ssh hail-agent@HOST
@@ -196,7 +204,7 @@ Subscribe to these events: `issue_comment`, `issues`, `pull_request`, `pull_requ
 Download the private key and save it in a protected editor buffer. Prepare the destination, edit it, then set the ownership and mode. Create the environment file from this checkout's template:
 
 ```sh
-sudo install -o root -g hail -m 0640 /dev/null /etc/hail/app-key.pem
+sudo install -o hail -g hail -m 0600 /dev/null /etc/hail/app-key.pem
 sudoedit /etc/hail/app-key.pem
 sudo install -o root -g root -m 0600 /opt/hail/deploy/systemd/hail.env.example /etc/hail/hail.env
 sudo sh -c 'sed -i "s#^HAIL_DATABASE_URL=.*#HAIL_DATABASE_URL=postgres://hail:$(cat /etc/hail/db-password)@127.0.0.1:5432/hail#" /etc/hail/hail.env'
@@ -205,7 +213,7 @@ sudoedit /etc/hail/hail.env
 
 The second command fills in the address of the database. In the editor keep `HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml` and add the lines for the agents that you signed in: `CLAUDE_CONFIG_DIR=/var/lib/hail-signin/claude` and `CODEX_HOME=/var/lib/hail-signin/codex`. Type any API key there with the needed variable name. Never display either file.
 
-**It worked when** the App installation shows only the selected repositories and its permissions match the table, and `sudo stat -c '%a %U:%G' /etc/hail/app-key.pem /etc/hail/hail.env` reports `640 root:hail` and `600 root:root`. Exact operation-to-permission mapping and event intake details are in [GitHub](forges/github.md).
+**It worked when** the App installation shows only the selected repositories and its permissions match the table, and `sudo stat -c '%a %U:%G' /etc/hail/app-key.pem /etc/hail/hail.env` reports `600 hail:hail` and `600 root:root`. Exact operation-to-permission mapping and event intake details are in [GitHub](forges/github.md).
 
 ## 8. Configuration
 
@@ -336,7 +344,7 @@ sudo hail-admin doctor
 
 `hail doctor` checks the database, config, repository access, agent programs and sign-ins, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips forge access, CLI version and sign-in probes, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker. In shadow mode some run_as isolation problems are warnings; do not treat those as a successful safe setup.
 
-**It worked when** migration exits 0 and `hail doctor` has no problem lines.
+**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. Warnings about events, the janitor and the backup go away after steps 11 and 12.
 
 ## 11. Services
 
@@ -349,7 +357,7 @@ sudo systemctl enable --now hail-worker@agent
 sudo systemctl status hail-worker@agent --no-pager
 ```
 
-**It worked when** systemd reports `active (running)` and `sudo journalctl -u hail-worker@agent -n 30 --no-pager` shows a worker start without a configuration or isolation refusal.
+**It worked when** systemd reports `active (running)` and `sudo journalctl -u hail-worker@agent -n 30 --no-pager` shows a worker start without a configuration or isolation refusal. After three minutes `sudo hail-admin doctor` has no problem lines.
 
 ## 12. Backup and watcher
 
@@ -376,7 +384,7 @@ sudo ls -l /var/backups/hail
 sudo sh -c 'pg_restore --list "$(ls -1t /var/backups/hail/*.dump | head -n 1)" > /dev/null' && echo readable
 ```
 
-The backup keeps 14 completed dumps by default. Then install the watcher and alert command file. The command file is a root-owned JSON array of arguments, not a shell command; select an alerting command available on this host and create the file mode `0644`.
+The backup keeps 14 completed dumps by default. Then install the watcher and alert command file. The command file is a root-owned JSON array of arguments, not a shell command; select an alerting command available on this host and create the file mode `0644`. The command gets the message on its standard input. It runs as `hail` in a locked-down service, so it cannot write files of its own: let it send the message.
 
 ```sh
 sudo install -m 0755 /opt/hail/deploy/systemd/watch.mjs /usr/local/lib/hail/watch.mjs
@@ -468,7 +476,7 @@ Run `hail doctor` after changes and inspect the service and timer states. Review
 
 ## 16. Update
 
-Stopping waits for the running job, which can take as long as a run of an agent. Start the worker again only when the doctor has no problem lines.
+Stopping waits for the running job, which can take as long as a run of an agent. Start the worker again only when the doctor has no problem line other than `worker`, which is stopped at that moment.
 
 ```sh
 sudo systemctl start hail-backup.service
@@ -480,7 +488,7 @@ sudo hail-admin doctor
 sudo systemctl start hail-worker@agent
 ```
 
-**It worked when** `hail doctor` reports the expected version and the worker is active. See [deployment upgrades](deployment.md#upgrades) for multi-worker and rolling updates.
+**It worked when** `hail --version` names the new commit, the worker is active and `sudo hail-admin doctor` has no problem lines after three minutes. See [deployment upgrades](deployment.md#upgrades) for multi-worker and rolling updates.
 
 ## 17. Trouble
 
@@ -518,7 +526,7 @@ sudo userdel hail
 sudo groupdel hailwork
 ```
 
-**It worked when** the Hail services and timers are inactive, `hail` is no longer on `PATH`, and the App installation is removed. Comments and commits already made on GitHub remain there.
+**It worked when** the Hail services and timers are inactive, `hail` is no longer on `PATH`, and the App installation is removed. The dumps in `/var/backups/hail` stay until you delete them. Comments and commits already made on GitHub remain there.
 
 ## Further setup notes
 
