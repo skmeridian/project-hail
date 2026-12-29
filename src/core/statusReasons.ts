@@ -642,17 +642,32 @@ export const STATUS_CODES: readonly string[] = [...SENTENCES.keys()].sort();
  * Codes that say something about another code. A name in them counts only when
  * it is on the closed list, so that no other text is ever put in a sentence.
  */
-const FAMILIES: readonly (readonly [RegExp, (inner: Explained) => Omit<Explained, "known">])[] = [
-  [/^(.+)-again$/u, (inner) => inner],
+type Family = readonly [
+  RegExp,
+  (inner: Explained) => Omit<Explained, "known">,
+  /** The whole code for others, from the one inside it as they may see that. */
+  (inner: string) => string,
+];
+const FAMILIES: readonly Family[] = [
+  [/^(.+)-again$/u, (inner) => inner, (inner) => `${inner}-again`],
   [
     /^(.+)-expired$/u,
     ({ sentence }) => ({
       who: "maintainer",
       sentence: `Hail stopped waiting for this: ${sentence}`,
     }),
+    (inner) => `${inner}-expired`,
   ],
-  [/^no-progress-(.+)$/u, ({ sentence }) => ({ who: "maintainer", sentence })],
-  [/^(base-changes-lost|base-changes-uncompared)-[0-9a-f]{12}$/u, (inner) => inner],
+  [
+    /^no-progress-(.+)$/u,
+    ({ sentence }) => ({ who: "maintainer", sentence }),
+    (inner) => `no-progress-${inner}`,
+  ],
+  [
+    /^(base-changes-lost|base-changes-uncompared)-[0-9a-f]{12}$/u,
+    (inner) => inner,
+    (inner) => inner,
+  ],
 ];
 
 /** The code of a budget that the operator named. The name is theirs, so it is in no sentence. */
@@ -695,4 +710,20 @@ export function explainReason(code: string): Explained {
     sentence: `The reason is not known to this version of hail status${named}.`,
     known: false,
   };
+}
+
+/**
+ * The code as it may leave the machine, or null when this version does not
+ * know it. Pure. A name that the operator chose is not in it: each of their
+ * budgets is `budget`.
+ */
+export function publicCode(code: string): string | null {
+  if (!explainReason(code).known) return null;
+  if (SENTENCES.has(code)) return code;
+  for (const [shape, , build] of FAMILIES) {
+    const name = shape.exec(code)?.[1];
+    const inner = name === undefined ? null : publicCode(name);
+    if (inner !== null) return build(inner);
+  }
+  return OWN_BUDGET.test(code) ? "budget" : safeCode(code);
 }

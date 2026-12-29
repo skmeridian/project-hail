@@ -1,0 +1,12 @@
+{
+  "item": "Status page: a snapshot of `hail status` that may leave the machine, and an HTML page made from it",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-29",
+  "evidence": [
+    "test/core/statusSnapshot.test.ts",
+    "test/web/statusPage.test.ts",
+    "test/util/html.test.ts"
+  ],
+  "limits": "No command serves or sends the page yet. It shows pull requests and issues with who must act, why and since when, and filters by repository. It has no titles, no history of one entry, no usage, no place in line, and nothing on it can be changed."
+}

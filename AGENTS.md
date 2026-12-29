@@ -49,6 +49,7 @@ src/observability  metrics registry, catalogue, exporters, log sinks, tracer   -
 src/supervisor     worker generations for reload on long-lived hosts           -> core (types), runners (types), util
 src/policy         policy plugins: extra gate predicates and rules             -> pipeline (types), forge (types), core (types), util
 src/pipeline       review / fix / gate / merge decisions and handlers          -> core, forge, runners, reviewers, authz, util
+src/web            the status page: a snapshot as HTML, pure                   -> core (types), util
 src/webhook        stateless webhook ingest                                    -> core, forge, util
 src/deploy         serverless ingest wrappers, container health check          -> webhook (types), util
 src/cli            the `hail` command; composes everything                     -> anything
