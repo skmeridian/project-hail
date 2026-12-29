@@ -26,7 +26,7 @@ export class MemoryIssueSource implements IssueSource {
     const found = this.lists.get(
       `${repo.forgeId}\0${repo.slug}\0${query.label}\0${query.cursor ?? ""}`,
     );
-    return Promise.resolve(found ?? { issues: [], next: known(null) });
+    return Promise.resolve(found ?? { issues: [], next: known(null), unreadable: 0 });
   }
 
   read(issue: IssueRef): Promise<IssueRead> {

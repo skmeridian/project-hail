@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import { hashIssueText } from "../../../src/core/buildItems.js";
 import { known, unread } from "../../../src/forge/types.js";
+import type { RepoRef } from "../../../src/forge/types.js";
 import { closesIssue } from "../../../src/pipeline/handlers/buildFacts.js";
 import { buildLookJob } from "../../../src/pipeline/handlers/buildLook.js";
 import { beginLine, endLine } from "../../../src/pipeline/protocol/extract.js";
@@ -62,6 +63,26 @@ describe("a look at a labelled issue", () => {
     await s.items.insert({ ...moved, state: "waiting", ...opted, nextTryAt: s.w.clock.now() });
     await s.w.run(job);
     assert.ok(((await s.items.get(moved))?.nextTryAt ?? 0) > s.w.clock.now(), "it is put off");
+  });
+
+  it("does nothing under a lease that was given for another repository with this name", async () => {
+    const asked: (string | undefined)[] = [];
+    const s = await setup();
+    s.issue(12);
+    const { mayAct } = s.w.deps;
+    // The name still leads to the lease of the old repository. Only the id shows that it is not this one.
+    Object.assign(s.w.deps, {
+      mayAct: (repo: RepoRef) => {
+        asked.push(repo.id);
+        return repo.id === undefined
+          ? mayAct(repo)
+          : Promise.resolve({ allowed: false, notNow: true });
+      },
+    });
+    const { job } = await s.w.run(buildLookJob(s.repo, s.key(12).repoId, 12, s.repo.forgeId));
+    assert.equal(job.state, "queued", "it comes back when the id is known again");
+    assert.deepEqual([await s.items.get(s.key(12)), s.runs(), s.said], [null, 0, []]);
+    assert.deepEqual(asked, [undefined, s.key(12).repoId]);
   });
 
   it("asks a person once when the plan has a question, and says a new plan's question again", async () => {
