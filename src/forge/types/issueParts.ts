@@ -16,7 +16,12 @@ export interface IssuePartDraft {
  * `unknown` is a list that stopped early. It is not "no issue".
  */
 export type MarkerLookup =
-  | { readonly outcome: "found"; readonly number: number; readonly duplicate: boolean }
+  | {
+      readonly outcome: "found";
+      readonly number: number;
+      readonly duplicate: boolean;
+      readonly otherNumber: number | null;
+    }
   | { readonly outcome: "none" }
   | { readonly outcome: "unknown" };
 
@@ -27,6 +32,14 @@ export type MarkerLookup =
  */
 export type IssuePartLink = { readonly outcome: "linked" } | { readonly outcome: "not-linked" };
 
+export interface IssuePartCreateResult {
+  readonly number: number;
+  readonly duplicate: boolean;
+  readonly otherNumber: number | null;
+  /** `duplicate-part-<issue>` names the other issue; null when unique. */
+  readonly reason: string | null;
+}
+
 /**
  * Creating the parts of an issue. Optional: present only when
  * {@link ForgeCapabilities.issueParts} is true. Nothing in Hail calls this yet.
@@ -36,10 +49,7 @@ export type IssuePartLink = { readonly outcome: "linked" } | { readonly outcome:
  * edit the parent's text.
  */
 export interface IssueParts {
-  create(
-    repo: RepoRef,
-    draft: IssuePartDraft,
-  ): Promise<{ readonly number: number; readonly duplicate: boolean }>;
+  create(repo: RepoRef, draft: IssuePartDraft): Promise<IssuePartCreateResult>;
   /** Issues Hail itself created since `since`. A copied marker on someone else's issue does not count. */
   findByMarker(repo: RepoRef, marker: string, since: Date): Promise<MarkerLookup>;
   link(repo: RepoRef, parent: number, child: number): Promise<IssuePartLink>;

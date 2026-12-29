@@ -348,7 +348,17 @@ export const WRITE_SPECS: WriteSpecs = {
       repo,
       target: repo.slug,
       detail: { title: draft.title, marker: draft.marker },
-      shadow: (): { number: number; duplicate: boolean } => ({ number: 0, duplicate: false }),
+      shadow: (): {
+        number: number;
+        duplicate: boolean;
+        otherNumber: number | null;
+        reason: string | null;
+      } => ({
+        number: 0,
+        duplicate: false,
+        otherNumber: null,
+        reason: null,
+      }),
     }),
     link: (repo, parent, child) => ({
       repo,

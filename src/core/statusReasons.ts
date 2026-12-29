@@ -27,6 +27,8 @@ const NOBODY: Readonly<Record<string, string>> = {
   "base-drift-unknown": "Hail does not know yet whether the branch has the newest base commit.",
   "behind-base": "The branch lacks commits from its base. Hail updates it.",
   "branch-updated": "Hail merged the base branch into the branch.",
+  "branch-head-differs":
+    "The existing build branch does not match the saved result commit. Hail stopped for a person to inspect it.",
   "checks-green": "The required checks passed.",
   "checks-not-reported": "A required check has not reported yet.",
   "checks-pending": "Required checks are still running.",
@@ -261,6 +263,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "claims-untestable": "The fixes cannot be proved by a test, so Hail stopped.",
   "commit-not-recorded": "The fix could not be stored, so Hail stopped.",
   "consent-off": "Hail was switched off for this pull request.",
+  "decision-unanswered":
+    "The read-only look before a fix got no answer it could read, so nothing was judged.",
   denied: "A command was not accepted.",
   "drift-require-human": "The branch is behind its base branch, and a person has to update it.",
   "eligibility-unverified": "The merge was asked for before the conditions were checked.",
@@ -347,6 +351,8 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "policy-never": "The settings say that a person must update this branch.",
   "policy-require-human": "The settings ask for a person before this merge.",
   "pull-closed": "The pull request Hail opened for this issue is closed.",
+  "timeline-too-large":
+    "The issue has more label and title changes than Hail reads. A person has to decide about it.",
   "pull-number-differs":
     "The pull request Hail finds and the one it recorded have different numbers.",
   "update-refused": "The update of the branch was not pushed, because it broke a rule for pushes.",
@@ -582,6 +588,14 @@ export function safeCode(code: string): string | null {
 export function explainReason(code: string): Explained {
   const own = SENTENCES.get(code);
   if (own !== undefined) return own;
+  const duplicatePart = /^duplicate-part-([1-9][0-9]{0,9})$/u.exec(code);
+  if (duplicatePart?.[1] !== undefined) {
+    return {
+      who: "maintainer",
+      sentence: `Hail found another issue for this part, issue ${duplicatePart[1]}. It kept the lower-numbered issue.`,
+      known: true,
+    };
+  }
   const isCode = safeCode(code) !== null;
   for (const [shape, explain] of isCode ? FAMILIES : []) {
     const name = shape.exec(code)?.[1];

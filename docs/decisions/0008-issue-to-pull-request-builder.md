@@ -71,6 +71,7 @@ One result block, validated by a schema, as for every other role. It holds the o
 - One builder per issue. The issue is a thread with its own key, and the queue already allows one job in flight per thread. The key must not collide with a pull request's: some code hosts number issues and pull requests separately.
 - A limit on open pull requests that Hail created, per repository (proposed: 3), counting builds in flight. At the limit, an opted-in issue waits. If the count cannot be read, nothing starts.
 - A second opt-in of an issue that already has an open pull request does nothing and says so.
+- Each new opt-in label time after a finished or stopped build starts a new round; its round number is stored, appears in the branch and (from round 2) in the marker, and starts fresh attempts and failures, while earlier pull request numbers remain in row history for notices. A pull request from an earlier round is not the pull request for the current issue build.
 
 ### Budgets and notices
 
@@ -78,6 +79,7 @@ One result block, validated by a schema, as for every other role. It holds the o
 - At most two attempts per opt-in. An attempt that ends without a result counts.
 - What the build spent is added to the pull request it created, so that the cost of a change is visible in one place.
 - Each stop posts one notice on the issue: what stopped, why, and what a person can do.
+- An outsider's edit followed by an exact restoration counts as unchanged: the approved text is what the builder builds.
 
 ### What is coded and what needs a model
 

@@ -124,6 +124,7 @@ describe("assign", () => {
       turnOf: "alpha",
       effort: "low",
       failoverFrom: "alpha",
+      source: "failover",
     });
   });
 
@@ -136,6 +137,7 @@ describe("assign", () => {
       runnerId: "gamma",
       turnOf: "alpha",
       failoverFrom: "alpha",
+      source: "failover",
     });
   });
 
@@ -181,6 +183,7 @@ describe("assign", () => {
       runnerId: "gamma",
       turnOf: "beta",
       failoverFrom: "beta",
+      source: "failover",
     });
   });
 
@@ -204,6 +207,7 @@ describe("assign", () => {
       kind: "run",
       runnerId: "gamma",
       turnOf: "gamma",
+      model: "example-model",
       failoverFrom: "alpha",
     });
   });
@@ -255,6 +259,7 @@ describe("assign", () => {
       runnerId: "beta",
       turnOf: "beta",
       failoverFrom: "alpha",
+      source: "failover",
     });
     // Not knowing is not trusting.
     assert.deepEqual(decide(staffed, { requiresTrustedRepoConfig }), {
@@ -262,6 +267,7 @@ describe("assign", () => {
       runnerId: "beta",
       turnOf: "beta",
       failoverFrom: "alpha",
+      source: "failover",
     });
     // Never as a failover either.
     const asFailover = role({ runners: ["beta"], failover: ["alpha"] });
@@ -298,6 +304,7 @@ describe("assign", () => {
       runnerId: "beta",
       turnOf: "beta",
       failoverFrom: "alpha",
+      source: "failover",
     });
     const none = decide(role({ pinned: "alpha" }), { bars: AUTHOR });
     assert.equal(none.kind, "halt");
@@ -498,10 +505,19 @@ describe("applyDowngrade", () => {
       runnerId: "beta",
       turnOf: "beta",
       failoverFrom: "alpha",
+      source: "failover",
     };
     assert.deepEqual(applyDowngrade(failedOver, { model: "cheaper-model", effort: "low" }), {
       ...failedOver,
       effort: "low",
+    });
+  });
+
+  it("puts a downgrade model on an own agent that takes a barred one's turn", () => {
+    const stoodIn: AssignmentDecision = { ...run, runnerId: "beta", failoverFrom: "alpha" };
+    assert.deepEqual(applyDowngrade(stoodIn, { model: "cheaper-model" }), {
+      ...stoodIn,
+      model: "cheaper-model",
     });
   });
 
@@ -533,6 +549,7 @@ describe("assignFromStore", () => {
       runnerId: "beta",
       turnOf: "alpha",
       failoverFrom: "alpha",
+      source: "failover",
     });
   });
 

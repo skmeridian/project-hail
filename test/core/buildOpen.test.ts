@@ -6,102 +6,133 @@ import type { HostFact, HostOpening, SeenPull } from "../../src/core/buildOpen.j
 
 const yes = <T>(value: T): HostFact<T> => ({ known: true, value });
 const unread = (): HostFact<never> => ({ known: false });
-const row = { pullNumber: null as number | null };
-
-function host(patch: {
-  readonly branch?: HostFact<boolean>;
-  readonly pull?: HostFact<SeenPull | null>;
-}): HostOpening {
-  return { branch: patch.branch ?? unread(), pull: patch.pull ?? unread() };
-}
-
 function seen(patch: Partial<SeenPull> & Pick<SeenPull, "number">): SeenPull {
   return {
     number: patch.number,
     marker: patch.marker ?? unread(),
-    open: patch.open ?? unread(),
+    authorOwn: patch.authorOwn ?? unread(),
+    headInRepo: patch.headInRepo ?? unread(),
+    state: patch.state ?? unread(),
   };
 }
+function host(patch: Partial<HostOpening>): HostOpening {
+  return { branch: patch.branch ?? unread(), pull: patch.pull ?? unread() };
+}
 
-describe("opening a pull request for an issue", () => {
-  it("names the branch and the marker from the issue number alone", () => {
+describe("opening an issue pull request", () => {
+  it("makes round-specific branch names and markers", () => {
     assert.equal(buildBranchName(7), "hail/issue-7");
     assert.equal(buildMarker(7), "<!-- hail-build:7 -->");
+    assert.equal(buildBranchName(7, 2), "hail/issue-7-round-2");
+    assert.equal(buildMarker(7, 2), "<!-- hail-build:7:round-2 -->");
     assert.throws(() => buildBranchName(0), TypeError);
   });
 
-  it("waits on anything unread, creates only when the host shows no pull request, and stops on a foreign one", () => {
-    const cases: readonly {
-      readonly name: string;
-      readonly host: HostOpening;
-      readonly pullNumber?: number;
-      readonly action: string;
-      readonly reason?: string;
-      readonly number?: number;
-    }[] = [
-      { name: "pull unread", host: host({}), action: "wait" },
-      {
-        name: "marker unread",
-        host: host({ pull: yes(seen({ number: 4, open: yes(true) })) }),
-        action: "wait",
-      },
-      {
-        name: "open unread",
-        host: host({ pull: yes(seen({ number: 4, marker: yes(true) })) }),
-        action: "wait",
-      },
-      {
-        name: "foreign pull",
-        host: host({ pull: yes(seen({ number: 4, marker: yes(false), open: yes(true) })) }),
-        action: "stop",
-        reason: "foreign-pull",
-      },
-      {
-        name: "closed marker",
-        host: host({ pull: yes(seen({ number: 4, marker: yes(true), open: yes(false) })) }),
-        action: "stop",
-        reason: "pull-closed",
-      },
-      {
-        name: "adopt",
-        host: host({ pull: yes(seen({ number: 4, marker: yes(true), open: yes(true) })) }),
-        action: "adopt",
-        number: 4,
-      },
-      {
-        name: "number differs",
-        host: host({ pull: yes(seen({ number: 4, marker: yes(true), open: yes(true) })) }),
-        pullNumber: 9,
-        action: "stop",
-        reason: "pull-number-differs",
-      },
-      {
-        name: "recorded missing",
-        host: host({ pull: yes(null), branch: yes(false) }),
-        pullNumber: 9,
-        action: "stop",
-        reason: "recorded-pull-missing",
-      },
-      { name: "branch unread", host: host({ pull: yes(null) }), action: "wait" },
-      {
-        name: "create without branch",
-        host: host({ pull: yes(null), branch: yes(false) }),
-        action: "create",
-      },
-      {
-        name: "create on existing branch",
-        host: host({ pull: yes(null), branch: yes(true) }),
-        action: "create",
-      },
-    ];
-    for (const item of cases) {
-      const decision = decidePullStart(
-        { pullNumber: item.pullNumber ?? row.pullNumber },
-        item.host,
+  it("ignores a foreign marked pull, waits on unread facts, and adopts its own open pull", () => {
+    assert.deepEqual(decidePullStart({ pullNumber: null, resultCommit: null }, host({})), {
+      action: "wait",
+    });
+    for (const facts of [
+      { authorOwn: yes(false), headInRepo: yes(true) },
+      { authorOwn: yes(true), headInRepo: yes(false) },
+    ]) {
+      assert.deepEqual(
+        decidePullStart(
+          { pullNumber: null, resultCommit: null },
+          host({ pull: yes(seen({ number: 4, marker: yes(true), state: yes("open"), ...facts })) }),
+        ),
+        { action: "ignore" },
       );
-      assert.equal(decision.action, item.action, item.name);
-      if (decision.action === "stop") assert.equal(decision.reason, item.reason, item.name);
-      if (decision.action === "adopt") assert.equal(decision.number, item.number, item.name);
     }
+    assert.deepEqual(
+      decidePullStart(
+        { pullNumber: null, resultCommit: null },
+        host({
+          pull: yes(
+            seen({
+              number: 4,
+              marker: yes(true),
+              authorOwn: yes(true),
+              headInRepo: yes(true),
+              state: yes("open"),
+            }),
+          ),
+        }),
+      ),
+      { action: "adopt", number: 4 },
+    );
+    assert.deepEqual(
+      decidePullStart(
+        { pullNumber: null, resultCommit: null },
+        host({
+          pull: yes(
+            seen({
+              number: 5,
+              marker: yes(false),
+              authorOwn: unread(),
+              headInRepo: yes(true),
+              state: unread(),
+            }),
+          ),
+        }),
+      ),
+      { action: "ignore" },
+    );
+  });
+
+  it("pushes a missing branch and compares an existing head to the saved result", () => {
+    assert.deepEqual(
+      decidePullStart(
+        { pullNumber: null, resultCommit: null },
+        host({ pull: yes(null), branch: yes(null) }),
+      ),
+      { action: "push" },
+    );
+    const memory = { pullNumber: null, resultCommit: "abc" };
+    assert.deepEqual(
+      decidePullStart(memory, host({ pull: yes(null), branch: yes({ head: "abc" }) })),
+      { action: "create" },
+    );
+    assert.deepEqual(
+      decidePullStart(memory, host({ pull: yes(null), branch: yes({ head: "def" }) })),
+      { action: "stop", reason: "branch-head-differs" },
+    );
+    assert.deepEqual(decidePullStart(memory, host({ pull: yes(null) })), { action: "wait" });
+  });
+
+  it("reports merged separately from closed and ignores a pull with a missing marker", () => {
+    const own = { marker: yes(true), authorOwn: yes(true), headInRepo: yes(true) };
+    const memory = { pullNumber: null, resultCommit: null };
+    assert.deepEqual(
+      decidePullStart(
+        memory,
+        host({ pull: yes(seen({ number: 4, ...own, state: yes("merged") })) }),
+      ),
+      { action: "merged", number: 4 },
+    );
+    assert.deepEqual(
+      decidePullStart(
+        memory,
+        host({ pull: yes(seen({ number: 4, ...own, state: yes("closed") })) }),
+      ),
+      { action: "stop", reason: "pull-closed" },
+    );
+    assert.deepEqual(
+      decidePullStart(
+        memory,
+        host({
+          pull: yes(
+            seen({
+              number: 4,
+              marker: yes(false),
+              authorOwn: yes(true),
+              headInRepo: yes(true),
+              state: yes("open"),
+            }),
+          ),
+        }),
+      ),
+      { action: "ignore" },
+    );
   });
 });

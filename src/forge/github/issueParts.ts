@@ -1,6 +1,6 @@
 import { HostError, isHostError } from "../types.js";
 import type { Identity, IssuePartDraft, IssueParts, RepoRef } from "../types.js";
-import type { IssuePartLink, MarkerLookup } from "../types.js";
+import type { IssuePartCreateResult, IssuePartLink, MarkerLookup } from "../types.js";
 import { isOutcomeUnknown } from "../transport.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
@@ -32,6 +32,7 @@ const WHAT = "GitHub issue part";
 const MARKER = /^[a-z0-9][a-z0-9.-]{7,63}$/u;
 const BODY_LIMIT = 60_000;
 const MAX_INT = 2_147_483_647;
+const CREATED_AT_MARGIN_MS = 10 * 60_000;
 
 /** Pages of Hail's own issues. A further page is unknown, not an empty list. */
 export const OWN_ISSUE_PAGES = 4;
@@ -146,12 +147,15 @@ function markerHits(
     if (hit === "skip") continue;
     hits.push(hit);
   }
-  let number: number | null = null;
-  for (const hit of hits) {
-    if (number === null || hit < number) number = hit;
-  }
-  if (number === null) return { outcome: "none" };
-  return { outcome: "found", number, duplicate: hits.length > 1 };
+  hits.sort((left, right) => left - right);
+  const number = hits[0];
+  if (number === undefined) return { outcome: "none" };
+  return {
+    outcome: "found",
+    number,
+    duplicate: hits.length > 1,
+    otherNumber: hits[1] ?? null,
+  };
 }
 
 /** The GitHub `IssueParts`. Writes go through the pacer. The list does not. */
@@ -162,7 +166,7 @@ export function createGitHubIssueParts(
 ): IssueParts {
   async function find(repo: RepoRef, marker: string, since: Date): Promise<MarkerLookup> {
     markerComment(marker);
-    const from = sinceMs(since);
+    const from = sinceMs(since) - CREATED_AT_MARGIN_MS;
     const actor = await identity.whoami("bot", repo);
     if (actor.id === undefined || actor.id === "") return { outcome: "unknown" };
     const listed = await api.readCapped(
@@ -184,10 +188,7 @@ export function createGitHubIssueParts(
   }
 
   return {
-    async create(
-      repo: RepoRef,
-      draft: IssuePartDraft,
-    ): Promise<{ number: number; duplicate: boolean }> {
+    async create(repo: RepoRef, draft: IssuePartDraft): Promise<IssuePartCreateResult> {
       const title = checkedTitle(draft.title);
       const body = checkedBody(title, draft.body, draft.marker);
       const existing = await find(repo, draft.marker, draft.since);
@@ -195,7 +196,13 @@ export function createGitHubIssueParts(
         throw new HostError("truncated", `${WHAT}: Hail's own issues are not known`);
       }
       if (existing.outcome === "found") {
-        return { number: existing.number, duplicate: existing.duplicate };
+        return {
+          number: existing.number,
+          duplicate: existing.duplicate,
+          otherNumber: existing.otherNumber,
+          reason:
+            existing.otherNumber === null ? null : `duplicate-part-${String(existing.otherNumber)}`,
+        };
       }
       try {
         const json = await pacer.run(undefined, () =>
@@ -208,13 +215,19 @@ export function createGitHubIssueParts(
         );
         const number = reqInt(json, "number", WHAT);
         if (number < 1) fail("a positive issue number");
-        return { number, duplicate: false };
+        return { number, duplicate: false, otherNumber: null, reason: null };
       } catch (err) {
         if (!isOutcomeUnknown(err)) throw err;
         try {
           const again = await find(repo, draft.marker, draft.since);
           if (again.outcome === "found") {
-            return { number: again.number, duplicate: again.duplicate };
+            return {
+              number: again.number,
+              duplicate: again.duplicate,
+              otherNumber: again.otherNumber,
+              reason:
+                again.otherNumber === null ? null : `duplicate-part-${String(again.otherNumber)}`,
+            };
           }
         } catch (againErr) {
           if (isHostError(againErr, "validation")) throw againErr;

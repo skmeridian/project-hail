@@ -16,6 +16,8 @@ export function unread<T = never>(): Known<T> {
 
 /** One open issue from a bounded list. Editors and comments are on {@link IssueView}. */
 export interface IssueSummary {
+  /** Immutable repository id, or null when the host did not report one. */
+  readonly repoId: string | null;
   readonly number: number;
   readonly title: string;
   /** Absent in the payload is unread. A JSON null is a known empty body. */
@@ -42,6 +44,7 @@ export interface TextTouch {
 export interface BodyEditPage {
   readonly edits: readonly TextTouch[];
   readonly complete: boolean;
+  readonly lastEditedAt: string | null;
 }
 
 /** Who applied a label that is still on the issue, and when. */
@@ -58,6 +61,8 @@ export interface IssueCommentView {
   readonly edited: Known<boolean>;
   readonly editorId: Known<string>;
   readonly editedAt: Known<string>;
+  readonly createdAt: Known<string>;
+  readonly text: Known<{ readonly value: string; readonly truncated: boolean }>;
 }
 
 export interface IssueView extends IssueSummary {
@@ -73,6 +78,8 @@ export interface IssueView extends IssueSummary {
   readonly commentsNext: Known<string | null>;
   /** Issue numbers that block this one, when the host states them. */
   readonly blockedBy: Known<readonly number[]>;
+  /** Why history is unread after the adapter's bounded read. */
+  readonly readReason: "timeline-too-large" | null;
 }
 
 /**

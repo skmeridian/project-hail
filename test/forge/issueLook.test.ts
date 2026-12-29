@@ -9,7 +9,7 @@ import { labelledIssueEvent } from "../../src/pipeline/poll/issues.js";
 import { known, unread } from "../../src/forge/types.js";
 import { MemoryIssueSource } from "../fakes/memoryIssueSource.js";
 
-const repo = { forgeId: "github", slug: "octo-org/widgets" };
+const repo = { forgeId: "github", slug: "octo-org/widgets", id: "1" };
 const repository = { full_name: "octo-org/widgets", id: 1 };
 
 function body(action: string, issue: Record<string, unknown> = { number: 7 }): unknown {
@@ -55,6 +55,21 @@ describe("issue intake", () => {
     assert.equal(source.parse(raw, headers), null);
   });
 
+  it("does not queue an issue when the immutable repository id is unknown", () => {
+    assert.equal(
+      issueLookEvent({
+        intake: true,
+        deliveryId: "delivery-1",
+        event: "poll",
+        action: "labeled",
+        repo: { forgeId: "github", slug: "octo-org/widgets" },
+        defaultForgeId: "github",
+        issue: 7,
+      }),
+      null,
+    );
+  });
+
   it("turns labelled, unlabelled, edited, closed and reopened into one job per issue", () => {
     const actions = ["labeled", "unlabeled", "edited", "closed", "reopened"] as const;
     const keys = actions.map((action) => {
@@ -68,6 +83,7 @@ describe("issue intake", () => {
       });
       assert.ok(event !== null, action);
       assert.equal(event.kind, "run.build-look");
+      assert.equal(event.repo.id, "1");
       assert.equal(event.payload.pr, undefined);
       assert.equal(event.payload.issue, 7);
       return event.dedupeKey;
@@ -127,6 +143,7 @@ describe("issue intake", () => {
       {
         kind: "issue",
         issue: {
+          repoId: repo.id,
           number: 7,
           title: "Widgets stick",
           body: unread(),
@@ -140,6 +157,7 @@ describe("issue intake", () => {
           comments: [],
           commentsNext: known(null),
           blockedBy: known([3]),
+          readReason: null,
         },
       },
     );

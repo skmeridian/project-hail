@@ -76,7 +76,12 @@ describe("GitHub issue parts", () => {
       transport.calls.some((call) => call.includes("/search/issues")),
       false,
     );
-    assert.deepEqual(await host.create(repo, draft()), { number: 12, duplicate: false });
+    assert.deepEqual(await host.create(repo, draft()), {
+      number: 12,
+      duplicate: false,
+      otherNumber: null,
+      reason: null,
+    });
     assert.equal(transport.writes.length, 1);
 
     const user = new StubTransport();
@@ -113,28 +118,28 @@ describe("GitHub issue parts", () => {
       outcome: "found",
       number: 4,
       duplicate: true,
+      otherNumber: 9,
     });
     assert.deepEqual(await parts(transport).create(repo, draft()), {
       number: 4,
       duplicate: true,
+      otherNumber: 9,
+      reason: "duplicate-part-9",
     });
     assert.equal(transport.writes.length, 0);
   });
 
-  it("stops at the caller's time and does not round it to a second", async () => {
+  it("uses a ten minute overlap because created_at has second precision", async () => {
     const at = "2026-12-01T00:00:00.500Z";
     const boundary = new StubTransport();
-    boundary.on("GET", list, (_request, call) => {
-      assert.equal(call, 1);
-      return {
-        json: [row(9, comment, at), row(4, comment, "2026-12-01T00:00:00.499Z")],
-        headers: { link: `<${API}/repos/octo-org/widgets/issues?page=2>; rel="next"` },
-      };
+    boundary.on("GET", list, {
+      json: [row(9, comment, at), row(4, comment, "2026-12-01T00:00:00.499Z")],
     });
     assert.deepEqual(await parts(boundary).findByMarker(repo, marker, new Date(at)), {
       outcome: "found",
-      number: 9,
-      duplicate: false,
+      number: 4,
+      duplicate: true,
+      otherNumber: 9,
     });
     assert.equal(boundary.calls.length, 1);
     assert.equal((boundary.calls[0] ?? "").includes("since="), false);
@@ -185,7 +190,12 @@ describe("GitHub issue parts", () => {
     const created = new StubTransport();
     created.on("GET", list, { json: [] });
     created.on("POST", "/repos/octo-org/widgets/issues", { json: { number: 8 } });
-    assert.deepEqual(await parts(created).create(repo, draft()), { number: 8, duplicate: false });
+    assert.deepEqual(await parts(created).create(repo, draft()), {
+      number: 8,
+      duplicate: false,
+      otherNumber: null,
+      reason: null,
+    });
     const posted = created.writes[0];
     assert.ok(posted !== undefined);
     const sent = bodyOf(posted);
@@ -201,6 +211,8 @@ describe("GitHub issue parts", () => {
     assert.deepEqual(await parts(lost).create(repo, draft({ body: comment })), {
       number: 8,
       duplicate: false,
+      otherNumber: null,
+      reason: null,
     });
     assert.equal(lost.writes.length, 1);
 

@@ -13,7 +13,7 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
 
 /**
  * GitHub issue reads for a future builder. The open-issue list and the comment
- * list are one page. The timeline is read to the end, up to a bound; a timeline
+ * list are one page. The filtered label and title timeline is read to the end, up to a bound; a timeline
  * that stops early leaves the title renames, the title editor and the label
  * appliers unread. The body editor, one page of body edits, and, on the first
  * comment page, the comment editor come from one GraphQL query. An issue nobody
@@ -22,7 +22,7 @@ import { ACTOR_FIELDS, graphqlActor } from "./map.js";
  *
  * `GET /repos/{owner}/{repo}/issues` also returns pull requests; they are left out.
  * A rate limit or a transient GraphQL failure fails the read. Any other
- * GraphQL failure leaves the editors unread and keeps the REST facts.
+ * GraphQL failure leaves the editors or filtered timeline unread.
  */
 
 const WHAT = "GitHub issue";
@@ -30,6 +30,7 @@ const TIMELINE_PAGE = 100;
 /** Timeline pages. A further page leaves the renames unread rather than throwing. */
 export const TIMELINE_PAGES = 10;
 const BODY_EDITS = 100;
+const COMMENT_TEXT_LIMIT = 4_000;
 const DEFAULT_COMMENTS = 30;
 const PAGE_NUMBER = /^[1-9][0-9]{0,5}$/u;
 
@@ -144,39 +145,21 @@ function stateOf(record: JsonRecord): "open" | "closed" {
   return state;
 }
 
-function summaryOf(record: JsonRecord): IssueSummary {
+function summaryOf(record: JsonRecord, repoId: string | null): IssueSummary {
   const number = record["number"];
   const title = record["title"];
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
     fail('an integer at "number"');
   }
   if (typeof title !== "string") fail('a string at "title"');
-  return { number, title, body: bodyOf(record), state: stateOf(record), labels: labelsOf(record) };
-}
-
-function marks(items: readonly unknown[]): Mark[] {
-  return items.map((item) => {
-    if (!isRecord(item) || typeof item["event"] !== "string") fail("an event object");
-    const event = item["event"];
-    const actor = account(item, "actor");
-    let label: string | null = null;
-    let blind = false;
-    if (event === "labeled" || event === "unlabeled") {
-      const named = item["label"];
-      if (!isRecord(named) || typeof named["name"] !== "string" || named["name"] === "") {
-        blind = true;
-      } else {
-        label = named["name"];
-      }
-    }
-    return {
-      event,
-      at: stamp(item, "created_at"),
-      actorId: actor.known ? actor.value : null,
-      label,
-      blind,
-    };
-  });
+  return {
+    repoId,
+    number,
+    title,
+    body: bodyOf(record),
+    state: stateOf(record),
+    labels: labelsOf(record),
+  };
 }
 
 function millis(value: string | null): number | null {
@@ -267,6 +250,7 @@ function commentsOf(items: readonly unknown[]): IssueCommentView[] {
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) fail('an integer at "id"');
     const created = stamp(item, "created_at");
     const updated = stamp(item, "updated_at");
+    const body = bodyOf(item);
     const edited: Known<boolean> =
       created === null || updated === null ? unread() : known(created !== updated);
     return {
@@ -275,6 +259,13 @@ function commentsOf(items: readonly unknown[]): IssueCommentView[] {
       edited,
       editorId: unread(),
       editedAt: edited.known && edited.value && updated !== null ? known(updated) : unread(),
+      createdAt: created === null ? unread() : known(created),
+      text: body.known
+        ? known({
+            value: body.value.slice(0, COMMENT_TEXT_LIMIT),
+            truncated: body.value.length > COMMENT_TEXT_LIMIT,
+          })
+        : unread(),
     };
   });
 }
@@ -311,6 +302,94 @@ const EDITORS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $co
     }
   }
 }`;
+
+const TIMELINE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(first: ${String(TIMELINE_PAGE)}, after: $after, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt actor { ${ACTOR_FIELDS} } label { name } }
+          ... on UnlabeledEvent { createdAt actor { ${ACTOR_FIELDS} } label { name } }
+          ... on RenamedTitleEvent { createdAt actor { ${ACTOR_FIELDS} } }
+        }
+      }
+    }
+  }
+}`;
+
+interface TimelinePage {
+  readonly marks: readonly Mark[];
+  readonly hasNextPage: boolean;
+  readonly endCursor: string | null;
+}
+
+function timelinePage(data: JsonRecord): TimelinePage | null {
+  const connection = timelineConnection(data);
+  if (!isRecord(connection)) return null;
+  const pageInfo = connection["pageInfo"];
+  const nodes = connection["nodes"];
+  if (
+    !isRecord(pageInfo) ||
+    typeof pageInfo["hasNextPage"] !== "boolean" ||
+    (pageInfo["endCursor"] !== null && typeof pageInfo["endCursor"] !== "string") ||
+    !Array.isArray(nodes)
+  ) {
+    return null;
+  }
+  const parsed = timelineMarks(nodes);
+  if (parsed === null) return null;
+  return {
+    marks: parsed,
+    hasNextPage: pageInfo["hasNextPage"],
+    endCursor: pageInfo["endCursor"],
+  };
+}
+
+function timelineConnection(data: JsonRecord): unknown {
+  const repository = data["repository"];
+  if (!isRecord(repository)) return null;
+  const issue = repository["issue"];
+  if (!isRecord(issue)) return null;
+  return issue["timelineItems"];
+}
+
+function timelineMarks(nodes: readonly unknown[]): Mark[] | null {
+  const events: Mark[] = [];
+  for (const node of nodes) {
+    if (!isRecord(node)) return null;
+    const typename = node["__typename"];
+    const event =
+      typename === "LabeledEvent"
+        ? "labeled"
+        : typename === "UnlabeledEvent"
+          ? "unlabeled"
+          : typename === "RenamedTitleEvent"
+            ? "renamed"
+            : null;
+    const at = node["createdAt"];
+    if (event === null || typeof at !== "string") return null;
+    const actor = node["actor"];
+    const actorId = accountId(actor);
+    let label: string | null = null;
+    let blind = false;
+    if (event === "labeled" || event === "unlabeled") {
+      const labelNode = node["label"];
+      if (
+        !isRecord(labelNode) ||
+        typeof labelNode["name"] !== "string" ||
+        labelNode["name"] === ""
+      ) {
+        blind = true;
+      } else {
+        label = labelNode["name"];
+      }
+    }
+    events.push({ event, at, actorId, label, blind });
+  }
+  return events;
+}
 
 interface CommentEdit {
   readonly id: string;
@@ -439,7 +518,12 @@ function bodyEditsFrom(issue: JsonRecord): Known<BodyEditPage> {
       at: typeof editedAt === "string" && editedAt !== "" ? known(editedAt) : unread(),
     });
   }
-  return known({ edits, complete: pageInfo["hasNextPage"] === false });
+  const lastEditedAt = issue["lastEditedAt"];
+  return known({
+    edits,
+    complete: pageInfo["hasNextPage"] === false,
+    lastEditedAt: typeof lastEditedAt === "string" ? lastEditedAt : null,
+  });
 }
 
 function withEditors(
@@ -507,7 +591,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
       for (const item of asList(page.body, "a list")) {
         if (!isRecord(item)) fail("an issue object");
         if (item["pull_request"] !== undefined && item["pull_request"] !== null) continue;
-        issues.push(summaryOf(item));
+        issues.push(summaryOf(item, repo.id ?? null));
       }
       return { issues, next: page.next };
     },
@@ -530,27 +614,40 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
       }
       const events: Mark[] = [];
       let complete = false;
-      let timelineCursor: string | undefined;
+      let timelineTooLarge = false;
+      let timelineCursor: string | null = null;
+      const { owner, name } = ownerAndName(issue.repo);
       for (let page = 0; page < TIMELINE_PAGES; page += 1) {
-        const timeline = await one(issue.repo, `${path}/timeline`, {
-          per_page: TIMELINE_PAGE,
-          ...(timelineCursor === undefined ? {} : { page: timelineCursor }),
-        });
-        events.push(...marks(asList(timeline.body, "a timeline")));
-        if (!timeline.next.known || timeline.next.value === null) {
-          complete = timeline.next.known && timeline.next.value === null;
+        let timelineData: JsonRecord;
+        try {
+          timelineData = await api.graphql(
+            TIMELINE_QUERY,
+            { owner, name, number, after: timelineCursor },
+            { repo: issue.repo },
+          );
+        } catch (err) {
+          if (err instanceof RateLimited || isHostError(err, "transient")) throw err;
+          if (!isHostError(err)) throw err;
           break;
         }
-        timelineCursor = timeline.next.value;
+        const timeline = timelinePage(timelineData);
+        if (timeline === null) break;
+        events.push(...timeline.marks);
+        if (!timeline.hasNextPage) {
+          complete = true;
+          break;
+        }
+        if (timeline.endCursor === null) break;
+        timelineCursor = timeline.endCursor;
+        if (page === TIMELINE_PAGES - 1) timelineTooLarge = true;
       }
       const comments = await one(issue.repo, `${path}/comments`, {
         per_page: limit,
         ...(cursor === undefined ? {} : { page: cursor }),
       });
-      const summary = summaryOf(issuePage.body);
+      const summary = summaryOf(issuePage.body, issue.repo.id ?? null);
       const created = stamp(issuePage.body, "created_at");
       const author = account(issuePage.body, "user");
-      const { owner, name } = ownerAndName(issue.repo);
       let editors: ParsedEditors | null = null;
       try {
         const data = await api.graphql(
@@ -582,6 +679,7 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
             : withEditors(restComments, editors.comments),
         commentsNext: comments.next,
         blockedBy: unread(),
+        readReason: timelineTooLarge ? "timeline-too-large" : null,
       };
       return { kind: "issue", issue: view };
     },

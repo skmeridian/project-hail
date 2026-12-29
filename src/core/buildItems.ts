@@ -8,7 +8,7 @@ import type { JsonValue } from "./types.js";
  * What Hail remembers about an issue it may build. One row per issue.
  * Every change is a compare-and-set on the state and a revision, so an
  * order change and a state change cannot both land from the same read.
- * Nothing calls this yet. A renamed repository is not moved.
+ * Nothing calls this yet. Rows follow the immutable repository id through a rename.
  *
  * The pull request number stays empty until the host has assigned one.
  * Before the create call, the row is `opening` and already names the branch
@@ -57,6 +57,7 @@ const HASH = /^[a-f0-9]{64}$/u;
 
 export interface BuildItemKey {
   readonly forge: string;
+  readonly repoId: string;
   readonly repo: string;
   readonly issue: number;
 }
@@ -89,6 +90,7 @@ export interface BuildItem extends BuildItemKey {
   readonly optedBy: string | null;
   readonly optedAt: Date | null;
   readonly textHash: string | null;
+  readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
@@ -108,6 +110,14 @@ export interface BuildItem extends BuildItemKey {
   readonly resultAt: Date | null;
   /** When a finished build started waiting for a free place. Not tied to a state. */
   readonly placeWaitAt: Date | null;
+  readonly round: number;
+  readonly pullHistory: readonly number[];
+  readonly questionCommentId: string | null;
+  readonly questionAt: Date | null;
+  readonly notices: readonly { readonly reason: string; readonly round: number }[];
+  readonly nextTryAt: Date | null;
+  readonly issueState: "open" | "closed" | null;
+  readonly issueReadAt: Date | null;
   /** Starts at 0. Every successful change adds one. Callers do not set it. */
   readonly revision: number;
   readonly createdAt: Date;
@@ -121,6 +131,7 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly optedBy?: string | null;
   readonly optedAt?: Date | null;
   readonly textHash?: string | null;
+  readonly textHashAt?: Date | null;
   readonly plan?: JsonValue | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -137,6 +148,14 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly result?: BuildResult | null;
   readonly resultAt?: Date | null;
   readonly placeWaitAt?: Date | null;
+  readonly round?: number;
+  readonly pullHistory?: readonly number[];
+  readonly questionCommentId?: string | null;
+  readonly questionAt?: Date | null;
+  readonly notices?: readonly { readonly reason: string; readonly round: number }[];
+  readonly nextTryAt?: Date | null;
+  readonly issueState?: "open" | "closed" | null;
+  readonly issueReadAt?: Date | null;
 }
 
 /**
@@ -149,6 +168,7 @@ export interface BuildItemPatch {
   readonly optedBy?: string | null;
   readonly optedAt?: Date | null;
   readonly textHash?: string | null;
+  readonly textHashAt?: Date | null;
   readonly plan?: JsonValue | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -163,6 +183,45 @@ export interface BuildItemPatch {
   readonly pullState?: BuildPullState | null;
   readonly result?: { readonly saved: BuildResult; readonly at: Date } | null;
   readonly placeWaitAt?: Date | null;
+  readonly round?: number;
+  readonly pullHistory?: readonly number[];
+  readonly questionCommentId?: string | null;
+  readonly questionAt?: Date | null;
+  readonly notices?: readonly { readonly reason: string; readonly round: number }[];
+  readonly nextTryAt?: Date | null;
+  readonly issueState?: "open" | "closed" | null;
+  readonly issueReadAt?: Date | null;
+}
+
+/** Start a fresh opt-in round while preserving prior pull request numbers. */
+export function nextBuildRound(
+  current: Pick<BuildItem, "round" | "pullNumber" | "pullHistory">,
+): BuildItemPatch {
+  if (!Number.isSafeInteger(current.round) || current.round < 1 || current.round >= MAX_INT) {
+    throw new TypeError("build item: round cannot be advanced");
+  }
+  const history =
+    current.pullNumber === null
+      ? [...current.pullHistory]
+      : [...current.pullHistory, current.pullNumber];
+  return {
+    round: current.round + 1,
+    pullHistory: history.slice(-100),
+    pullNumber: null,
+    attempts: 0,
+    failure: null,
+    plan: null,
+    result: null,
+    pullState: null,
+    reason: null,
+    branch: null,
+    marker: null,
+    completion: null,
+    placeWaitAt: null,
+    questionCommentId: null,
+    questionAt: null,
+    nextTryAt: null,
+  };
 }
 
 /** The row a write would store, apart from its key, revision and timestamps. */
@@ -172,6 +231,7 @@ export interface BuildItemWrite {
   readonly optedBy: string | null;
   readonly optedAt: Date | null;
   readonly textHash: string | null;
+  readonly textHashAt: Date | null;
   readonly plan: JsonValue | null;
   readonly pullNumber: number | null;
   readonly branch: string | null;
@@ -188,10 +248,19 @@ export interface BuildItemWrite {
   readonly result: BuildResult | null;
   readonly resultAt: Date | null;
   readonly placeWaitAt: Date | null;
+  readonly round: number;
+  readonly pullHistory: readonly number[];
+  readonly questionCommentId: string | null;
+  readonly questionAt: Date | null;
+  readonly notices: readonly { readonly reason: string; readonly round: number }[];
+  readonly nextTryAt: Date | null;
+  readonly issueState: "open" | "closed" | null;
+  readonly issueReadAt: Date | null;
 }
 
 export interface BuildRepo {
   readonly forge: string;
+  readonly repoId: string;
   readonly repo: string;
 }
 
@@ -261,6 +330,8 @@ export interface TextEdit {
 export interface TextHistory {
   readonly edits: readonly TextEdit[];
   readonly complete: boolean;
+  /** Issue's own lastEditedAt, used to validate the newest edit. */
+  readonly lastEditedAt?: Date | null;
 }
 
 export function optInStands(input: {
@@ -270,36 +341,43 @@ export function optInStands(input: {
   readonly title: TextHistory | null;
   readonly labelAt: Date | null;
   readonly stored: string | null;
+  /** Time at which `stored` was approved; a newer label replaces it. */
+  readonly storedAt?: Date | null;
   readonly now: string | null;
 }): OptInStanding {
   const unknown: OptInStanding = { outcome: "unknown" };
-  if (input.now === null || !HASH.test(input.now)) return unknown;
+  const now = input.now;
+  if (now === null || !HASH.test(now)) return unknown;
   const labelAt = instant(input.labelAt);
   if (labelAt === null) return unknown;
   if (input.stored !== null && !HASH.test(input.stored)) return unknown;
-  if (input.stored === input.now) return { outcome: "stands", digest: input.now };
+  if (input.stored === now) return { outcome: "stands", digest: now };
+  const storedAt = instant(input.storedAt ?? null);
+  if (storedAt !== null && labelAt > storedAt) input = { ...input, stored: null };
   if (input.body === null || input.title === null) return unknown;
   const label = unixSecond(labelAt);
   if (!bodyCovers(input.body, label) || !input.title.complete) return unknown;
-  return editsSince(input.body.edits, input.title.edits, label, input.stored, input.now);
+  return editsSince(input.body.edits, input.title.edits, label, input.stored, now);
 }
 
 /**
- * True when a newest-first page holds every body edit at or after the label's
- * second. A finished page does. An unfinished page does only when its oldest
- * edit is in an earlier second: `userContentEdits(first:)` is one contiguous
- * newest segment, so nothing between that edit and now was left unread.
+ * An unfinished page covers the label only when its newest edit is the issue's
+ * last edit and its oldest edit reaches before the label. No ordering is assumed.
  */
 function bodyCovers(history: TextHistory, label: number): boolean {
   if (history.complete) return true;
+  const lastEdited = instant(history.lastEditedAt ?? null);
+  if (lastEdited === null) return false;
   let oldest: number | null = null;
+  let newest: number | null = null;
   for (const edit of history.edits) {
     const at = instant(edit.at);
     if (at === null) return false;
     const second = unixSecond(at);
     if (oldest === null || second < oldest) oldest = second;
+    if (newest === null || second > newest) newest = second;
   }
-  return oldest !== null && oldest < label;
+  return oldest !== null && oldest < label && newest === unixSecond(lastEdited);
 }
 
 /** An edit in the label's own second counts as after it. One other editor needs a new label. */
@@ -429,22 +507,37 @@ export function countOpenByHail(
  * The same cut as the retention rule (`updated_at < cutoff`).
  */
 export function mayDeleteBuildItem(
-  row: { readonly state: string; readonly updatedAt: Date },
+  row: {
+    readonly state: string;
+    readonly updatedAt: Date;
+    readonly issueState?: "open" | "closed" | null;
+    readonly parentIssue?: number | null;
+    readonly parentFinished?: boolean;
+  },
   now: Date,
   keepDays: number,
 ): boolean {
   if (!(BUILD_ITEM_DELETABLE as readonly string[]).includes(row.state)) return false;
+  if (row.issueState !== "closed" || row.parentFinished === false) return false;
+  if (row.parentIssue !== undefined && row.parentIssue !== null && row.parentFinished !== true) {
+    return false;
+  }
   return row.updatedAt.getTime() < now.getTime() - keepDays * DAY_MS;
 }
 
-export function assertBuildRepo(forge: string, repo: string): void {
-  if (!isValidForgeId(forge) || !isValidRepoSlug(repo)) {
-    throw new TypeError("build item: forge id or repository slug is not valid");
+export function assertBuildRepo(forge: string, repoId: string, repo: string): void {
+  if (
+    !isValidForgeId(forge) ||
+    typeof repoId !== "string" ||
+    repoId.trim() === "" ||
+    !isValidRepoSlug(repo)
+  ) {
+    throw new TypeError("build item: forge id, repository id or repository slug is not valid");
   }
 }
 
 export function assertBuildKey(key: BuildItemKey): void {
-  assertBuildRepo(key.forge, key.repo);
+  assertBuildRepo(key.forge, key.repoId, key.repo);
   checkIssueNumber(key.issue, "issue number");
 }
 
@@ -611,6 +704,7 @@ function assertWrite(issue: number, write: BuildItemWrite): BuildItemWrite {
   checkAccount(write.optedBy, "opted-by");
   checkTime(write.optedAt, "opted-at");
   checkHash(write.textHash);
+  checkTime(write.textHashAt, "text hash time");
   checkPlan(write.plan);
   checkPull(write.pullNumber);
   checkText(write.branch, "branch");
@@ -625,6 +719,32 @@ function assertWrite(issue: number, write: BuildItemWrite): BuildItemWrite {
   checkPullState(write.pullState);
   checkSaved(write.result, write.resultAt);
   checkTime(write.placeWaitAt, "place-wait time");
+  if (!Number.isSafeInteger(write.round) || write.round < 1 || write.round > MAX_INT) {
+    throw new TypeError("build item: round must be a positive integer");
+  }
+  if (write.pullHistory.length > 100 || write.pullHistory.some((number) => !positiveInt(number))) {
+    throw new TypeError("build item: pull history must contain at most 100 positive numbers");
+  }
+  if (write.questionCommentId !== null && !/^[1-9][0-9]{0,19}$/u.test(write.questionCommentId)) {
+    throw new TypeError("build item: question comment id is invalid");
+  }
+  checkTime(write.questionAt, "question time");
+  if (
+    write.notices.length > 100 ||
+    write.notices.some((notice) => !CODE.test(notice.reason) || !positiveInt(notice.round))
+  ) {
+    throw new TypeError(
+      "build item: notices must contain at most 100 valid reason and round pairs",
+    );
+  }
+  checkTime(write.nextTryAt, "next try time");
+  if (write.issueState !== null && write.issueState !== "open" && write.issueState !== "closed") {
+    throw new TypeError("build item: issue state must be open, closed, or unknown");
+  }
+  checkTime(write.issueReadAt, "issue read time");
+  if ((write.issueState === null) !== (write.issueReadAt === null)) {
+    throw new TypeError("build item: issue state and read time must be stored together");
+  }
   if (write.state === "opening" && (write.branch === null || write.marker === null)) {
     throw new TypeError("build item: an opening row needs a branch and a marker");
   }
@@ -644,6 +764,7 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
   if (patch.optedBy !== undefined) checkAccount(patch.optedBy, "opted-by");
   if (patch.optedAt !== undefined) checkTime(patch.optedAt, "opted-at");
   if (patch.textHash !== undefined) checkHash(patch.textHash);
+  if (patch.textHashAt !== undefined) checkTime(patch.textHashAt, "text hash time");
   if (patch.plan !== undefined) checkPlan(patch.plan);
   if (patch.pullNumber !== undefined) checkPull(patch.pullNumber);
   if (patch.branch !== undefined) checkText(patch.branch, "branch");
@@ -663,6 +784,45 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
     checkSaved(patch.result === null ? null : patch.result.saved, patch.result?.at ?? null);
   }
   if (patch.placeWaitAt !== undefined) checkTime(patch.placeWaitAt, "place-wait time");
+  if (
+    patch.round !== undefined &&
+    (!Number.isSafeInteger(patch.round) || patch.round < 1 || patch.round > MAX_INT)
+  ) {
+    throw new TypeError("build item: round must be a positive integer");
+  }
+  if (
+    patch.pullHistory !== undefined &&
+    (patch.pullHistory.length > 100 || patch.pullHistory.some((number) => !positiveInt(number)))
+  ) {
+    throw new TypeError("build item: pull history must contain at most 100 positive numbers");
+  }
+  if (
+    patch.questionCommentId !== undefined &&
+    patch.questionCommentId !== null &&
+    !/^[1-9][0-9]{0,19}$/u.test(patch.questionCommentId)
+  ) {
+    throw new TypeError("build item: question comment id is invalid");
+  }
+  if (patch.questionAt !== undefined) checkTime(patch.questionAt, "question time");
+  if (
+    patch.notices !== undefined &&
+    (patch.notices.length > 100 ||
+      patch.notices.some((notice) => !CODE.test(notice.reason) || !positiveInt(notice.round)))
+  ) {
+    throw new TypeError(
+      "build item: notices must contain at most 100 valid reason and round pairs",
+    );
+  }
+  if (patch.nextTryAt !== undefined) checkTime(patch.nextTryAt, "next try time");
+  if (
+    patch.issueState !== undefined &&
+    patch.issueState !== null &&
+    patch.issueState !== "open" &&
+    patch.issueState !== "closed"
+  ) {
+    throw new TypeError("build item: issue state must be open, closed, or unknown");
+  }
+  if (patch.issueReadAt !== undefined) checkTime(patch.issueReadAt, "issue read time");
 }
 
 export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
@@ -673,6 +833,7 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     optedBy: row.optedBy ?? null,
     optedAt: row.optedAt ?? null,
     textHash: row.textHash ?? null,
+    textHashAt: row.textHashAt ?? null,
     plan: row.plan ?? null,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
@@ -689,6 +850,14 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     result: row.result ?? null,
     resultAt: row.resultAt ?? null,
     placeWaitAt: row.placeWaitAt ?? null,
+    round: row.round ?? 1,
+    pullHistory: row.pullHistory ?? [],
+    questionCommentId: row.questionCommentId ?? null,
+    questionAt: row.questionAt ?? null,
+    notices: row.notices ?? [],
+    nextTryAt: row.nextTryAt ?? null,
+    issueState: row.issueState ?? null,
+    issueReadAt: row.issueReadAt ?? null,
   });
 }
 
@@ -727,6 +896,7 @@ export function normaliseTransition(
     optedBy: kept(patch.optedBy, current.optedBy),
     optedAt: kept(patch.optedAt, current.optedAt),
     textHash: kept(patch.textHash, current.textHash),
+    textHashAt: kept(patch.textHashAt, current.textHashAt),
     plan: kept(patch.plan, current.plan),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
@@ -743,5 +913,13 @@ export function normaliseTransition(
     result: saved.result,
     resultAt: saved.resultAt,
     placeWaitAt: kept(patch.placeWaitAt, current.placeWaitAt),
+    round: kept(patch.round, current.round),
+    pullHistory: kept(patch.pullHistory, current.pullHistory),
+    questionCommentId: kept(patch.questionCommentId, current.questionCommentId),
+    questionAt: kept(patch.questionAt, current.questionAt),
+    notices: kept(patch.notices, current.notices),
+    nextTryAt: kept(patch.nextTryAt, current.nextTryAt),
+    issueState: kept(patch.issueState, current.issueState),
+    issueReadAt: kept(patch.issueReadAt, current.issueReadAt),
   });
 }

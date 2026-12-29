@@ -352,7 +352,8 @@ export function fakeIssueParts(world: World): IssueParts {
       if (number === null || hit < number) number = hit;
     }
     if (number === null) return { outcome: "none" };
-    return { outcome: "found", number, duplicate: hits.length > 1 };
+    hits.sort((left, right) => left - right);
+    return { outcome: "found", number, duplicate: hits.length > 1, otherNumber: hits[1] ?? null };
   };
   return settled<IssueParts>({
     create: (repo, draft) => {
@@ -362,7 +363,12 @@ export function fakeIssueParts(world: World): IssueParts {
         throw new HostError("truncated", "Hail's own issues are not known");
       }
       if (found.outcome === "found") {
-        return Promise.resolve({ number: found.number, duplicate: found.duplicate });
+        return Promise.resolve({
+          number: found.number,
+          duplicate: found.duplicate,
+          otherNumber: found.otherNumber,
+          reason: found.otherNumber === null ? null : `duplicate-part-${String(found.otherNumber)}`,
+        });
       }
       const record = world.repo(repo);
       const number = record.nextNumber;
@@ -378,7 +384,7 @@ export function fakeIssueParts(world: World): IssueParts {
         createdAt: world.now(),
       };
       record.issues.set(number, { issue });
-      return Promise.resolve({ number, duplicate: false });
+      return Promise.resolve({ number, duplicate: false, otherNumber: null, reason: null });
     },
     findByMarker: (repo, marker, since) => {
       world.enter("issueParts.findByMarker", repo, marker, since);

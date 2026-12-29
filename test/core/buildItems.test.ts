@@ -7,6 +7,7 @@ import {
   countOpenByHail,
   hashIssueText,
   mayDeleteBuildItem,
+  nextBuildRound,
   optInStands,
   parentDone,
   partMayStart,
@@ -30,18 +31,63 @@ describe("build items", () => {
     assert.equal(hashIssueText("A\r\nB", "C\rD"), hashIssueText("A\nB", "C\nD"));
     const now = new Date("2026-12-28T00:00:00.000Z");
     const edge = new Date(now.getTime() - 180 * 24 * 60 * 60_000);
-    assert.equal(mayDeleteBuildItem({ state: "done", updatedAt: edge }, now, 180), false);
+    const closed = { issueState: "closed" as const };
     assert.equal(
-      mayDeleteBuildItem({ state: "done", updatedAt: new Date(edge.getTime() - 1) }, now, 180),
+      mayDeleteBuildItem({ state: "done", updatedAt: edge, ...closed }, now, 180),
+      false,
+    );
+    assert.equal(
+      mayDeleteBuildItem(
+        { state: "done", updatedAt: new Date(edge.getTime() - 1), ...closed },
+        now,
+        180,
+      ),
       true,
     );
-    assert.equal(mayDeleteBuildItem({ state: "stopped", updatedAt: new Date(0) }, now, 180), true);
+    assert.equal(
+      mayDeleteBuildItem({ state: "stopped", updatedAt: new Date(0), ...closed }, now, 180),
+      true,
+    );
+    assert.equal(
+      mayDeleteBuildItem(
+        { state: "stopped", updatedAt: new Date(0), issueState: "open" },
+        now,
+        180,
+      ),
+      false,
+    );
+    assert.equal(
+      mayDeleteBuildItem(
+        { state: "done", updatedAt: new Date(0), issueState: "closed", parentIssue: 7 },
+        now,
+        180,
+      ),
+      false,
+    );
+    assert.equal(
+      mayDeleteBuildItem(
+        {
+          state: "done",
+          updatedAt: new Date(0),
+          issueState: "closed",
+          parentIssue: 7,
+          parentFinished: true,
+        },
+        now,
+        180,
+      ),
+      true,
+    );
     for (const state of ["waiting", "planning", "question", "building", "opening", "open"]) {
-      assert.equal(mayDeleteBuildItem({ state, updatedAt: new Date(0) }, now, 180), false, state);
+      assert.equal(
+        mayDeleteBuildItem({ state, updatedAt: new Date(0), ...closed }, now, 180),
+        false,
+        state,
+      );
     }
     const rule = retentionRules(DEFAULT_RETENTION_DAYS).find((item) => item.table === "build_item");
     assert.equal(rule?.timeColumn, "updated_at");
-    assert.equal(rule?.where, "state IN ('done', 'stopped')");
+    assert.match(rule?.where ?? "", /issue_state = 'closed'/u);
     assert.equal(rule?.keepDays, 180);
     assert.equal(rule?.pullRequest, undefined);
   });
@@ -57,6 +103,10 @@ describe("build items", () => {
     const history = (edits: readonly TextEdit[], complete = true): TextHistory => ({
       edits,
       complete,
+      lastEditedAt: edits.reduce<Date | null>((latest, edit) => {
+        if (edit.at === null || (latest !== null && latest > edit.at)) return latest;
+        return edit.at;
+      }, null),
     });
     const stands = (patch: Partial<Parameters<typeof optInStands>[0]>) =>
       optInStands({
@@ -68,7 +118,43 @@ describe("build items", () => {
         ...patch,
       });
     const changed = { stored: other, now: digest };
+    assert.deepEqual(
+      stands({
+        body: history([
+          edit("other", "2026-12-03T00:00:00.000Z"),
+          edit("other", "2026-12-04T00:00:00.000Z"),
+        ]),
+        stored: digest,
+        now: digest,
+      }),
+      { outcome: "stands", digest },
+    );
+    assert.deepEqual(
+      stands({
+        body: history([edit("other", "2026-12-03T00:00:00.000Z")]),
+        stored: other,
+        now: digest,
+      }),
+      { outcome: "needs-label" },
+    );
     assert.deepEqual(stands({}), { outcome: "stands", digest });
+    assert.deepEqual(
+      stands({
+        body: history([
+          edit("other", "2026-12-03T00:00:00.000Z"),
+          edit("maintainer", "2026-12-04T00:00:00.000Z"),
+        ]),
+        now: digest,
+      }),
+      { outcome: "stands", digest },
+    );
+    assert.deepEqual(
+      stands({
+        body: history([edit("other", "2026-12-03T00:00:00.000Z")]),
+        now: other,
+      }),
+      { outcome: "needs-label" },
+    );
     assert.deepEqual(
       stands({
         body: history([edit("other", "2026-12-03T00:00:00.000Z")]),
@@ -77,6 +163,24 @@ describe("build items", () => {
       { outcome: "stands", digest },
     );
     assert.deepEqual(stands({ stored: null }), { outcome: "stands", digest });
+    assert.deepEqual(stands({ ...changed, storedAt: new Date("2026-12-01T00:00:00Z") }), {
+      outcome: "stands",
+      digest,
+    });
+    assert.deepEqual(stands({ ...changed, storedAt: new Date("2026-12-04T00:00:00Z") }), {
+      outcome: "unknown",
+    });
+    assert.deepEqual(
+      optInStands({
+        body: history([edit("other", "2026-12-03T00:00:00Z")]),
+        title: history([]),
+        stored: digest,
+        storedAt: new Date("2026-12-02T00:00:00Z"),
+        labelAt: new Date("2026-12-04T00:00:00Z"),
+        now: other,
+      }),
+      { outcome: "stands", digest: other },
+    );
     assert.deepEqual(
       stands({
         ...changed,
@@ -172,6 +276,16 @@ describe("build items", () => {
     );
     assert.deepEqual(
       stands({
+        ...changed,
+        body: {
+          ...history([edit("maintainer", "2026-12-03T00:00:00Z")], false),
+          lastEditedAt: new Date("2026-12-04T00:00:00Z"),
+        },
+      }),
+      { outcome: "unknown" },
+    );
+    assert.deepEqual(
+      stands({
         stored: null,
         title: history([edit("maintainer", "2026-12-01T00:00:00.000Z")], false),
       }),
@@ -257,5 +371,26 @@ describe("build items", () => {
     );
     assert.deepEqual(countOpenByHail([0], []), { known: false });
     assert.deepEqual(countOpenByHail([1], [row("open", 0)]), { known: false });
+  });
+
+  it("starts a new opt-in round with fresh attempts and failure state and keeps the prior pull number", () => {
+    assert.deepEqual(nextBuildRound({ round: 1, pullNumber: 19, pullHistory: [12] }), {
+      round: 2,
+      pullHistory: [12, 19],
+      pullNumber: null,
+      attempts: 0,
+      failure: null,
+      plan: null,
+      result: null,
+      pullState: null,
+      reason: null,
+      branch: null,
+      marker: null,
+      completion: null,
+      placeWaitAt: null,
+      questionCommentId: null,
+      questionAt: null,
+      nextTryAt: null,
+    });
   });
 });

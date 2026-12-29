@@ -16,8 +16,16 @@ import {
   judgeNoChange,
 } from "../protocol/claims.js";
 import type { CheckedFixResult } from "../protocol/parse.js";
-import type { ClaimJudgement, FixClaimCheck, NoChangeGround } from "../types.js";
+import {
+  sameFinding,
+  type ClaimJudgement,
+  type FindingFingerprint,
+  type FixClaimCheck,
+  type NoChangeGround,
+} from "../types.js";
+import type { Notice } from "../types.js";
 import type { Scope } from "./common.js";
+import { diffHash } from "./reviewedBase.js";
 import { effect, markDone } from "./effect.js";
 import { checkNotes } from "./fixCheckStop.js";
 import type { CheckNotes, FixCheckout, FixSettings } from "./fixPorts.js";
@@ -204,6 +212,9 @@ const cleanId = (text: string): string => text.replace(/[^0-9A-Za-z_-]/gu, "").s
 /** How long of the fixer's own reason is quoted in one sentence. A notice shares a tighter budget. */
 const REASON_CAP = 500;
 
+/** How long of the file's own lines is quoted before the reason has to give its room up. */
+const LINES_CAP = 500;
+
 /** How long of a source path is quoted before a notice has to share its field. */
 const SOURCE_CAP = 200;
 
@@ -243,6 +254,33 @@ export interface NoChangeFact {
   readonly ground: NoChangeGround;
   readonly source: string;
   readonly reason: string;
+  /** The passage that stood, when a read-only decision withheld the finding. */
+  readonly quote?: string;
+  /** The whole lines of the file that the passage stands in. */
+  readonly lines?: string;
+  /** Whether this pull request changes the file that passage is in. */
+  readonly changedHere?: boolean;
+  /** Whether this pull request adds that file. The notice says so ahead of `changedHere`. */
+  readonly newHere?: boolean;
+  /** Set when the read-only decision gave this fact. Absent: the fixer did. */
+  readonly byDecision?: true;
+  /**
+   * The decision-cut epoch in force when this fact was stored. Absent counts
+   * as zero. A person's fix or retry makes an earlier one unused.
+   */
+  readonly epoch?: number;
+  /** The finding's ledger key, once it has been stored or carried to a head. */
+  readonly key?: string;
+  /** The head the decision was given at. A later head compares file bytes with it. */
+  readonly at?: string;
+  /** Every file a standing passage named. */
+  readonly quoted?: readonly string[];
+  /** Hash of the `Spec:` lines in force when the decision was given. */
+  readonly spec?: string;
+  /** The finding's fingerprint, so a later head can recognise it. */
+  readonly print?: FindingFingerprint;
+  /** The decision also said the finding was wrong. Stored, and never a withhold on its own. */
+  readonly wrong?: true;
 }
 
 /**
@@ -267,6 +305,47 @@ function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[]
   return isJsonArray(value) && value.length > 0;
 }
 
+/** A whole number, absent, or malformed. */
+function storedEpoch(value: JsonValue | undefined): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
+  return value;
+}
+
+/** A present string, absent, or malformed. */
+function optionalText(value: JsonValue | undefined): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") return null;
+  return value;
+}
+
+/** A fingerprint stored on a decision fact, or null when the field is malformed. */
+function storedPrint(value: JsonValue | undefined): FindingFingerprint | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isJsonRecord(value)) return null;
+  const source = value["source"];
+  const path = value["path"];
+  const line = value["line"];
+  const titleHash = value["titleHash"];
+  if (source !== "internal" && source !== "external") return null;
+  if (path !== null && typeof path !== "string") return null;
+  if (line !== null && typeof line !== "number") return null;
+  if (typeof titleHash !== "string" || titleHash === "") return null;
+  return { source, path, line, titleHash };
+}
+
+/** Paths a decision named, or null when the field is malformed. */
+function storedPaths(value: JsonValue | undefined): readonly string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!isJsonArray(value)) return null;
+  const paths: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item === "") return null;
+    paths.push(item);
+  }
+  return paths;
+}
+
 /**
  * The no-change facts on a left-open row, in the order the notice quotes them.
  * Null when the list is not whole, or a fact has no finding key. A row written
@@ -289,9 +368,79 @@ function storedNoChange(detail: JsonObject | null): readonly StoredNoChange[] | 
       return null;
     }
     if (typeof ground !== "string" || !isGround(ground)) return null;
-    facts.push({ key, finding, ground, source, reason });
+    const quote = optionalText(item["quote"]);
+    const lines = optionalText(item["lines"]);
+    const at = optionalText(item["at"]);
+    const spec = optionalText(item["spec"]);
+    const quoted = storedPaths(item["quoted"]);
+    const print = storedPrint(item["print"]);
+    const changedHere = item["changedHere"];
+    const newHere = item["newHere"];
+    const byDecision = item["byDecision"];
+    const wrong = item["wrong"];
+    const told = item["told"];
+    const epoch = storedEpoch(item["epoch"]);
+    if (
+      quote === null ||
+      lines === null ||
+      at === null ||
+      spec === null ||
+      quoted === null ||
+      print === null ||
+      epoch === null
+    ) {
+      return null;
+    }
+    if (changedHere !== undefined && typeof changedHere !== "boolean") return null;
+    if (newHere !== undefined && typeof newHere !== "boolean") return null;
+    if (byDecision !== undefined && byDecision !== true) return null;
+    if (wrong !== undefined && wrong !== true) return null;
+    // An old row may still say `told`. It is not read: a posted notice is the proof.
+    if (told !== undefined && told !== true) return null;
+    facts.push({
+      ...{ key, finding, ground, source, reason },
+      ...(quote === undefined ? {} : { quote }),
+      ...(lines === undefined ? {} : { lines }),
+      ...(changedHere === undefined ? {} : { changedHere }),
+      ...(newHere === undefined ? {} : { newHere }),
+      ...(byDecision === true ? { byDecision: true } : {}),
+      ...(at === undefined ? {} : { at }),
+      ...(quoted === undefined ? {} : { quoted }),
+      ...(spec === undefined ? {} : { spec }),
+      ...(print === undefined ? {} : { print }),
+      ...(wrong === true ? { wrong: true } : {}),
+      ...(epoch === undefined ? {} : { epoch }),
+    });
   }
   return facts;
+}
+
+/** One stored fact, with the decision's fields only when it has them. */
+function noChangeRecord(fact: StoredNoChange): JsonObject {
+  return {
+    ...{ key: fact.key, finding: fact.finding, ground: fact.ground },
+    ...{ source: fact.source, reason: fact.reason },
+    ...(fact.quote === undefined ? {} : { quote: fact.quote }),
+    ...(fact.lines === undefined ? {} : { lines: fact.lines }),
+    ...(fact.changedHere === undefined ? {} : { changedHere: fact.changedHere }),
+    ...(fact.newHere === undefined ? {} : { newHere: fact.newHere }),
+    ...(fact.byDecision === true ? { byDecision: true } : {}),
+    ...(fact.epoch === undefined ? {} : { epoch: fact.epoch }),
+    ...(fact.at === undefined ? {} : { at: fact.at }),
+    ...(fact.quoted === undefined ? {} : { quoted: [...fact.quoted] }),
+    ...(fact.spec === undefined ? {} : { spec: fact.spec }),
+    ...(fact.print === undefined
+      ? {}
+      : {
+          print: {
+            source: fact.print.source,
+            path: fact.print.path,
+            line: fact.print.line,
+            titleHash: fact.print.titleHash,
+          },
+        }),
+    ...(fact.wrong === true ? { wrong: true } : {}),
+  };
 }
 
 /** An accepted no-change: the host found the source file and left the finding open. */
@@ -383,6 +532,24 @@ export function openAnswerFacts(
   return answers;
 }
 
+/** A finding the decision answered and did not withhold. It is not left open. */
+export interface StoredDecided {
+  readonly key: string;
+  readonly finding: string;
+  /** The decision said the finding was wrong. */
+  readonly wrong?: true;
+  /** Hash of the `Spec:` lines in force. Absent on a row from before that check: asked again. */
+  readonly spec?: string;
+  /** The decision-cut epoch in force. Absent counts as zero. */
+  readonly epoch?: number;
+}
+
+/** A finding a posted notice named in full. */
+export interface NamedRef {
+  readonly key: string;
+  readonly print: FindingFingerprint;
+}
+
 /** What one row for a head stores: the findings left open, and the notice's facts. */
 export interface StoredLeftOpen {
   /** Ledger keys of the findings, each id with its fingerprint, not the bare id. */
@@ -390,6 +557,11 @@ export interface StoredLeftOpen {
   /** Accepted no-change answers, or null when this round's notice is `findings-open`. */
   readonly noChange: readonly StoredNoChange[] | null;
   readonly answered: readonly StoredAnswer[];
+  /**
+   * Decision answers that did not withhold. Absent on a row written before
+   * that step. These keys are not in `keys`: the fixer is still asked.
+   */
+  readonly decided?: readonly StoredDecided[];
 }
 
 function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | null {
@@ -419,20 +591,51 @@ function storedAnswers(raw: JsonValue | undefined): readonly StoredAnswer[] | nu
   return answers;
 }
 
+function storedDecided(raw: JsonValue | undefined): readonly StoredDecided[] | null {
+  if (raw === undefined) return [];
+  if (!isJsonArray(raw)) return null;
+  const decided: StoredDecided[] = [];
+  for (const item of raw) {
+    if (!isJsonRecord(item)) return null;
+    const key = item["key"];
+    const finding = item["finding"];
+    const wrong = item["wrong"];
+    const spec = optionalText(item["spec"]);
+    const epoch = storedEpoch(item["epoch"]);
+    if (typeof key !== "string" || key === "") return null;
+    if (typeof finding !== "string" || finding === "") return null;
+    if (wrong !== undefined && wrong !== true) return null;
+    if (spec === null || epoch === null) return null;
+    decided.push({
+      ...{ key, finding },
+      ...(wrong === true ? { wrong: true } : {}),
+      ...(spec === undefined ? {} : { spec }),
+      ...(epoch === undefined ? {} : { epoch }),
+    });
+  }
+  return decided;
+}
+
 /**
  * The round row for one head. Null when it is missing, empty, or not whole,
  * including a fact or answer written without its finding key: the fixer is
- * asked again rather than skipping findings the row cannot name.
+ * asked again rather than skipping findings the row cannot name. A row that
+ * only records decision answers (nothing withheld) is readable.
  */
 export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null {
   if (detail === null) return null;
+  const decided = storedDecided(detail["decided"]);
+  if (decided === null) return null;
   const raw = detail["findings"];
-  if (!isJsonList(raw)) return null;
   const keys: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string" || item === "") return null;
-    keys.push(item);
+  if (raw !== undefined) {
+    if (!isJsonArray(raw)) return null;
+    for (const item of raw) {
+      if (typeof item !== "string" || item === "") return null;
+      keys.push(item);
+    }
   }
+  if (keys.length === 0 && decided.length === 0) return null;
   let noChange: readonly StoredNoChange[] | null = null;
   if (detail["noChange"] !== undefined) {
     noChange = storedNoChange(detail);
@@ -440,7 +643,7 @@ export function storedLeftOpen(detail: JsonObject | null): StoredLeftOpen | null
   }
   const answered = storedAnswers(detail["answered"]);
   if (answered === null) return null;
-  return { keys, noChange, answered };
+  return { keys, noChange, answered, ...(decided.length === 0 ? {} : { decided }) };
 }
 
 /**
@@ -481,6 +684,7 @@ export function leftOpenDetail(
   judgedKeys: readonly string[],
   facts: readonly StoredNoChange[],
   answers: readonly StoredAnswer[],
+  decided?: readonly StoredDecided[],
 ): JsonObject {
   const seen = new Set(previous?.keys ?? []);
   const findings = [...(previous?.keys ?? [])];
@@ -496,19 +700,14 @@ export function leftOpenDetail(
   ]);
   const noChange = replaceByKey(previous?.noChange ?? [], drop, facts);
   const answered = replaceByKey(previous?.answered ?? [], drop, answers);
+  // Omitted: the fixer did not answer the decision again, so the earlier answers stay.
+  const decidedNext =
+    decided === undefined
+      ? (previous?.decided ?? []).filter((item) => !drop.has(item.key))
+      : replaceByKey(previous?.decided ?? [], drop, decided);
   return {
     findings,
-    ...(noChange.length === 0
-      ? {}
-      : {
-          noChange: noChange.map((fact): JsonObject => ({
-            key: fact.key,
-            finding: fact.finding,
-            ground: fact.ground,
-            source: fact.source,
-            reason: fact.reason,
-          })),
-        }),
+    ...(noChange.length === 0 ? {} : { noChange: noChange.map(noChangeRecord) }),
     ...(answered.length === 0
       ? {}
       : {
@@ -520,7 +719,62 @@ export function leftOpenDetail(
             ...(item.reviewer === true ? { reviewer: true } : {}),
           })),
         }),
+    ...(decidedNext.length === 0
+      ? {}
+      : {
+          decided: decidedNext.map((item): JsonObject => ({
+            key: item.key,
+            finding: item.finding,
+            ...(item.wrong === true ? { wrong: true } : {}),
+            ...(item.spec === undefined ? {} : { spec: item.spec }),
+            ...(item.epoch === undefined ? {} : { epoch: item.epoch }),
+          })),
+        }),
   };
+}
+
+/**
+ * Silence only when a posted notice named every finding that is open and
+ * blocks at this head, and nothing was unreadable. `findings` is every
+ * blocking finding, not only the ones this round just saw.
+ */
+export function everyBlockingTold(
+  open: {
+    readonly findings: readonly { readonly id: string; readonly fingerprint: FindingFingerprint }[];
+    readonly declined: readonly { readonly id: string; readonly fingerprint: FindingFingerprint }[];
+    readonly unreadable: number;
+  },
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+  headSha: string,
+): boolean {
+  if (open.unreadable > 0) return false;
+  const items = [...open.findings, ...open.declined];
+  if (items.length === 0) return false;
+  return items.every((finding) =>
+    told.some(
+      (item) =>
+        item.key === leftOpenKey(headSha, finding) ||
+        (item.print !== undefined && sameFinding(item.print, finding.fingerprint)),
+    ),
+  );
+}
+
+/** The ledger key of one finding at one head. The same recipe as the fix handler's row. */
+export function leftOpenKey(
+  headSha: string,
+  finding: { readonly id: string; readonly fingerprint: FindingFingerprint },
+): string {
+  const { path, line, titleHash } = finding.fingerprint;
+  return `${headSha}:${finding.id}:${diffHash(JSON.stringify([path, line, titleHash]))}`;
+}
+
+const FIXER_LEFT = "The fixer left a finding unchanged, and the finding stays open.";
+const DECISION_LEFT = "A read-only look left a finding unchanged, and the finding stays open.";
+
+/** The notice's `what`. A decision-only stop does not say the fixer left the finding. */
+export function noChangeWhat(facts: readonly NoChangeFact[]): string {
+  if (facts.length > 0 && facts.every((fact) => fact.byDecision === true)) return DECISION_LEFT;
+  return FIXER_LEFT;
 }
 
 function plainSource(source: string): string {
@@ -562,11 +816,39 @@ function oneSentence(id: string, ground: string, sourceCode: string, reason: str
   return /[.!?]$/u.test(line) ? line : `${line}.`;
 }
 
+/** Host text. `newHere` wins. Empty when this pull request neither adds nor changes the file. */
+function fileStatus(newHere: boolean, changedHere: boolean): string {
+  if (newHere) return "Added by this pull request.";
+  if (changedHere) return "Changed by this pull request.";
+  return "";
+}
+
+/**
+ * The decision's sentence: the finding, the file, the whole lines, the model's
+ * reason, then whether this pull request added or changed the file. The status
+ * stays outside anything that was shortened.
+ */
+function passageSentence(
+  id: string,
+  ground: string,
+  sourceCode: string,
+  lines: string,
+  reason: string,
+  status: string,
+): string {
+  const stood = lines === "" ? "" : ` The lines stood: ${lines}.`;
+  const why = reason === "" ? "" : ` ${reason}`;
+  const body = `${id} was left unchanged (${ground}). Source: ${sourceCode}.${stood}${why}`;
+  const line = status === "" ? body : `${body} ${status}`;
+  return /[.!?]$/u.test(line) ? line : `${line}.`;
+}
+
 /**
  * One sentence for an accepted no-change: the finding, the ground in plain
- * words, the source file as inline code, and the fixer's reason. Both the
- * reason and the source are untrusted. The sentence is what a summary and a
- * thread reply quote.
+ * words, the source file as inline code, and the fixer's reason. A decision
+ * quotes the model's reason and the whole lines the passage stands in, then
+ * whether this pull request added or changed that file. The reason, the lines
+ * and the source are untrusted. The sentence is what a summary and a notice quote.
  */
 export function noChangeSentence(
   claim: {
@@ -574,12 +856,32 @@ export function noChangeSentence(
     readonly ground: NoChangeGround;
     readonly source: string;
     readonly because: string;
+    readonly quote?: string;
+    readonly lines?: string;
+    readonly changedHere?: boolean;
+    readonly newHere?: boolean;
+    readonly byDecision?: true;
   },
   commandTags: readonly string[],
 ): string {
-  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
   const source = asCode(plainSource(claim.source), commandTags, SOURCE_CAP);
-  return oneSentence(cleanId(claim.finding), GROUND_WORDS[claim.ground], source, because);
+  const id = cleanId(claim.finding);
+  const ground = GROUND_WORDS[claim.ground];
+  const lines = claim.lines ?? claim.quote;
+  if (claim.byDecision === true && lines !== undefined) {
+    const stood = fitGuarded(lines.replace(/\s+/gu, " ").trim(), commandTags, LINES_CAP);
+    const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+    return passageSentence(
+      id,
+      ground,
+      source,
+      stood,
+      because,
+      fileStatus(claim.newHere === true, claim.changedHere === true),
+    );
+  }
+  const because = fitGuarded(claim.because.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP);
+  return oneSentence(id, ground, source, because);
 }
 
 /** `body`, then `and N more` when some answers were left out of the field. */
@@ -590,47 +892,137 @@ function andMore(body: string, rest: number): string {
 }
 
 /**
+ * Why a decision that could not be read stopped. Nothing was judged. Every
+ * open blocking finding that fits is named; the rest are counted. A finding
+ * whose text could not be read is said so, and is not named here.
+ */
+export function unansweredDecisionWhy(
+  ids: readonly string[],
+  unreadable: number,
+  maxChars = MAX_NOTICE_FIELD_CHARS,
+): string {
+  const lead = "Nothing was judged.";
+  const unread = unreadable > 0 ? "Some findings could not be read." : "";
+  const seen = new Set<string>();
+  const sentences: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = cleanId(id);
+    sentences.push(label === "" ? "One finding stays open." : `${label} stays open.`);
+  }
+  const tail = unread === "" ? "" : ` ${unread}`;
+  const fits = (text: string): boolean => text.length > 0 && text.length <= maxChars;
+  for (let count = sentences.length; count >= 0; count -= 1) {
+    const named = sentences.slice(0, count).join(" ");
+    const body = named === "" ? lead : `${lead} ${named}`;
+    const text = `${andMore(body, sentences.length - count)}${tail}`;
+    if (fits(text)) return text;
+  }
+  const only = `${andMore(lead, sentences.length)}${tail}`;
+  return only.length <= maxChars ? only : only.slice(0, Math.max(0, maxChars));
+}
+
+/**
  * The `why` of a no-change notice: every accepted answer, shortened so the
  * field stays within `maxChars` after the outbound guard. All share the room
- * alike, and reasons give theirs up before paths. When the shortest text that
+ * alike. A decision gives up its reason first, then its lines and path, and
+ * never the words that say the file was added or changed. A fixer's reason
+ * gives its room up before the path. When the shortest text that
  * still names every finding does not fit, as many as fit are named and the
  * rest are counted (`and N more`).
  */
+type NamedFact = NoChangeFact & { readonly name?: NamedRef };
+
+interface FactPiece {
+  readonly id: string;
+  readonly ground: string;
+  readonly source: string;
+  readonly reason: string;
+  readonly lines: string;
+  readonly decision: boolean;
+  readonly status: string;
+  readonly name?: NamedRef;
+}
+
+function factPieces(facts: readonly NamedFact[], commandTags: readonly string[]): FactPiece[] {
+  return facts.map((fact) => {
+    const lines = fact.lines ?? fact.quote;
+    return {
+      id: cleanId(fact.finding),
+      ground: GROUND_WORDS[fact.ground],
+      source: plainSource(fact.source),
+      reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
+      lines: fitGuarded((lines ?? "").replace(/\s+/gu, " ").trim(), commandTags, LINES_CAP),
+      decision: fact.byDecision === true && lines !== undefined,
+      status: fileStatus(fact.newHere === true, fact.changedHere === true),
+      ...(fact.name === undefined ? {} : { name: fact.name }),
+    };
+  });
+}
+
+function factSentence(
+  piece: FactPiece,
+  commandTags: readonly string[],
+  reasonCap: number,
+  sourceCap: number,
+): string {
+  const source = asCode(piece.source, commandTags, sourceCap);
+  const clipped = fitGuarded(piece.reason, commandTags, reasonCap);
+  // The reason gives its room up first. The lines shrink only after that. The status never does.
+  const linesCap = reasonCap > 0 ? LINES_CAP : sourceCap;
+  return piece.decision
+    ? passageSentence(
+        piece.id,
+        piece.ground,
+        source,
+        fitGuarded(piece.lines, commandTags, linesCap),
+        clipped,
+        piece.status,
+      )
+    : oneSentence(piece.id, piece.ground, source, clipped);
+}
+
+function fieldFits(text: string, commandTags: readonly string[], maxChars: number): boolean {
+  if (text.length > maxChars) return false;
+  const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
+  return !guarded.truncated && guarded.text.length <= maxChars;
+}
+
+function namesOf(pieces: readonly { readonly name?: NamedRef }[]): NamedRef[] {
+  return pieces.flatMap((piece) => (piece.name === undefined ? [] : [piece.name]));
+}
+
+/** The no-change sentences, and which findings those sentences name in full. */
+function fitNoChange(
+  facts: readonly NamedFact[],
+  commandTags: readonly string[],
+  maxChars: number,
+): { readonly text: string; readonly named: readonly NamedRef[] } {
+  const pieces = factPieces(facts, commandTags);
+  const fits = (text: string): boolean => fieldFits(text, commandTags, maxChars);
+  for (const [reasonCap, sourceCap] of ROOM) {
+    const text = pieces
+      .map((piece) => factSentence(piece, commandTags, reasonCap, sourceCap))
+      .join(" ");
+    if (fits(text)) return { text, named: namesOf(pieces) };
+  }
+  const [reasonCap, sourceCap] = ROOM[ROOM.length - 1] ?? [0, 10];
+  const sentences = pieces.map((piece) => factSentence(piece, commandTags, reasonCap, sourceCap));
+  for (let count = sentences.length - 1; count >= 0; count -= 1) {
+    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
+    if (fits(text)) return { text, named: namesOf(pieces.slice(0, count)) };
+  }
+  const only = andMore("", sentences.length);
+  return { text: fits(only) ? only : only.slice(0, Math.max(0, maxChars)), named: [] };
+}
+
 export function noChangeWhy(
   facts: readonly NoChangeFact[],
   commandTags: readonly string[],
   maxChars = MAX_NOTICE_FIELD_CHARS,
 ): string {
-  const pieces = facts.map((fact) => ({
-    id: cleanId(fact.finding),
-    ground: GROUND_WORDS[fact.ground],
-    source: plainSource(fact.source),
-    reason: fitGuarded(fact.reason.replace(/\s+/gu, " ").trim(), commandTags, REASON_CAP),
-  }));
-  const sentence = (piece: (typeof pieces)[number], reasonCap: number, sourceCap: number): string =>
-    oneSentence(
-      piece.id,
-      piece.ground,
-      asCode(piece.source, commandTags, sourceCap),
-      fitGuarded(piece.reason, commandTags, reasonCap),
-    );
-  const fits = (text: string): boolean => {
-    if (text.length > maxChars) return false;
-    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
-    return !guarded.truncated && guarded.text.length <= maxChars;
-  };
-  for (const [reasonCap, sourceCap] of ROOM) {
-    const text = pieces.map((piece) => sentence(piece, reasonCap, sourceCap)).join(" ");
-    if (fits(text)) return text;
-  }
-  const [reasonCap, sourceCap] = ROOM[ROOM.length - 1] ?? [0, 10];
-  const sentences = pieces.map((piece) => sentence(piece, reasonCap, sourceCap));
-  for (let count = sentences.length - 1; count >= 0; count -= 1) {
-    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
-    if (fits(text)) return text;
-  }
-  const only = andMore("", sentences.length);
-  return fits(only) ? only : only.slice(0, Math.max(0, maxChars));
+  return fitNoChange(facts, commandTags, maxChars).text;
 }
 
 function answerSentence(item: AnswerFact, commandTags: readonly string[]): string {
@@ -643,45 +1035,108 @@ function answerSentence(item: AnswerFact, commandTags: readonly string[]): strin
   return said === "" ? `${id} was ${item.claimed}.` : `${id}: ${said}`;
 }
 
-/** Companion answers, as many as fit in `maxChars`, then `and N more`. */
-function answeredWhy(
-  answers: readonly AnswerFact[],
+interface NoticeLine {
+  readonly text: string;
+  readonly name?: NamedRef;
+}
+
+/** As many whole lines as fit, then `and N more`. A line only counted is not named. */
+function packLines(
+  lines: readonly NoticeLine[],
   commandTags: readonly string[],
   maxChars: number,
-): string {
-  if (maxChars <= 0 || answers.length === 0) return "";
-  const sentences = answers.map((item) => answerSentence(item, commandTags));
-  const fits = (text: string): boolean => {
-    if (text.length > maxChars) return false;
-    const guarded = guardOutbound(text, { origin: "untrusted", maxChars, commandTags });
-    return !guarded.truncated && guarded.text.length <= maxChars;
-  };
-  for (let count = sentences.length; count >= 0; count -= 1) {
-    const text = andMore(sentences.slice(0, count).join(" "), sentences.length - count);
-    if (text !== "" && fits(text)) return text;
+): { readonly text: string; readonly named: readonly NamedRef[] } {
+  if (maxChars <= 0 || lines.length === 0) return { text: "", named: [] };
+  const fits = (text: string): boolean => text !== "" && fieldFits(text, commandTags, maxChars);
+  for (let count = lines.length; count >= 0; count -= 1) {
+    const text = andMore(
+      lines
+        .slice(0, count)
+        .map((line) => line.text)
+        .join(" "),
+      lines.length - count,
+    );
+    if (!fits(text)) continue;
+    return { text, named: namesOf(lines.slice(0, count)) };
   }
-  return "";
+  return { text: "", named: [] };
+}
+
+function alreadyTold(
+  name: NamedRef | undefined,
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+): boolean {
+  if (name === undefined) return false;
+  return told.some(
+    (item) =>
+      item.key === name.key || (item.print !== undefined && sameFinding(item.print, name.print)),
+  );
+}
+
+/** Untold findings first, so a later notice can name what an earlier one only counted. */
+function untoldFirst<T extends { readonly name?: NamedRef }>(
+  items: readonly T[],
+  told: readonly { readonly key: string; readonly print?: FindingFingerprint }[],
+): T[] {
+  return [...items].sort(
+    (left, right) => Number(alreadyTold(left.name, told)) - Number(alreadyTold(right.name, told)),
+  );
 }
 
 /**
- * The no-change notice, then the other blocking findings left open and what
- * was answered for them. The no-change answers keep most of the field.
+ * The no-change notice, then the other blocking findings left open, what was
+ * answered for them, and, when some could not be read, that fact. The
+ * no-change answers keep most of the field. `named` is only what the text
+ * names in full.
  */
 export function noChangeNoticeWhy(
-  facts: readonly NoChangeFact[],
-  answers: readonly AnswerFact[],
+  facts: readonly NamedFact[],
+  answers: readonly (AnswerFact & { readonly name?: NamedRef })[],
   commandTags: readonly string[],
+  extra?: {
+    readonly open?: readonly { readonly id: string; readonly name: NamedRef }[];
+    readonly unreadable?: number;
+    readonly told?: readonly { readonly key: string; readonly print?: FindingFingerprint }[];
+  },
   maxChars = MAX_NOTICE_FIELD_CHARS,
-): string {
-  if (answers.length === 0) return noChangeWhy(facts, commandTags, maxChars);
-  const reserved = Math.min(Math.floor(maxChars / 2), 400);
-  const lead = noChangeWhy(facts, commandTags, Math.max(1, maxChars - reserved));
-  const room = maxChars - lead.length - (lead === "" ? 0 : 1);
-  const tail = answeredWhy(answers, commandTags, Math.max(0, room));
-  if (tail === "") return lead;
-  if (lead === "") return tail;
-  const joined = `${lead} ${tail}`;
-  return joined.length <= maxChars ? joined : joined.slice(0, maxChars);
+): { readonly why: string; readonly named: readonly NamedRef[] } {
+  const told = extra?.told ?? [];
+  const unread = (extra?.unreadable ?? 0) > 0 ? "Some findings could not be read." : "";
+  const budget = Math.max(1, maxChars - (unread === "" ? 0 : unread.length + 1));
+  const tail = untoldFirst(
+    [
+      ...answers.map((item): NoticeLine => ({
+        text: answerSentence(item, commandTags),
+        ...(item.name === undefined ? {} : { name: item.name }),
+      })),
+      ...(extra?.open ?? []).map((item): NoticeLine => ({
+        text: `${cleanId(item.id)} stays open.`,
+        name: item.name,
+      })),
+    ],
+    told,
+  );
+  const reserved = tail.length === 0 ? 0 : Math.min(Math.floor(budget / 2), 400);
+  const lead = fitNoChange(untoldFirst(facts, told), commandTags, Math.max(1, budget - reserved));
+  const room = budget - lead.text.length - (lead.text === "" ? 0 : 1);
+  const packed = packLines(tail, commandTags, Math.max(0, room));
+  const body = [lead.text, packed.text].filter((text) => text !== "").join(" ");
+  const why = [body, unread].filter((text) => text !== "").join(" ");
+  return {
+    why: why.length <= maxChars ? why : why.slice(0, maxChars),
+    named: [...lead.named, ...packed.named],
+  };
+}
+
+/** A no-change notice whose key is the set of finding keys its text names. The same set is the same key. */
+export function attachNoChangeNotice(
+  notice: Notice,
+  named: readonly NamedRef[],
+  epoch: number,
+): Notice {
+  if (notice.reason !== "fixer-no-change" || named.length === 0) return notice;
+  const keys = [...new Set(named.map((item) => item.key))].sort();
+  return { ...notice, distinguish: diffHash(keys.join("\0")), named, epoch };
 }
 
 /** One host-written statement per finding: what was claimed and what the host found. */
@@ -992,6 +1447,7 @@ export function renderFixSummary(
   settings: AgentStepSettings,
   pushed = true,
   checks: CheckNotes = {},
+  leftOpen: readonly NoChangeFact[] = [],
 ): string {
   const id = cleanId;
   const lines = [
@@ -1003,8 +1459,11 @@ export function renderFixSummary(
       commandTags: settings.commandTags,
     }).text,
   ];
-  if (judged.length > 0) lines.push("", "What the host found:");
+  if (judged.length > 0 || leftOpen.length > 0) lines.push("", "What the host found:");
   for (const claim of judged) lines.push(`- ${statement(claim, settings.commandTags)}`);
+  for (const fact of leftOpen) {
+    lines.push(`- ${noChangeSentence({ ...fact, because: fact.reason }, settings.commandTags)}`);
+  }
   if (unanswered.length > 0) {
     lines.push("", `Not answered by the fixer: ${unanswered.map(id).join(", ")}`);
   }

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 
+import { nextBuildRound } from "../../src/core/buildItems.js";
 import type { BuildItemStore } from "../../src/core/buildItems.js";
 
-const key = { forge: "github", repo: "octo-org/widgets", issue: 7 };
+const key = { forge: "github", repoId: "repo-42", repo: "octo-org/widgets", issue: 7 };
 const hash = "ab".repeat(32);
 const renewed = "cd".repeat(32);
 const commit = "a".repeat(40);
@@ -21,6 +22,15 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
       optedBy: "alice",
       optedAt,
       textHash: hash,
+      textHashAt: optedAt,
+      issueState: "open",
+      issueReadAt: optedAt,
+      questionCommentId: "123",
+      questionAt: optedAt,
+      notices: [{ reason: "not-ready", round: 1 }],
+      nextTryAt: optedAt,
+      pullHistory: [8],
+      round: 2,
     }),
     true,
   );
@@ -29,6 +39,14 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(row?.state, "waiting");
   assert.equal(row?.optedBy, "alice");
   assert.equal(row?.textHash, hash);
+  assert.equal(row?.textHashAt?.getTime(), optedAt.getTime());
+  assert.equal(row?.round, 2);
+  assert.deepEqual(row?.pullHistory, [8]);
+  assert.equal(row?.questionCommentId, "123");
+  assert.deepEqual(row?.notices, [{ reason: "not-ready", round: 1 }]);
+  assert.equal(row?.nextTryAt?.getTime(), optedAt.getTime());
+  assert.equal(row?.issueState, "open");
+  assert.equal(row?.issueReadAt?.getTime(), optedAt.getTime());
   assert.equal(row?.revision, 0);
   assert.equal(row?.parentIssue, null);
   assert.equal(row?.order, null);
@@ -144,6 +162,11 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     await store.insert({ ...first, state: "done", parentIssue: 7, part: 1, pullState: "merged" }),
     true,
   );
+  const duplicatePart = { ...key, issue: 14 };
+  assert.equal(
+    await store.insert({ ...duplicatePart, state: "waiting", parentIssue: 7, part: 1 }),
+    false,
+  );
   const parts = await store.parts(key, 7);
   assert.deepEqual(
     parts.map((item) => item.issue),
@@ -162,9 +185,40 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
     [7],
   );
 
+  const last = parts[1];
+  assert.ok(last);
+  assert.equal(
+    await store.compareAndSet(last, last.state, last.revision, "waiting", nextBuildRound(last)),
+    true,
+  );
+  const again = await store.get(last);
+  assert.equal(again?.round, last.round + 1);
+  for (const field of [
+    "result",
+    "resultAt",
+    "completion",
+    "failure",
+    "branch",
+    "marker",
+  ] as const) {
+    assert.equal(again[field], null, field);
+  }
+  assert.equal(again.placeWaitAt, null);
+  assert.equal(again.held, "needs-person", "a person's hold outlives a round");
+
   const other = { ...key, issue: 8 };
   await assert.rejects(store.insert({ ...other, state: "opening" }), TypeError);
   await assert.rejects(store.insert({ ...other, state: "waiting", textHash: "nope" }), TypeError);
   await assert.rejects(store.insert({ ...other, state: "waiting", parentIssue: 7 }), TypeError);
   assert.equal(await store.get(other), null);
+
+  const remembered = { forge: "github", repoId: "repo-42", repo: "octo-org/gadgets", issue: 30 };
+  assert.equal(await store.insert({ ...remembered, state: "waiting" }), true);
+  const renamed = { ...remembered, repo: "octo-org/widgets" };
+  assert.equal(await store.insert({ ...renamed, state: "waiting" }), false);
+  assert.equal((await store.get(renamed))?.repo, "octo-org/widgets");
+  assert.equal(await store.compareAndSet(renamed, "waiting", 0, "planning"), true);
+  assert.equal((await store.get(renamed))?.repo, "octo-org/widgets");
+  assert.equal(await store.get({ ...remembered, repoId: "repo-99" }), null);
+  assert.equal(await store.get({ ...renamed, forge: "another-host" }), null);
 }

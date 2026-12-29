@@ -35,6 +35,9 @@ export interface IssueLookInput {
 /** The job an issue wake-up becomes, or null while intake is off. */
 export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
   if (!input.intake) return null;
+  // The row must follow the repository through a rename. A slug cannot stand
+  // in for a missing immutable id, so an unidentifiable issue is unreadable.
+  if (input.repo.id === undefined || input.repo.id === "") return null;
   if (!Number.isSafeInteger(input.issue) || input.issue <= 0) {
     throw new TypeError("issue number must be a positive integer");
   }

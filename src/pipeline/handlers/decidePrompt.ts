@@ -1,6 +1,6 @@
 /**
  * The context a read-only decision is handed, before any edit. Pure: text in, prompt out.
- * Nothing calls this yet.
+ * The fix handler renders it when `fix.decide_first` is on.
  */
 import { renderPrompt } from "../prompts.js";
 import type { RenderedPrompt } from "../prompts.js";

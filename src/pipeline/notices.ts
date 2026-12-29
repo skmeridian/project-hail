@@ -86,13 +86,18 @@ export function buildNotice(input: NoticeInput): Notice {
  *
  * Invariant: a repeated or duplicated job computes the same key and so
  * cannot post the notice again; a new head computes a new key and can. The
- * text of the notice is not part of the key. A trusted `retry` command
- * clears the key for the current head, which is the only way the same
- * notice is posted twice for one head.
+ * text of the notice is not part of the key, except a no-change notice, whose
+ * key also names the findings the text names in full: the same set posts
+ * once, and a different set at the same head posts too. A trusted `retry`
+ * command clears the key for the current head, which is the only way the
+ * same notice is posted twice for one head.
  */
-export function noticeKey(notice: Pick<Notice, "kind" | "reason" | "head" | "step">): string {
+export function noticeKey(
+  notice: Pick<Notice, "kind" | "reason" | "head" | "step" | "distinguish">,
+): string {
   const step = notice.step === undefined ? "" : `${notice.step}:`;
-  return `${notice.kind}:${step}${notice.reason}:${notice.head}`;
+  const mark = notice.distinguish === undefined ? "" : `:${notice.distinguish}`;
+  return `${notice.kind}:${step}${notice.reason}:${notice.head}${mark}`;
 }
 
 /** How a notice is rendered. */

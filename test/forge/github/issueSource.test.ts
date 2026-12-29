@@ -6,7 +6,7 @@ import { TIMELINE_PAGES, createGitHubIssueSource } from "../../../src/forge/gith
 import { HostError, RateLimited } from "../../../src/forge/types.js";
 import { API, StubTransport, data } from "./stubTransport.js";
 
-const repo = { forgeId: "github", slug: "octo-org/widgets" };
+const repo = { forgeId: "github", slug: "octo-org/widgets", id: "42" };
 const issue = {
   number: 7,
   title: "Widgets stick",
@@ -19,7 +19,22 @@ const issue = {
 };
 
 function source(transport: StubTransport) {
+  transport.onGraphql("timelineItems(", () =>
+    data({
+      repository: {
+        issue: { timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+      },
+    }),
+  );
   return createGitHubIssueSource(new GitHubApi({ transport, apiUrl: API }));
+}
+
+function timeline(nodes: readonly unknown[], hasNextPage = false, endCursor: string | null = null) {
+  return data({
+    repository: {
+      issue: { timelineItems: { pageInfo: { hasNextPage, endCursor }, nodes } },
+    },
+  });
 }
 
 /** GraphQL has no issue, so the editors stay unread and the REST read still succeeds. */
@@ -49,6 +64,7 @@ describe("GitHub issue reads", () => {
     );
     assert.deepEqual(page.next, { known: true, value: "2" });
     assert.equal(page.issues[0]?.body.known, true);
+    assert.equal(page.issues[0]?.repoId, "42");
     assert.match(transport.calls[0] ?? "", /state=open/u);
     assert.match(transport.calls[0] ?? "", /labels=hail/u);
     assert.match(transport.calls[0] ?? "", /per_page=2/u);
@@ -80,17 +96,17 @@ describe("GitHub issue reads", () => {
     const transport = new StubTransport();
     const base = `/repos/octo-org/widgets/issues/7`;
     transport.on("GET", base, { json: issue });
-    transport.on("GET", `${base}/timeline?per_page=100`, {
-      json: [
+    transport.onGraphql("timelineItems(", () =>
+      timeline([
         {
-          event: "labeled",
-          created_at: "2026-12-01T01:00:00Z",
-          actor: { id: 22 },
+          __typename: "LabeledEvent",
+          createdAt: "2026-12-01T01:00:00Z",
+          actor: user(22),
           label: { name: "hail" },
         },
-        { event: "renamed", created_at: "2026-12-01T04:00:00Z", actor: { id: 44 } },
-      ],
-    });
+        { __typename: "RenamedTitleEvent", createdAt: "2026-12-01T04:00:00Z", actor: user(44) },
+      ]),
+    );
     transport.on("GET", `${base}/comments?per_page=30`, {
       json: [
         {
@@ -105,6 +121,7 @@ describe("GitHub issue reads", () => {
     const read = await source(transport).read({ repo, number: 7 });
     assert.equal(read.kind, "issue");
     if (read.kind !== "issue") return;
+    assert.equal(read.issue.repoId, "42");
     assert.deepEqual(read.issue.titleTouch, {
       editorId: { known: true, value: "44" },
       at: { known: true, value: "2026-12-01T04:00:00Z" },
@@ -137,10 +154,28 @@ describe("GitHub issue reads", () => {
     assert.deepEqual(comment?.editorId, { known: false });
     assert.deepEqual(transport.calls, [
       `GET ${base}`,
-      `GET ${base}/timeline?per_page=100`,
+      "POST /graphql",
       `GET ${base}/comments?per_page=30`,
       "POST /graphql",
     ]);
+    const timelineRequest = transport.requests.find((request) => {
+      if (
+        request.url?.endsWith("/graphql") !== true ||
+        typeof request.body !== "object" ||
+        request.body === null
+      ) {
+        return false;
+      }
+      return "query" in request.body && String(request.body["query"]).includes("timelineItems(");
+    });
+    const timelineQuery = String(
+      (timelineRequest?.body as { readonly query?: string } | undefined)?.query ?? "",
+    );
+    assert.match(
+      timelineQuery,
+      /itemTypes: \[LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT\]/u,
+    );
+    assert.doesNotMatch(timelineQuery, /COMMENTED_EVENT/u);
   });
 
   it("does not treat a partial timeline, a missing body, or a nameless label as a no", async () => {
@@ -157,10 +192,13 @@ describe("GitHub issue reads", () => {
         labels: [{ color: "red" }],
       },
     });
-    transport.on("GET", /\/issues\/7\/timeline/u, {
-      json: [{ event: "renamed", actor: { id: 44 }, created_at: "2026-12-03T00:00:00Z" }],
-      headers: { link: `<${API}/repos/octo-org/widgets/issues/7/timeline?page=2>; rel="next"` },
-    });
+    transport.onGraphql("timelineItems(", () =>
+      timeline(
+        [{ __typename: "RenamedTitleEvent", actor: user(44), createdAt: "2026-12-03T00:00:00Z" }],
+        true,
+        "cursor",
+      ),
+    );
     transport.on("GET", `${base}/comments?per_page=30`, { json: [] });
     noEditors(transport);
     const read = await source(transport).read({ repo, number: 7 });
@@ -209,6 +247,37 @@ describe("GitHub issue reads", () => {
     assert.deepEqual(read.issue.comments[0]?.authorId, { known: false });
     assert.deepEqual(read.issue.comments[0]?.edited, { known: true, value: false });
     assert.deepEqual(read.issue.comments[0]?.editedAt, { known: false });
+    assert.deepEqual(read.issue.comments[0]?.createdAt, {
+      known: true,
+      value: "2026-12-01T02:00:00Z",
+    });
+    assert.deepEqual(read.issue.comments[0]?.text, { known: false });
+  });
+
+  it("bounds comment text and marks when the planner brief was cut", async () => {
+    const transport = new StubTransport();
+    const base = `/repos/octo-org/widgets/issues/7`;
+    transport.on("GET", base, { json: issue });
+    transport.on("GET", `${base}/timeline?per_page=100`, { json: [] });
+    transport.on("GET", `${base}/comments?per_page=30`, {
+      json: [
+        {
+          id: 9,
+          body: "x".repeat(4_010),
+          user: { id: 11 },
+          created_at: "2026-12-01T02:00:00Z",
+          updated_at: "2026-12-01T02:00:00Z",
+        },
+      ],
+    });
+    noEditors(transport);
+    const read = await source(transport).read({ repo, number: 7 });
+    assert.equal(read.kind, "issue");
+    if (read.kind !== "issue") return;
+    assert.deepEqual(read.issue.comments[0]?.text, {
+      known: true,
+      value: { value: "x".repeat(4_000), truncated: true },
+    });
   });
 
   it("reads the body editor and the first page of comment editors from GraphQL", async () => {
@@ -276,6 +345,8 @@ describe("GitHub issue reads", () => {
       edited: { known: true, value: false },
       editorId: { known: true, value: "33" },
       editedAt: { known: false },
+      createdAt: { known: true, value: "2026-12-01T02:00:00Z" },
+      text: { known: false },
     });
     assert.deepEqual(read.issue.comments[1]?.editorId, { known: true, value: "55" });
     assert.deepEqual(read.issue.comments[1]?.editedAt, {
@@ -409,13 +480,27 @@ describe("GitHub issue reads", () => {
     const base = `/repos/octo-org/widgets/issues/7`;
     const both = new StubTransport();
     both.on("GET", base, { json: issue });
-    both.on("GET", `${base}/timeline?per_page=100`, {
-      json: [{ event: "renamed", created_at: "2026-12-01T04:00:00Z", actor: { id: 44 } }],
-      headers: { link: `<${API}${base}/timeline?page=2>; rel="next"` },
-    });
-    both.on("GET", `${base}/timeline?per_page=100&page=2`, {
-      json: [{ event: "renamed", created_at: "2026-12-03T00:00:00Z", actor: { id: 55 } }],
-    });
+    both.onGraphql("timelineItems(", (_variables, call) =>
+      call === 1
+        ? timeline(
+            [
+              {
+                __typename: "RenamedTitleEvent",
+                createdAt: "2026-12-01T04:00:00Z",
+                actor: user(44),
+              },
+            ],
+            true,
+            "cursor-one",
+          )
+        : timeline([
+            {
+              __typename: "RenamedTitleEvent",
+              createdAt: "2026-12-03T00:00:00Z",
+              actor: user(55, "bob"),
+            },
+          ]),
+    );
     both.on("GET", `${base}/comments?per_page=30`, { json: [] });
     noEditors(both);
     const read = await source(both).read({ repo, number: 7 });
@@ -441,10 +526,7 @@ describe("GitHub issue reads", () => {
 
     const endless = new StubTransport();
     endless.on("GET", base, { json: issue });
-    endless.on("GET", /\/issues\/7\/timeline/u, {
-      json: [{ event: "renamed", created_at: "2026-12-01T04:00:00Z", actor: { id: 44 } }],
-      headers: { link: `<${API}${base}/timeline?page=2>; rel="next"` },
-    });
+    endless.onGraphql("timelineItems(", () => timeline([], true, "cursor"));
     endless.on("GET", `${base}/comments?per_page=30`, { json: [] });
     noEditors(endless);
     const cut = await source(endless).read({ repo, number: 7 });
@@ -452,7 +534,17 @@ describe("GitHub issue reads", () => {
     if (cut.kind !== "issue") return;
     assert.equal(cut.issue.titleRenames.known, false);
     assert.equal(cut.issue.titleTouch.editorId.known, false);
-    const timelineCalls = endless.calls.filter((call) => call.includes("/timeline"));
+    assert.equal(cut.issue.readReason, "timeline-too-large");
+    const timelineCalls = endless.requests.filter((request) => {
+      if (
+        request.url?.endsWith("/graphql") !== true ||
+        typeof request.body !== "object" ||
+        request.body === null
+      ) {
+        return false;
+      }
+      return "query" in request.body && String(request.body["query"]).includes("timelineItems(");
+    });
     assert.equal(timelineCalls.length, TIMELINE_PAGES);
   });
 
@@ -491,6 +583,7 @@ describe("GitHub issue reads", () => {
       known: true,
       value: {
         complete: true,
+        lastEditedAt: "2026-12-04T00:00:00Z",
         edits: [
           {
             editorId: { known: true, value: "55" },
@@ -503,7 +596,16 @@ describe("GitHub issue reads", () => {
         ],
       },
     });
-    const query = transport.requests.find((request) => request.url?.endsWith("/graphql"));
+    const query = transport.requests.find((request) => {
+      if (
+        request.url?.endsWith("/graphql") !== true ||
+        typeof request.body !== "object" ||
+        request.body === null
+      ) {
+        return false;
+      }
+      return "query" in request.body && String(request.body["query"]).includes("userContentEdits");
+    });
     assert.equal(typeof query?.body, "object");
     assert.match(
       String((query?.body as { query?: string } | undefined)?.query),
