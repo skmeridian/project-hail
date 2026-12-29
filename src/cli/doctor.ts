@@ -526,8 +526,18 @@ function judgeAgent(facts: Exclude<AgentFacts, { kind: "none" }>): Check {
   return line("agent", "problem", "the version probe failed", about);
 }
 
-/** A version a CLI may be quoted as. */
-export const PLAIN_PROBE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,60}$/u;
+/** A version number: digits with dots, and what may follow without a space. */
+const VERSION_NUMBER = /^v?\d+(?:\.\d+)+(?:[-+.][A-Za-z0-9._+-]*)?$/u;
+
+/**
+ * The version number a program reported, or null when there is none to quote.
+ * Most programs also print their name before or after it. Only the number is
+ * quoted, so nothing else of the output can reach a person or a log.
+ */
+export function quotedVersion(text: string): string | null {
+  const words = text.split(/[\s(),]+/u);
+  return words.find((word) => word.length <= 60 && VERSION_NUMBER.test(word)) ?? null;
+}
 
 /** One repository's last event, or a failed read of the whole log. */
 export type EventFacts =

@@ -12,6 +12,7 @@ import {
   grantsFromApp,
   grantsFromToken,
   judgeAgents,
+  quotedVersion,
   judgeBackup,
   judgeConfig,
   judgeDatabase,
@@ -444,6 +445,13 @@ describe("doctor judgements", () => {
       },
     ]);
     assert.match(notChecked[0]?.detail ?? "", /not checked.*60 second/u);
+  });
+
+  it("quotes only the version number of a program", () => {
+    const quoted = ["2.1.0 (Some Code)", "some-cli 0.18.3", "v1.2.0-beta.1", "1.2.3\n"];
+    assert.deepEqual(quoted.map(quotedVersion), ["2.1.0", "0.18.3", "v1.2.0-beta.1", "1.2.3"]);
+    for (const text of ["", "ready", "error 5", `1.${"2".repeat(80)}`])
+      assert.equal(quotedVersion(text), null, text);
   });
 
   it("reports agents, events, secret files, the janitor and notices as one line each", () => {
