@@ -28,7 +28,8 @@ import { sameFinding } from "../types.js";
 import type { DecisionFile, FindingFingerprint, ParsedResult } from "../types.js";
 import { NoAgentNowError, openTicket, runTicket } from "./agentTurn.js";
 import type { Ticket, TurnInput } from "./agentTurn.js";
-import { TERMINAL_NOTICE_EFFECT } from "./common.js";
+import { noticeKey } from "../notices.js";
+import { NOTICE_EFFECT, TERMINAL_NOTICE_EFFECT } from "./common.js";
 import type { Scope } from "./common.js";
 import { renderDecisionPrompt } from "./decidePrompt.js";
 import { decisionStands, latestDecisionEpoch, namesTold } from "./decisionCut.js";
@@ -780,6 +781,10 @@ async function forgetUnanswered(deps: AgentStepDeps, request: DecideFirstRequest
   );
 }
 
+/** What tells the notice of one set of findings from that of another at the same head. */
+const unansweredMark = (stamp: UnansweredStamp): string =>
+  diffHash([...stamp.keys].sort().join("\0"));
+
 /** One notice. It names no finding as told: nothing was judged. */
 function unansweredNotice(request: DecideFirstRequest, stamp: UnansweredStamp): DecideStop {
   const { tags } = request.scope.settings;
@@ -797,7 +802,7 @@ function unansweredNotice(request: DecideFirstRequest, stamp: UnansweredStamp): 
   return {
     kind: "stop",
     outcome: stopWith(
-      { ...notice, distinguish: diffHash([...stamp.keys].sort().join("\0")) },
+      { ...notice, distinguish: unansweredMark(stamp) },
       "a read-only look got no answer it could read",
     ),
   };
@@ -873,13 +878,19 @@ async function heldUnanswered(
     break;
   }
   if (standing === null || recorded === null) return null;
-  const terminal = await standingRow(deps.kit, request.scope, {
+  // Silent only when this very notice was posted. One at this head may have named another set.
+  const posted = await standingRow(deps.kit, request.scope, {
     threadKey: request.threadKey,
-    kind: TERMINAL_NOTICE_EFFECT,
-    key: request.headSha,
+    kind: NOTICE_EFFECT,
+    key: noticeKey({
+      kind: "fix-failed",
+      reason: DECISION_UNANSWERED,
+      head: request.headSha,
+      distinguish: unansweredMark(recorded),
+    }),
     head: request.headSha,
   });
-  if (terminal?.state === "confirmed" && terminal.detail?.["reason"] === DECISION_UNANSWERED) {
+  if (posted?.state === "confirmed") {
     return {
       kind: "stop",
       outcome: {

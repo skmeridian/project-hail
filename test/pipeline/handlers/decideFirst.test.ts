@@ -1827,6 +1827,23 @@ test("a second job at the same head posts nothing new", async () => {
   assert.equal(names(w, "fix.decide.stopped").length, 1);
 });
 
+test("a crash before the notice of a larger set does not lose it behind an older notice", async () => {
+  const w = await ready();
+  assert.equal(await post(w, await stopUnanswered(w)), "posted");
+
+  await recordVerdict(w, [F1, F2]);
+  w.agents.script(unread(), unread("Still no block."));
+  assert.equal((await run(w)).reason, "decision-unanswered");
+  const calls = w.agents.calls.length;
+
+  // The worker died before it posted that second notice.
+  const again = await run(w);
+  assert.equal(w.agents.calls.length, calls);
+  assert.equal(await post(w, again), "posted");
+  assert.equal(w.posted().length, 2);
+  assert.deepEqual(followUpKinds(await run(w)), []);
+});
+
 test("a new head asks the decision afresh", async () => {
   const w = await ready();
   await stopUnanswered(w);
