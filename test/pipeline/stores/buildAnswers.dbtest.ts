@@ -47,6 +47,7 @@ describe("postgres build answers", () => {
       corrections: 0,
       repairs: 0,
       work: "work-1",
+      runners: ["agent-a"],
     });
     assert.deepEqual(await answers.stored(), {
       raw: "first",
@@ -54,6 +55,7 @@ describe("postgres build answers", () => {
       corrections: 0,
       repairs: 0,
       work: "work-1",
+      runners: ["agent-a"],
     });
     await answers.storeAnswer({
       raw: "replacement",
@@ -61,6 +63,7 @@ describe("postgres build answers", () => {
       corrections: 2,
       repairs: 1,
       work: null,
+      runners: ["agent-a"],
     });
     assert.deepEqual(await answers.stored(), {
       raw: "replacement",
@@ -68,6 +71,7 @@ describe("postgres build answers", () => {
       corrections: 2,
       repairs: 1,
       work: null,
+      runners: ["agent-a"],
     });
     await db.db.query("UPDATE plan_answer SET final = $2::jsonb WHERE run_id = $1", [
       runId,
@@ -81,6 +85,7 @@ describe("postgres build answers", () => {
         corrections: 0,
         repairs: 0,
         work: null,
+        runners: ["agent-a"],
       }),
       /identity/u,
     );

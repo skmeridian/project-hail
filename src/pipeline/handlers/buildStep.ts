@@ -305,11 +305,12 @@ function afterBuild(
   ): BuildStepEnd => ({ kind: "leave", to, reason, sentence, patch, tell });
   switch (end.kind) {
     case "saved": {
-      const { commit, answer, proof, holds } = end;
+      const { commit, answer, proof, holds, runners } = end;
       const saved = { commit, ...used };
       const facts = factsOf(answer, {
         proof: { outcome: proof.outcome, reason: proof.reason },
         holds: holds.map(({ kind, text }) => ({ kind, text })),
+        builders: runners,
       });
       return leave("building", "build-saved", "The build is saved.", {
         ...NO_BUILD,
@@ -384,16 +385,17 @@ function fewer(holds: BuildResultFacts["holds"]): BuildResultFacts["holds"] {
 /** What is kept of a build for people and for the pull request, within the size of its column. */
 function factsOf(
   { summary, leftOut, tests }: BuildAnswer,
-  more: Partial<Pick<BuildResultFacts, "proof" | "holds">> = {},
+  more: Partial<Pick<BuildResultFacts, "proof" | "holds" | "builders">> = {},
 ): BuildResultFacts {
   const facts = (chars: number): BuildResultFacts => {
     const short = (text: string): string => cut([redact(text)], 1, chars).join("");
-    const { proof = null, holds = [] } = more;
+    const { proof = null, holds = [], builders } = more;
     return {
       ...{ summary: short(summary), leftOut: leftOut.slice(0, 20).map(short), rules: [] },
       tests: tests.slice(0, 20).map(({ file, name }) => ({ file: short(file), name: short(name) })),
       proof: proof === null ? null : { outcome: proof.outcome, reason: short(proof.reason) },
       holds: fewer(holds).map(({ kind, text }) => ({ kind, text: short(text) })),
+      ...(builders === undefined ? {} : { builders }),
     };
   };
   for (const chars of [2_000, 300, 60]) {

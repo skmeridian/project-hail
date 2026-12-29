@@ -11,7 +11,8 @@ import { markDone } from "./effect.js";
  * The record of the agents behind a pushed head, keyed by that head:
  * `{ runners: [id, ...], startHead, commits? }`. `commits`, when present, is
  * every commit the push brings, from `startHead` exclusive to the head
- * inclusive. An older row without it vouches for the head only.
+ * inclusive. An older row without it vouches for the head only. `build: true`
+ * marks the first commit of a pull request that Hail built ({@link buildersOf}).
  */
 export const FIX_AUTHOR_EFFECT = "fix-author";
 
@@ -83,6 +84,22 @@ export async function authorsOf(
   const ids = Array.isArray(runners) ? runners.filter((id) => typeof id === "string") : [];
   if (ids.length === 0) throw new Error("the record of who wrote the head names no agent");
   return ids;
+}
+
+/**
+ * The agents that built the pull request from an issue; empty when Hail did
+ * not. Almost all of the change stays theirs, however often it was fixed.
+ */
+export async function buildersOf(
+  deps: AgentStepDeps,
+  threadKey: string,
+): Promise<readonly string[]> {
+  const rows = await deps.kit.effects.list(FIX_AUTHOR_EFFECT, { threadKey });
+  return rows.flatMap(({ state, detail }) => {
+    const runners: unknown = detail?.["runners"];
+    if (state !== "confirmed" || detail?.["build"] !== true || !Array.isArray(runners)) return [];
+    return runners.filter((id) => typeof id === "string");
+  });
 }
 
 /** The commit from which Hail made `head`, by a fix or an update from the base; null when Hail did not push it. */

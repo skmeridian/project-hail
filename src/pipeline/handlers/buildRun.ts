@@ -30,6 +30,8 @@ export interface StoredBuildAnswer {
   readonly repairs: number;
   /** The id of the kept patch; null when the agent changed nothing. */
   readonly work: string | null;
+  /** The agents that worked on it, each once. */
+  readonly runners: readonly string[];
 }
 
 export type BuildEnd =
@@ -39,6 +41,8 @@ export type BuildEnd =
       readonly answer: BuildAnswer;
       readonly proof: ProofRuling;
       readonly holds: readonly BuildHold[];
+      /** The agents that wrote it. */
+      readonly runners: readonly string[];
     }
   /** The agent did not build it and says why. Its work, if any, is kept. */
   | { readonly kind: "not-built"; readonly answer: BuildAnswer }
@@ -206,6 +210,7 @@ async function ask(
     nonce,
     ...spent,
     work: kept.work,
+    runners: [...new Set([...(before?.runners ?? []), ...(turn.runners ?? [])])],
   };
   await ports.storeAnswer(answer);
   return { answer, commit: clean.commit };
@@ -259,6 +264,7 @@ async function buildOnce(input: BuildRunInput, ports: BuildRunPorts): Promise<Bu
       return { kind: "refused", code: "build-work-too-large", rules: [] };
     }
     const { proof, holds } = checked;
-    return { kind: "saved", commit: saved.commit, answer: built, proof, holds };
+    const { runners } = answer;
+    return { kind: "saved", commit: saved.commit, answer: built, proof, holds, runners };
   }
 }

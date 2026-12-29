@@ -157,6 +157,8 @@ export interface BuildResultFacts {
   readonly proof: { readonly outcome: string; readonly reason: string } | null;
   readonly holds: readonly { readonly kind: string; readonly text: string }[];
   readonly rules: readonly string[];
+  /** The agents that wrote the change. */
+  readonly builders?: readonly string[];
 }
 
 export interface BuildItem extends BuildItemKey {

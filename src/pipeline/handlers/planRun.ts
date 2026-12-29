@@ -65,7 +65,12 @@ export type PlanEnding = Extract<PlanRunResult, { readonly kind: "plan" | "no-us
 
 /** How one question to the planner ended. */
 export type PlanTurn =
-  | { readonly kind: "answer"; readonly text: string }
+  | {
+      readonly kind: "answer";
+      readonly text: string;
+      /** Every agent that started for it: after a failover an earlier one may have changed files too. */
+      readonly runners?: readonly string[];
+    }
   | { readonly kind: "refused"; readonly refusal: TicketRefusal }
   | {
       readonly kind: "failed";

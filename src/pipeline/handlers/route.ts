@@ -245,6 +245,9 @@ export async function routeOpen(
   }
 }
 
+const isForeign = ({ blockers = [] }: OutcomeWithFollowUps): boolean =>
+  blockers.some(({ id, detail }) => id === "consent" && detail === "foreign-commit");
+
 /** The look at Hail's own check that an event about reviews or checks causes: reviews and an edited description at once, checks gathered. */
 function reviewLook(
   deps: HandlerDeps,
@@ -450,7 +453,8 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
   }
   await deps.threads.setClosed(threadKeyFor(scope.pr, deps.forges.defaultForgeId), false);
   const routed = await routeOpen(deps, ctx, scope, pr);
-  if (ctx.job.kind !== "pr.reopened") return routed;
+  // A change by somebody else is said by the look at the issue: this job may write nothing.
+  if (ctx.job.kind !== "pr.reopened" && !isForeign(routed)) return routed;
   const looks = await issueLooks(deps, scope);
   return { ...routed, followUps: [...(routed.followUps ?? []), ...looks] };
 };

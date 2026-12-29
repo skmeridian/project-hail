@@ -1,8 +1,8 @@
 /** What Hail writes on an issue, once each, and what the replies to its question come to. */
 import type { BuildItem, BuildItemState } from "../../core/buildItems.js";
 import type { HandlerContext } from "../../core/types.js";
-import type { Comment, IssueCommentView, IssueView } from "../../forge/types.js";
-import { isHostError } from "../../forge/types.js";
+import type { Comment, IssueCommentView, IssueView, PullRequest } from "../../forge/types.js";
+import { isHostError, threadKeyFor } from "../../forge/types.js";
 import { findMarker, formatMarker } from "../../util/markers.js";
 import type { AccountRole, Read } from "../build/facts.js";
 import { issueReplyText, renderIssueNotice } from "../build/issueNoticeText.js";
@@ -12,7 +12,10 @@ import { MENTION_LEAD } from "../notices.js";
 import type { PlanAnswer } from "../types.js";
 import type { BuildReading, BuildScope } from "./buildFacts.js";
 import { ownershipLost } from "./common.js";
-import { effect, EffectUnsettledError } from "./effect.js";
+import type { ToldChange } from "../consent/ownBuild.js";
+import type { ForeignChange } from "./followPull.js";
+import type { HandlerDeps } from "./deps.js";
+import { effect, EffectUnsettledError, markDone, SHADOW_FLAG } from "./effect.js";
 import { requireAbsent } from "./postAbsent.js";
 import { mentionsOf } from "./postNotice.js";
 
@@ -31,8 +34,14 @@ export interface PostedComment {
 const waitsForPerson = (state: BuildItemState): boolean =>
   state === "question" || state === "stopped";
 
+/** That somebody else changed the branch of Hail's pull request: once per head, on the pull request. */
+export const BUILD_PULL_CHANGED_EFFECT = "build.pull-changed";
+
 interface IssuePost {
-  readonly kind: typeof ISSUE_NOTICE_EFFECT | typeof ISSUE_REPLY_EFFECT;
+  /** The pull request of the build instead of the issue. */
+  readonly pull?: number;
+  readonly kind:
+    typeof ISSUE_NOTICE_EFFECT | typeof ISSUE_REPLY_EFFECT | typeof BUILD_PULL_CHANGED_EFFECT;
   /** Names the post in the ledger, and in the marker where the host keeps one. */
   readonly key: string;
   readonly text: string;
@@ -54,10 +63,13 @@ interface IssuePost {
 async function postOnIssue(
   scope: BuildScope,
   ctx: HandlerContext,
-  { kind, key, text }: IssuePost,
+  { pull, kind, key, text }: IssuePost,
 ): Promise<PostedComment | null> {
   const { deps, host, repo, settings } = scope;
-  const target = { kind: "issue" as const, repo, number: scope.key.issue };
+  const target =
+    pull === undefined
+      ? { kind: "issue" as const, repo, number: scope.key.issue }
+      : { kind: "pr" as const, repo, number: pull };
   const namespace = settings.markerNamespace;
   const name = kind.replace(".", "-");
   const body = namespace === null ? text : `${text}\n\n${formatMarker(namespace, name, { key })}`;
@@ -132,6 +144,66 @@ export function sayOnIssue(
     key: `${reason}:r${String(row.round)}:p${String(row.planNumber)}${again}`,
     text: people.length === 0 ? text : `${text}\n\n${MENTION_LEAD}${people.join(", ")}`,
   });
+}
+
+/** When that was said, by the code host: thread of the pull request, key the head, detail `{ at }`. */
+export const BUILD_PULL_TOLD_EFFECT = "build.pull-told";
+
+/** The changes by others that {@link sayChanged} named on a pull request. */
+export async function toldChanges(
+  effects: Pick<HandlerDeps["effects"], "list">,
+  threadKey: string,
+): Promise<ToldChange[]> {
+  return (await effects.list(BUILD_PULL_TOLD_EFFECT, { threadKey })).flatMap((row) => {
+    const at = row.detail?.["at"];
+    const counts = row.state === "confirmed" && row.head !== null && typeof at === "string";
+    return counts && row.detail?.[SHADOW_FLAG] !== true ? [{ head: row.head ?? "", at }] : [];
+  });
+}
+
+/** The account behind a change, as text that mentions nobody. The name only helps a person; the id is the fact. */
+async function accountName({ host, repo }: BuildScope, id: string): Promise<string> {
+  const account = await host.identity.account?.(id, repo).catch(() => null);
+  const login = (account?.login ?? "").replace(/[^\w.[\]-]/gu, "").slice(0, 80);
+  return `The account is ${login === "" ? "one whose name Hail could not read" : `\`${login}\``} (id \`${id.replace(/[^\w=-]/gu, "")}\`)`;
+}
+
+/**
+ * Says on the pull request, once per head, that its branch was changed by
+ * somebody whose word does not count, and what a person can do. Hail does
+ * nothing on it until then, so nothing else would say it.
+ */
+export async function sayChanged(
+  scope: BuildScope,
+  ctx: HandlerContext,
+  { ref }: PullRequest,
+  { head: headSha, by, detail }: ForeignChange,
+): Promise<void> {
+  const { consent } = scope.settings;
+  const how =
+    consent.mode === "label"
+      ? `take the label \`${consent.label}\` off and set it again`
+      : consent.mode === "command"
+        ? `write \`${consent.on}\``
+        : null;
+  const people = mentionsOf(scope);
+  const who = by === null ? "The code host names nobody for it" : await accountName(scope, by);
+  const text = [
+    `Hail stopped working on this pull request at ${headSha.slice(0, 12)}: ${detail}. ${who}.`,
+    how === null
+      ? "Undo that change, or close this pull request and set the label on the issue again."
+      : `Look at the change first. If it is good, ${how}. That needs a person who may opt pull requests in, and it covers the branch up to that commit.`,
+    ...(people.length === 0 ? [] : [`${MENTION_LEAD}${people.join(", ")}`]),
+  ].join("\n\n");
+  const said = await postOnIssue(scope, ctx, {
+    ...{ pull: ref.number, kind: BUILD_PULL_CHANGED_EFFECT, key: headSha, text },
+  });
+  if (said === null) return;
+  // Only an opt-in after this comment covers the change, so its time is kept.
+  const threadKey = threadKeyFor(ref, scope.deps.forges.defaultForgeId);
+  const key = { threadKey, kind: BUILD_PULL_TOLD_EFFECT, key: headSha, head: headSha };
+  const probe = () => Promise.resolve({ happened: true as const, value: undefined });
+  await markDone(scope.deps, scope, key, { at: said.at }, probe);
 }
 
 /** One reply to a comment whose command does not fit. A repeated look posts nothing more. */

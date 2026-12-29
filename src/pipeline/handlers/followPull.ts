@@ -1,7 +1,9 @@
 /** Follows the pull request of a build until it is merged or closed. */
 import type { BuildItem, BuildItemPatch, BuildItemState } from "../../core/buildItems.js";
 import { TransientError } from "../../core/types.js";
-import { isHostError } from "../../forge/types.js";
+import type { NewJob } from "../../core/types.js";
+import { formatDedupeKey } from "../../util/threadKey.js";
+import { isHostError, threadKeyFor } from "../../forge/types.js";
 import type { PullRequest } from "../../forge/types.js";
 import type { BuildScope } from "./buildFacts.js";
 
@@ -20,18 +22,44 @@ export const GONE_MS = 5 * 60_000;
 export const REOPEN_LOOK_MS = 6 * 60 * 60_000;
 const REOPEN_FOR_MS = 14 * 24 * 60 * 60_000;
 
+/** What the consent of a pull request says about a change by somebody else. */
+export interface ForeignChange {
+  readonly head: string;
+  readonly by: string | null;
+  /** Of Hail's own wording. */
+  readonly detail: string;
+}
+
 /** What the look at the issue lends to this work. */
 export interface FollowSteps {
   /** Writes the row from the revision that was read. False: it has moved on. */
   move(row: BuildItem, to: BuildItemState, patch: BuildItemPatch): Promise<boolean>;
+  /** From `stopped` back to `open`, and queues `next`, both or neither. */
+  goOn(row: BuildItem, patch: BuildItemPatch, next: NewJob | null): Promise<boolean>;
   /** Says a stored reason on the issue, once a round. */
   tell(reason: string): Promise<void>;
+  /** Says on the pull request that somebody else changed its branch, once per head. */
+  changed(pull: PullRequest, by: ForeignChange): Promise<void>;
 }
 
 /** Null: the row has moved on. */
 type Followed = { readonly code: string; readonly sentence: string } | null;
 
 const later = ({ now }: BuildScope, ms: number): Date => new Date(now().getTime() + ms);
+
+/** What starts the work on a pull request as soon as the row is `open`: the same as an event of the code host. */
+export function firstJob(
+  { deps, repo, settings: { consent } }: BuildScope,
+  { ref }: PullRequest,
+): NewJob {
+  const threadKey = threadKeyFor(ref, deps.forges.defaultForgeId);
+  const label = consent.mode === "label" ? { label: consent.label } : null;
+  const kind = label === null ? "pr.opened" : "pr.labeled";
+  return {
+    ...{ kind, threadKey, dedupeKey: formatDedupeKey(threadKey, kind, "build") },
+    payload: { forgeId: repo.forgeId, repo: repo.slug, action: kind.slice("pr.".length), ...label },
+  };
+}
 
 /** Null: the pull request is gone, and its repository can be read. */
 async function readPull({ host, repo }: BuildScope, number: number): Promise<PullRequest | null> {
@@ -94,7 +122,29 @@ export async function followPull(
     const { to, code, sentence, patch } = await mergedEnd(scope, row, pull);
     return finish(to, code, sentence, patch);
   }
+  await sayForeign(scope, steps, pull);
   return goesOn(scope, steps, row);
+}
+
+/** Says it when somebody else changed the branch. A job of the pull request itself writes nothing without consent. */
+async function sayForeign(scope: BuildScope, steps: FollowSteps, pull: PullRequest): Promise<void> {
+  const { foreign, detail = "" } = await scope.deps.readConsent(pull.ref);
+  // The head that was judged: another one may have arrived since `pull` was read.
+  if (foreign !== undefined) await steps.changed(pull, { ...foreign, detail });
+}
+
+/**
+ * The same for a build that has ended while its pull request is open: there a
+ * person can still set the label, and has to hear why it does not count.
+ */
+export async function lookAtEnded(
+  scope: BuildScope,
+  steps: FollowSteps,
+  row: BuildItem,
+): Promise<void> {
+  if (row.state !== "stopped" || row.pullNumber === null) return;
+  const pull = await readPull(scope, row.pullNumber);
+  if (pull?.state === "open") await sayForeign(scope, steps, pull);
 }
 
 /** What a merge means for the build, wherever it is seen: only one into the default branch is the end that was wanted. */
@@ -206,7 +256,9 @@ export async function reopenPull(
     ...{ reason: "build-open", pullState: "open" as const, nextTryAt: later(scope, FOLLOW_MS) },
     ...{ unreadWaitAt: null, placeWaitAt: null },
   };
-  if (!(await steps.move(row, "open", patch)) || merged) return null;
+  // Consent stands only from here on, so the event of the reopening may have found none.
+  const next = merged ? null : firstJob(scope, pull);
+  if (!(await steps.goOn(row, patch, next)) || merged) return null;
   return { code: "build-open", sentence: "The pull request was opened again." };
 }
 

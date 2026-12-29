@@ -17,7 +17,7 @@ import { TransientError } from "../../core/types.js";
 import type { HandlerContext, NewJob } from "../../core/types.js";
 import { isHostError, threadKeyFor } from "../../forge/types.js";
 import type { PullRequest } from "../../forge/types.js";
-import { formatDedupeKey, formatIssueThreadKey } from "../../util/threadKey.js";
+import { formatIssueThreadKey } from "../../util/threadKey.js";
 import { askedOnce } from "../../authz/roleReader.js";
 import { changedPlanFiles } from "../build/baseMove.js";
 import type { LookDecision } from "../build/decideLook.js";
@@ -32,8 +32,9 @@ import type { BuildScope } from "./buildFacts.js";
 import type { BuildCheckout } from "./buildPorts.js";
 import { NEW_BUILD } from "./buildStep.js";
 import { ownershipLost } from "./common.js";
-import { effect, isDone } from "./effect.js";
-import { closedPatch, mergedEnd } from "./followPull.js";
+import { effect, isDone, markDone } from "./effect.js";
+import { FIX_AUTHOR_EFFECT } from "./fixAuthor.js";
+import { closedPatch, firstJob, mergedEnd } from "./followPull.js";
 import { requireAbsent } from "./postAbsent.js";
 import { activeStops, unansweredOffs } from "./stops.js";
 
@@ -274,6 +275,27 @@ const threadOf = ({ deps }: BuildScope, { ref }: PullRequest): string =>
   threadKeyFor(ref, deps.forges.defaultForgeId);
 
 /**
+ * Writes down which commit Hail put on this pull request and which agents
+ * wrote it, as before every later push. Consent asks for the commit, and
+ * another agent is to review it.
+ */
+async function recordBuild(scope: BuildScope, row: BuildItem, pull: PullRequest): Promise<void> {
+  const { result, resultFacts } = row;
+  if (result === null) return;
+  const { commit, base } = result;
+  const key = {
+    ...{ threadKey: threadOf(scope, pull), kind: FIX_AUTHOR_EFFECT },
+    ...{ key: commit, head: commit },
+  };
+  const builders = resultFacts?.builders ?? [];
+  const runners = builders.length > 0 ? [...builders] : ["unknown"];
+  // It is only a note: when it was begun, it may be finished.
+  const probe = () => Promise.resolve({ happened: true as const, value: undefined });
+  const detail = { runners, startHead: base, commits: [commit], build: true };
+  await markDone(scope.deps, scope, key, detail, probe);
+}
+
+/**
  * Places the holds and then stores the number, before anything else is done to
  * the pull request. A hold is placed once: one that a person lifted stays
  * lifted. The time counts from here.
@@ -286,6 +308,7 @@ async function note(
   pull: PullRequest,
 ): Promise<End> {
   const { ref } = pull;
+  await recordBuild(scope, row, pull);
   const holds = (row.resultFacts?.holds ?? []).filter(({ kind }) => kind === "concern");
   for (const [index, { text }] of holds.entries()) {
     await ctx.heartbeat();
@@ -713,15 +736,7 @@ async function present(
     ...{ reason: "build-open", nextTryAt: later(scope, 30 * 60_000), unreadWaitAt: null },
     ...{ uncheckedSince: null, uncheckedTries: 0 },
   };
-  const kind = label === null ? "pr.opened" : "pr.labeled";
-  const first: NewJob = {
-    ...{ kind, threadKey, dedupeKey: formatDedupeKey(threadKey, kind, "build") },
-    payload: {
-      ...{ forgeId: repo.forgeId, repo: repo.slug, action: kind.slice("pr.".length) },
-      ...(label === null ? {} : { label }),
-    },
-  };
-  if (!(await steps.leave(last, "open", patch, first))) return moved(steps);
+  if (!(await steps.leave(last, "open", patch, firstJob(scope, pull)))) return moved(steps);
   return end("build-open", "The pull request is open.");
 }
 

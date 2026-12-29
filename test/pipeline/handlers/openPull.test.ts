@@ -8,10 +8,12 @@ import type {
   BuildCheckoutRequest,
   BuildPushOutcome,
 } from "../../../src/pipeline/handlers/buildPorts.js";
+import { createConsentReader, ownBuildOf } from "../../../src/pipeline/consent/index.js";
+import type { BranchChange } from "../../../src/forge/types.js";
 import type { BuildingPorts, BuildSettings } from "../../../src/pipeline/handlers/ports.js";
 import type { FakeCodeHostOptions } from "../../fakes/fakeCodeHost.js";
 import { BASE, MINUTE, PLAN, setup } from "./buildLookFixture.js";
-import { BOT, MONA } from "./harness.js";
+import { BOT, BOT_ID, MONA } from "./harness.js";
 
 const DIGEST = "d".repeat(64);
 const COMMIT = "c".repeat(40);
@@ -21,6 +23,7 @@ const BRANCH = "hail/issue-12";
 const MARKER = "<!-- hail-build:12 -->";
 const FACTS = {
   ...{ summary: "Made the change.", leftOut: [], rules: [], tests: [], proof: null },
+  builders: ["agent-a"],
   holds: [{ kind: "concern" as const, text: "It changes a price." }],
 };
 
@@ -156,6 +159,48 @@ async function saved(
 }
 type Saved = Awaited<ReturnType<typeof saved>>;
 
+/** Hail may work on it by the word of the person who labelled the issue, and knows who wrote it. */
+async function assertMayGoOn(t: Saved, name: string): Promise<void> {
+  const [pull] = await t.pulls();
+  assert.ok(pull);
+  const { deps, host } = t.s.w;
+  const threadKey = `octo-org/widgets#${String(pull.ref.number)}`;
+  const recorded = await deps.effects.list("fix-author", { threadKey });
+  assert.deepEqual(
+    recorded.map(({ key, state, detail }) => [key, state, detail]),
+    [
+      [
+        COMMIT,
+        "confirmed",
+        { runners: ["agent-a"], startHead: BASE, commits: [COMMIT], build: true },
+      ],
+    ],
+    name,
+  );
+  const at = "2026-01-02T09:00:00Z";
+  const created = { kind: "created", actorId: BOT_ID, before: "0".repeat(40), after: COMMIT, at };
+  const decide = createConsentReader({
+    ...{ isTrustedAuthor: ({ id }) => id === "u-mona", selfAccountIds: [BOT_ID] },
+    policy: { mode: "label", label: "bot" },
+    getPr: (ref) => host.prs.get(ref),
+    threadKeyOf: () => threadKey,
+    stopsOf: () => Promise.resolve([]),
+    labelAppliedBy: () => Promise.resolve({ actor: { ...BOT, id: BOT_ID }, at }),
+    branchChanges: () =>
+      Promise.resolve({ cutOff: false, changes: [created as unknown as BranchChange] }),
+    ownPushes: (key) => deps.effects.list("fix-author", { threadKey: key }),
+    ownBuildOf: (of) =>
+      ownBuildOf(
+        {
+          ...{ items: t.s.items, toldOf: () => Promise.resolve([]) },
+          stableId: () => Promise.resolve(t.s.key(12).repoId),
+        },
+        of,
+      ),
+  });
+  assert.equal((await decide(pull.ref)).reason, "granted", name);
+}
+
 /** Exactly one of everything, and in the right state. */
 async function assertOpened(t: Saved, name: string): Promise<void> {
   const row = await t.s.row(12);
@@ -175,6 +220,7 @@ async function assertOpened(t: Saved, name: string): Promise<void> {
     name,
   );
   assert.equal(t.firsts().length, 1, `${name}: one first job`);
+  await assertMayGoOn(t, name);
   assert.equal(t.s.said.filter(({ reason }) => reason === "build-open").length, 1, name);
   assert.ok(t.world.published.every(({ commit }) => commit === COMMIT));
   assert.equal(t.world.restored.length, t.world.released, `${name}: every checkout is given back`);
