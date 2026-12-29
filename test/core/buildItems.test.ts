@@ -415,7 +415,7 @@ describe("build items", () => {
       replans: 0,
       buildTurn: null,
       buildBase: null,
-uncheckedSince: null,
+      uncheckedSince: null,
       questionCommentId: null,
       questionAt: null,
       nextTryAt: null,

@@ -110,7 +110,7 @@ export async function buildStep(
   if (building === undefined || role === null)
     return {
       ...{ kind: "leave", to: "ready", reason: "build-no-agent", tell: true },
-      patch: { nextTryAt: after(scope.now(), REFUSED_MS) },
+      patch: { nextTryAt: after(scope.now(), REFUSED_MS), uncheckedSince: null },
       sentence: "No agent is configured to build.",
     };
   const { textDigest, comments } = question.facts;
@@ -143,7 +143,13 @@ export async function buildStep(
     }
   }
   if (row.state !== "building") {
-    const patch = { reason: "build-building", nextTryAt: null, unreadWaitAt: null };
+    // Only time in which it was tried counts, not a night without a worker.
+    const due = row.nextTryAt?.getTime() ?? 0;
+    const late = scope.now().getTime() - due > RETRY_MS;
+    const patch = {
+      ...{ reason: "build-building", nextTryAt: null, unreadWaitAt: null },
+      ...(late ? { uncheckedSince: null } : {}),
+    };
     if (!(await move(row, "building", patch))) return AGAIN;
   }
   tools.holds();
@@ -321,7 +327,7 @@ function afterBuild(
     }
     case "no-agent": {
       const reason = end.refusal.kind === "budget" ? "build-no-budget" : "build-no-agent";
-      const patch = { nextTryAt: later(REFUSED_MS) };
+      const patch = { nextTryAt: later(REFUSED_MS), uncheckedSince: null };
       return leave("ready", reason, "No agent may build now.", patch, true);
     }
     case "interrupted": {

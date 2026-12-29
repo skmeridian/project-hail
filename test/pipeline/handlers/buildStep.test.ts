@@ -32,6 +32,8 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
     acquired: [] as string[],
     saved: [] as string[],
     gone: false,
+    /** The code host or the disk fails for a moment. */
+    broken: false,
     built: false,
     paths: ["src/example.ts"],
     onSave: (): void => undefined,
@@ -81,6 +83,7 @@ async function ready(over: Partial<BuildItemInsert> = {}) {
     }),
     checkouts: {
       acquire: ({ baseSha }) => {
+        if (host.broken) return Promise.reject(new TransientError("not now"));
         host.built = false;
         host.acquired.push(baseSha);
         return Promise.resolve(host.gone ? null : checkout());
@@ -221,7 +224,7 @@ describe("the build of an issue", () => {
     // Also in the last attempt.
     const t = await ready({ attempts: 1 });
     t.builds(BUILT);
-    t.host.checks = [{ kind: "unknown", why: "no container" } as unknown as CheckRun];
+    t.host.checks = [{ kind: "unknown", name: "test", why: "not-started" }];
     await t.s.look();
     assert.equal((await t.s.row(12)).reason, "build-checks-unread");
     t.host.checks = [{ kind: "none" }];
@@ -301,7 +304,7 @@ describe("the build of an issue", () => {
   it("asks a person when the checks could not be read for too long, without a new turn", async () => {
     const t = await ready();
     t.builds(BUILT);
-    t.host.checks = [{ kind: "unknown", why: "no container" } as unknown as CheckRun];
+    t.host.checks = [{ kind: "unknown", name: "test", why: "not-started" }];
     for (let count = 0; count < 6; count += 1) {
       assert.equal((await t.s.look()).reason, "build-checks-unread");
       assert.equal((await t.s.row(12)).state, "ready", String(count));
@@ -311,6 +314,39 @@ describe("the build of an issue", () => {
     const row = await t.s.row(12);
     assert.deepEqual([row.state, row.reason], ["question", "build-checks-unread"]);
     assert.deepEqual([t.s.runs(), t.s.said.length, row.attempts], [1, 1, 0]);
+  });
+
+  it("counts only the time in which the checks were tried, and keeps the paid answer", async () => {
+    for (const held of [true, false]) {
+      const t = await ready();
+      t.builds(BUILT);
+      t.host.checks = [{ kind: "unknown", name: "test", why: "not-started" }];
+      await t.s.look();
+      const hold = async (code: string | null) => {
+        const { revision } = await t.s.row(12);
+        await t.s.items.compareAndSet(t.s.key(12), "ready", revision, "ready", { held: code });
+      };
+      if (held) {
+        await hold("operator");
+        t.s.w.clock.advance(11 * MINUTE);
+        await t.s.look();
+      }
+      t.s.w.clock.advance(48 * 60 * MINUTE);
+      if (held) await hold(null);
+      await t.s.look();
+      assert.deepEqual([(await t.s.row(12)).state, t.s.runs()], ["ready", 1], String(held));
+      // One that was thrown is no attempt then either.
+      t.s.w.clock.advance(48 * 60 * MINUTE);
+      t.host.checks = [];
+      t.host.broken = true;
+      await t.s.look();
+      const row = await t.s.row(12);
+      assert.deepEqual([row.state, row.attempts, t.s.runs()], ["ready", 0, 1]);
+      t.host.broken = false;
+      t.s.w.clock.advance(11 * MINUTE);
+      assert.equal((await t.s.look()).reason, "build-saved");
+      assert.equal(t.s.runs(), 1);
+    }
   });
 
   it("decides again on the tip when the base is gone, and comes to an end", async () => {

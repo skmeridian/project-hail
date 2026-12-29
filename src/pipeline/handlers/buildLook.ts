@@ -290,6 +290,8 @@ async function wait(
     ...(own ? { reason: code } : {}),
     ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
+    // It waits for something else now, so the checks are not being tried.
+    ...(code === "build-retry-later" ? {} : { uncheckedSince: null }),
   };
   const slot = holdsSlot(row);
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
@@ -573,7 +575,8 @@ async function setAside(look: Look, error: unknown): Promise<void> {
   const planning = row.state === "planning";
   const own = holdsSlot(row) && counted;
   if (retryClass === "paused" || retryClass === "rate-limited") {
-    if (own) await move(look, row, besideSlot(row), { reason: "build-paused" });
+    if (own)
+      await move(look, row, besideSlot(row), { reason: "build-paused", uncheckedSince: null });
     return;
   }
   const now = scope.now();
