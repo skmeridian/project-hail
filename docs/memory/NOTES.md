@@ -14,7 +14,7 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 ### Current state
 
-- `workspace.run_as` runs the agents, and every command that runs code of a pull request, as a second Linux account through one `sudo` rule for the launcher. Start checks, reaping, group/mode repair and the systemd agent drop-in are being expanded; the drop-in is not yet tried under systemd. Concurrent runs still share one account, so use `jobs.concurrency: 1` for untrusted pull requests.
+- `workspace.run_as` runs the agents, and every command that runs code of a pull request, as a second Linux account through one `sudo` rule for the launcher. At start Hail proves as that account that it cannot read the App key, the configuration, secret files, Hail's environment or other people's sign-ins, that it is in no privileged group and has no sudo rule, and that the database asks for a password. CI tries it with two real accounts and with the shipped systemd drop-in under a test name. Concurrent runs still share one account, so use `jobs.concurrency: 1` for untrusted pull requests.
 - After a run the files of the agents are opened to the shared group, so the host can read and remove them. Files with several hard links are left alone.
 - `scripts/test-run-as-throwaway.sh` tries it with two real accounts, only on a machine that is thrown away. It passed in a Debian container; the CI job `test-run-as` runs it on Ubuntu.
 
