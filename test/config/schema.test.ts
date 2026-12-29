@@ -10,6 +10,8 @@ describe("config schema", () => {
     assert.equal(config.default_forge, "main");
     assert.equal(config.workspace.mode, "ephemeral");
     assert.equal(config.jobs.max_attempts, 6);
+    assert.equal(config.worker.scheduled, false);
+    assert.equal(parseConfig(minimal({ worker: { scheduled: true } })).worker.scheduled, true);
     const repo = widgets(minimal());
     assert.deepEqual(repo.consent, { mode: "auto", label: "bot", on: "bot:on", off: "bot:off" });
     assert.equal(repo.commands.fix, "bot:fix");

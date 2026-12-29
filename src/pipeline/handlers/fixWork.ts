@@ -300,7 +300,9 @@ export function internalWork(
  *   head (`forExternal` is a round of their own), and they never block. A stage that is `off` gives none.
  * - An external finding is read from the code host now, and a review thread
  *   keeps its own id. One whose id an internal finding also uses is counted
- *   as unreadable, because an answer to it would be ambiguous.
+ *   as unreadable, because an answer to it would be ambiguous. A declined
+ *   finding whose text cannot be read is unreadable too, so a stop cannot
+ *   go silent while it is open.
  * - A failing required check is work of its own, in every combination of
  *   stages, and blocks. It is asked about only when no review finding is
  *   open: a fix moves the head, and the checks then run again anyway.
@@ -354,6 +356,8 @@ export async function readFixWork(input: FixWorkInput): Promise<FixWork> {
           declined += 1;
           if (now.text !== null && !taken.has(id)) {
             declinedFindings.push(quotedFinding(ref, now.text));
+          } else {
+            unreadable += 1;
           }
         }
         continue;

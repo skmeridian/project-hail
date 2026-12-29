@@ -14,6 +14,8 @@ import {
   judgeForges,
   judgeJanitor,
   judgeMemory,
+  judgeQuickSettings,
+  judgeWork,
   judgeNotices,
   judgeSecrets,
   judgeWorker,
@@ -32,6 +34,8 @@ import type {
   SpaceFacts,
   WorkerFacts,
   BackupFacts,
+  WorkFacts,
+  QuickSettingsFacts,
 } from "./doctor.js";
 import { plainVersion } from "./buildVersion.js";
 
@@ -42,6 +46,8 @@ export interface DoctorPorts {
   worker(): Promise<WorkerFacts>;
   disk(): Promise<SpaceFacts>;
   memory(): Promise<SpaceFacts>;
+  work(): Promise<WorkFacts>;
+  quickSettings(): Promise<QuickSettingsFacts>;
   forges(): Promise<readonly ForgeFacts[]>;
   agents(): Promise<readonly AgentFacts[]>;
   events(): Promise<readonly EventFacts[]>;
@@ -116,11 +122,35 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
     )
       checks.push(backup);
   }
-  checks.push(usable ? await one("disk", () => ports.disk(), judgeDisk) : notChecked("disk"));
-  checks.push(
-    usable ? await one("memory", () => ports.memory(), judgeMemory) : notChecked("memory"),
-  );
-  if (options.quick) return checks;
+  const disk = usable ? await one("disk", () => ports.disk(), judgeDisk) : notChecked("disk");
+  const memory = usable
+    ? await one("memory", () => ports.memory(), judgeMemory)
+    : notChecked("memory");
+  checks.push(disk, memory);
+  if (options.quick) {
+    const work = await one("work", () => ports.work(), judgeWork);
+    checks.push(work);
+    if (work.level === "problem") {
+      for (const check of [disk, memory]) {
+        if (check.level === "warning" && check.detail.includes("below ")) {
+          const at = checks.indexOf(check);
+          checks[at] = { ...check, level: "problem" };
+        }
+      }
+    }
+    // Poll task rows record when a pass starts, not whether it completed. A
+    // delivery row exists only when polling finds work, so neither can prove
+    // a successful quiet poll for this quick health check.
+    if (!usable) checks.push(notChecked("agents"), notChecked("writes"));
+    else {
+      try {
+        checks.push(...judgeQuickSettings(await ports.quickSettings()));
+      } catch {
+        checks.push(unread("agents"), unread("writes"));
+      }
+    }
+    return checks;
+  }
   const rest: readonly (readonly [string, () => Promise<readonly Check[]>])[] = [
     ["forge", () => many("forge", () => ports.forges(), judgeForges)],
     ["agent", () => many("agent", () => ports.agents(), judgeAgents)],

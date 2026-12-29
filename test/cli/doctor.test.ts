@@ -5,6 +5,7 @@ import { stringify } from "yaml";
 import { plainVersion } from "../../src/cli/buildVersion.js";
 import {
   QUICK_IDS,
+  backupNameTime,
   ageOf,
   doctorExit,
   formatDoctor,
@@ -22,6 +23,8 @@ import {
   judgeNotices,
   judgeSecrets,
   judgeWorker,
+  judgeWork,
+  judgeQuickSettings,
   needsOf,
 } from "../../src/cli/doctor.js";
 import { gatherDoctor } from "../../src/cli/doctorGather.js";
@@ -55,6 +58,8 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
     }),
     disk: ready({ state: "above" }),
     memory: ready({ state: "above" }),
+    work: ready({ due: 0, busyHeartbeat: false, lastActivityAt: new Date(), now: new Date() }),
+    quickSettings: ready({ pausedRoles: [], killSwitch: false }),
     forges: ready([{ kind: "none" }]),
     agents: ready([{ kind: "none" }]),
     events: ready([{ state: "no-repo" }]),
@@ -78,10 +83,13 @@ describe("doctor judgements", () => {
     assert.equal(judgeDatabase({ state: "behind" }).level, "problem");
     assert.equal(judgeDatabase({ state: "current" }).level, "ok");
     assert.match(judgeDisk({ state: "below" }).detail, /workspace\.min_free_disk/u);
+    assert.equal(judgeDisk({ state: "below" }).level, "warning");
     assert.doesNotMatch(judgeDisk({ state: "below" }).detail, /\d/u);
     assert.equal(judgeDisk({ state: "unset" }).level, "warning");
     assert.equal(judgeMemory({ state: "unreadable" }).level, "problem");
+    assert.equal(judgeMemory({ state: "below" }).level, "warning");
     assert.equal(judgeMemory({ state: "above" }).level, "ok");
+    assert.equal(judgeMemory({ state: "below" }).level, "warning");
     const worker = judgeWorker(
       {
         running: 1,
@@ -102,10 +110,55 @@ describe("doctor judgements", () => {
         lastSign: new Date(1_000),
         stoppedCleanly: true,
         now: new Date(1_000),
+        scheduled: true,
       },
       plainVersion,
     );
     assert.equal(idle.level, "warning");
+    assert.match(idle.detail, /worker\.scheduled/u);
+    assert.equal(
+      judgeWorker(
+        {
+          running: 0,
+          versions: [],
+          lastSign: new Date(0),
+          stoppedCleanly: true,
+          now: new Date(10 * 60_000),
+          scheduled: false,
+        },
+        plainVersion,
+      ).level,
+      "warning",
+    );
+    assert.equal(
+      judgeWorker(
+        {
+          running: 0,
+          versions: [],
+          lastSign: new Date(0),
+          stoppedCleanly: true,
+          now: new Date(16 * 60_000),
+          scheduled: false,
+        },
+        plainVersion,
+      ).level,
+      "problem",
+    );
+    assert.equal(
+      judgeWorker(
+        {
+          running: 1,
+          versions: [],
+          lastSign: new Date(),
+          stoppedCleanly: false,
+          now: new Date(),
+          needsAgent: true,
+          withAgent: false,
+        },
+        plainVersion,
+      ).level,
+      "problem",
+    );
     const old = judgeWorker(
       {
         running: 0,
@@ -142,9 +195,90 @@ describe("doctor judgements", () => {
     assert.match(check.detail, /Restart it after an update/u);
   });
 
+  it("finds due work that has made no progress while letting a beating long job run", () => {
+    assert.equal(
+      judgeWork({
+        due: 2,
+        busyHeartbeat: false,
+        lastActivityAt: new Date(0),
+        now: new Date(31 * 60_000),
+      }).level,
+      "problem",
+    );
+    assert.equal(
+      judgeWork({
+        due: 2,
+        busyHeartbeat: true,
+        lastActivityAt: new Date(0),
+        now: new Date(31 * 60_000),
+      }).level,
+      "ok",
+    );
+    assert.equal(
+      judgeWork({
+        due: 0,
+        busyHeartbeat: false,
+        lastActivityAt: new Date(0),
+        now: new Date(31 * 60_000),
+      }).level,
+      "ok",
+    );
+  });
+
+  it("measures due work from the later of activity and when the oldest job became due", () => {
+    assert.equal(
+      judgeWork({
+        due: 1,
+        busyHeartbeat: false,
+        lastActivityAt: new Date(0),
+        oldestDueAt: new Date(10 * 60_000),
+        now: new Date(11 * 60_000),
+      }).level,
+      "ok",
+    );
+    assert.equal(
+      judgeWork({
+        due: 1,
+        busyHeartbeat: false,
+        lastActivityAt: new Date(0),
+        oldestDueAt: new Date(0),
+        now: new Date(31 * 60_000),
+      }).level,
+      "problem",
+    );
+  });
+
+  it("warns when every needed agent is paused or the kill switch blocks writes", () => {
+    assert.equal(
+      judgeQuickSettings({ pausedRoles: ["review"], killSwitch: false })[0]?.level,
+      "warning",
+    );
+    assert.equal(judgeQuickSettings({ pausedRoles: [], killSwitch: true })[1]?.level, "warning");
+  });
+
+  it("omits quick polling event checks when no successful poll timestamp is available", async () => {
+    const checks = await gatherDoctor(
+      ports({
+        events: ready([
+          {
+            state: "none",
+            repo: "octo-org/widgets",
+            pollingExpected: true,
+          },
+        ]),
+      }),
+      { quick: true },
+    );
+    assert.equal(
+      checks.some((check) => check.id === "events"),
+      false,
+    );
+  });
+
   it("checks the newest configured backup in quick runs and warns only in full runs when unset", async () => {
     assert.equal(judgeBackup({ state: "none" }).level, "problem");
     assert.equal(judgeBackup({ state: "seen", ageMs: 27 * DAY }).level, "problem");
+    assert.equal(judgeBackup({ state: "seen", ageMs: -1 }).level, "problem");
     assert.equal(judgeBackup({ state: "seen", ageMs: DAY }).level, "ok");
     const quick = await gatherDoctor(ports({ backup: ready({ state: "unset" }) }), { quick: true });
     assert.equal(
@@ -153,6 +287,14 @@ describe("doctor judgements", () => {
     );
     const full = await gatherDoctor(ports({ backup: ready({ state: "unset" }) }), { quick: false });
     assert.equal(full.find((check) => check.id === "backup")?.level, "warning");
+  });
+
+  it("parses backup age from the custom dump filename", () => {
+    assert.equal(
+      backupNameTime("hail-20261228T150405Z.dump")?.toISOString(),
+      "2026-12-28T15:04:05.000Z",
+    );
+    assert.equal(backupNameTime("hail-20261228T150405Z.sql"), null);
   });
 
   it("warns when a webhook-configured repository has only polling deliveries", () => {
@@ -382,8 +524,8 @@ describe("doctor judgements", () => {
       ports({
         forges: bump,
         agents: bump,
-        events: bump,
         secrets: bump,
+        events: ready([{ state: "no-repo" }]),
         janitor: bump,
         notices: bump,
       }),

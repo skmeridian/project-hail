@@ -12,6 +12,7 @@ import {
   sourceModule,
   versionOf,
 } from "../../src/cli/buildVersion.js";
+import { reportVersion } from "../../src/cli/reportFile.js";
 
 const HEX = "ab".repeat(20);
 
@@ -76,6 +77,10 @@ describe("hail --version", () => {
     assert.equal(plainVersion("  0.0.0   (unknown) "), "0.0.0 (unknown)");
     assert.equal(plainVersion("evil\nline"), "?");
     assert.equal(plainVersion("postgres://db.example.test/hail"), "?");
+    const releaseCandidate = `0.1.0-rc.1 (${HEX})`;
+    assert.equal(formatVersion("0.1.0-rc.1", HEX), releaseCandidate);
+    assert.equal(plainVersion(releaseCandidate), releaseCandidate);
+    assert.equal(reportVersion(releaseCandidate), releaseCandidate);
   });
 
   it("the build writes the commit the script was given and does not change a worktree", () => {
