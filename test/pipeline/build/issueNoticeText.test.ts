@@ -47,6 +47,13 @@ describe("renderIssueNotice", () => {
     assert.match(renderIssueNotice(base({ planNumber: 3 })), /`bot:approve 3`/u);
   });
 
+  it("shows no link or picture that an outsider wrote", () => {
+    const change =
+      "See ![x](https://bad.example/a.png) or [this](//bad.example) at www.bad.example.";
+    const text = renderIssueNotice(base({ plan: { ...plan, change } }));
+    assert.doesNotMatch(text, /https?:|www\.|\]\(/u);
+  });
+
   it("covers every question, stop and done reason emitted by the look and plan decisions", () => {
     const table: readonly { reason: string; state: IssueNoticeInput["state"] }[] = [
       ...[

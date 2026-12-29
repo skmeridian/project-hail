@@ -85,7 +85,7 @@ export interface ReplyComment {
 export interface JudgeRepliesInput {
   readonly comments: Read<readonly ReplyComment[]>;
   readonly roles: ReadonlyMap<string, Read<AccountRole>>;
-  readonly hailAccountId: string;
+  readonly hailAccountIds: readonly string[];
   readonly question: { readonly commentId: string; readonly at: string } | null;
   readonly planNumber: number;
   readonly reason: string;
@@ -167,7 +167,7 @@ export function judgeReplies(input: JudgeRepliesInput): ReplyRuling {
     if (after === null) return { kind: "unread" };
     if (!after) continue;
     if (comment.authorId === null) return { kind: "unread" };
-    if (comment.authorId === input.hailAccountId) continue;
+    if (input.hailAccountIds.includes(comment.authorId)) continue;
     const author = role(input.roles, comment.authorId);
     if (!author.ok) return { kind: "unread" };
     if (!maintains(author.value)) continue;

@@ -31,7 +31,7 @@ export interface IssueFactsInput {
   readonly view: IssueView | { readonly kind: "unread" };
   readonly row: BuildItem | null;
   readonly roleOf: (accountId: string) => Promise<Read<AccountRole>>;
-  readonly hailAccountId: string;
+  readonly hailAccountIds: readonly string[];
   readonly settings: IssueBuildSettings;
   readonly parent: ParentBuildFacts | null;
   readonly openPullRequest: BuildFacts["openPullRequest"];
@@ -199,7 +199,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
             readonly open: boolean;
             readonly appliedBy: AccountRole;
             readonly childCreatorId: string;
-            readonly hailAccountId: string;
+            readonly hailAccountIds: readonly string[];
             readonly childMarker: string;
             readonly parentMarker: string;
           } | null>()
@@ -208,7 +208,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
             open: input.parent.parentOpen.value,
             appliedBy: input.parent.parentLabelBy.value,
             childCreatorId: input.parent.childCreatorId.value,
-            hailAccountId: input.hailAccountId,
+            hailAccountIds: input.hailAccountIds,
             childMarker: input.parent.childMarker.value,
             parentMarker: input.parent.parentMarker,
           });

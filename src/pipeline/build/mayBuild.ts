@@ -28,7 +28,7 @@ export interface BuildFacts {
     readonly appliedBy: AccountRole;
     /** The child issue was created by Hail's own account id. */
     readonly childCreatorId: string;
-    readonly hailAccountId: string;
+    readonly hailAccountIds: readonly string[];
     /** Marker recorded on the child matches the parent's marker. */
     readonly childMarker: string;
     readonly parentMarker: string;
@@ -109,7 +109,9 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
     if (!maintains(facts.parentConsent.value.appliedBy))
       return stopped("The parent label was not set by a maintainer.", "parent-not-opted-in");
     if (
-      facts.parentConsent.value.childCreatorId !== facts.parentConsent.value.hailAccountId ||
+      !facts.parentConsent.value.hailAccountIds.includes(
+        facts.parentConsent.value.childCreatorId,
+      ) ||
       facts.parentConsent.value.childMarker === "" ||
       facts.parentConsent.value.childMarker !== facts.parentConsent.value.parentMarker
     )

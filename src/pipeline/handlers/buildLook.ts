@@ -27,6 +27,7 @@ import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
 import { answerReply, readReplies, sayOnIssue } from "./issueTalk.js";
+import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
 import { planRunId, runPlan } from "./planRun.js";
 import type { PlanRunResult, PlanStop } from "./planRun.js";
@@ -184,7 +185,17 @@ async function tell(look: Look, reason: string): Promise<void> {
   if (notices.some((said) => said.reason === reason && said.round === round)) return;
   await ctx.heartbeat();
   // An issue that is gone takes no comment.
-  const said = reason === "issue-absent" ? null : await sayOnIssue(scope, ctx, row, reason);
+  let said: PostedComment | null = null;
+  try {
+    if (reason !== "issue-absent") said = await sayOnIssue(scope, ctx, row, reason);
+  } catch (error) {
+    // When the queue gives up, the regular look says it: nobody else would ever hear of it.
+    if (!isLeaseNotHeld(error)) {
+      const nextTryAt = row.nextTryAt ?? after(scope.now(), RETRY_MS);
+      await move(look, row, state, { nextTryAt });
+    }
+    throw error;
+  }
   await move(look, row, state, {
     notices: [...notices, { reason, round }].slice(-50),
     // Only what is written after this comment answers it.
@@ -616,11 +627,24 @@ async function rule(
     ...{ number: known + index + 1, round: row.round, issue: null },
     ...{ created: false, linked: false, done: false },
   }));
+  const approvedBy = plan.patch.acceptedCommentId ?? null;
+  // An approval of what is asked now covers what it covered before, too.
+  const old = approval?.concerns ?? [];
+  const added = concerns.filter(
+    (item) => !old.some(({ kind, text }) => kind === item.kind && text === item.text),
+  );
+  const asked = state === "question";
+  const covered = approval === null || asked ? [...old, ...added] : old;
   const patch: BuildItemPatch = {
     ...plan.patch,
+    // The reply did not settle it, so it is no answer: it must not cause a new plan.
+    ...(asked ? { acceptedCommentId: null, acceptedTextDigest: null } : {}),
     reason: code,
     // What an approval covers stays on record; the build compares it later.
-    ruling: { code, concerns: (approval?.concerns ?? concerns).map((item) => ({ ...item })) },
+    ruling: {
+      ...{ code, concerns: covered.map((item) => ({ ...item })) },
+      ...(asked && approvedBy !== null ? { askedAfter: approvedBy } : {}),
+    },
     ...{ failure: null, nextTryAt: null, unreadWaitAt: null },
     ...{ questionCommentId: null, questionAt: null },
     // Each plan has its own question, so the same reason is said again for a new one.

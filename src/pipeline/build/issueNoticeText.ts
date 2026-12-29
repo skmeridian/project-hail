@@ -26,8 +26,9 @@ const MAX_FIELD = 700;
 function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
   const plain = defuseReferences(redact(value))
     .replace(/[\r\n\u2028\u2029]+/gu, " ")
-    .replace(/<!--|-->/gu, " ")
-    .replace(/[<>`#>*_{}|@]/gu, " ")
+    // No link, no picture, no block: what an outsider wrote must not look like Hail's own.
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*/giu, " (link) ")
+    .replace(/[<>`#*_{}|@[\]\\]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
   const defanged = defangTags(plain, tags).replace(/[\r\n\u2028\u2029]+/gu, " ");

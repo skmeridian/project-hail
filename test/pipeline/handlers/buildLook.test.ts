@@ -343,6 +343,51 @@ describe("a reply to Hail's question", () => {
     assert.deepEqual([row.state, row.planNumber, s.runs()], ["ready", 2, 2]);
   });
 
+  it("asks again when a new concern came up, and the next approval covers both", async () => {
+    const s = await setup({
+      ...approval,
+      concerns: { labels: ["money", "art"], paths: [], words: [] },
+    });
+    s.issue(12, { labels: known(["bot:build", "money"]) });
+    s.answers(PLAN);
+    assert.equal((await s.look()).reason, "build-needs-approval");
+    s.issue(12, { labels: known(["bot:build", "money", "art"]) });
+    s.writes("bot:approve");
+    assert.equal((await s.look()).reason, "build-needs-approval");
+    const asked = await s.row(12);
+    const notices = s.written().filter(({ body }) => body.includes("Concerns:"));
+    assert.deepEqual(
+      [asked.state, asked.acceptedCommentId, notices.length, asked.questionCommentId],
+      ["question", null, 2, notices[1]?.id],
+    );
+    assert.match(notices[1]?.body ?? "", /money[^]*art/u);
+    await s.look();
+    assert.equal((await s.row(12)).state, "question", "the old approval is not taken again");
+    s.writes("bot:approve");
+    assert.equal((await s.look()).reason, "build-planned");
+    assert.deepEqual([(await s.row(12)).state, s.runs()], ["ready", 1]);
+  });
+
+  it("comes back by itself when the question could not be posted", async () => {
+    const s = await setup(approval);
+    s.issue(12);
+    s.answers(PLAN);
+    s.w.host.fail("comments.post", "transient", { times: 99 });
+    await s.look().catch(() => undefined);
+    const lost = await s.row(12);
+    assert.deepEqual([lost.state, lost.questionCommentId], ["question", null]);
+    assert.ok(lost.nextTryAt !== null, "the regular look asks for it again");
+    s.w.host.clearFailures();
+    // Whether the lost comment arrived is proved by two readings with time between them.
+    for (let look = 0; look < 3; look += 1) {
+      s.w.clock.advance(60 * MINUTE);
+      await s.look();
+    }
+    const row = await s.row(12);
+    assert.equal(s.written().length, 1);
+    assert.deepEqual([row.questionCommentId, row.nextTryAt], [s.written()[0]?.id, null]);
+  });
+
   it("starts the split that was only proposed", async () => {
     const s = await setup({ rules: { ...BUILD.rules, whenTooBig: "propose" } });
     s.issue(12);

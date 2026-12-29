@@ -104,7 +104,7 @@ async function postOnIssue(
   }
 }
 
-/** Says a stored reason on the issue, once per round and plan. */
+/** Says a stored reason on the issue, once per round and plan, and once more after each approval that did not settle it. */
 export function sayOnIssue(
   scope: BuildScope,
   ctx: HandlerContext,
@@ -118,10 +118,13 @@ export function sayOnIssue(
     plan: row.plan as PlanAnswer | null,
     ...{ tags: scope.build.tags, labelName: scope.build.label },
   });
+  // A question that an approval led to is a new one: only what is written after it counts.
+  const { askedAfter } = (row.ruling ?? {}) as { readonly askedAfter?: string };
+  const again = askedAfter === undefined ? "" : `:a${askedAfter}`;
   const people = waitsForPerson(row.state) ? mentionsOf(scope) : [];
   return postOnIssue(scope, ctx, {
     kind: ISSUE_NOTICE_EFFECT,
-    key: `${reason}:r${String(row.round)}:p${String(row.planNumber)}`,
+    key: `${reason}:r${String(row.round)}:p${String(row.planNumber)}${again}`,
     text: people.length === 0 ? text : `${text}\n\n${MENTION_LEAD}${people.join(", ")}`,
   });
 }
@@ -180,7 +183,7 @@ export async function readReplies(
   return judgeReplies({
     comments: whole ? { ok: true, value: comments } : { ok: false },
     ...{ roles, planNumber, reason, tags },
-    hailAccountId: scope.deps.self(scope.repo.forgeId).accountIds[0] ?? "",
+    hailAccountIds: scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== ""),
     question: { commentId: questionCommentId, at: questionAt.toISOString() },
     textDigestMatches: textDigest.ok
       ? { ok: true, value: textDigest.value === textHash }

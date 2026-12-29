@@ -25,7 +25,7 @@ const comment = (text: string, extra: Partial<ReplyComment> = {}): ReplyComment 
 const input = (comments: readonly ReplyComment[], changes: Record<string, unknown> = {}) => ({
   comments: { ok: true as const, value: comments },
   roles: trustedRoles,
-  hailAccountId: "hail",
+  hailAccountIds: ["hail"],
   question: { commentId: "10", at: "2026-12-28T10:00:00.000Z" },
   planNumber: 1,
   reason: "build-plan-approval",

@@ -51,7 +51,7 @@ describe("issueFacts", () => {
             : { ok: true as const, value: stranger },
         );
       },
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       settings,
       parent: null,
       openPullRequest: { ok: true, value: "none" },
@@ -67,7 +67,7 @@ describe("issueFacts", () => {
       view: view({ applied: u(), commentsNext: u() }),
       row: null,
       roleOf: () => Promise.resolve({ ok: false as const }),
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       settings,
       parent: null,
       openPullRequest: { ok: true, value: "none" },
@@ -95,7 +95,7 @@ describe("issueFacts", () => {
         Promise.resolve(
           roleKnown ? { ok: true, value: id === "17" ? maintainer : stranger } : { ok: false },
         ),
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       settings,
       parent: null,
       openPullRequest: { ok: true, value: "none" },
@@ -152,7 +152,7 @@ describe("issueFacts", () => {
         view: view(),
         row: null,
         roleOf: () => Promise.resolve({ ok: true as const, value: maintainer }),
-        hailAccountId: "hail",
+        hailAccountIds: ["hail"],
         settings,
         parent: {
           parentOpen: { ok: true, value: true },
@@ -222,7 +222,7 @@ describe("issueFacts", () => {
         updatedAt: new Date(0),
       },
       roleOf: () => Promise.resolve({ ok: true as const, value: maintainer }),
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       settings,
       parent: {
         parentOpen: { ok: true, value: true },
@@ -244,7 +244,7 @@ describe("issueFacts", () => {
       view: view(),
       row: null,
       roleOf: () => Promise.resolve({ ok: true as const, value: maintainer }),
-      hailAccountId: "hail",
+      hailAccountIds: ["hail"],
       settings,
       parent: {
         parentOpen: { ok: false },
