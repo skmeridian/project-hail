@@ -1,6 +1,6 @@
 /** Finds issues to look at by reading the host's list. The net under the webhooks, and the way in without them. */
 import type { Db } from "../../core/db.js";
-import type { JobStore, TickTask } from "../../core/types.js";
+import type { JobStore, Logger, TickTask } from "../../core/types.js";
 import { isHostError, RateLimited } from "../../forge/types.js";
 import type { IssueSource, IssueSummary, RepoRef } from "../../forge/types.js";
 import { buildLookJob } from "../handlers/buildLook.js";
@@ -97,23 +97,29 @@ export function decideIssuePoll(input: IssuePollInput): readonly number[] {
 const PAGE = 100;
 const MOST_PAGES = 50;
 
-/** All pages, bounded. A list that was cut short is not complete. */
+/** All pages, bounded. A list that was cut short, or has an entry nobody could read, is not complete. */
 export async function readIssueList(
   source: IssueSource,
   repo: RepoRef,
   label: string,
-): Promise<{ readonly issues: readonly IssueSummary[]; readonly complete: boolean }> {
+): Promise<{
+  readonly issues: readonly IssueSummary[];
+  readonly complete: boolean;
+  readonly unreadable: number;
+}> {
   const issues: IssueSummary[] = [];
   let cursor: string | undefined;
+  let unreadable = 0;
   for (let page = 0; page < MOST_PAGES; page += 1) {
     const query = { label, limit: PAGE, ...(cursor === undefined ? {} : { cursor }) };
     const result = await source.listOpen(repo, query);
     issues.push(...result.issues);
-    if (!result.next.known) return { issues, complete: false };
-    if (result.next.value === null) return { issues, complete: true };
+    unreadable += result.unreadable;
+    if (!result.next.known) return { issues, complete: false, unreadable };
+    if (result.next.value === null) return { issues, complete: unreadable === 0, unreadable };
     cursor = result.next.value;
   }
-  return { issues, complete: false };
+  return { issues, complete: false, unreadable };
 }
 
 /** The rows of one repository, and what is known about the looks at them and at `listed`. */
@@ -178,10 +184,16 @@ const MOST_LOOKS = 50;
  */
 export function createIssuePollTask(deps: IssuePollDeps): TickTask {
   const { forgeId, defaultForgeId } = deps;
-  const pollOne = async (ref: RepoRef, label: string, now: Date): Promise<number> => {
+  const pollOne = async (
+    ref: RepoRef,
+    label: string,
+    { now, log }: { readonly now: Date; readonly log: Logger },
+  ): Promise<number> => {
     const repoId = await deps.stableId(ref);
     if (repoId === null || repoId === "") throw new Error("the repository has no immutable id");
-    const { issues: listed, complete } = await readIssueList(deps.source, ref, label);
+    const { issues: listed, complete, unreadable } = await readIssueList(deps.source, ref, label);
+    if (unreadable > 0)
+      log.event("poll.issues.unreadable", { repo: ref.slug, forge: forgeId, count: unreadable });
     const rows = await deps.rows(
       repoId,
       listed.map(({ number }) => number),
@@ -213,7 +225,7 @@ export function createIssuePollTask(deps: IssuePollDeps): TickTask {
         if (signal.aborted) break;
         const fields = { repo: ref.slug, forge: forgeId };
         try {
-          queued += await pollOne(ref, label, clock.now());
+          queued += await pollOne(ref, label, { now: clock.now(), log });
         } catch (error) {
           if (error instanceof RateLimited) {
             log.event("poll.rate-limited", { ...fields, until: error.resetAt });

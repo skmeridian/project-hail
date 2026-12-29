@@ -34,6 +34,8 @@ export interface IssuePage {
   readonly issues: readonly IssueSummary[];
   /** Known null: the host said this is the last page. Unread: the next page could not be read. */
   readonly next: Known<string | null>;
+  /** How many entries of this page had no shape that could be read. They are not in `issues`. */
+  readonly unreadable: number;
 }
 
 /** Who last changed a text, and when. Either half may be unread on its own. */

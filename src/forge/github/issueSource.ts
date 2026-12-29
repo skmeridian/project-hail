@@ -619,12 +619,21 @@ export function createGitHubIssueSource(api: GitHubApi): IssueSource {
         ...(cursor === undefined ? {} : { page: cursor }),
       });
       const issues: IssueSummary[] = [];
+      let unreadable = 0;
       for (const item of asList(page.body, "a list")) {
-        if (!isRecord(item)) fail("an issue object");
-        if (item["pull_request"] !== undefined && item["pull_request"] !== null) continue;
-        issues.push(summaryOf(item, repo.id ?? null));
+        if (isRecord(item) && item["pull_request"] !== undefined && item["pull_request"] !== null) {
+          continue;
+        }
+        try {
+          if (!isRecord(item)) fail("an issue object");
+          issues.push(summaryOf(item, repo.id ?? null));
+        } catch (error) {
+          // One strange issue does not hide the others. The caller knows that the list has a gap.
+          if (!isHostError(error)) throw error;
+          unreadable += 1;
+        }
       }
-      return { issues, next: page.next };
+      return { issues, next: page.next, unreadable };
     },
 
     async read(issue: IssueRef, options: IssueReadOptions = {}): Promise<IssueRead> {
