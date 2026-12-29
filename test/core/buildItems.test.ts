@@ -408,6 +408,7 @@ describe("build items", () => {
       marker: null,
       completion: null,
       placeWaitAt: null,
+      badAnswers: 0,
       questionCommentId: null,
       questionAt: null,
       nextTryAt: null,

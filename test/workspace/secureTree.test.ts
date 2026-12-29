@@ -43,6 +43,25 @@ describe(
   "secure Linux tree operations",
   { skip: linux ? false : "Linux descriptor walking" },
   () => {
+    it("shares and removes files whose names are not valid UTF-8", async () => {
+      const { base, root } = fixture();
+      try {
+        const tree = path.join(root, "tree");
+        const odd = Buffer.concat([Buffer.from(`${tree}/caf`), Buffer.from([0xe9])]);
+        const inside = Buffer.concat([odd, Buffer.from("/"), Buffer.from([0xff])]);
+        mkdirSync(tree);
+        mkdirSync(odd);
+        writeFileSync(inside, "x");
+        chmodSync(inside, 0o600);
+        await shareAgentTree(tree);
+        assert.equal(lstatSync(inside).mode & 0o777, 0o660);
+        await removeTree(root, tree, { retries: 0 });
+        assert.equal(existsSync(tree), false);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+
     it("does not share an outside directory swapped in after listing", async () => {
       const { base, root, outside } = fixture();
       try {

@@ -183,8 +183,9 @@ function nothingLeft(stdout: string): boolean {
   const startOf = (pid: number): string | null => {
     try {
       return startTicksOfStat(readFileSync(`/proc/${String(pid)}/stat`, "utf8"));
-    } catch {
-      return null;
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+      throw error;
     }
   };
   try {

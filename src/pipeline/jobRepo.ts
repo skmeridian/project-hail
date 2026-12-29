@@ -1,7 +1,7 @@
-import type { Job } from "../../core/types.js";
-import { prRefFromThreadKey, repoRefFromKey } from "../../forge/types.js";
-import type { RepoRef } from "../../forge/types.js";
-import { parseIssueThreadKey } from "../../util/threadKey.js";
+import type { Job } from "../core/types.js";
+import { prRefFromThreadKey, repoRefFromKey } from "../forge/types.js";
+import type { RepoRef } from "../forge/types.js";
+import { parseIssueThreadKey } from "../util/threadKey.js";
 
 /**
  * The repository a job is about, or null when it names none. The key of a pull

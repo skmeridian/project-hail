@@ -272,6 +272,26 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(again.placeWaitAt, null);
   assert.equal(again.held, "needs-person", "a person's hold outlives a round");
 
+  // Two answers that could not be used, and whose turn the newest question took.
+  const memory = { badAnswers: 2, planTurn: { of: "alpha", at } };
+  assert.equal(
+    await store.compareAndSet(last, again.state, again.revision, "waiting", memory),
+    true,
+  );
+  const asked = await store.get(last);
+  assert.deepEqual([asked?.badAnswers, asked?.planTurn], [2, memory.planTurn]);
+  assert.ok(asked);
+  const fresh = nextBuildRound(asked);
+  assert.equal(await store.compareAndSet(last, "waiting", asked.revision, "waiting", fresh), true);
+  const later = await store.get(last);
+  assert.deepEqual([later?.badAnswers, later?.planTurn], [0, memory.planTurn]);
+  // What Postgres would refuse is refused by every store.
+  for (const change of ["a\0b", "a\ud800b"]) {
+    const plan = { plan: { change } };
+    const write = store.compareAndSet(last, "waiting", later?.revision ?? 0, "waiting", plan);
+    await assert.rejects(write, TypeError);
+  }
+
   const other = { ...key, issue: 8 };
   await assert.rejects(store.insert({ ...other, state: "opening" }), TypeError);
   await assert.rejects(store.insert({ ...other, state: "waiting", textHash: "nope" }), TypeError);

@@ -5,8 +5,7 @@
  * second owner. Symlinks are never followed.
  */
 import { constants } from "node:fs";
-import type { Stats } from "node:fs";
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, PathLike, Stats } from "node:fs";
 import { lstat, readdir, chmod, open } from "node:fs/promises";
 import path from "node:path";
 import { walkSecureTree } from "./secureTree.js";
@@ -97,7 +96,7 @@ export async function shareAgentTree(root: string, options: SecureTreeOptions = 
 }
 
 async function chmodNoFollow(
-  file: string,
+  file: PathLike,
   mode: number,
   before: Stats,
   singleLink: boolean,
@@ -120,7 +119,7 @@ async function chmodNoFollow(
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === "EPERM") {
       throw new Error(
-        `cannot share ${file}; systemd RestrictSUIDSGID may be blocking the setgid directory bit`,
+        `cannot share ${file.toString()}; systemd RestrictSUIDSGID may be blocking the setgid directory bit`,
         { cause: error },
       );
     }
@@ -141,6 +140,9 @@ function keptMode(mode: number, low: number): number {
  */
 const TRAVERSE = 0o011;
 
+/** The folders of the host root that hold the host half of checkouts. */
+const CHECKOUT_PARENTS: ReadonlySet<string> = new Set(["jobs", "threads"]);
+
 /** Owner keeps its bits. Group and other lose read and write and may walk through. */
 async function traverseOnly(dir: string): Promise<void> {
   const info = await lstat(dir).catch(() => null);
@@ -149,7 +151,11 @@ async function traverseOnly(dir: string): Promise<void> {
 }
 
 /** Makes siblings of the one path component private before opening the next component. */
-async function lockSiblings(dir: string, keep: string): Promise<void> {
+async function lockSiblings(
+  dir: string,
+  keep: string,
+  mayBeOpen: (name: string) => boolean,
+): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (entry.name === keep || entry.isSymbolicLink()) continue;
@@ -158,9 +164,8 @@ async function lockSiblings(dir: string, keep: string): Promise<void> {
     const open = info === null ? null : info.mode & 0o077;
     // Private already. Writing it again could undo another job that opens it right now.
     if (open === 0) continue;
-    // Another job's folder that was opened to be walked through, and no further.
-    if (path.basename(dir) === "jobs" && info?.isDirectory() === true && open === TRAVERSE)
-      continue;
+    // Opened to be walked through, and no further: another live run may be using it.
+    if (info?.isDirectory() === true && open === TRAVERSE && mayBeOpen(entry.name)) continue;
     const mode = entry.isDirectory() ? 0o700 : 0o600;
     await chmod(sibling, mode).catch(() => undefined);
   }
@@ -177,8 +182,14 @@ export async function shareHostObjects(hostRoot: string, gitDir: string): Promis
   const rel = path.relative(hostRoot, objects);
   if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
   let cursor = hostRoot;
-  for (const part of rel.split(path.sep)) {
-    await lockSiblings(cursor, part);
+  const parts = rel.split(path.sep);
+  for (const [depth, part] of parts.entries()) {
+    // `jobs` and `threads` side by side, and the folder of each job or thread in them.
+    await lockSiblings(cursor, part, (name) =>
+      depth === 0
+        ? CHECKOUT_PARENTS.has(name)
+        : depth === 1 && CHECKOUT_PARENTS.has(parts[0] ?? ""),
+    );
     await traverseOnly(cursor);
     cursor = path.join(cursor, part);
   }

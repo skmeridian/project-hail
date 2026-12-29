@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { repoOfJob } from "../../../src/cli/compose/jobRepo.js";
+import { repoOfJob } from "../../src/pipeline/jobRepo.js";
 
 test("the repository of a job: from its key, and for an issue from the payload of the same code host", () => {
   const of = (threadKey: string, payload = {}) => {

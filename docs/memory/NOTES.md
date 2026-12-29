@@ -26,6 +26,24 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 
 - WSL checks share one `/proc/mounts` selector and ignore only the read-only 9p graphics-driver mount. Run-as startup notices use a per-run nonce hidden from the program; a missing start notice is a launch failure. Files opened for checkout sharing are rechecked by owner, link count, device and inode before chmod. Account-dependent lifecycle coverage remains for a host with `HAIL_TEST_RUN_AS` configured.
 
+## 2026-12-28: An issue can be looked at and planned, and nothing starts it
+
+### Current state
+
+- `run.build-look` has a handler (`buildLook.ts`). It reads the issue, stores its row, finds out whose turn it is, plans, and leaves the row `ready`, `split`, `question`, `done` or `stopped`. The intake is still off (`BUILD_LOOK_INTAKE`), so no job of this kind exists.
+- After a run everything is read and decided again before its plan is used. A text that changed meanwhile gets a new plan.
+- Attempts count only real runs: a crash or a time-out of the agent, an answer that cannot be used, and a worker that died. A pause, a refusal and an agent that is not available do not count.
+- Notices go through `IssueNoticePort`, which only logs. The row notes a notice after it was said.
+- GitHub's issue history has account ids only. The permission lookup finds the login of an id first.
+
+### Next steps
+
+- The regular look (tick): start a due issue when the slot is free, and take up a row that stayed in `planning`.
+- Notices, answers and approvals as comments on the issue. Then the parts of a split, then the intake.
+- Not decided here: which round number an issue gets when its old row was deleted but its branch still exists. The step that names the branch has to look.
+
+---
+
 ## 2026-12-28: The planner can run, and nothing starts it
 
 ### Current state

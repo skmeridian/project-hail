@@ -1,5 +1,5 @@
 import { HostError } from "../types.js";
-import type { ForgePermission, PermissionLookup } from "../types.js";
+import type { ForgePermission, PermissionLookup, RepoRef } from "../types.js";
 import { repoPath } from "./api.js";
 import type { GitHubApi } from "./api.js";
 import { isRecord, optInt, reqRecord, reqString } from "./json.js";
@@ -52,6 +52,8 @@ export function permissionOfAnswer(answer: Readonly<Record<string, unknown>>): F
  * - GitHub is asked by login, so the answer must carry the account, and its id
  *   must be the id asked about. A login that now belongs to somebody else, or
  *   an answer without an account, is refused and never answered for.
+ * - An account known by its id alone, as in the history of an issue, is first
+ *   asked for its login ("Get a user using their ID").
  * - An account without access gets an answer from GitHub: `none`, or `read` on
  *   a public repository, where everybody may read. A 404 is no such answer: it means a login GitHub does
  *   not know or a repository the credential cannot see, so it propagates like
@@ -63,11 +65,12 @@ export function createPermissionLookup(api: GitHubApi): PermissionLookup {
   return {
     async permissionOf(repo, account) {
       if (!/^[1-9]\d*$/u.test(account.id)) throw new HostError("validation", "not a user id");
-      if (!LOGIN_RE.test(account.login)) throw new HostError("validation", "not a login");
+      const login = account.login === "" ? await loginOf(api, repo, account.id) : account.login;
+      if (!LOGIN_RE.test(login)) throw new HostError("validation", "not a login");
       const answer = reqRecord(
         await api.json({
           method: "GET",
-          path: `${repoPath(repo)}/collaborators/${encodeURIComponent(account.login)}/permission`,
+          path: `${repoPath(repo)}/collaborators/${encodeURIComponent(login)}/permission`,
           repo,
         }),
         "",
@@ -81,4 +84,9 @@ export function createPermissionLookup(api: GitHubApi): PermissionLookup {
       return permissionOfAnswer(answer);
     },
   };
+}
+
+async function loginOf(api: GitHubApi, repo: RepoRef, id: string): Promise<string> {
+  const answer = await api.json({ method: "GET", path: `/user/${id}`, repo });
+  return reqString(reqRecord(answer, "", "GitHub's user"), "login", "GitHub's user");
 }

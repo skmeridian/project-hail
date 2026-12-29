@@ -45,6 +45,8 @@ export class PgPlanAnswers {
       readonly forge: string;
       readonly repoId: string;
       readonly issue: number;
+      /** The ending in the row cannot be read any more, as after an update: this answer takes its place. */
+      readonly replacesEnding?: boolean;
     },
   ): Promise<void> {
     if (Buffer.byteLength(input.raw, "utf8") > MAX_PLAN_ANSWER_BYTES) {
@@ -54,8 +56,8 @@ export class PgPlanAnswers {
       `INSERT INTO plan_answer (run_id, nonce, raw_answer, repaired, final, forge, repo_id, issue)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
        ON CONFLICT (run_id) DO UPDATE SET nonce = EXCLUDED.nonce, raw_answer = EXCLUDED.raw_answer,
-         repaired = EXCLUDED.repaired, final = COALESCE(EXCLUDED.final, plan_answer.final)
-       WHERE (plan_answer.final IS NULL OR plan_answer.nonce = EXCLUDED.nonce) AND plan_answer.forge = EXCLUDED.forge
+         repaired = EXCLUDED.repaired, final = CASE WHEN $9 THEN EXCLUDED.final ELSE COALESCE(EXCLUDED.final, plan_answer.final) END
+       WHERE ($9 OR plan_answer.final IS NULL OR plan_answer.nonce = EXCLUDED.nonce) AND plan_answer.forge = EXCLUDED.forge
          AND plan_answer.repo_id = EXCLUDED.repo_id AND plan_answer.issue = EXCLUDED.issue`,
       [
         input.runId,
@@ -66,6 +68,7 @@ export class PgPlanAnswers {
         input.forge,
         input.repoId,
         input.issue,
+        input.replacesEnding === true,
       ],
     );
     if (saved.rowCount !== 1) throw new Error("plan answer identity changed during storage");

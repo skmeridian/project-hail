@@ -1,13 +1,19 @@
 {
   "item": "Issue look",
-  "level": "not-built",
-  "wired": "no",
+  "level": "unit",
+  "wired": "yes",
   "date": "2026-12-28",
   "evidence": [
-    "src/pipeline/handlers/registry.ts",
+    "src/pipeline/handlers/buildLook.ts",
+    "src/pipeline/handlers/buildFacts.ts",
+    "src/pipeline/build/decidePlan.ts",
+    "src/core/buildSlot.ts",
+    "test/pipeline/handlers/buildLook.test.ts",
+    "test/pipeline/build/decidePlan.test.ts",
+    "test/core/buildItems.dbtest.ts",
     "src/forge/issueLook.ts",
     "test/forge/issueLook.test.ts"
   ],
-  "limits": "No handler. Ingest does not enqueue run.build-look while intake is off. Nothing calls the issue read yet.",
+  "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts. Leaving the planning slot together with the next job is tested with Postgres. The worker registers the handler, but ingest does not enqueue run.build-look while the intake is off, so nothing starts it. Notices are only logged, and the parts of a split are not created.",
   "covers": ["job:run.build-look"]
 }

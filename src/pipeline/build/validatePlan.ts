@@ -64,7 +64,7 @@ const partPaths = (part: PlanAnswer["parts"][number]): string[] => [
 ];
 
 /** The files the plan would change, its tests included. */
-function changedPaths(plan: PlanAnswer): string[] {
+export function changedPlanPaths(plan: PlanAnswer): string[] {
   return [
     ...plan.files,
     ...(plan.test === undefined ? [] : [plan.test.file]),
@@ -75,7 +75,7 @@ function changedPaths(plan: PlanAnswer): string[] {
 /** Every file the plan names, also those it only quotes. */
 export function planPaths(plan: PlanAnswer): string[] {
   return [
-    ...changedPaths(plan),
+    ...changedPlanPaths(plan),
     ...plan.evidence.map(({ file }) => file),
     ...(plan.rule === undefined ? [] : [plan.rule.file]),
   ];
@@ -115,7 +115,7 @@ export function validatePlan(plan: PlanAnswer, host: PlanHostFacts): ValidatedPl
     }
   }
   // A protected file may be quoted; it may not be changed.
-  const protectedPath = changedPaths(plan).some((path) =>
+  const protectedPath = changedPlanPaths(plan).some((path) =>
     host.protectedPaths.some((pattern) => matchesGlob(pattern.toLowerCase(), path.toLowerCase())),
   );
   const top = new Set(plan.files);
@@ -141,7 +141,7 @@ export function validatePlan(plan: PlanAnswer, host: PlanHostFacts): ValidatedPl
     question: { ok: true, value: plan.question !== undefined },
     protectedPath: { ok: true, value: protectedPath },
     lines: { ok: true, value: plan.estimatedLines },
-    files: { ok: true, value: new Set(changedPaths(plan)).size },
+    files: { ok: true, value: new Set(changedPlanPaths(plan)).size },
     parts: {
       ok: true,
       value: plan.parts.map((part) => ({

@@ -33,6 +33,8 @@ function config(mode: "live" | "shadow" = "live") {
 const caps = new Set(["agent", "workspace"] as const);
 
 describe("assertRunAs", () => {
+  // The setting itself is refused elsewhere: accounts, sudo and /etc/passwd are Linux.
+  const linuxOnly = { skip: process.platform !== "linux" };
   it("warns in live mode when run_as is absent and does not refuse", async () => {
     const warnings: string[] = [];
     const bare = parseConfig(minimal({ repos: { "octo-org/widgets": { mode: "live" } } }));
@@ -78,7 +80,7 @@ describe("assertRunAs", () => {
     );
   });
 
-  it("proves the key and the database without sending the password", async () => {
+  it("proves the key and the database without sending the password", linuxOnly, async () => {
     let seen: RunAsProbe | undefined;
     await assertRunAs(config(), {
       capabilities: caps,
@@ -100,7 +102,7 @@ describe("assertRunAs", () => {
           stdout: JSON.stringify({
             readable: [],
             db: "challenged",
-            writable: true,
+            workRoot: "ready",
             protectedHardlinks: true,
           }),
         });
@@ -118,67 +120,75 @@ describe("assertRunAs", () => {
     assert.equal(seen?.writeDir, "/srv/hail/work");
   });
 
-  it("probes the service environment file and host home while excluding the agent home", async () => {
-    let seen: RunAsProbe | undefined;
-    await assertRunAs(config(), {
-      capabilities: caps,
-      warn: () => undefined,
-      platform: "linux",
-      pid: 4242,
-      env: { HAIL_ENV_FILE: "/etc/hail/service.env" },
-      userName: "hail",
-      hailUser: "hail",
-      launcherExists: () => Promise.resolve(true),
-      fileExists: () => Promise.resolve(true),
-      passwdText:
-        "hail:x:1000:1000::/home/hail:/bin/sh\nhail-agent:x:1001:1001::/home/hail-agent:/bin/sh\nother-ai:x:1002:1002::/home/other-ai:/bin/sh\n",
-      probe: (_user, frame) => {
-        seen = frame;
-        return Promise.resolve({
-          code: 0,
-          stdout: JSON.stringify({
-            readable: [],
-            db: "skipped",
-            writable: true,
-            protectedHardlinks: true,
-          }),
-        });
-      },
-    });
-    assert.ok(seen?.paths.includes("/etc/hail/service.env"));
-    assert.ok(seen?.paths.includes("/home/hail"));
-    assert.ok(seen?.paths.includes("/home/hail-agent/.claude") === false);
-    assert.ok(seen?.paths.includes("/home/other-ai/.claude"));
-  });
-
-  it("refuses live mode when the agent can read the key, and names the change", async () => {
-    await assert.rejects(
-      assertRunAs(config(), {
+  it(
+    "probes the service environment file and host home while excluding the agent home",
+    linuxOnly,
+    async () => {
+      let seen: RunAsProbe | undefined;
+      await assertRunAs(config(), {
         capabilities: caps,
         warn: () => undefined,
         platform: "linux",
         pid: 4242,
-        env: {},
-        launcherExists: () => Promise.resolve(true),
-        fileExists: () => Promise.resolve(false),
-        hailUser: "hail",
+        env: { HAIL_ENV_FILE: "/etc/hail/service.env" },
         userName: "hail",
-        nodePath: "/usr/bin/node",
-        launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
-        probe: () =>
-          Promise.resolve({
+        hailUser: "hail",
+        launcherExists: () => Promise.resolve(true),
+        fileExists: () => Promise.resolve(true),
+        passwdText:
+          "hail:x:1000:1000::/home/hail:/bin/sh\nhail-agent:x:1001:1001::/home/hail-agent:/bin/sh\nother-ai:x:1002:1002::/home/other-ai:/bin/sh\n",
+        probe: (_user, frame) => {
+          seen = frame;
+          return Promise.resolve({
             code: 0,
             stdout: JSON.stringify({
-              readable: ["/etc/hail/github-app.pem"],
+              readable: [],
               db: "skipped",
-              writable: true,
+              workRoot: "ready",
               protectedHardlinks: true,
             }),
-          }),
-      }),
-      /mode 0600/u,
-    );
-  });
+          });
+        },
+      });
+      assert.ok(seen?.paths.includes("/etc/hail/service.env"));
+      assert.ok(seen?.paths.includes("/home/hail"));
+      assert.ok(seen?.paths.includes("/home/hail-agent/.claude") === false);
+      assert.ok(seen?.paths.includes("/home/other-ai/.claude"));
+    },
+  );
+
+  it(
+    "refuses live mode when the agent can read the key, and names the change",
+    linuxOnly,
+    async () => {
+      await assert.rejects(
+        assertRunAs(config(), {
+          capabilities: caps,
+          warn: () => undefined,
+          platform: "linux",
+          pid: 4242,
+          env: {},
+          launcherExists: () => Promise.resolve(true),
+          fileExists: () => Promise.resolve(false),
+          hailUser: "hail",
+          userName: "hail",
+          nodePath: "/usr/bin/node",
+          launcherPath: "/opt/hail/dist/runners/process/runAsLauncher.js",
+          probe: () =>
+            Promise.resolve({
+              code: 0,
+              stdout: JSON.stringify({
+                readable: ["/etc/hail/github-app.pem"],
+                db: "skipped",
+                workRoot: "ready",
+                protectedHardlinks: true,
+              }),
+            }),
+        }),
+        /mode 0600/u,
+      );
+    },
+  );
 
   it("refuses shadow mode when the launcher does not exist", async () => {
     const warnings: string[] = [];
@@ -199,29 +209,33 @@ describe("assertRunAs", () => {
     assert.deepEqual(warnings, []);
   });
 
-  it("reports unowned agent-user processes without turning them into a kill action", async () => {
-    const warnings: string[] = [];
-    await assertRunAs(config("shadow"), {
-      capabilities: caps,
-      warn: (text) => warnings.push(text),
-      platform: "linux",
-      pid: 4242,
-      env: {},
-      userName: "hail",
-      launcherExists: () => Promise.resolve(true),
-      fileExists: () => Promise.resolve(false),
-      probe: () =>
-        Promise.resolve({
-          code: 0,
-          stdout: JSON.stringify({
-            readable: [],
-            db: "skipped",
-            writable: true,
-            protectedHardlinks: true,
-            unownedProcesses: 2,
+  it(
+    "reports unowned agent-user processes without turning them into a kill action",
+    linuxOnly,
+    async () => {
+      const warnings: string[] = [];
+      await assertRunAs(config("shadow"), {
+        capabilities: caps,
+        warn: (text) => warnings.push(text),
+        platform: "linux",
+        pid: 4242,
+        env: {},
+        userName: "hail",
+        launcherExists: () => Promise.resolve(true),
+        fileExists: () => Promise.resolve(false),
+        probe: () =>
+          Promise.resolve({
+            code: 0,
+            stdout: JSON.stringify({
+              readable: [],
+              db: "skipped",
+              workRoot: "ready",
+              protectedHardlinks: true,
+              unownedProcesses: 2,
+            }),
           }),
-        }),
-    });
-    assert.match(warnings.join(""), /2 process\(es\).*will not kill/u);
-  });
+      });
+      assert.match(warnings.join(""), /2 process\(es\).*will not kill/u);
+    },
+  );
 });

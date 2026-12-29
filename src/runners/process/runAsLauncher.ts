@@ -20,7 +20,17 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, read, writeSync } from "node:fs";
-import { access, chmod, open, readdir, readFile, lstat, readlink, unlink } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  open,
+  readdir,
+  readFile,
+  lstat,
+  readlink,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
 
@@ -34,9 +44,10 @@ import {
   parseFrame,
   postgresStartup,
   zombieHasLiveThreads,
+  windowsInterop,
   windowsMountPoints,
 } from "./runAs.js";
-import type { RunAsCommand, RunAsFrame } from "./runAs.js";
+import type { RunAsCommand, RunAsFrame, WorkRootProbe } from "./runAs.js";
 
 function readExact(fd: number, n: number): Promise<Buffer> {
   const buf = Buffer.alloc(n);
@@ -471,6 +482,21 @@ async function canRead(file: string): Promise<boolean> {
   return true;
 }
 
+/** Looks at the work root as the agent user. */
+async function probeWorkRoot(dir: string): Promise<WorkRootProbe> {
+  const info = await stat(dir).catch(() => null);
+  if (info?.isDirectory() !== true) return "closed";
+  // An owner can give itself the right to write at any time.
+  if (info.uid === process.getuid?.() || (await canWrite(dir))) return "writable";
+  try {
+    await access(dir, constants.X_OK);
+  } catch {
+    return "closed";
+  }
+  const groups = [process.getegid?.(), ...(process.getgroups?.() ?? [])];
+  return (info.mode & 0o2000) !== 0 && groups.includes(info.gid) ? "ready" : "wrong-group";
+}
+
 async function canWrite(dir: string): Promise<boolean> {
   let info;
   try {
@@ -512,8 +538,17 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-async function openOwnedPath(parentFd: number, name: string, directory: boolean, mode: number) {
-  const target = `/proc/self/fd/${String(parentFd)}/${name}`;
+/** An entry of a held directory. A name is bytes, and need not be valid UTF-8. */
+const entryPath = (fd: number, name: string | Buffer): Buffer =>
+  Buffer.concat([Buffer.from(`/proc/self/fd/${String(fd)}/`), Buffer.from(name)]);
+
+async function openOwnedPath(
+  parentFd: number,
+  name: string | Buffer,
+  directory: boolean,
+  mode: number,
+) {
+  const target = entryPath(parentFd, name);
   const flags =
     constants.O_RDONLY |
     constants.O_NOFOLLOW |
@@ -531,7 +566,7 @@ async function openOwnedPath(parentFd: number, name: string, directory: boolean,
       try {
         const before = await lstat(target).catch(() => null);
         if (before === null || before.isSymbolicLink()) return null;
-        const anchored = `/proc/self/fd/${String(parent.fd)}/${path.basename(target)}`;
+        const anchored = entryPath(parent.fd, name);
         const handle = await open(anchored, flags).catch(() => null);
         if (handle !== null) {
           await handle.close();
@@ -612,7 +647,7 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150));
     }
   }
-  const writable = frame.writeDir === undefined ? "skipped" : await canWrite(frame.writeDir);
+  const workRoot = frame.writeDir === undefined ? "skipped" : await probeWorkRoot(frame.writeDir);
   const protectedHardlinks =
     (await readFile("/proc/sys/fs/protected_hardlinks", "utf8").catch(() => "0")).trim() === "1";
   const launcherGroup = await controlGroup("self");
@@ -634,26 +669,14 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
         if (await canRead(mountPoint)) windowsDriveReadable = true;
       }
     }
-    let interop: string | null = null;
-    for (const file of [
-      "/proc/sys/fs/binfmt_misc/WSLInterop",
-      "/proc/sys/fs/binfmt_misc/WSLInterop-late",
-    ]) {
+    windowsInteropEnabled = await windowsInterop(async (file) => {
       try {
-        interop = await readFile(file, "utf8");
-        break;
+        return await readFile(file, "utf8");
       } catch (error) {
-        if (
-          typeof error === "object" &&
-          error !== null &&
-          "code" in error &&
-          error.code !== "ENOENT"
-        ) {
-          windowsInteropEnabled = null;
-        }
+        if (errorCode(error) === "ENOENT") return null;
+        throw error;
       }
-    }
-    if (interop !== null) windowsInteropEnabled = /^enabled\s*$/mu.test(interop);
+    });
   }
   const groupsText = await readFile("/etc/group", "utf8").catch(() => null);
   const gidsText = await readFile("/proc/self/status", "utf8").catch(() => null);
@@ -702,6 +725,9 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       (parentInfo.mode & 0o1000) !== 0 &&
       parentInfo.uid !== process.getuid?.();
     if (!stickyOwnedByOther && (await canWrite(parent))) writableInstallPaths.push(parent);
+    const info = await lstat(target).catch(() => null);
+    // Only the owner of an entry can replace it in a folder like /tmp.
+    if (info !== null && (info.mode & 0o1000) !== 0 && info.uid !== process.getuid?.()) continue;
     try {
       await access(target, constants.W_OK);
       writableInstallPaths.push(target);
@@ -752,7 +778,7 @@ async function runProbe(frame: Extract<RunAsFrame, { op: "probe" }>): Promise<vo
       JSON.stringify({
         readable,
         db,
-        writable,
+        workRoot,
         protectedHardlinks,
         unownedProcesses,
         unsafeProcessScope,
@@ -787,8 +813,8 @@ async function openOwned(directories: readonly string[]): Promise<void> {
     }
   }
   if (gid === undefined) return;
-  const visit = async (parentFd: number, name: string): Promise<void> => {
-    const target = `/proc/self/fd/${String(parentFd)}/${name}`;
+  const visit = async (parentFd: number, name: string | Buffer): Promise<void> => {
+    const target = entryPath(parentFd, name);
     let info;
     try {
       info = await lstat(target);
@@ -828,10 +854,9 @@ async function openOwned(directories: readonly string[]): Promise<void> {
       ).catch(() => null);
       if (directory === null) return;
       try {
-        for (const entry of await readdir(`/proc/self/fd/${String(directory.fd)}`, {
-          withFileTypes: true,
-        })) {
-          if (!entry.isSymbolicLink()) await visit(directory.fd, entry.name);
+        const listed = `/proc/self/fd/${String(directory.fd)}`;
+        for (const entry of await readdir(listed, { encoding: "buffer" })) {
+          await visit(directory.fd, entry);
         }
       } finally {
         await directory.close();

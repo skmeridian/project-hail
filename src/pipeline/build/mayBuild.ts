@@ -21,6 +21,8 @@ export interface BuildFacts {
   readonly plannedDigest: Read<string | null>;
   /** Parent opt-in for a part, or null when this issue is not a part. */
   readonly parentConsent: Read<{
+    /** Whether the parent issue is open. */
+    readonly open: boolean;
     readonly labelOn: boolean;
     /** The recorded actor of the parent's opt-in, never the child's label actor. */
     readonly appliedBy: AccountRole;
@@ -44,6 +46,8 @@ export type BuildCode =
   | "label-gone"
   | "not-opted-in"
   | "parent-gone"
+  | "parent-closed"
+  | "parent-not-opted-in"
   | "not-a-part"
   | "text-changed"
   | "plan-outdated"
@@ -83,6 +87,7 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
   if (!facts.parentConsent.ok) return notYet("The parent's opt-in could not be read.");
   if (!facts.openPullRequest.ok || facts.openPullRequest.value === "unread")
     return notYet("Whether this issue has a pull request could not be read.");
+  const pullRequest = facts.openPullRequest.value;
   if (!facts.labelOn.ok) return notYet("The build label could not be read.");
   if (!facts.labelOn.value) return notYet("The build label is not on the issue.", "label-gone");
   if (facts.parentConsent.value === null) {
@@ -91,13 +96,18 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
       return notYet("The build label was not set by a maintainer.", "not-opted-in");
   }
   if (facts.parentConsent.value !== null) {
-    if (!facts.parentConsent.value.labelOn && facts.openPullRequest.value === "none")
+    if (!facts.parentConsent.value.open) {
+      const afterClose = judgeChildAfterParentClose({ ok: true, value: pullRequest });
+      if (afterClose.outcome === "wait") return notYet(afterClose.reason);
+      if (afterClose.outcome === "stop") return stopped(afterClose.reason, "parent-closed");
+    }
+    if (!facts.parentConsent.value.labelOn && pullRequest === "none")
       return stopped(
         "The parent opt-in was removed, so this child stops until it has a pull request.",
         "parent-gone",
       );
     if (!maintains(facts.parentConsent.value.appliedBy))
-      return notYet("The maintainer recorded with the parent opt-in could not be read.");
+      return stopped("The parent label was not set by a maintainer.", "parent-not-opted-in");
     if (
       facts.parentConsent.value.childCreatorId !== facts.parentConsent.value.hailAccountId ||
       facts.parentConsent.value.childMarker === "" ||
@@ -122,7 +132,6 @@ export function mayBuild(facts: BuildFacts): BuildRuling {
       "text-changed",
     );
   // Before the plan's age: an open pull request leaves nothing to plan again.
-  const pullRequest = facts.openPullRequest.value;
   if (typeof pullRequest === "object")
     return stopped(
       `This issue already has open pull request #${String(pullRequest.number)}.`,

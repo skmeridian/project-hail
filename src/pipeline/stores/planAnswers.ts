@@ -17,7 +17,12 @@ export function planAnswerStore(answers: Pick<PgPlanAnswers, "get" | "store">): 
         ...(final === null ? {} : { final }),
       };
     },
-    storeRaw: (runId, answer) => answers.store({ ...answer, ...of, runId }),
+    storeRaw: async (runId, answer) => {
+      const row = await answers.get(runId);
+      const replacesEnding =
+        row?.final !== undefined && readEnding(row.final, row.raw, row.nonce) === null;
+      await answers.store({ ...answer, ...of, runId, replacesEnding });
+    },
     storeFinal: async (runId, result) => {
       const row = await answers.get(runId);
       if (row?.raw !== result.raw) {

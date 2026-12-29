@@ -262,7 +262,7 @@ The rule an operator adds, and the line a worker prints when the check fails, is
 hail ALL=(hail-agent) NOPASSWD: /usr/bin/node /opt/hail/dist/runners/process/runAsLauncher.js
 ```
 
-Create the user, the group and the directories, then the rule. `hail` is the account the worker runs as. Both accounts are in `hailwork`. The work root is setgid, so a directory Hail creates stays in that group; Hail then sets mode `02770` on the directories the agent must write. Hail does not change its own umask. The host root stays private except for traversal to that checkout's `git/objects`, whose objects are readable by the agent. Preparing one checkout never changes a sibling checkout's permissions. The checkout stays owned by `hail`, so git's ownership check passes for the host; the agent is told `safe.directory` for that one checkout only, never `*`.
+Create the user, the group and the directories, then the rule. `hail` is the account the worker runs as. Both accounts are in `hailwork`. The work root is setgid, so a directory Hail creates stays in that group; Hail then sets mode `02770` on the directories the agent must write. Hail does not change its own umask. The host root stays private except for traversal to that checkout's `git/objects`, whose objects are readable by the agent. The agent cannot write the work root or the `jobs` and `threads` folders in it, so it cannot replace a folder on the way to a checkout; Hail checks that before each checkout. Preparing one checkout never closes another live checkout, in either workspace mode. The checkout stays owned by `hail`, so git's ownership check passes for the host; the agent is told `safe.directory` for that one checkout only, never `*`.
 
 The systemd example has not been tried under systemd yet. For the `hail-worker@agent` instance only, copy `deploy/systemd/hail-worker-run-as.conf` into its drop-in directory and set its `ReadWritePaths` to the agent user's home and the configured workspace root.
 
@@ -270,7 +270,7 @@ The systemd example has not been tried under systemd yet. For the `hail-worker@a
 groupadd --system hailwork
 useradd --system --create-home --gid hailwork --shell /usr/sbin/nologin hail-agent
 usermod -aG hailwork hail
-install -d -m 2770 -o hail -g hailwork /srv/hail/work
+install -d -m 2750 -o hail -g hailwork /srv/hail/work
 install -d -m 0700 -o hail -g hail /srv/hail/host
 install -d -m 0700 -o hail -g hail /etc/hail
 install -m 0600 -o hail -g hail /etc/hail/hail.env
@@ -284,19 +284,20 @@ EOF
 
 If the launcher cannot determine whether the agent account has a sudo rule of its own, startup refuses. Check with `sudo -n -l` as the agent user and remove any rule that lets it change identity.
 
-With the setting, a worker checks that the agent user cannot read the App key, config, environment file, or configured file-backed secrets (apart from credentials intentionally passed to an agent), and checks database authentication using the configured URL's user name without sending its password. It also requires `/proc/sys/fs/protected_hardlinks` to be `1` and a writable work root. A live worker refuses on failure; shadow mode warns. Runs use umask `0002`; after the marked process group ends, the host asks the launcher to open group access on agent-owned files before it reads or removes them. The janitor repeats that operation before removing a stale workspace and leaves the row registered if it fails. Host Git never sweeps the tree for links; Git treats symlinks as entries, and Hail's own file reads use `plainFile.ts`.
+With the setting, a worker checks that the agent user cannot read the App key, config, environment file, or configured file-backed secrets (apart from credentials intentionally passed to an agent), and checks database authentication using the configured URL's user name without sending its password. It also requires `/proc/sys/fs/protected_hardlinks` to be `1` and a work root that the agent user can walk through but not write, with the setgid bit and a group both accounts are in. No folder above the work root or the host root may be writable for the agent user either. A live worker refuses on failure; shadow mode warns. Runs use umask `0002`; after the marked process group ends, the host asks the launcher to open group access on agent-owned files before it reads or removes them. The janitor repeats that operation before removing a stale workspace and leaves the row registered if it fails. Host Git never sweeps the tree for links; Git treats symlinks as entries, and Hail's own file reads use `plainFile.ts`.
 
-Signing in an agent is optional. A subscription CLI keeps its sign-in in the agent user's home, and an API key is passed only to the agent that needs it, in the frame, not in that home and not on the command line. To sign in, a person can log in as the agent user with a key. `authorized_keys` is owned by root, so the agent cannot add a key. Password login is off.
+Signing in an agent is optional. A subscription CLI keeps its sign-in in a folder that belongs to the agent user, and an API key is passed only to the agent that needs it, in the frame, not in that folder and not on the command line. To sign in, a person can log in as the agent user with a key; the account then needs a login shell (`--shell /bin/bash`). Its key file belongs to root and is outside its home, so the agent cannot add a key. Password login is off.
 
 ```bash
-install -d -m 0755 -o root -g root /home/hail-agent/.ssh
-install -m 0644 -o root -g root /path/to/authorized_keys /home/hail-agent/.ssh/authorized_keys
+install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
+install -m 0644 -o root -g root /path/to/key.pub /etc/ssh/authorized_keys/hail-agent
 ```
 
-`sshd_config`:
+`/etc/ssh/sshd_config.d/hail-agent.conf`:
 
 ```
 Match User hail-agent
+  AuthorizedKeysFile /etc/ssh/authorized_keys/hail-agent
   AuthenticationMethods publickey
   PasswordAuthentication no
 ```

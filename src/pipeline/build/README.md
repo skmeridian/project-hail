@@ -1,6 +1,6 @@
 # pipeline/build
 
-**Responsibility:** pure rules for turning an opted-in issue into a pull request. Nothing calls them.
+**Responsibility:** pure rules for turning an opted-in issue into a pull request. `../handlers/buildLook.ts` calls those up to the plan. Nothing starts that handler yet.
 
 **Allowed dependencies:** `matchesGlob` from `../aiSkip.ts` and Node crypto for stable hashes of long paths. `issueFacts.ts` and `decideLook.ts` also read types and `optInStands` from `src/core/buildItems.ts` and types from `src/forge`. Callers pass plain facts. This folder does not import configuration.
 
@@ -15,6 +15,7 @@
 | `mayStartNext.ts`    | One build at a time, under the cap on open pull requests                                                |
 | `judgePlan.ts`       | Premise, then build, wait, split, ask, propose, question, or stop for a protected path                  |
 | `validatePlan.ts`    | Evidence quotes at the pinned base, confined paths, protected paths, and size bounds                    |
+| `decidePlan.ts`      | Validates a plan, adds host concerns, and maps the existing plan ruling to an issue-row result          |
 | `planFiles.ts`       | Reads the files a plan names from the code host, at the commit it was made for                          |
 | `concerns.ts`        | Rules first, then the agent's questions. Full concerns are stored separately from shortened notice text |
 | `judgeProof.ts`      | Whether a named test proves the change, is exempt by file type, or is not proven here                   |
@@ -24,4 +25,4 @@
 | `judgeAttempt.ts`    | The same failure twice, a cancel, a hold that does not take the slot, and the parts of a split          |
 | `types/results.ts`   | Exhaustive result states for split parts                                                                |
 
-Part links track `nothing left to do` separately from merged work and carry each part's base-move ruling. Push checks include parent consent and bounded waits only for unread facts needed by the current decision; a known stop wins over another unread fact. Label consent follows the approved title and body digest, so restoring that exact text after an outsider edit preserves consent. Long concern paths are hashed for storage and shortened for display. Saved `blocked` and `too-large` work stays until a new round, issue closure or preserved-work retention ends. `../handlers/planRun.ts` and `planTurn.ts` run the planner and keep its paid answers, but no handler calls them and no issue writes occur. See [ADR 0008](../../../docs/decisions/0008-issue-to-pull-request-builder.md).
+Part links track `nothing left to do` separately from merged work and carry each part's base-move ruling. Push checks include parent consent and bounded waits only for unread facts needed by the current decision; a known stop wins over another unread fact. Label consent follows the approved title and body digest, so restoring that exact text after an outsider edit preserves consent. Long concern paths are hashed for storage and shortened for display. Saved `blocked` and `too-large` work stays until a new round, issue closure or preserved-work retention ends. `../handlers/planRun.ts` and `planTurn.ts` run the planner and keep its paid answers. `../handlers/buildFacts.ts` reads the facts of one look. No issue writes occur. See [ADR 0008](../../../docs/decisions/0008-issue-to-pull-request-builder.md).
