@@ -6,7 +6,10 @@
   "evidence": [
     "test/core/statusSnapshot.test.ts",
     "test/web/statusPage.test.ts",
+    "test/web/wire.test.ts",
+    "test/web/signature.test.ts",
+    "test/web/receive.test.ts",
     "test/util/html.test.ts"
   ],
-  "limits": "No command serves or sends the page yet. It shows pull requests and issues with who must act, why and since when, and filters by repository. It has no titles, no history of one entry, no usage, no place in line, and nothing on it can be changed."
+  "limits": "Pure code only: nothing sends, persists or serves an envelope or page. The parser and signature/receive decisions have unit coverage, but there is no hosting receiver, reader authentication, HTTP integration, key storage or end-to-end transport evidence. Each view must be assembled by Hail for its readers; the receiver does not filter foreign repositories. The page still has no titles, entry history, usage, place in line or controls."
 }
