@@ -294,15 +294,8 @@ function textOf(chunks: readonly Buffer[]): string {
 
 function startLauncher(cwd = root): ChildProcess {
   const child = spawn(
-    "/bin/sh",
-    [
-      "-c",
-      'exec "$1" --import "$2" "$3"',
-      "hail-run-as-launcher",
-      process.execPath,
-      path.join(root, "node_modules/tsx/dist/loader.mjs"),
-      launcher,
-    ],
+    process.execPath,
+    ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), launcher],
     { cwd, env: { PATH: "/usr/bin:/bin", LANG: "C" }, stdio: ["pipe", "pipe", "pipe"] },
   );
   child.stdin?.on("error", () => undefined);
