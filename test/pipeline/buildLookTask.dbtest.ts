@@ -111,6 +111,17 @@ describe("the regular look at issues that wait", () => {
     assert.deepEqual(await due(), [2, 1]);
   });
 
+  it("finds an opening row as a leftover or when its retry is due", async () => {
+    await item(21, "opening");
+    assert.deepEqual(await due([WIDGETS]), [21]);
+    await scratch.db.query("DELETE FROM build_item");
+    await item(22, "opening", { tryIn: 10 });
+    assert.deepEqual(await due([WIDGETS]), []);
+    await scratch.db.query("DELETE FROM build_item");
+    await item(23, "opening", { tryIn: -1 });
+    assert.deepEqual(await due([WIDGETS]), [23]);
+  });
+
   it("takes up a build whose job is gone, and a ready issue that waited for its place", async () => {
     const one = [{ ...WIDGETS, maxOpenPrs: 1 }];
     await item(1, "building");

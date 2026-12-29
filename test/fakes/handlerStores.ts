@@ -1,3 +1,4 @@
+import { DEFAULT_STALE_RESERVATION_SECONDS } from "../../src/core/effects.js";
 import { EffectNotSentError, LEFT_FIELD, neverLeft } from "../../src/core/types.js";
 import type { EffectLedger, EffectRecord, EffectState, JsonObject } from "../../src/core/types.js";
 import type { Lease, NewJob, OnceOptions, OnceResult } from "../../src/core/types.js";
@@ -15,6 +16,9 @@ import type {
 type Now = () => Date;
 
 type StoredEffect = Omit<EffectRecord, "readAt">;
+
+/** After this a reservation belongs to a process that is gone. */
+const STALE_RESERVATION_MS = DEFAULT_STALE_RESERVATION_SECONDS * 1000;
 
 /**
  * In-memory {@link EffectLedger}. Keeps the contract's promises: a key runs
@@ -95,7 +99,11 @@ export class MemoryEffectLedger implements EffectLedger {
     head?: string,
   ): Promise<{ reserved: true } | { reserved: false; existing: EffectRecord }> {
     const existing = await this.get(threadKey, kind, key);
-    if (existing !== null) return { reserved: false, existing };
+    // As in the real store, a reservation that nobody went on with is taken over.
+    const stale =
+      existing?.state === "reserved" &&
+      this.now().getTime() - existing.updatedAt.getTime() > STALE_RESERVATION_MS;
+    if (existing !== null && !stale) return { reserved: false, existing };
     this.put(threadKey, kind, key, { head: head ?? null });
     return { reserved: true };
   }

@@ -159,7 +159,17 @@ function openPullOf(
   row: BuildItem | null,
 ): BuildFacts["openPullRequest"] {
   if (pulls === null) return unread;
-  const found = pulls.find(
+  // The one that Hail is opening is no reason against opening it.
+  const own = scope.deps.self(scope.repo.forgeId).accountIds.filter((id) => id !== "");
+  const others =
+    row?.state !== "opening"
+      ? pulls
+      : pulls.filter(
+          ({ ref, author, headBranch, headIsFork }) =>
+            ref.number !== row.pullNumber &&
+            !(!headIsFork && headBranch === row.branch && own.includes(author.id ?? "")),
+        );
+  const found = others.find(
     ({ ref, body }) =>
       ref.number === row?.pullNumber || closesIssue(body, scope.repo, scope.key.issue),
   );

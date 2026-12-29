@@ -32,6 +32,7 @@ export const PLAN = {
 };
 export const BUILD: BuildSettings = {
   ...{ enabled: true, label: "bot:build", maxOpenPrs: 3, attempts: 2, unreadWaitMs: 60 * MINUTE },
+  placeNoticeMs: 120 * MINUTE,
   tags: { approve: "bot:approve", answer: "bot:answer" },
   order: { priorityLabels: ["P0", "P1"], bugLabel: "bug" },
   protectedPaths: [".gitattributes"],

@@ -331,7 +331,7 @@ export interface PlanningPorts {
   /** How a repository builds, or null when it is not configured. */
   buildFor(repo: RepoRef): BuildSettings | null;
   /** What Hail remembers about each issue. */
-  readonly items: Pick<BuildItemStore, "get" | "insert" | "compareAndSet" | "list">;
+  readonly items: Pick<BuildItemStore, "get" | "insert" | "compareAndSet" | "list" | "inFlight">;
   /** Moves an issue out of its planning or building slot and queues the next look, both or neither. */
   leaveSlot(input: LeaveSlot): Promise<boolean>;
 }
@@ -364,6 +364,8 @@ export interface BuildSettings {
   /** The command words that answer Hail on an issue. */
   readonly tags: { readonly approve: string; readonly answer: string };
   readonly unreadWaitMs: number;
+  /** `build.place_notice_after`: how long a finished build waits for a place before a person hears of it. */
+  readonly placeNoticeMs: number;
   readonly protectedPaths: readonly string[];
   readonly concerns: ConcernRules;
   readonly neverDocumentation: readonly string[];

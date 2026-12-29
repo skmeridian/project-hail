@@ -12,7 +12,7 @@ export interface SlotDb {
 export interface LeaveSlot {
   readonly key: BuildItemKey;
   readonly revision: number;
-  readonly from: "planning" | "building";
+  readonly from: "planning" | "building" | "opening";
   readonly to: Exclude<BuildItemState, "planning" | "building">;
   readonly patch?: BuildItemPatch;
   /** The look for the issue that is now next, or null when none is waiting. */

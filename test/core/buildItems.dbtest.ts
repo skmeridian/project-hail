@@ -157,5 +157,33 @@ describe("postgres build items", () => {
     // Said twice: the row has moved on, and there is still one job.
     assert.equal(await leaveSlot(db.db, { ...late, revision: 1 }), false);
     assert.deepEqual(await queued(), ["slot-look-2"]);
+
+    await store.insert({
+      ...row(3),
+      state: "opening",
+      pullNumber: 7,
+      branch: "hail/issue-3",
+      marker: "m",
+    });
+    const opening = {
+      from: "opening" as const,
+      key: row(3),
+      to: "open" as const,
+      next: look(3),
+      enqueueId: "slot-open-3",
+    };
+    assert.equal(await leaveSlot(db.db, { ...opening, revision: 1 }), false);
+    assert.equal((await store.get(row(3)))?.state, "opening");
+    assert.deepEqual(await queued(), ["slot-look-2"]);
+    assert.equal(
+      await leaveSlot(db.db, {
+        ...opening,
+        revision: 0,
+        patch: { nextTryAt: null },
+      }),
+      true,
+    );
+    assert.equal((await store.get(row(3)))?.state, "open");
+    assert.deepEqual(await queued(), ["slot-look-2", "slot-look-3"]);
   });
 });

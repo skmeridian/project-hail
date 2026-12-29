@@ -252,9 +252,10 @@ describe("decideLook", () => {
   it("leaves finished work finished, and an open pull request to its own steps", () => {
     const closed = { kind: "issue", number: 7, state: "closed" } as const;
     for (const state of ["done", "stopped", "opening", "open"] as const) {
-      assert.equal(look({ row: row(state), issue: closed }).kind, "keep", state);
+      const expected = state === "opening" ? "open" : "keep";
+      assert.equal(look({ row: row(state), issue: closed }).kind, expected, state);
       const noLabel = { ...facts, labelOn: yes(false) };
-      assert.equal(look({ row: row(state), facts: noLabel }).kind, "keep", state);
+      assert.equal(look({ row: row(state), facts: noLabel }).kind, expected, state);
     }
   });
 
@@ -330,6 +331,62 @@ describe("decideLook", () => {
     for (const state of ["planning", "building"] as const)
       assert.equal(wantsSlot({ row: row(state) }, NOW), false, state);
     assert.equal(wantsSlot({ row: row("ready") }, NOW), true);
+  });
+
+  it("publishes a matching saved result without spending build attempts or a planning slot", () => {
+    const saved = row("building", {
+      attempts: 99,
+      runsLost: 99,
+      turnsBegun: 99,
+      planDigest: DIGEST,
+      result: { commit: "c".repeat(40), planDigest: DIGEST, base: "b".repeat(40) },
+    });
+    assert.equal(look({ row: saved }).kind, "publish");
+    assert.equal(wantsSlot({ row: saved }, NOW), false);
+    assert.equal(look({ row: { ...saved, held: "needs-person" } }).code, "build-held");
+    const full = look({ row: saved, openCount: yes(3) });
+    assert.equal(full.code, "build-no-place");
+    assert.deepEqual(full.kind === "wait" && full.at, new Date(NOW.getTime() + 10 * 60_000));
+    assert.equal(
+      look({
+        row: {
+          ...saved,
+          result: { commit: "c".repeat(40), planDigest: "d".repeat(64), base: "b".repeat(40) },
+        },
+      }).kind,
+      "keep",
+    );
+  });
+
+  it("counts a saved result only while its pull request is still to come", () => {
+    const result = { commit: "c".repeat(40), planDigest: DIGEST, base: "b".repeat(40) };
+    const others = (state: BuildItem["state"]) =>
+      [3, 4, 5].map((issue) => other({ issue, state, planDigest: DIGEST, result }, null));
+    assert.equal(look({}, others("ready")).code, "build-no-room");
+    for (const state of ["done", "stopped", "open"] as const)
+      assert.equal(look({}, others(state)).kind, "plan", state);
+  });
+
+  it("does not open a pull request for a text that has changed since", () => {
+    const decided = look({ row: row("opening"), facts: planned });
+    assert.equal(decided.kind === "open" && decided.stop?.code, "build-plan-outdated");
+  });
+
+  it("asks the open step to finish an opening row with its current stop attached", () => {
+    const opening = row("opening");
+    assert.deepEqual(look({ row: opening }), {
+      kind: "open",
+      code: "build-opening",
+      sentence: "The saved result is ready to open.",
+      stop: null,
+    });
+    assert.equal(look({ row: opening, facts: { ...facts, labelOn: yes(false) } }).kind, "open");
+    assert.equal(look({ row: { ...opening, held: "needs-person" } }).code, "build-held");
+    assert.equal(look({ row: opening, enabled: false }).kind, "open");
+    assert.equal(look({ row: opening, issue: { kind: "pull" } }).kind, "open");
+    const result = look({ row: opening, facts: { ...facts, labelOn: yes(false) } });
+    assert.equal(result.kind, "open");
+    if (result.kind === "open") assert.equal(result.stop?.code, "build-label-gone");
   });
 
   it("asks after three lost runs or begun turns, but not when the text changed", () => {
@@ -421,7 +478,7 @@ describe("decideLook", () => {
 
   it("has an answer for every state of a row", () => {
     for (const state of Object.keys(STATES) as BuildItem["state"][]) {
-      assert.ok(["keep", "plan", "build"].includes(look({ row: row(state) }).kind), state);
+      assert.ok(["keep", "plan", "build", "open"].includes(look({ row: row(state) }).kind), state);
     }
   });
 });

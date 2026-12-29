@@ -30,6 +30,8 @@ import type { HostGit, WorkspaceLease, WorkspaceManager } from "../../workspace/
 import { HeadMovedError, PushOutcomeUnknownError } from "../../workspace/types.js";
 import { placeCommit } from "../../workspace/unpushedCheckout.js";
 import { readChangeFacts } from "../../workspace/changeFacts.js";
+import { mergeTrees } from "../../workspace/treeMerge.js";
+import { assertSealed } from "../../workspace/agentRepo.js";
 import { isRepoPath } from "./repoPath.js";
 import { pathMatcher } from "../../workspace/glob.js";
 import type { RunFixChecks } from "./fixChecks.js";
@@ -87,7 +89,11 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
     }
   };
 
-  const makeCheckout = (request: BuildCheckoutRequest, lease: WorkspaceLease): BuildCheckout => {
+  const makeCheckout = (
+    request: BuildCheckoutRequest,
+    lease: WorkspaceLease,
+    restoredCommit: string = request.baseSha,
+  ): BuildCheckout => {
     const { workspace } = lease;
     const hostGit = options.hostGitFor(request.repo);
     let accepted: string | null = null;
@@ -227,6 +233,32 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         } catch (error) {
           if (error instanceof PushOutcomeUnknownError) return { kind: "unknown" };
           throw error;
+        }
+      },
+      mergesCleanly: async (tip): Promise<"clean" | "conflict" | "unread"> => {
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(tip)) return "unread";
+        try {
+          await assertSealed(workspace.gitDir, workspace.gitDirSeal);
+          const host = options.forges.get(request.repo.forgeId);
+          const credentials = await host.identity.gitCredentials(request.repo);
+          await options.git.run(
+            ["fetch", "--no-tags", "--no-write-fetch-head", "--", workspace.remoteUrl, tip],
+            {
+              cwd: workspace.hostDir,
+              gitDir: workspace.gitDir,
+              auth: { url: workspace.remoteUrl, ...(credentials === null ? {} : { credentials }) },
+              transfer: true,
+              signal: request.signal,
+            },
+          );
+          const merged = await mergeTrees(
+            options.git,
+            { cwd: workspace.hostDir, gitDir: workspace.gitDir, signal: request.signal },
+            { ours: restoredCommit, theirs: tip, attributesFrom: tip },
+          );
+          return merged.conflictedPaths.length === 0 ? "clean" : "conflict";
+        } catch {
+          return "unread";
         }
       },
       proveTests: async (commit, tests): Promise<readonly BuildTestProof[]> => {
@@ -397,7 +429,7 @@ export function createBuildCheckoutPort(options: BuildCheckoutOptions): BuildChe
         const placed = await placeCommit(options.git, lease.workspace, commit, request.signal);
         // As after the build itself: everything is still compared with the base, not with the result.
         const workspace = { ...placed, headSha: request.baseSha };
-        return makeCheckout(request, { ...lease, workspace });
+        return makeCheckout(request, { ...lease, workspace }, commit);
       } catch (error) {
         await lease.release();
         if (error instanceof BundleDamagedError) return null;

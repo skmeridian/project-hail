@@ -89,6 +89,16 @@ describe("build checkouts", () => {
       });
       assert.equal(log, "Two files (#31)");
       assert.equal((await restored.publish("hail/issue-31", saved)).kind, "already");
+      const before = await restored.head();
+      const beside = await rig.origin.commit("main", { "docs/new.txt": "n\n" }, "beside");
+      assert.equal(await restored.mergesCleanly(beside), "clean");
+      const same = await rig.origin.commit("main", { "src/one.txt": "other\n" }, "the same file");
+      assert.equal(await restored.mergesCleanly(same), "conflict");
+      assert.equal(await restored.mergesCleanly("e".repeat(same.length)), "unread");
+      assert.equal(await restored.head(), before, "the checkout stays as it was");
+      assert.equal(await rig.remoteHead("hail/issue-31"), saved);
+      const status = await rig.root.git.text(["status", "--porcelain"], { cwd: restored.cwd });
+      assert.equal(status, "");
     } finally {
       await restored.release();
     }

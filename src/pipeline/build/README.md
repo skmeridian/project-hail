@@ -9,7 +9,8 @@
 | `facts.ts`           | A fact that was read or was not, and whether an account is a maintainer                                 |
 | `mayBuild.ts`        | Whether one issue may be built, bound to the digest of the title and the body                           |
 | `issueFacts.ts`      | One issue as read from the host, turned into the facts the rules take; unread stays unread              |
-| `decideLook.ts`      | One look at an issue: ignore, keep, wait, stop, store, start a new round, look at another, or plan      |
+| `decideLook.ts`      | One look at an issue: ignore, keep, wait, stop, publish a saved result, open a pull request, or plan    |
+| `pullState.ts`       | Ready-for-review or draft state from the repository review requirement; unread stays draft              |
 | `brief.ts`           | Which comments are instructions from a maintainer author and maintainer last editor                     |
 | `rankBuilds.ts`      | The order of opted-in issues, and which part states unblock, wait or stop dependent parts               |
 | `mayStartNext.ts`    | One build at a time, under the cap on open pull requests                                                |
@@ -22,7 +23,6 @@
 | `planFiles.ts`       | Reads the files a plan names from the code host, at the commit it was made for                          |
 | `concerns.ts`        | Rules first, then the agent's questions. Full concerns are stored separately from shortened notice text |
 | `judgeProof.ts`      | Whether a named test proves the change, is exempt by file type, or is not proven here                   |
-| `judgeBeforePush.ts` | Publish a stored build, wait for a place, stop, check again up to a limit, or record no change          |
 | `judgeRun.ts`        | Whether a run's commits are published, saved work is continued or kept, or that work is released        |
 | `addedModules.ts`    | Finds a relative module reference in test source that resolves to a path added by the build             |
 | `mayClose.ts`        | When the host may write a closing line. The host writes the only reference to an issue                  |

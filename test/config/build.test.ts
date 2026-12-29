@@ -37,7 +37,6 @@ describe("build settings", () => {
     assert.equal(build.max_open_prs, 3);
     assert.equal(build.attempts, 2);
     assert.equal(build.corrections, 2);
-    assert.equal(build.max_rechecks, 2);
     assert.equal(build.max_replans, 2);
     assert.equal(build.unread_wait, "1h");
     assert.equal(build.place_notice_after, "2h");
@@ -65,7 +64,6 @@ describe("build settings", () => {
       withBuild("repo", {
         max_open_prs: 1,
         attempts: 10,
-        max_rechecks: 1,
         max_share: 1,
         max_parts: 20,
         plan_approval: { mode: "always", labels: [] },
@@ -74,7 +72,6 @@ describe("build settings", () => {
     );
     assert.equal(build.max_open_prs, 1);
     assert.equal(build.attempts, 10);
-    assert.equal(build.max_rechecks, 1);
     assert.equal(build.max_share, 1);
     assert.equal(build.max_parts, 20);
     assert.equal(build.plan_approval.mode, "always");
@@ -91,9 +88,7 @@ describe("build settings", () => {
       [{ max_open_prs: 21 }, "defaults.build.max_open_prs", /from 1 to 20/u],
       [{ attempts: 0 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ attempts: 11 }, "defaults.build.attempts", /from 1 to 10/u],
-      [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ corrections: 6 }, "defaults.build.corrections", /from 0 to 5/u],
-      [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ pr_title: "{title}" }, "defaults.build.pr_title", /must contain/u],
       [{ pr_title: "{author} {issue}" }, "defaults.build.pr_title", /only \{title\}/u],
       [{ max_replans: 11 }, "defaults.build.max_replans", /from 0 to 10/u],

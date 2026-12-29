@@ -25,6 +25,9 @@ export interface IssueNoticeInput {
   readonly parentIssue: number | null;
   /** What the builder said; quoted, never followed. */
   readonly resultFacts?: BuildResultFacts | null;
+  /** The pull request of this round, and the branch it is opened from. */
+  readonly pullNumber?: number | null;
+  readonly branch?: string | null;
   readonly partIssues?: readonly {
     readonly number: number;
     readonly issue: number | null;
@@ -102,6 +105,8 @@ function shortPlan(plan: PlanAnswer | null, tags: readonly string[]): string[] {
 }
 
 function heading({ state, reason }: IssueNoticeInput): string {
+  if (reason === "build-open") return "## The pull request is open";
+  if (reason === "build-merged") return "## The pull request was merged";
   if (state === "question") return "## A decision is needed";
   if (state === "done" && reason === "build-split-done") return "## All parts are done";
   if (state === "done") return "## This issue is already done";
@@ -110,6 +115,9 @@ function heading({ state, reason }: IssueNoticeInput): string {
 }
 
 function action(input: IssueNoticeInput): string[] {
+  if (input.reason === "build-open")
+    return ["The review goes on there. To stop it, take Hail's label off the pull request."];
+  if (input.reason === "build-merged") return ["Close this issue if no work remains."];
   if (input.state === "question") {
     if (["build-runs-lost", "build-turns-spent", "build-agent-blocked"].includes(input.reason)) {
       return [
@@ -211,7 +219,7 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
       });
       if (concerns.length > 10) lines.push(`and ${concerns.length - 10} more concerns.`);
     } else lines.push("Concerns: none.");
-  } else if (input.state === "done") {
+  } else if (input.state === "done" && input.reason !== "build-merged") {
     lines.push("", ...shortPlan(input.plan, tags));
   }
   const { resultFacts } = input;
@@ -221,6 +229,13 @@ export function renderIssueNotice(input: IssueNoticeInput): string {
     for (const left of resultFacts.leftOut.slice(0, 5))
       lines.push(">", `> Left out: ${field(left, tags, 300)}`);
   }
+  const { pullNumber = null, branch = null } = input;
+  if (input.reason === "build-open" && pullNumber !== null)
+    lines.push("", `Hail opened #${String(pullNumber)}.`);
+  else if (input.state === "stopped" && pullNumber !== null)
+    lines.push("", `Its pull request is #${String(pullNumber)}. Hail leaves it as it is.`);
+  else if (input.state === "stopped" && branch !== null)
+    lines.push("", `If the branch ${name(branch, 100)} exists, remove it when it is not needed.`);
   const rules = input.state === "stopped" ? (resultFacts?.rules ?? []) : [];
   if (rules.length > 0)
     lines.push(

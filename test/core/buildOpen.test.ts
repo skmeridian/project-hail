@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   buildBranchName,
   buildMarker,
+  availableBuildRound,
   decidePullStart,
   firstBuildRound,
 } from "../../src/core/buildOpen.js";
@@ -32,6 +33,21 @@ describe("opening an issue pull request", () => {
     assert.equal(buildBranchName(7, 2), "hail/issue-7-round-2");
     assert.equal(buildMarker(7, 2), "<!-- hail-build:7:round-2 -->");
     assert.throws(() => buildBranchName(0), TypeError);
+  });
+
+  it("picks the first free round, waits on unread names, and checks no more than 20", async () => {
+    const chosen = await availableBuildRound(7, 4, (name) =>
+      Promise.resolve(name.endsWith("round-6") ? "free" : "taken"),
+    );
+    assert.deepEqual(chosen, { known: true, round: 6 });
+    const unsure = await availableBuildRound(7, 4, () => Promise.resolve("unread"));
+    assert.deepEqual(unsure, { known: false, kind: "unread" });
+    let asked = 0;
+    const used = await availableBuildRound(7, 1, () => {
+      asked += 1;
+      return Promise.resolve("taken");
+    });
+    assert.deepEqual([used, asked], [{ known: false, kind: "used" }, 20]);
   });
 
   it("examines own candidates after foreign marked pulls and waits on unread identity", () => {
