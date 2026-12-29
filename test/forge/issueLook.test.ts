@@ -95,7 +95,7 @@ describe("issue intake", () => {
     });
     assert.deepEqual(
       keys,
-      Array.from({ length: 5 }, () => "octo-org/widgets#7:run.build-look"),
+      Array.from({ length: 5 }, () => "issue:github@1#7:run.build-look"),
     );
     const labeled = normaliseGitHubEvent({
       event: "issues",

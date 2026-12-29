@@ -1,5 +1,5 @@
 import type { JobKind } from "../core/types.js";
-import { formatDedupeKey } from "../util/threadKey.js";
+import { formatDedupeKey, formatIssueThreadKey } from "../util/threadKey.js";
 import { threadKeyFor } from "./types.js";
 import type { NormalisedEvent, RepoRef } from "./types.js";
 
@@ -48,7 +48,7 @@ export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
   if (!Number.isSafeInteger(input.issue) || input.issue <= 0) {
     throw new TypeError("issue number must be a positive integer");
   }
-  const threadKey = threadKeyFor({ repo: input.repo, number: input.issue }, input.defaultForgeId);
+  const threadKey = formatIssueThreadKey(input.repo.forgeId, input.repo.id, input.issue);
   return {
     deliveryId: input.deliveryId,
     event: input.event,
@@ -60,6 +60,11 @@ export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
     dedupeKey: formatDedupeKey(threadKey, BUILD_LOOK_KIND),
     payload: {
       issue: input.issue,
+      // The key the queue knows this repository by, the same as its pull requests have.
+      repoKey: threadKeyFor({ repo: input.repo, number: 1 }, input.defaultForgeId).replace(
+        "#1",
+        "",
+      ),
       ...(input.label === undefined ? {} : { label: input.label }),
     },
   };
