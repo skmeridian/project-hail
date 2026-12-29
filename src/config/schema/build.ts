@@ -53,6 +53,10 @@ const placeNoticeAfter = duration.refine((value) => {
     milliseconds !== null && milliseconds >= 60_000 && milliseconds <= 30 * 24 * 60 * 60 * 1000
   );
 }, "must be from 1m to 30d");
+const unreadWait = duration.refine((value) => {
+  const milliseconds = tryParseDuration(value);
+  return milliseconds !== null && milliseconds >= 5 * 60_000 && milliseconds <= 24 * 60 * 60_000;
+}, "must be from 5m to 24h");
 
 /**
  * Whether a person must approve the plan before a build. `labels` is checked
@@ -148,10 +152,26 @@ export const build = z
      * limit it is published when it still merges cleanly. Nothing calls it yet.
      */
     max_rechecks: countBetween(1, 10).default(2),
+    /** Replans per split part and round when a moved base invalidates its plan. */
+    max_replans: countBetween(0, 10).default(2),
+    /** Maximum wait for a required fact that cannot currently be read. */
+    unread_wait: unreadWait.default("1h"),
     /** Time a stored build waits for a place before one notice. */
     place_notice_after: placeNoticeAfter.default("2h"),
     /** Paths that are never documentation for proof classification, whatever their file type. */
-    never_documentation: globs.max(64, "must name at most 64 paths").default(["**/prompts/**"]),
+    never_documentation: globs
+      .max(64, "must name at most 64 paths")
+      .default([
+        "**/prompts/**",
+        "**/AGENTS.md",
+        "**/CLAUDE.md",
+        "**/GEMINI.md",
+        "**/SKILL.md",
+        "**/.cursorrules",
+        "**/.github/copilot-instructions.md",
+        "**/.claude/**",
+        "**/.cursor/rules/**",
+      ]),
     /**
      * Share of `limits.pr` one plan may use, greater than 0 and at most 1.
      * Nothing calls it yet.

@@ -139,8 +139,9 @@ const notProven = (reason: string): ProofRuling => ({ outcome: "not proven", rea
 const matchesAny = (patterns: readonly string[], file: string): boolean =>
   patterns.some(
     (pattern) =>
-      matchesGlob(pattern, file) ||
-      (pattern.startsWith("**/") && matchesGlob(pattern.slice(3), file)),
+      matchesGlob(pattern.toLowerCase(), file.toLowerCase()) ||
+      (pattern.startsWith("**/") &&
+        matchesGlob(pattern.slice(3).toLowerCase(), file.toLowerCase())),
   );
 
 function baseName(file: string): string {

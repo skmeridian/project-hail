@@ -1366,9 +1366,21 @@
         "max_open_prs": { "default": 3, "type": "integer", "minimum": 1, "maximum": 20 },
         "attempts": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
         "max_rechecks": { "default": 2, "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_replans": { "default": 2, "type": "integer", "minimum": 0, "maximum": 10 },
+        "unread_wait": { "default": "1h", "$ref": "#/$defs/__schema3" },
         "place_notice_after": { "default": "2h", "$ref": "#/$defs/__schema3" },
         "never_documentation": {
-          "default": ["**/prompts/**"],
+          "default": [
+            "**/prompts/**",
+            "**/AGENTS.md",
+            "**/CLAUDE.md",
+            "**/GEMINI.md",
+            "**/SKILL.md",
+            "**/.cursorrules",
+            "**/.github/copilot-instructions.md",
+            "**/.claude/**",
+            "**/.cursor/rules/**"
+          ],
           "maxItems": 64,
           "$ref": "#/$defs/__schema61"
         },

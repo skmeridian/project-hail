@@ -37,8 +37,20 @@ describe("build settings", () => {
     assert.equal(build.max_open_prs, 3);
     assert.equal(build.attempts, 2);
     assert.equal(build.max_rechecks, 2);
+    assert.equal(build.max_replans, 2);
+    assert.equal(build.unread_wait, "1h");
     assert.equal(build.place_notice_after, "2h");
-    assert.deepEqual(build.never_documentation, ["**/prompts/**"]);
+    assert.deepEqual(build.never_documentation, [
+      "**/prompts/**",
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "**/GEMINI.md",
+      "**/SKILL.md",
+      "**/.cursorrules",
+      "**/.github/copilot-instructions.md",
+      "**/.claude/**",
+      "**/.cursor/rules/**",
+    ]);
     assert.equal(build.max_share, 0.5);
     assert.equal(build.max_parts, 5);
     assert.deepEqual(build.order.priorities, ["P0", "P1", "P2", "P3"]);
@@ -79,6 +91,9 @@ describe("build settings", () => {
       [{ attempts: 11 }, "defaults.build.attempts", /from 1 to 10/u],
       [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
+      [{ max_replans: 11 }, "defaults.build.max_replans", /from 0 to 10/u],
+      [{ unread_wait: "4m" }, "defaults.build.unread_wait", /from 5m to 24h/u],
+      [{ unread_wait: "25h" }, "defaults.build.unread_wait", /from 5m to 24h/u],
       [{ place_notice_after: "31d" }, "defaults.build.place_notice_after", /from 1m to 30d/u],
       [{ place_notice_after: "0s" }, "defaults.build.place_notice_after", /duration/u],
       [

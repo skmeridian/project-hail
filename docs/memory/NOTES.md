@@ -17,6 +17,8 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 ### Current state
 
 - [ADR 0008](../decisions/0008-issue-to-pull-request-builder.md) is accepted, and its pure rules are in `src/pipeline/build`: who may start, the order, the plan and its approval, a split and its parts, the checks before a push, the proof, and closing. Nothing calls them, and every `build` setting still has no effect.
+- The pure decisions now cover parent consent and child closure, bounded replanning, unread fact waits, exact-digest approval checks, full concern storage with shortened display, and terminal part result states. `build.max_replans` and `build.unread_wait` are in configuration and generated schema.
+- Split dependency waits use the same exhaustive states as part rulings. Comment instructions require both a maintainer author and maintainer last editor. Saved blocked or too-large work uses `retention.preserved_work` and remains until a new round, issue closure or expiry.
 
 ### Next steps
 

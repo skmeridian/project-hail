@@ -1,5 +1,6 @@
 import { atMillis, maintains, sameLabel } from "./facts.js";
 import type { AccountRole, Read } from "./facts.js";
+import type { PartOutcome } from "./types/results.js";
 
 /** A label on an issue, and who applied it. */
 export interface AppliedLabel {
@@ -13,15 +14,8 @@ export interface AppliedLabel {
  */
 export interface WaitFor {
   readonly number: number;
-  /**
-   * Whether that issue is still open. Used only when `merged` was not read.
-   * A part waits for the merge, which the host passes from its own rows.
-   */
-  readonly open: Read<boolean>;
-  /** Whether its pull request has merged, from our own rows. */
-  readonly merged?: Read<boolean>;
-  /** It failed, or it was closed without a merge. The rest then stops. */
-  readonly failed?: Read<boolean>;
+  /** The same state judgeParts records for its dependency. */
+  readonly state: Read<PartOutcome>;
 }
 
 /** A person's place for one issue. A later website writes it. It is not built. */
@@ -158,11 +152,24 @@ function cycleNumbers(items: readonly RankItem[]): ReadonlySet<number> {
 
 /** An edge in a wait circle. A failed part is a stop, not a wait. */
 function blocksCycle(wait: WaitFor): boolean {
-  const failed = wait.failed;
-  if (failed !== undefined && failed.ok && failed.value) return false;
-  const merged = wait.merged;
-  if (merged !== undefined) return merged.ok && !merged.value;
-  return wait.open.ok && wait.open.value;
+  if (!wait.state.ok) return false;
+  switch (wait.state.value) {
+    case "done":
+    case "stop":
+    case "no-change/partial":
+    case "blocked":
+    case "too-large":
+      return false;
+    case "build":
+    case "plan again":
+    case "check again":
+    case "wait":
+      return true;
+    default: {
+      const exhaustive: never = wait.state.value;
+      return exhaustive;
+    }
+  }
 }
 
 function waitReason(
@@ -177,30 +184,31 @@ function waitReason(
   if (issueNumber(item.number) && cycled.has(item.number)) {
     return { text: `It waits for issue ${named}, and that wait goes in a circle.`, stops: false };
   }
-  if (wait.failed !== undefined) {
-    if (!wait.failed.ok) return { text: `Issue ${named} could not be read.`, stops: false };
-    if (wait.failed.value) {
+  if (!wait.state.ok) return { text: `Issue ${named} could not be read.`, stops: false };
+  switch (wait.state.value) {
+    case "done":
+      return null;
+    case "stop":
+    case "no-change/partial":
+    case "blocked":
+    case "too-large":
       return {
-        text: `Issue ${named} failed or was closed without a merge, so the rest stops.`,
+        text: `Issue ${named} ended ${wait.state.value}, so the rest stops.`,
         stops: true,
       };
-    }
-  }
-  if (wait.merged !== undefined) {
-    if (!wait.merged.ok) return { text: `Issue ${named} could not be read.`, stops: false };
-    if (!wait.merged.value) {
+    case "build":
+    case "plan again":
+    case "check again":
+    case "wait":
       return {
-        text: `It waits for the pull request of issue ${named} to merge, and it does not block the issues behind it.`,
+        text: `It waits for issue ${named}, which is not done yet, and it does not block the issues behind it.`,
         stops: false,
       };
+    default: {
+      const exhaustive: never = wait.state.value;
+      return exhaustive;
     }
-    return null;
   }
-  if (!wait.open.ok)
-    return { text: `It waits for issue ${named}, which could not be read.`, stops: false };
-  if (wait.open.value)
-    return { text: `It waits for issue ${named}, which is still open.`, stops: false };
-  return null;
 }
 
 /** A held issue carries its reason and is not startable. A bad reason is unreadable. */

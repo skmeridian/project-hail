@@ -26,7 +26,7 @@ export interface ClosePart {
 export interface CloseFacts {
   /** Missing, timed out and crashed are `ok: false`. Only the two words count. */
   readonly completion: Read<Completion>;
-  /** Only `built` and `no-change` may close. The host does not infer this. */
+  /** Only `built` may close. The host does not infer this. */
   readonly outcome: Read<RunOutcome>;
   /** Work the build left out. An empty list is required. */
   readonly leftOut: Read<readonly string[]>;
@@ -72,6 +72,7 @@ function otherPartsDone(parts: readonly ClosePart[]): CloseRuling | null {
     );
   }
   for (const part of parts) {
+    if (part.nothingLeft.ok && part.nothingLeft.value) continue;
     if (
       !part.completion.ok ||
       part.completion.value !== "full" ||
@@ -107,9 +108,7 @@ export function mayClose(facts: CloseFacts): CloseRuling {
     return refers("The completion is partial, so the host writes that this refers to the issue.");
   }
   if (!facts.outcome.ok || !CLOSING.includes(facts.outcome.value)) {
-    return refers(
-      "The outcome is not built or no-change, so the host writes that this refers to the issue.",
-    );
+    return refers("The outcome is not built, so the host writes that this refers to the issue.");
   }
   if (!facts.leftOut.ok || facts.leftOut.value.length !== 0) {
     return refers("Work was left out, so the host writes that this refers to the issue.");

@@ -15,9 +15,10 @@
     "src/pipeline/build/judgeRun.ts",
     "src/pipeline/build/mayClose.ts",
     "src/pipeline/build/judgeAttempt.ts",
+    "src/pipeline/build/types/results.ts",
     "test/pipeline/build/rules.test.ts",
     "test/pipeline/build/gates.test.ts",
     "test/config/build.test.ts"
   ],
-  "limits": "Unit-tested pure rules and configuration. Covers approval-bound plans, consent history rulings, split completion, proof path classification, total attempts, push-time repository/issue/cancel checks, and time-based waiting. Nothing calls the rules. No issue is read and no pull request is created."
+  "limits": "Unit-tested pure rules and configuration. Covers exact-digest approval, consent history rulings, split completion and dependency states, comment author and last-editor provenance, proof path classification, total attempts, push-time repository/issue/cancel checks, unread waits, and retained saved work. Nothing calls the rules. No issue is read and no pull request is created."
 }

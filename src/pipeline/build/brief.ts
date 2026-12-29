@@ -6,6 +6,11 @@ export interface BriefComment {
   /** The code host's id for the comment. Not its text. */
   readonly id: string;
   readonly by: Read<AccountRole>;
+  /** Whether it was never edited, or who made its last edit. */
+  readonly lastEditor:
+    | { readonly state: "never edited" }
+    | { readonly state: "account"; readonly account: Read<AccountRole> }
+    | { readonly state: "unread" };
   /** Whether the host put this comment in the brief. */
   readonly included: boolean;
 }
@@ -42,9 +47,14 @@ export function commentBrief(comments: readonly BriefComment[]): BriefRuling {
       continue;
     }
     seen.add(comment.id);
-    const maintainer = comment.by.ok && maintains(comment.by.value);
-    if (!maintainer) {
-      if (!comment.by.ok) leftOut.push(comment.id);
+    const authorMaintainer = comment.by.ok && maintains(comment.by.value);
+    const editorMaintainer =
+      comment.lastEditor.state === "never edited" ||
+      (comment.lastEditor.state === "account" &&
+        comment.lastEditor.account.ok &&
+        maintains(comment.lastEditor.account.value));
+    if (!authorMaintainer || !editorMaintainer) {
+      if (!comment.by.ok || authorMaintainer) leftOut.push(comment.id);
       continue;
     }
     if (comment.included) instructions.push(comment.id);

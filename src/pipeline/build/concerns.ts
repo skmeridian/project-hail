@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { matchesGlob } from "../aiSkip.js";
 import { isDigest, sameLabel } from "./facts.js";
 import type { Read } from "./facts.js";
@@ -49,12 +50,14 @@ export interface FoundConcern {
 /** What the host does with the concerns. Clear means there were none. */
 export interface ConcernRuling {
   readonly outcome: "clear" | "question" | "held";
+  /** Full concern set retained for approval storage and exact comparisons. */
   readonly concerns: readonly FoundConcern[];
+  /** Bounded list for a human facing notice. */
+  readonly displayConcerns: readonly FoundConcern[];
   readonly reason: string;
 }
 
 const SCAN = 1000;
-const CAP = 32;
 
 const unreadConcern = (about: string, reason: string): FoundConcern => ({
   source: "rule",
@@ -82,19 +85,31 @@ function approvedConcerns(facts: ConcernFacts): PlanApproval["concerns"] | null 
   const { digest, concerns } = facts.approved.value;
   if (!cleanDigest(facts.planDigest.value) || !cleanDigest(digest)) return null;
   if (facts.planDigest.value !== digest) return null;
-  const broken = concerns.some(
-    ({ text, kind }) =>
-      text !== text.trim() || text.length > 200 || /[\r\n]/u.test(text) || kind === "unread",
-  );
-  if (broken) return null;
-  return concerns;
+  return concerns.filter(({ text, kind }) => {
+    if (kind === "unread" || text === "" || text !== text.trim() || /[\r\n]/u.test(text))
+      return false;
+    if (text.length <= 200) return true;
+    return kind === "path" && /^sha256:[0-9a-f]{64}$/u.test(text);
+  });
+}
+
+/** Stable storage representation; long paths are hashed to fit the record. */
+export function storedConcern(item: FoundConcern): PlanApproval["concerns"][number] {
+  const text =
+    item.kind === "path" && item.about.length > 200
+      ? `sha256:${createHash("sha256").update(item.about.toLowerCase(), "utf8").digest("hex")}`
+      : item.about;
+  return { kind: item.kind, text };
 }
 
 function alreadyHad(concerns: PlanApproval["concerns"], item: FoundConcern): boolean {
   return (
     item.kind !== "unread" &&
     concerns.some(
-      (saved) => saved.kind === item.kind && saved.text.toLowerCase() === item.about.toLowerCase(),
+      (saved) =>
+        saved.kind === item.kind &&
+        (saved.text.toLowerCase() === item.about.toLowerCase() ||
+          (item.kind === "path" && saved.text === storedConcern(item).text)),
     )
   );
 }
@@ -211,34 +226,44 @@ export function concerns(rules: ConcernRules, facts: ConcernFacts): ConcernRulin
 
   const pendingAll =
     approval === null ? found : found.filter((item) => !alreadyHad(approval, item));
-  const pending =
-    pendingAll.length > CAP
+  const pending = pendingAll;
+  const shown = pending.map((item) =>
+    item.about.length > 120 ? { ...item, about: `${item.about.slice(0, 117)}…` } : item,
+  );
+  const displayConcerns =
+    shown.length > 32
       ? [
-          ...pendingAll.slice(0, CAP - 1),
-          unreadConcern("more", "More concerns match than this list holds."),
+          ...shown.slice(0, 31),
+          unreadConcern("more", "More concerns match; the full list is stored separately."),
         ]
-      : pendingAll;
+      : shown;
   if (pending.length === 0) {
     if (approval === null) {
-      return { outcome: "clear", concerns: [], reason: "Nothing here needs a question first." };
+      return {
+        outcome: "clear",
+        concerns: [],
+        displayConcerns: [],
+        reason: "Nothing here needs a question first.",
+      };
     }
     const reason =
       facts.when === "plan"
         ? "A maintainer approved this plan, so the concerns are clear."
         : "The approved plan already had these concerns, so nothing new holds the pull request.";
-    return { outcome: "clear", concerns: [], reason };
+    return { outcome: "clear", concerns: [], displayConcerns: [], reason };
   }
   if (facts.when === "built") {
     const reason =
       approval === null
         ? "A concern remains, so the pull request is created held."
         : "A concern the approved plan did not already have remains, so the pull request is created held.";
-    return { outcome: "held", concerns: pending, reason };
+    return { outcome: "held", concerns: pending, displayConcerns, reason };
   }
   const missed = pending.find((concern) => concern.kind === "unread");
   return {
     outcome: "question",
     concerns: pending,
+    displayConcerns,
     reason: missed?.reason ?? "A concern comes first, so this is a question.",
   };
 }

@@ -1,4 +1,7 @@
 import type { Read } from "./facts.js";
+import type { PlanBaseRuling } from "./judgePlan.js";
+import type { PartOutcome, PartResultState } from "./types/results.js";
+export type { PartOutcome, PartResultState } from "./types/results.js";
 
 /** What the host knows about one attempt, a hold, or a cancel. */
 export interface AttemptFacts {
@@ -127,10 +130,11 @@ export interface PartLink {
   readonly failed: Read<boolean>;
   /** Plan premise already-done with evidence, or completed no-change/full. */
   readonly nothingLeft: Read<boolean>;
+  /** The ruling for this part's own plan when the base moved. */
+  readonly planOnBaseMove: Read<PlanBaseRuling>;
+  /** The recorded result of this part's latest run, `none` before the first. */
+  readonly result: Read<PartResultState>;
 }
-
-/** What the host does with one part. A stored build is not built again. */
-export type PartOutcome = "build" | "plan again" | "check again" | "wait" | "stop" | "done";
 
 /** One part's ruling. `notice` is true for the one stop that tells a person. */
 export interface PartRuling {
@@ -145,15 +149,12 @@ const issueNumber = (value: number): boolean => Number.isSafeInteger(value) && v
 
 /**
  * Walks the parts in order. A part waits for the merge of the earlier part.
- * Each part that is not built yet is planned again when the base has moved.
- * A stored build is checked again, not built again. A part that failed, or
- * was closed without a merge, stops the rest with one notice. Nothing calls
- * this yet.
+ * Each unbuilt part follows its own base-move plan ruling. A stored build is
+ * checked again only when that ruling asks for it. A partial no-change,
+ * blocked or too-large result stops the rest with one notice. A part that
+ * cannot be read waits, and nothing behind it is built.
  */
-export function judgeParts(
-  parts: readonly PartLink[],
-  baseMoved: Read<boolean>,
-): readonly PartRuling[] {
+export function judgeParts(parts: readonly PartLink[]): readonly PartRuling[] {
   const rulings: PartRuling[] = [];
   let rest: "go" | "wait" | "stop" = "go";
   let waitFor = 0;
@@ -168,21 +169,71 @@ export function judgeParts(
       rulings.push({ number: part.number, outcome: "stop", notice, blocks: false, reason });
       if (notice) noticed = true;
     };
+    if (!issueNumber(part.number)) {
+      rest = "stop";
+      stopHere(`Part ${named} has no valid issue number, so the rest stops.`);
+      continue;
+    }
     if (
-      !issueNumber(part.number) ||
       !part.failed.ok ||
       !part.merged.ok ||
       !part.built.ok ||
-      !part.nothingLeft.ok
+      !part.nothingLeft.ok ||
+      !part.result.ok
     ) {
-      rest = "stop";
-      stopHere(`Part ${named} could not be read, so the rest stops.`);
+      rulings.push({
+        number: part.number,
+        outcome: rest === "stop" ? "stop" : "wait",
+        notice: false,
+        blocks: false,
+        reason:
+          rest === "stop"
+            ? "An earlier part failed or was closed without a merge, so the rest stops."
+            : `Part ${named} could not be read yet, so nothing is built and it is read again.`,
+      });
+      if (rest === "go") {
+        rest = "wait";
+        waitFor = part.number;
+      }
       continue;
     }
     if (part.failed.value) {
       rest = "stop";
       stopHere(`Issue ${named} failed or was closed without a merge, so the rest stops.`);
       continue;
+    }
+    switch (part.result.value) {
+      case "none":
+      case "built":
+        break;
+      case "no-change/full":
+        rulings.push({
+          number: part.number,
+          outcome: "done",
+          notice: false,
+          blocks: false,
+          reason: "The part ended no-change with full completion, so nothing is left to do.",
+        });
+        continue;
+      case "no-change/partial":
+      case "blocked":
+      case "too-large": {
+        rest = "stop";
+        const notice = !noticed;
+        rulings.push({
+          number: part.number,
+          outcome: part.result.value,
+          notice,
+          blocks: false,
+          reason: `Part ${named} ended ${part.result.value}, so the rest stops.`,
+        });
+        if (notice) noticed = true;
+        continue;
+      }
+      default: {
+        const exhaustive: never = part.result.value;
+        return exhaustive;
+      }
     }
     if (part.nothingLeft.value) {
       rulings.push({
@@ -224,7 +275,7 @@ export function judgeParts(
       });
       continue;
     }
-    if (!baseMoved.ok) {
+    if (!part.planOnBaseMove.ok) {
       rulings.push({
         number: part.number,
         outcome: "wait",
@@ -237,19 +288,18 @@ export function judgeParts(
       continue;
     }
     if (part.built.value) {
-      const outcome = baseMoved.value ? "check again" : "wait";
-      const reason = baseMoved.value
-        ? "The base moved, so the stored build is checked again and is not built again."
-        : "It is already built, so it waits to merge and is not built again.";
+      const outcome = part.planOnBaseMove.value.outcome === "plan again" ? "check again" : "wait";
+      const reason =
+        outcome === "check again"
+          ? "The plan ruling says the moved base needs another check; the stored build is not built again."
+          : "It is already built, so it waits to merge and is not built again.";
       rulings.push({ number: part.number, outcome, notice: false, blocks: false, reason });
       rest = "wait";
       waitFor = part.number;
       continue;
     }
-    const outcome = baseMoved.value ? "plan again" : "build";
-    const reason = baseMoved.value
-      ? "The base moved, so this part is planned again on the new base."
-      : "This part can be built.";
+    const outcome = part.planOnBaseMove.value.outcome === "plan again" ? "plan again" : "build";
+    const reason = part.planOnBaseMove.value.reason;
     rulings.push({ number: part.number, outcome, notice: false, blocks: false, reason });
     rest = "wait";
     waitFor = part.number;

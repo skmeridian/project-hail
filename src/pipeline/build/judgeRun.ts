@@ -19,12 +19,22 @@ export interface RunFacts {
    * as already continued, so it is not continued again.
    */
   readonly continued: Read<boolean>;
+  /** Whether the issue is still open. An unread answer keeps saved work. */
+  readonly issueOpen: Read<boolean>;
+  /** A new round of this issue has started. */
+  readonly newRound: Read<boolean>;
+  /** When the saved patch was first preserved. */
+  readonly savedAt: Read<number>;
+  /** Current time and the existing `retention.preserved_work` duration, in ms. */
+  readonly now: Read<number>;
+  readonly preservedWorkMs: number;
 }
 
 /** What happens to the commits and the saved work. `publish` is only for `built`. */
 export type RunRuling =
   | { readonly outcome: "publish"; readonly reason: string }
   | { readonly outcome: "continue"; readonly reason: string }
+  | { readonly outcome: "keep"; readonly reason: string }
   | { readonly outcome: "release"; readonly reason: string }
   /** No result to go by. `mayResume` decides about the saved work. */
   | { readonly outcome: "no result"; readonly reason: string };
@@ -67,6 +77,30 @@ export function judgeRun(facts: RunFacts): RunRuling {
     return {
       outcome: "continue",
       reason: `The run ended ${outcome} and that reason is gone, so the saved work is continued once.`,
+    };
+  }
+  if (outcome === "blocked" || outcome === "too-large") {
+    if (facts.continued.ok && facts.continued.value)
+      return release("The saved work was already continued once, so it is released.");
+    // A retention time that makes no sense never deletes work.
+    const expired =
+      Number.isSafeInteger(facts.preservedWorkMs) &&
+      facts.preservedWorkMs >= 0 &&
+      facts.now.ok &&
+      facts.savedAt.ok &&
+      Number.isFinite(facts.now.value) &&
+      Number.isFinite(facts.savedAt.value) &&
+      facts.now.value - facts.savedAt.value >= facts.preservedWorkMs;
+    if (facts.issueOpen.ok && !facts.issueOpen.value)
+      return release("The issue is closed, so its saved work is released.");
+    if (facts.newRound.ok && facts.newRound.value)
+      return release("A new issue round started, so the previous saved work is released.");
+    if (expired)
+      return release("The preserved-work retention time ended, so the saved work is released.");
+    return {
+      outcome: "keep",
+      reason:
+        "The run ended blocked or too-large, so its saved work is kept until a new round, issue closure, or the preserved-work retention limit.",
     };
   }
   return release(

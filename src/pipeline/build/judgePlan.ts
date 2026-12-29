@@ -66,15 +66,19 @@ export interface PlanRules {
   };
 }
 
-/** What changed on the base since an approved plan was made. */
+/** What changed on the base since a stored plan was made. */
 export interface PlanBaseFacts {
   readonly moved: Read<boolean>;
-  /** Whether this plan required a person's approval under repository rules. */
-  readonly neededApproval: Read<boolean>;
+  /** Whether approval of this exact digest is recorded: null means none. */
+  readonly approval: Read<{ readonly digest: string } | null>;
+  readonly digest: Read<string>;
   /** Whether the evidence quoted by the plan is unchanged on the new base. */
   readonly evidenceUnchanged: Read<boolean>;
   /** Named plan files that changed on the new base. */
   readonly changedNamedFiles: Read<readonly string[]>;
+  /** Replans already used for this round, and the configured cap. */
+  readonly replans: number;
+  readonly maxReplans: number;
 }
 
 /** Whether the stored plan may be kept after the base moves. */
@@ -82,7 +86,7 @@ export type PlanBaseRuling =
   | { readonly outcome: "keep"; readonly reason: string }
   | { readonly outcome: "plan again"; readonly reason: string };
 
-/** Re-plan when a moved base makes approval evidence or named files stale. */
+/** Keep unchanged plans and bound replanning when a moved base invalidates one. */
 export function judgePlanOnBaseMove(facts: PlanBaseFacts): PlanBaseRuling {
   if (!facts.moved.ok)
     return {
@@ -91,42 +95,47 @@ export function judgePlanOnBaseMove(facts: PlanBaseFacts): PlanBaseRuling {
     };
   if (!facts.moved.value)
     return { outcome: "keep", reason: "The base did not move, so the plan is kept." };
-  if (!facts.neededApproval.ok || !facts.neededApproval.value) {
+  const approvalMatches =
+    facts.approval.ok &&
+    facts.digest.ok &&
+    facts.approval.value !== null &&
+    isDigest(facts.approval.value.digest) &&
+    isDigest(facts.digest.value) &&
+    facts.approval.value.digest === facts.digest.value;
+  const evidenceChanged = !facts.evidenceUnchanged.ok || !facts.evidenceUnchanged.value;
+  const filesChanged = !facts.changedNamedFiles.ok || facts.changedNamedFiles.value.length > 0;
+  if (!evidenceChanged && !filesChanged)
     return {
-      outcome: "plan again",
-      reason: facts.neededApproval.ok
-        ? "The base moved and this plan did not need approval, so the plan is made again."
-        : "The base moved and whether the plan needed approval could not be read, so the plan is made again.",
-    };
-  }
-  if (!facts.evidenceUnchanged.ok)
-    return {
-      outcome: "plan again",
+      outcome: "keep",
       reason:
-        "The base moved and the plan evidence could not be checked, so the plan is made again and needs fresh approval.",
+        "The base moved, but the plan evidence and every named file are unchanged, so the plan is kept.",
     };
-  if (!facts.evidenceUnchanged.value)
+  if (
+    !Number.isSafeInteger(facts.replans) ||
+    facts.replans < 0 ||
+    !Number.isSafeInteger(facts.maxReplans) ||
+    facts.maxReplans < 0 ||
+    facts.maxReplans > 10
+  )
     return {
       outcome: "plan again",
+      reason: "The replan limit could not be read, so the plan is made again.",
+    };
+  if (facts.replans >= facts.maxReplans)
+    return {
+      outcome: "keep",
       reason:
-        "The base moved and the plan evidence changed, so the plan is made again and needs fresh approval.",
+        "The replan limit is reached, so the build runs on the base the last plan was made for and the check before push handles the move.",
     };
-  if (!facts.changedNamedFiles.ok)
+  if (filesChanged) {
     return {
       outcome: "plan again",
-      reason:
-        "The base moved and the plan's named files could not be checked, so the plan is made again and needs fresh approval.",
-    };
-  if (facts.changedNamedFiles.value.length > 0) {
-    return {
-      outcome: "plan again",
-      reason: `The base moved and a named plan file changed (${facts.changedNamedFiles.value.join(", ")}), so the plan is made again and needs fresh approval.`,
+      reason: `The base moved and a named plan file changed (${facts.changedNamedFiles.ok ? facts.changedNamedFiles.value.join(", ") : "unreadable"}), so the plan is made again${approvalMatches ? " and needs fresh approval" : ""}.`,
     };
   }
   return {
-    outcome: "keep",
-    reason:
-      "The base moved, but the plan evidence and every named file are unchanged, so the approved plan is kept.",
+    outcome: "plan again",
+    reason: `The base moved and the plan evidence ${facts.evidenceUnchanged.ok ? "changed" : "could not be checked"}, so the plan is made again${approvalMatches ? " and needs fresh approval" : ""}.`,
   };
 }
 

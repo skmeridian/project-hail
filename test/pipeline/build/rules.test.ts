@@ -5,7 +5,7 @@ import type { AccountRole, HeldRole, Read } from "../../../src/pipeline/build/fa
 import { isDigest } from "../../../src/pipeline/build/facts.js";
 import { judgePlan, judgePlanOnBaseMove } from "../../../src/pipeline/build/judgePlan.js";
 import type { PlanFacts, PlanRuling, PlanRules } from "../../../src/pipeline/build/judgePlan.js";
-import { mayBuild } from "../../../src/pipeline/build/mayBuild.js";
+import { judgeChildAfterParentClose, mayBuild } from "../../../src/pipeline/build/mayBuild.js";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
 import { mayStartNext } from "../../../src/pipeline/build/mayStartNext.js";
 import { rankBuilds } from "../../../src/pipeline/build/rankBuilds.js";
@@ -16,6 +16,7 @@ import type {
   RankItem,
   WaitFor,
 } from "../../../src/pipeline/build/rankBuilds.js";
+import type { PartOutcome } from "../../../src/pipeline/build/types/results.js";
 
 const known = <T>(value: T): Read<T> => ({ ok: true, value });
 const unread = <T>(): Read<T> => ({ ok: false });
@@ -35,7 +36,7 @@ function facts(over: Partial<BuildFacts> = {}): BuildFacts {
     optInHistory: known({ state: "stands", digest: "digest" }),
     plannedDigest: known(null),
     parentConsent: known(null),
-    openPullRequest: known(false),
+    openPullRequest: known("none"),
     ...over,
   };
 }
@@ -85,8 +86,15 @@ describe("mayBuild", () => {
     assert.equal(
       mayBuild(
         facts({
-          parentConsent: known({ labelOn: false, maintainer }),
-          openPullRequest: known(false),
+          parentConsent: known({
+            labelOn: false,
+            appliedBy: maintainer,
+            childCreatorId: "hail-1",
+            hailAccountId: "hail-1",
+            childMarker: "parent-1",
+            parentMarker: "parent-1",
+          }),
+          openPullRequest: known("none"),
         }),
       ).outcome,
       "stopped",
@@ -94,15 +102,65 @@ describe("mayBuild", () => {
     assert.equal(
       mayBuild(
         facts({
-          parentConsent: known({ labelOn: false, maintainer }),
-          openPullRequest: known(true),
+          parentConsent: known({
+            labelOn: false,
+            appliedBy: maintainer,
+            childCreatorId: "hail-1",
+            hailAccountId: "hail-1",
+            childMarker: "parent-1",
+            parentMarker: "parent-1",
+          }),
+          openPullRequest: known({ state: "open", number: 88 }),
+        }),
+      ).outcome,
+      "stopped",
+    );
+    assert.equal(
+      mayBuild(
+        facts({
+          parentConsent: known({
+            labelOn: true,
+            appliedBy: contributor,
+            childCreatorId: "hail-1",
+            hailAccountId: "hail-1",
+            childMarker: "parent-1",
+            parentMarker: "parent-1",
+          }),
+        }),
+      ).outcome,
+      "not yet",
+    );
+    assert.equal(
+      mayBuild(
+        facts({
+          appliedBy: known(contributor),
+          parentConsent: known({
+            labelOn: true,
+            appliedBy: maintainer,
+            childCreatorId: "hail-1",
+            hailAccountId: "hail-1",
+            childMarker: "parent-1",
+            parentMarker: "parent-1",
+          }),
         }),
       ).outcome,
       "go",
     );
     assert.equal(
-      mayBuild(facts({ parentConsent: known({ labelOn: true, maintainer: contributor }) })).outcome,
-      "not yet",
+      mayBuild(
+        facts({
+          parentConsent: known({
+            labelOn: false,
+            appliedBy: maintainer,
+            childCreatorId: "hail-1",
+            hailAccountId: "hail-1",
+            childMarker: "parent-1",
+            parentMarker: "parent-1",
+          }),
+          openPullRequest: known({ state: "open", number: 88 }),
+        }),
+      ).outcome,
+      "stopped",
     );
   });
 
@@ -114,6 +172,15 @@ describe("mayBuild", () => {
     assert.equal(isDigest(" plan"), false);
     assert.equal(isDigest(""), false);
     assert.equal(isDigest("plan"), true);
+    const existing = mayBuild(facts({ openPullRequest: known({ state: "open", number: 73 }) }));
+    assert.equal(existing.outcome, "stopped");
+    assert.match(existing.reason, /#73/u);
+    assert.equal(judgeChildAfterParentClose(known("none")).outcome, "stop");
+    assert.equal(
+      judgeChildAfterParentClose(known({ state: "open", number: 74 })).outcome,
+      "continue",
+    );
+    assert.equal(judgeChildAfterParentClose(unread()).outcome, "wait");
   });
 });
 
@@ -162,6 +229,33 @@ function both(
 }
 
 describe("rankBuilds", () => {
+  it("unblocks every dependency state judgeParts marks done and blocks every other state", () => {
+    const states: readonly PartOutcome[] = [
+      "build",
+      "plan again",
+      "check again",
+      "wait",
+      "stop",
+      "done",
+      "no-change/partial",
+      "blocked",
+      "too-large",
+    ];
+    for (const state of states) {
+      const ranked = rankBuilds(
+        [item(1, { waitsFor: { number: 2, state: known(state) } })],
+        plain,
+      )[0];
+      assert.equal(ranked?.startable, state === "done", `${state} dependency`);
+      assert.equal(
+        ranked?.stops,
+        state === "stop" ||
+          state === "no-change/partial" ||
+          state === "blocked" ||
+          state === "too-large",
+      );
+    }
+  });
   it("puts next before a position, then the top label, a priority, a bug and the longest wait", () => {
     const ranked = rankBuilds(
       [
@@ -223,16 +317,16 @@ describe("rankBuilds", () => {
   });
 
   it("does not start an issue that is not now, unreadable, or waiting, and a circle does not hang", () => {
-    const closed = rankBuilds([item(4, { waitsFor: { number: 9, open: known(false) } })], plain);
+    const closed = rankBuilds([item(4, { waitsFor: { number: 9, state: known("done") } })], plain);
     assert.equal(closed[0]?.startable, true);
     const held = rankBuilds(
       [
         item(3),
-        both(4, { kind: "not now" }, { number: 9, open: known(true) }),
+        both(4, { kind: "not now" }, { number: 9, state: known("wait") }),
         item(12, { manual: { kind: "next" }, optedInAt: unread() }),
         item(6, { manual: { kind: "position", at: 1.5 } }),
-        item(1, { waitsFor: { number: 2, open: unread() } }),
-        item(2, { waitsFor: { number: 1, open: known(true) } }),
+        item(1, { waitsFor: { number: 2, state: unread() } }),
+        item(2, { waitsFor: { number: 1, state: known("wait") } }),
       ],
       plain,
     );
@@ -241,20 +335,20 @@ describe("rankBuilds", () => {
     assert.equal(by(3)?.place, 1);
     assert.equal(
       by(4)?.reason,
-      "A person marked it not now. It waits for issue 9, which is still open.",
+      "A person marked it not now. It waits for issue 9, which is not done yet, and it does not block the issues behind it.",
     );
     assert.equal(by(12)?.startable, false);
     assert.match(by(12)?.reason ?? "", /could not be read/);
-    assert.match(by(2)?.reason ?? "", /still open/);
+    assert.match(by(2)?.reason ?? "", /not done yet/);
     assert.equal((by(2)?.reason ?? "").includes("circle"), false);
     assert.match(by(6)?.reason ?? "", /manual order could not be read/);
     assert.match(by(1)?.reason ?? "", /could not be read/);
     assert.equal((by(1)?.reason ?? "").includes("circle"), false);
     const circle = rankBuilds(
       [
-        item(1, { waitsFor: { number: 2, open: known(true) } }),
-        item(2, { waitsFor: { number: 1, open: known(true) } }),
-        item(7, { waitsFor: { number: 7, open: known(true) } }),
+        item(1, { waitsFor: { number: 2, state: known("wait") } }),
+        item(2, { waitsFor: { number: 1, state: known("wait") } }),
+        item(7, { waitsFor: { number: 7, state: known("wait") } }),
       ],
       plain,
     );
@@ -264,11 +358,11 @@ describe("rankBuilds", () => {
     );
     assert.match(circle[0]?.reason ?? "", /circle/);
     const duplicate = rankBuilds(
-      [item(2), item(2, { waitsFor: { number: 2, open: known(true) } })],
+      [item(2), item(2, { waitsFor: { number: 2, state: known("wait") } })],
       plain,
     );
     const later = duplicate.find((row) => !row.startable);
-    assert.match(later?.reason ?? "", /still open/);
+    assert.match(later?.reason ?? "", /not done yet/);
     assert.equal((later?.reason ?? "").includes("circle"), false);
     assert.deepEqual(
       circle.map((row) => row.place),
@@ -278,7 +372,7 @@ describe("rankBuilds", () => {
       const number = index + 1;
       return number === 50
         ? item(number)
-        : item(number, { waitsFor: { number: number + 1, open: known(true) } });
+        : item(number, { waitsFor: { number: number + 1, state: known("wait") } });
     });
     const walked = rankBuilds(chain, plain);
     assert.equal(walked.length, 50);
@@ -289,24 +383,9 @@ describe("rankBuilds", () => {
 
   it("does not let a held, waiting or stopped part block the issues behind it", () => {
     const cases: readonly [RankItem, boolean, boolean, RegExp][] = [
-      [
-        item(2, { waitsFor: { number: 9, open: known(true), merged: known(false) } }),
-        false,
-        false,
-        /to merge/u,
-      ],
-      [
-        item(3, { waitsFor: { number: 9, open: known(true), merged: known(true) } }),
-        true,
-        false,
-        /no manual place/u,
-      ],
-      [
-        item(4, { waitsFor: { number: 9, open: known(false), failed: known(true) } }),
-        false,
-        true,
-        /the rest stops/u,
-      ],
+      [item(2, { waitsFor: { number: 9, state: known("wait") } }), false, false, /not done yet/u],
+      [item(3, { waitsFor: { number: 9, state: known("done") } }), true, false, /no manual place/u],
+      [item(4, { waitsFor: { number: 9, state: known("stop") } }), false, true, /the rest stops/u],
       [
         item(5, {
           held: known("It is held, so it waits and does not block the issues behind it."),
@@ -546,9 +625,12 @@ describe("judgePlan", () => {
   it("re-plans moved bases when approval evidence or named files changed", () => {
     const unchanged = {
       moved: known(true),
-      neededApproval: known(true),
+      approval: known({ digest: "plan-1" }),
+      digest: known("plan-1"),
       evidenceUnchanged: known(true),
       changedNamedFiles: known([]),
+      replans: 0,
+      maxReplans: 2,
     };
     assert.equal(judgePlanOnBaseMove(unchanged).outcome, "keep");
     const evidence = judgePlanOnBaseMove({ ...unchanged, evidenceUnchanged: known(false) });
@@ -561,9 +643,14 @@ describe("judgePlan", () => {
       judgePlanOnBaseMove({ ...unchanged, evidenceUnchanged: unread() }).outcome,
       "plan again",
     );
+    assert.equal(judgePlanOnBaseMove({ ...unchanged, approval: known(null) }).outcome, "keep");
     assert.equal(
-      judgePlanOnBaseMove({ ...unchanged, neededApproval: known(false) }).outcome,
-      "plan again",
+      judgePlanOnBaseMove({
+        ...unchanged,
+        evidenceUnchanged: known(false),
+        replans: 2,
+      }).outcome,
+      "keep",
     );
   });
 

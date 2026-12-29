@@ -6,6 +6,10 @@ import type { AccountRole, Read } from "./facts.js";
  * only thing this can publish. Nothing here starts a build.
  */
 export interface PushFacts {
+  /** Facts still unread, with the time each first became unread. */
+  readonly unreadFacts: Read<readonly { readonly name: string; readonly since: number }[]>;
+  /** `build.unread_wait` in milliseconds. */
+  readonly unreadWait: number;
   /** A finished build is stored. False: there is nothing to publish. */
   readonly stored: Read<boolean>;
   readonly issueOpen: Read<boolean>;
@@ -19,6 +23,14 @@ export interface PushFacts {
   readonly optInHistory: Read<
     { readonly state: "stands"; readonly digest: string } | { readonly state: "needs-label" }
   >;
+  /** Parent consent required for a child issue; null for a root issue. */
+  readonly parentConsent: Read<null | {
+    readonly labelOn: boolean;
+    readonly appliedBy: AccountRole;
+    readonly digest: string;
+    readonly historyState: "stands" | "needs-label" | "unread";
+    readonly historyDigest: string | null;
+  }>;
   /** Digest of the text the stored build was planned from. Null when no plan is stored, which stops. */
   readonly plannedDigest: Read<string | null>;
   readonly held: Read<boolean>;
@@ -144,15 +156,86 @@ export function pullRequestState(reviewRequired: Read<boolean>): OpenState {
  * never built again. Nothing calls this yet.
  */
 export function judgeBeforePush(facts: PushFacts): PushRuling {
+  if (!facts.unreadFacts.ok)
+    return {
+      outcome: "wait",
+      blocks: false,
+      reason: "Unread facts could not be read yet, so this waits and reads again.",
+    };
+  const isUnreadRead = (value: unknown): boolean =>
+    typeof value === "object" && value !== null && "ok" in value && value.ok === false;
+  const directUnread = Object.entries(facts)
+    .filter(([name, value]) => name !== "unreadFacts" && isUnreadRead(value))
+    .map(([name]) => name);
+  const unread =
+    facts.parentConsent.ok &&
+    facts.parentConsent.value !== null &&
+    facts.parentConsent.value.historyState === "unread"
+      ? [...directUnread, "parentConsent.history"]
+      : directUnread;
+  if (unread.length > 0) {
+    if (
+      !facts.now.ok ||
+      !Number.isFinite(facts.now.value) ||
+      !Number.isSafeInteger(facts.unreadWait) ||
+      facts.unreadWait < 1
+    )
+      return {
+        outcome: "wait",
+        blocks: false,
+        reason: `The ${unread[0] ?? "required fact"} is unread, so this waits and reads again.`,
+      };
+    for (const name of unread) {
+      const since = facts.unreadFacts.value.find((item) => item.name === name)?.since;
+      if (since === undefined || !Number.isFinite(since))
+        return {
+          outcome: "wait",
+          blocks: false,
+          reason: `The ${name} is unread, so this waits and reads again.`,
+        };
+      if (facts.now.value - since >= facts.unreadWait)
+        return stop(`The ${name} could not be read within the configured wait, so this stops.`);
+    }
+    return {
+      outcome: "wait",
+      blocks: false,
+      reason: `The ${unread[0] ?? "required fact"} is unread, so this waits and reads again.`,
+    };
+  }
+
   if (!facts.issueOpen.ok) return stop("Whether the issue is open could not be read.");
   if (!facts.issueOpen.value) return stop("The issue is not open.");
   if (!facts.enabled.ok) return stop("Whether building is enabled could not be read.");
   if (!facts.enabled.value) return stop("Building is off for this repository.");
   if (!facts.cancelled.ok) return stop("Whether the build was cancelled could not be read.");
   if (facts.cancelled.value) return stop("The build was cancelled.");
+  if (!facts.parentConsent.ok)
+    return {
+      outcome: "wait",
+      blocks: false,
+      reason: "The parent's opt-in could not be read, so this waits and reads again.",
+    };
+  const parentConsent = facts.parentConsent.value;
+  if (parentConsent !== null && parentConsent.historyState === "unread")
+    return {
+      outcome: "wait",
+      blocks: false,
+      reason: "The parent's edit history could not be read, so this waits and reads again.",
+    };
+  if (
+    parentConsent !== null &&
+    (!parentConsent.labelOn ||
+      !maintains(parentConsent.appliedBy) ||
+      parentConsent.historyState !== "stands" ||
+      !isDigest(parentConsent.digest) ||
+      parentConsent.historyDigest === null ||
+      !isDigest(parentConsent.historyDigest) ||
+      parentConsent.digest !== parentConsent.historyDigest)
+  )
+    return stop("The parent's opt-in no longer stands, so this child is not published.");
   if (!facts.labelOn.ok) return stop("The build label could not be read.");
   if (!facts.labelOn.value) return stop("The build label is not on the issue.");
-  if (!facts.appliedBy.ok || !maintains(facts.appliedBy.value)) {
+  if (parentConsent === null && (!facts.appliedBy.ok || !maintains(facts.appliedBy.value))) {
     return stop("The build label was not set by a maintainer.");
   }
   const digest = digestOf(facts.digest);
