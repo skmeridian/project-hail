@@ -163,13 +163,16 @@ export function chooseRole(input: ChoiceInput): RoleChoice {
   const effective = assignmentFor(input.assignment, rule);
   let decision = withStandIn(effective, assign({ ...input, assignment: effective }));
   let setAsideRule = false;
+  const landed = decision.kind === "run" ? decision.runnerId : undefined;
+  // The rule's agents all wrote the change, or the only one of them that can run now did.
   const preferredBars = (input.bars ?? []).filter(
     (bar) =>
       bar.strength === "prefer" &&
       bar.did === "wrote the change under review" &&
       rule?.agents !== undefined &&
       rule.agents.length > 0 &&
-      rule.agents.every((agent) => bar.agents.includes(agent)),
+      ((landed !== undefined && bar.agents.includes(landed)) ||
+        rule.agents.every((agent) => bar.agents.includes(agent))),
   );
   const wrote = (runner: string): boolean =>
     preferredBars.some((bar) => bar.agents.includes(runner));
@@ -200,7 +203,7 @@ export function chooseRole(input: ChoiceInput): RoleChoice {
       assignment: input.assignment,
       ...(decision.model === undefined ? {} : { model: decision.model }),
       ...(decision.effort === undefined ? {} : { effort: decision.effort }),
-      reason: `${decision.runnerId} takes ${input.assignment.role} with ${model}${effort}, because the label rule was set aside because its agents wrote the change`,
+      reason: `${decision.runnerId} takes ${input.assignment.role} with ${model}${effort}, because the label rule was set aside: it left only an agent that wrote the change`,
       decision,
     };
   }

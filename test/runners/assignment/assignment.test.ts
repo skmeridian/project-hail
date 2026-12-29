@@ -505,10 +505,19 @@ describe("applyDowngrade", () => {
       runnerId: "beta",
       turnOf: "beta",
       failoverFrom: "alpha",
+      source: "failover",
     };
     assert.deepEqual(applyDowngrade(failedOver, { model: "cheaper-model", effort: "low" }), {
       ...failedOver,
       effort: "low",
+    });
+  });
+
+  it("puts a downgrade model on an own agent that takes a barred one's turn", () => {
+    const stoodIn: AssignmentDecision = { ...run, runnerId: "beta", failoverFrom: "alpha" };
+    assert.deepEqual(applyDowngrade(stoodIn, { model: "cheaper-model" }), {
+      ...stoodIn,
+      model: "cheaper-model",
     });
   });
 

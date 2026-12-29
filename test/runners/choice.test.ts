@@ -290,7 +290,10 @@ describe("chooseRole", () => {
       assert.equal(choice.model, "haiku", roleName);
       assert.equal(choice.effort, "low", roleName);
       assert.deepEqual(choice.assignment.failover, ["beta"], roleName);
-      assert.match(choice.reason, /label rule was set aside because its agents wrote the change/u);
+      assert.match(
+        choice.reason,
+        /label rule was set aside: it left only an agent that wrote the change/u,
+      );
     }
   });
 
@@ -318,6 +321,29 @@ describe("chooseRole", () => {
       }),
     );
     assert.deepEqual([own.agent, own.model, own.effort], ["beta", "opus", "high"]);
+  });
+
+  it("uses the role's own free agent when the rule's only free agent wrote the change", () => {
+    const assignment = role({
+      runners: ["beta"],
+      when: [{ labels: ["hard"], agents: ["alpha", "gamma"] }],
+    });
+    const bars = [
+      {
+        setting: "review.distinct_from_fixer",
+        strength: "prefer" as const,
+        did: "wrote the change under review",
+        agents: ["alpha"],
+      },
+    ];
+    const paused = [breaker("gamma")];
+    const choice = chooseRole(input(assignment, { labels: ["hard"], bars, breakers: paused }));
+    assert.equal(choice.agent, "beta");
+    const free = chooseRole(input(assignment, { labels: ["hard"], bars }));
+    assert.equal(free.agent, "gamma");
+    const alone = role({ ...assignment, runners: ["alpha"] });
+    const last = chooseRole(input(alone, { labels: ["hard"], bars, breakers: paused }));
+    assert.equal(last.agent, "alpha");
   });
 
   it("keeps the rule when it names a backup that did not write the change", () => {
