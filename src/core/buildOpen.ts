@@ -14,7 +14,7 @@ export interface SeenPull {
 export interface HostOpening {
   /** `null` means the branch does not exist; otherwise the observed head commit. */
   readonly branch: HostFact<{ readonly head: string } | null>;
-  readonly pull: HostFact<SeenPull | null>;
+  readonly pull: HostFact<readonly SeenPull[]>;
 }
 
 export interface OpeningMemory {
@@ -27,7 +27,6 @@ export type PullStart =
   | { readonly action: "create" }
   | { readonly action: "adopt"; readonly number: number }
   | { readonly action: "merged"; readonly number: number }
-  | { readonly action: "ignore" }
   | { readonly action: "wait" }
   | { readonly action: "stop"; readonly reason: string };
 
@@ -52,31 +51,91 @@ export function buildMarker(issue: number, round = 1): string {
 
 export function decidePullStart(row: OpeningMemory, host: HostOpening): PullStart {
   if (!host.pull.known) return { action: "wait" };
-  const pull = host.pull.value;
-  if (pull === null) {
+  const candidates: SeenPull[] = [];
+  for (const pull of host.pull.value) {
+    if (
+      row.pullNumber === pull.number &&
+      pull.authorOwn.known &&
+      pull.authorOwn.value &&
+      pull.headInRepo.known &&
+      pull.headInRepo.value
+    ) {
+      candidates.push(pull);
+      continue;
+    }
+    if (
+      (pull.authorOwn.known && !pull.authorOwn.value) ||
+      (pull.headInRepo.known && !pull.headInRepo.value)
+    )
+      continue;
+    if (pull.marker.known && !pull.marker.value) continue;
+    if (!pull.marker.known || !pull.authorOwn.known || !pull.headInRepo.known)
+      return { action: "wait" };
+    if (pull.marker.value) candidates.push(pull);
+  }
+  if (candidates.some((pull) => !pull.state.known)) return { action: "wait" };
+  candidates.sort((a, b) => {
+    if (row.pullNumber !== null && (a.number === row.pullNumber) !== (b.number === row.pullNumber))
+      return a.number === row.pullNumber ? -1 : 1;
+    const rank = (state: HostFact<"open" | "closed" | "merged">): number =>
+      state.known ? { open: 0, merged: 1, closed: 2 }[state.value] : 3;
+    return rank(a.state) - rank(b.state) || a.number - b.number;
+  });
+  const pull = candidates[0];
+  if (row.pullNumber !== null) {
+    // The host has the pull request we wrote down; a list without it is not complete yet.
+    if (pull === undefined) return { action: "wait" };
+    if (pull.number !== row.pullNumber) return { action: "stop", reason: "pull-number-differs" };
+  }
+  if (pull === undefined) {
     if (row.pullNumber !== null) return { action: "stop", reason: "recorded-pull-missing" };
+    if (row.resultCommit === null) return { action: "stop", reason: "result-missing" };
     if (!host.branch.known) return { action: "wait" };
     if (host.branch.value === null) return { action: "push" };
-    if (row.resultCommit === null) return { action: "wait" };
     return host.branch.value.head === row.resultCommit
       ? { action: "create" }
       : { action: "stop", reason: "branch-head-differs" };
   }
-  // Old round pulls and pull requests from a fork or another author are not candidates.
-  if (
-    (pull.marker.known && !pull.marker.value) ||
-    (pull.authorOwn.known && !pull.authorOwn.value) ||
-    (pull.headInRepo.known && !pull.headInRepo.value)
-  ) {
-    return { action: "ignore" };
-  }
-  if (!pull.marker.known || !pull.authorOwn.known || !pull.headInRepo.known || !pull.state.known) {
+  if (!pull.state.known) {
     return { action: "wait" };
-  }
-  if (row.pullNumber !== null && row.pullNumber !== pull.number) {
-    return { action: "stop", reason: "pull-number-differs" };
   }
   if (pull.state.value === "merged") return { action: "merged", number: pull.number };
   if (pull.state.value === "closed") return { action: "stop", reason: "pull-closed" };
   return { action: "adopt", number: pull.number };
+}
+
+export type FirstBuildRound =
+  { readonly known: true; readonly round: number } | { readonly known: false };
+
+/** Highest round found in Hail branches or its own pull request markers, plus one. */
+export function firstBuildRound(
+  host: HostFact<{
+    readonly branches: readonly string[];
+    readonly pulls: readonly {
+      readonly authorOwn: HostFact<boolean>;
+      readonly marker: HostFact<string | null>;
+    }[];
+  }>,
+  issue: number,
+): FirstBuildRound {
+  check(issue, 1);
+  if (!host.known) return { known: false };
+  const branchPattern = new RegExp(`^hail/issue-${String(issue)}(?:-round-([1-9][0-9]*))?$`, "u");
+  const markerPattern = new RegExp(
+    `^<!-- hail-build:${String(issue)}(?::round-([1-9][0-9]*))? -->$`,
+    "u",
+  );
+  let highest = 0;
+  for (const branch of host.value.branches) {
+    const match = branchPattern.exec(branch);
+    if (match) highest = Math.max(highest, Number(match[1] ?? 1));
+  }
+  for (const pull of host.value.pulls) {
+    if (pull.authorOwn.known && !pull.authorOwn.value) continue;
+    if (pull.marker.known && pull.marker.value === null) continue;
+    if (!pull.authorOwn.known || !pull.marker.known) return { known: false };
+    const match = markerPattern.exec(pull.marker.value);
+    if (match) highest = Math.max(highest, Number(match[1] ?? 1));
+  }
+  return { known: true, round: highest + 1 };
 }

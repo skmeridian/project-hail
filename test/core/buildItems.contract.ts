@@ -14,7 +14,7 @@ const planDigest = "b".repeat(64);
 export async function runBuildItemContract(store: BuildItemStore): Promise<void> {
   const optedAt = new Date("2026-12-01T00:00:00.000Z");
   assert.equal(await store.get(key), null);
-  assert.equal(
+  assert.deepEqual(
     await store.insert({
       ...key,
       state: "waiting",
@@ -32,9 +32,9 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
       pullHistory: [8],
       round: 2,
     }),
-    true,
+    { outcome: "inserted" },
   );
-  assert.equal(await store.insert({ ...key, state: "planning" }), false);
+  assert.deepEqual(await store.insert({ ...key, state: "planning" }), { outcome: "issue-exists" });
   const row = await store.get(key);
   assert.equal(row?.state, "waiting");
   assert.equal(row?.optedBy, "alice");
@@ -63,7 +63,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.ok(moved.state === "planning" || moved.state === "building");
   assert.equal(moved.revision, 1);
 
-  assert.equal(
+  assert.deepEqual(
     await store.compareAndSet(key, moved.state, moved.revision, "opening", {
       branch: "hail/issue-7",
       marker: "<!-- hail-build:7 -->",
@@ -87,7 +87,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   );
   assert.equal((await store.get(key))?.branch, "hail/issue-7");
   assert.equal(await store.compareAndSet(key, "waiting", 0, "done"), false);
-  assert.equal(
+  assert.deepEqual(
     await store.compareAndSet(key, "opening", 2, "open", { attempts: 1, pullState: "open" }),
     true,
   );
@@ -98,16 +98,20 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(open?.pullState, "open");
   assert.equal(open?.attempts, 1);
   assert.ok(open !== null && open.updatedAt.getTime() >= open.createdAt.getTime());
-  assert.equal(
+  assert.deepEqual(
     await store.compareAndSet(key, "open", open.revision, "open", { textHash: renewed }),
     true,
   );
   assert.equal((await store.get(key))?.textHash, renewed);
   assert.equal((await store.get(key))?.revision, 4);
+  await assert.rejects(
+    store.compareAndSet(key, "open", 4, "open", { questionAt: null }),
+    TypeError,
+  );
 
   const ordered = { ...key, issue: 11 };
   const at = new Date("2026-12-02T00:00:00.000Z");
-  assert.equal(await store.insert({ ...ordered, state: "waiting" }), true);
+  assert.deepEqual(await store.insert({ ...ordered, state: "waiting" }), { outcome: "inserted" });
   const [keptOrder, movedState] = await Promise.all([
     store.compareAndSet(ordered, "waiting", 0, "waiting", {
       order: { kind: "next", position: null, by: "alice", at },
@@ -141,7 +145,7 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(retried?.revision, 2);
 
   const part = { ...key, issue: 12 };
-  assert.equal(
+  assert.deepEqual(
     await store.insert({
       ...part,
       state: "waiting",
@@ -155,17 +159,17 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
       result: { commit, planDigest, base },
       resultAt: at,
     }),
-    true,
+    { outcome: "inserted" },
   );
   const first = { ...key, issue: 13 };
-  assert.equal(
+  assert.deepEqual(
     await store.insert({ ...first, state: "done", parentIssue: 7, part: 1, pullState: "merged" }),
-    true,
+    { outcome: "inserted" },
   );
   const duplicatePart = { ...key, issue: 14 };
-  assert.equal(
+  assert.deepEqual(
     await store.insert({ ...duplicatePart, state: "waiting", parentIssue: 7, part: 1 }),
-    false,
+    { outcome: "part-exists", issue: 13 },
   );
   const parts = await store.parts(key, 7);
   assert.deepEqual(
@@ -213,11 +217,16 @@ export async function runBuildItemContract(store: BuildItemStore): Promise<void>
   assert.equal(await store.get(other), null);
 
   const remembered = { forge: "github", repoId: "repo-42", repo: "octo-org/gadgets", issue: 30 };
-  assert.equal(await store.insert({ ...remembered, state: "waiting" }), true);
+  assert.deepEqual(await store.insert({ ...remembered, state: "waiting" }), {
+    outcome: "inserted",
+  });
   const renamed = { ...remembered, repo: "octo-org/widgets" };
-  assert.equal(await store.insert({ ...renamed, state: "waiting" }), false);
-  assert.equal((await store.get(renamed))?.repo, "octo-org/widgets");
+  assert.deepEqual(await store.insert({ ...renamed, state: "waiting" }), {
+    outcome: "issue-exists",
+  });
+  assert.equal((await store.get(renamed))?.repo, "octo-org/gadgets");
   assert.equal(await store.compareAndSet(renamed, "waiting", 0, "planning"), true);
+  assert.equal(await store.compareAndSet(remembered, "waiting", 0, "building"), false);
   assert.equal((await store.get(renamed))?.repo, "octo-org/widgets");
   assert.equal(await store.get({ ...remembered, repoId: "repo-99" }), null);
   assert.equal(await store.get({ ...renamed, forge: "another-host" }), null);

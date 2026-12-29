@@ -266,8 +266,8 @@ export interface BuildRepo {
 
 export interface BuildItemStore {
   get(key: BuildItemKey): Promise<BuildItem | null>;
-  /** False when the issue already has a row. The existing row is unchanged. */
-  insert(row: BuildItemInsert): Promise<boolean>;
+  /** Distinguishes the issue key from the unique parent/part key. */
+  insert(row: BuildItemInsert): Promise<BuildItemInsertResult>;
   /**
    * Writes only when the row is still `from` at `revision`. False when
    * another worker won or the row is absent. The same state is allowed, so
@@ -286,6 +286,11 @@ export interface BuildItemStore {
   /** Rows in `opening` or `open`, in issue order. A pull request not listed yet still has a row here. */
   inFlight(repo: BuildRepo): Promise<readonly BuildItem[]>;
 }
+
+export type BuildItemInsertResult =
+  | { readonly outcome: "inserted" }
+  | { readonly outcome: "issue-exists" }
+  | { readonly outcome: "part-exists"; readonly issue: number };
 
 /** SHA-256 of the title and body. CRLF and a bare CR become LF first. Comments are not part of it. */
 export function hashIssueText(title: string, body: string): string {
@@ -413,55 +418,6 @@ function unixSecond(ms: number): number {
 }
 
 /** What the earlier part's own row says. `pullState` is not inferred from `state`. */
-export interface EarlierPart {
-  readonly state: BuildItemState;
-  readonly pullState: BuildPullState | null;
-}
-
-export type PartStart =
-  | { readonly action: "start" }
-  | { readonly action: "wait" }
-  | { readonly action: "stop"; readonly notice: boolean };
-
-/**
- * Whether the next part may start. Part 1 may. A later part starts only when
- * the earlier part's row says its pull request is merged. Stopped or closed
- * without a merge stops the rest, and `notice` is true only the first time
- * (`decided` is the caller's memory of that one notice). A missing earlier
- * row waits. It is not "there is no earlier part".
- */
-export function partMayStart(
-  part: number,
-  earlier: EarlierPart | null,
-  decided: boolean,
-): PartStart {
-  if (!Number.isSafeInteger(part) || part < 1 || part > MAX_INT) {
-    throw new TypeError("build item: part number must be a positive integer");
-  }
-  if (part === 1) return { action: "start" };
-  if (earlier === null) return { action: "wait" };
-  if (earlier.pullState === "merged") return { action: "start" };
-  if (earlier.state === "stopped" || earlier.pullState === "closed") {
-    return { action: "stop", notice: !decided };
-  }
-  return { action: "wait" };
-}
-
-/**
- * True when the parts are exactly 1..n and every one says its pull request
- * merged. Empty, a gap, a duplicate, or any other pull state is not done.
- */
-export function parentDone(
-  parts: readonly { readonly part: number; readonly pullState: BuildPullState | null }[],
-): boolean {
-  if (parts.length === 0) return false;
-  const numbers = parts.map((item) => item.part).sort((left, right) => left - right);
-  for (let index = 0; index < numbers.length; index += 1) {
-    if (numbers[index] !== index + 1) return false;
-  }
-  return parts.every((item) => item.pullState === "merged");
-}
-
 /** A row that might be opening or holding an open pull request. */
 export interface OpenPullRow {
   readonly state: BuildItemState;
@@ -504,7 +460,9 @@ export function countOpenByHail(
 
 /**
  * True when the row is finished and strictly older than `keepDays`.
- * The same cut as the retention rule (`updated_at < cutoff`).
+ * The same cut as the retention rule (`updated_at < cutoff`). A part stays
+ * while its parent is not finished: the parts behind it still ask for it. A
+ * parent stays until the rows of its parts are gone.
  */
 export function mayDeleteBuildItem(
   row: {
@@ -512,15 +470,24 @@ export function mayDeleteBuildItem(
     readonly updatedAt: Date;
     readonly issueState?: "open" | "closed" | null;
     readonly parentIssue?: number | null;
-    readonly parentFinished?: boolean;
+    /** A part of this issue still has a row. Parts go first. */
+    readonly hasPartRows?: boolean;
+    /** For a part: its parent's row, null when that row is gone. Left out counts as unknown. */
+    readonly parent?: {
+      readonly state: string;
+      readonly issueState: "open" | "closed" | null;
+    } | null;
   },
   now: Date,
   keepDays: number,
 ): boolean {
   if (!(BUILD_ITEM_DELETABLE as readonly string[]).includes(row.state)) return false;
-  if (row.issueState !== "closed" || row.parentFinished === false) return false;
-  if (row.parentIssue !== undefined && row.parentIssue !== null && row.parentFinished !== true) {
-    return false;
+  const finished = (state: string): boolean =>
+    (BUILD_ITEM_DELETABLE as readonly string[]).includes(state);
+  if (row.issueState !== "closed" || row.hasPartRows === true) return false;
+  if (row.parentIssue !== undefined && row.parentIssue !== null && row.parent !== null) {
+    if (row.parent === undefined) return false;
+    if (!finished(row.parent.state) || row.parent.issueState !== "closed") return false;
   }
   return row.updatedAt.getTime() < now.getTime() - keepDays * DAY_MS;
 }
@@ -729,6 +696,9 @@ function assertWrite(issue: number, write: BuildItemWrite): BuildItemWrite {
     throw new TypeError("build item: question comment id is invalid");
   }
   checkTime(write.questionAt, "question time");
+  if ((write.questionCommentId === null) !== (write.questionAt === null)) {
+    throw new TypeError("build item: question comment and time must be stored together");
+  }
   if (
     write.notices.length > 100 ||
     write.notices.some((notice) => !CODE.test(notice.reason) || !positiveInt(notice.round))
