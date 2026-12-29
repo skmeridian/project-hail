@@ -100,6 +100,7 @@ describe("the run of a failed test with one pull request alone", () => {
       pushPolicyFor: () => TEST_POLICY,
       lockfilesFor: () => [],
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: [] }),
+      scanBuildPush: () => ({ push: true }),
       maxPatchBytes: 100_000,
       claimTests: {
         processHost: {

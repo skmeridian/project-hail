@@ -11,6 +11,89 @@ import { commitFiles } from "../../workspace/support/harness.js";
 const rig = checkoutsRig();
 
 describe("build checkouts", () => {
+  it("scans the complete saved diff before publishing a new branch", async () => {
+    const ports = await rig.compose(undefined, undefined, (_repo, diff) =>
+      diff.includes("blocked-marker")
+        ? {
+            push: false,
+            reason: "secrets-in-commit",
+            what: "not pushed",
+            why: "scan blocked",
+            actions: [],
+          }
+        : { push: true },
+    );
+    const repoRequest = await rig.requestFor();
+    const baseSha = await rig.remoteHead("main");
+    const checkout = await ports.buildCheckouts.acquire({
+      repo: repoRequest.pull.ref.repo,
+      threadKey: "octo-org/widgets#issue-24",
+      baseSha,
+      defaultBranch: "main",
+      issue: 24,
+      round: 1,
+      jobId: "job-build-24",
+      planDigest: "plan-z",
+      signal: new AbortController().signal,
+    });
+    assert.ok(checkout);
+    try {
+      await commitFiles(
+        rig.root.git,
+        checkout.cwd,
+        { "src/publish.txt": "blocked-marker\n" },
+        "publish",
+      );
+      const commit = await checkout.head();
+      const outcome = await checkout.publish("hail/issue-24/round-1", commit);
+      assert.equal(outcome.kind, "refused");
+      assert.equal(await rig.remoteHead("hail/issue-24/round-1").catch(() => null), null);
+    } finally {
+      await checkout.release();
+    }
+  });
+
+  it("publishes one commit with the message of the host, and none of the agent's words", async () => {
+    const ports = await rig.compose();
+    const { pull } = await rig.requestFor();
+    const base = await rig.remoteHead("main");
+    const request = {
+      ...{ repo: pull.ref.repo, threadKey: "octo-org/widgets#issue-31", baseSha: base },
+      ...{ defaultBranch: "main", issue: 31, round: 1, jobId: "job-31", planDigest: "plan-p" },
+      signal: new AbortController().signal,
+    };
+    const built = await ports.buildCheckouts.acquire(request);
+    assert.ok(built);
+    let saved: string;
+    try {
+      const { git } = rig.root;
+      await commitFiles(git, built.cwd, { "src/one.txt": "1\n" }, "fixes #7 [skip ci]");
+      await commitFiles(git, built.cwd, { "src/two.txt": "2\n" }, "closes #8");
+      const commit = await built.head();
+      assert.equal((await built.judge(commit)).kind, "would-push");
+      const kept = await built.save(commit, "Two files (#31)");
+      assert.ok(kept.kind === "kept");
+      assert.notEqual(kept.commit, commit);
+      saved = kept.commit;
+    } finally {
+      await built.release();
+    }
+    const restored = await ports.buildCheckouts.restore({ ...request, jobId: "job-32" }, saved);
+    assert.ok(restored);
+    try {
+      const outcome = await restored.publish("hail/issue-31", saved);
+      assert.deepEqual(outcome, { kind: "pushed", head: saved, files: 2 });
+      assert.equal(await rig.remoteHead("hail/issue-31"), saved);
+      const log = await rig.root.git.text(["log", "--format=%s", `${base}..${saved}`], {
+        cwd: restored.cwd,
+      });
+      assert.equal(log, "Two files (#31)");
+      assert.equal((await restored.publish("hail/issue-31", saved)).kind, "already");
+    } finally {
+      await restored.release();
+    }
+  });
+
   it("starts at the requested base on a local branch without a remote", async () => {
     const ports = await rig.compose();
     const repoRequest = await rig.requestFor();
@@ -67,8 +150,9 @@ describe("build checkouts", () => {
         const head = await checkout.head();
         const judgement = await checkout.judge(head);
         assert.equal(judgement.kind, "would-push");
-        assert.equal(await checkout.save(head), "kept");
-        return head;
+        const kept = await checkout.save(head, "x");
+        assert.ok(kept.kind === "kept");
+        return kept.commit;
       } finally {
         await checkout.release();
       }
@@ -281,7 +365,7 @@ describe("build checkouts", () => {
     });
     assert.ok(checkout);
     try {
-      await assert.rejects(checkout.save(await checkout.head()), /no judge accepted/);
+      await assert.rejects(checkout.save(await checkout.head(), "x"), /no judge accepted/);
     } finally {
       await checkout.release();
     }
@@ -308,7 +392,7 @@ describe("build checkouts", () => {
         kind: "nothing-to-push",
         head: baseSha,
       });
-      await assert.rejects(checkout.save(await checkout.head()), /no judge accepted/);
+      await assert.rejects(checkout.save(await checkout.head(), "x"), /no judge accepted/);
     } finally {
       await checkout.release();
     }
@@ -383,7 +467,9 @@ describe("build checkouts", () => {
       await commitFiles(rig.root.git, built.cwd, { "src/marker.txt": "x\n" }, "marker");
       commit = await built.head();
       assert.equal((await built.judge(commit)).kind, "would-push");
-      assert.equal(await built.save(commit), "kept");
+      const kept = await built.save(commit, "x");
+      assert.ok(kept.kind === "kept");
+      commit = kept.commit;
     } finally {
       await built.release();
     }

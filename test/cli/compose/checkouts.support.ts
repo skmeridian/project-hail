@@ -19,6 +19,7 @@ import type { FixCheckout } from "../../../src/pipeline/handlers/fixPorts.js";
 import type { CheckoutRequest } from "../../../src/pipeline/handlers/ports.js";
 import { createNodeProcessHost } from "../../../src/runners/process/nodeProcessHost.js";
 import type { LockfileRegeneration } from "../../../src/workspace/types.js";
+import type { PushDecision } from "../../../src/security/gate.js";
 import type { TestRuns, TestTarget } from "../../../src/cli/compose/claimTests.js";
 import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
@@ -88,6 +89,9 @@ export class CheckoutsRig {
   async compose(
     runClaimedTest?: RunClaimedTest,
     testRuns?: (target: TestTarget) => TestRuns | null,
+    scanBuildPush: (repo: PullRequest["ref"]["repo"], diff: string) => PushDecision = () => ({
+      push: true,
+    }),
   ): Promise<CheckoutPorts> {
     const guarded = guardWrites(this.host, () => this.mode, { log: new MemoryLogger() });
     const forges: Pick<ForgeRegistry, "get"> = { get: () => guarded };
@@ -150,6 +154,7 @@ export class CheckoutsRig {
       hostEnv: this.workerEnv,
       identity: TEST_IDENTITY,
       sizeExclusionsFor: () => ({ lockfiles: [], excludedPaths: ["**/*.gen.txt"] }),
+      scanBuildPush,
       pushPolicyFor: () => TEST_POLICY,
       lockfilesFor: () => this.locks,
       maxPatchBytes: 100_000,

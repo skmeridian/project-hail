@@ -392,6 +392,33 @@ export interface PushRequest {
   readonly signal?: AbortSignal;
 }
 
+/** See {@link HostGit.asOneCommit}. */
+export interface OneCommitRequest {
+  readonly base: Sha;
+  readonly commit: Sha;
+  readonly message: string;
+}
+
+/** A saved commit published to a branch that must not exist yet. */
+export interface PushNewBranchRequest {
+  readonly host: CodeHost;
+  readonly auth: PushAuth;
+  readonly branch: string;
+  readonly base: Sha;
+  readonly commit: Sha;
+  readonly baseTip: () => Promise<Sha>;
+  readonly signal?: AbortSignal;
+}
+
+/** Result of publishing a saved commit to a new branch. */
+export type PushNewBranchOutcome =
+  | { readonly kind: "pushed"; readonly head: Sha; readonly files: number }
+  | { readonly kind: "shadowed"; readonly head: Sha; readonly files: number }
+  | { readonly kind: "already"; readonly head: Sha }
+  | { readonly kind: "branch-taken"; readonly head: Sha }
+  | { readonly kind: "refused"; readonly violations: readonly PushViolation[] }
+  | { readonly kind: "remote-refused"; readonly because: RemoteRefusal };
+
 /**
  * What a push did. Only `pushed` means commits left the host, and it is
  * reported only after the remote was read back at the new head. `head-moved`
@@ -455,6 +482,14 @@ export interface HostGit {
   commitsBrought(workspace: Workspace, from: Sha, to: Sha, signal?: AbortSignal): Promise<Sha[]>;
   /** The remote's current head of the workspace branch, or null when the branch is gone. */
   remoteHead(workspace: Workspace, auth: GitAuth, signal?: AbortSignal): Promise<Sha | null>;
+  /**
+   * The files of `commit` as one commit of the host on `base`, with the
+   * host's own message: a message of an agent can close an issue, switch off
+   * checks or name an account. No branch is moved.
+   */
+  asOneCommit(workspace: Workspace, request: OneCommitRequest, signal?: AbortSignal): Promise<Sha>;
+  /** Publishes the checked commit to a `hail/` branch. It can only create the branch, never move one. */
+  pushNewBranch(workspace: Workspace, request: PushNewBranchRequest): Promise<PushNewBranchOutcome>;
   /**
    * Fetches a branch's tip into the workspace repository without touching
    * the working tree, and returns it. Needed before

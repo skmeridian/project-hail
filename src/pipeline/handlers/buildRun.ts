@@ -4,6 +4,7 @@ import { parseBuild } from "../protocol/build.js";
 import type { BuildAnswer, ParsedResult, ProvingTest } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
 import type { BuildCheckResult, BuildHold } from "./buildCheck.js";
+import type { BuildSave } from "./buildPorts.js";
 import { keptAnswer, PlanStoppedError } from "./planRun.js";
 import type { BuildCorrection } from "./issuePrompt.js";
 import type { TurnCount } from "./issueTurn.js";
@@ -101,8 +102,8 @@ export interface BuildRunPorts {
   readonly keep: () => Promise<KeptWork>;
   readonly check: (commit: string, tests: readonly ProvingTest[]) => Promise<BuildCheckResult>;
   readonly checkStop: () => Promise<PlanStop | null>;
-  /** Saves the checked commit for good. Saving the same one again changes nothing. */
-  readonly save: (commit: string) => Promise<"kept" | "too-large">;
+  /** Saves the files of the checked commit for good, and names the commit that holds them. */
+  readonly save: (commit: string) => Promise<BuildSave>;
   /** Gives the checkout back, if one was made. */
   readonly close: () => Promise<void>;
 }
@@ -253,10 +254,11 @@ async function buildOnce(input: BuildRunInput, ports: BuildRunPorts): Promise<Bu
 
     const reason = await ports.checkStop();
     if (reason !== null) return { kind: "stopped", reason };
-    if ((await ports.save(commit)) === "too-large") {
+    const saved = await ports.save(commit);
+    if (saved.kind === "too-large") {
       return { kind: "refused", code: "build-work-too-large", rules: [] };
     }
     const { proof, holds } = checked;
-    return { kind: "saved", commit, answer: built, proof, holds };
+    return { kind: "saved", commit: saved.commit, answer: built, proof, holds };
   }
 }

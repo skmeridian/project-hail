@@ -41,6 +41,7 @@ describe("build settings", () => {
     assert.equal(build.max_replans, 2);
     assert.equal(build.unread_wait, "1h");
     assert.equal(build.place_notice_after, "2h");
+    assert.equal(build.pr_title, "{title} (#{issue})");
     assert.deepEqual(build.never_documentation, [
       "**/prompts/**",
       "**/AGENTS.md",
@@ -93,6 +94,8 @@ describe("build settings", () => {
       [{ max_rechecks: 0 }, "defaults.build.max_rechecks", /from 1 to 10/u],
       [{ corrections: 6 }, "defaults.build.corrections", /from 0 to 5/u],
       [{ max_rechecks: 11 }, "defaults.build.max_rechecks", /from 1 to 10/u],
+      [{ pr_title: "{title}" }, "defaults.build.pr_title", /must contain/u],
+      [{ pr_title: "{author} {issue}" }, "defaults.build.pr_title", /only \{title\}/u],
       [{ max_replans: 11 }, "defaults.build.max_replans", /from 0 to 10/u],
       [{ unread_wait: "4m" }, "defaults.build.unread_wait", /from 5m to 24h/u],
       [{ unread_wait: "25h" }, "defaults.build.unread_wait", /from 5m to 24h/u],

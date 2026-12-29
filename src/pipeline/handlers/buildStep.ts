@@ -13,6 +13,7 @@ import { changedPlanFiles } from "../build/baseMove.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { judgePlanOnBaseMove } from "../build/judgePlan.js";
 import { createPlanFileReader } from "../build/planFiles.js";
+import { pullTitle } from "../build/pullText.js";
 import { planPaths, readPlanFiles } from "../build/validatePlan.js";
 import { buildRunId } from "../stores/buildAnswers.js";
 import type { BuildAnswer, PlanAnswer } from "../types.js";
@@ -177,6 +178,10 @@ export async function buildStep(
   };
   const nonce = deps.agentStep.newNonce();
   const checkStop = tools.checkStop(textDigest.value);
+  const subject = pullTitle({
+    ...{ template: building.titleTemplate(repo), issue: key.issue, issueTitle: view.title },
+    tags: Object.values(scope.settings.tags),
+  });
   const maxChangedLines = building.maxChangedLines(repo);
   const turns = createBuildTurns({
     ...{ deps: agentStepDeps(deps), ctx, repo, checkouts: building.checkouts, settings: role },
@@ -233,7 +238,7 @@ export async function buildStep(
           built,
           tests,
         ),
-      save: async (built) => (await turns.checkout()).save(built),
+      save: async (built) => (await turns.checkout()).save(built, subject),
     },
   );
   const held = await items.get(key);

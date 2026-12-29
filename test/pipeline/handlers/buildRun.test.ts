@@ -116,9 +116,9 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
     }),
     checkStop: port("checkStop", () => stops[stopLooks++] ?? null),
     save: port("save", (commit: string) => {
-      if (script.saveTooLarge === true) return "too-large" as const;
+      if (script.saveTooLarge === true) return { kind: "too-large" } as const;
       world.saved.add(commit);
-      return "kept" as const;
+      return { kind: "kept", commit } as const;
     }),
     close: () => {
       calls.push("close");

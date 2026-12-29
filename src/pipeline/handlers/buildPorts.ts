@@ -6,6 +6,19 @@ import type { FixPushOutcome, PreparedCheckout, PreserveOutcome } from "./fixPor
 import type { CheckRun } from "./fixPorts.js";
 import type { BuiltTest } from "../types/results.js";
 
+/** What was saved for good. `commit` holds the files of the accepted one. */
+export type BuildSave =
+  { readonly kind: "kept"; readonly commit: string } | { readonly kind: "too-large" };
+
+/** Result of publishing a saved build commit. */
+export type BuildPushOutcome =
+  | { readonly kind: "pushed"; readonly head: string; readonly files: number }
+  | { readonly kind: "already"; readonly head: string }
+  | { readonly kind: "branch-taken"; readonly head: string }
+  | { readonly kind: "would-push"; readonly head: string; readonly files: number }
+  | Extract<FixPushOutcome, { readonly kind: "refused" | "remote-refused" }>
+  | { readonly kind: "unknown" };
+
 /** Identifies one issue build without carrying issue text into the checkout layer. */
 export interface BuildCheckoutRequest {
   readonly repo: RepoRef;
@@ -53,8 +66,11 @@ export interface BuildCheckout {
   runChecks(commit: string, signal: AbortSignal): Promise<CheckRun>;
   /** Host policy only; nothing is sent. Publishing is the next step's job and takes only a saved result. */
   judge(commit: string): Promise<FixPushOutcome>;
+  /** Publishes a saved commit. The caller asks whether the branch is protected. */
+  publish(branch: string, commit: string): Promise<BuildPushOutcome>;
   proveTests(commit: string, tests: readonly BuiltTest[]): Promise<readonly BuildTestProof[]>;
-  save(commit: string): Promise<"kept" | "too-large">;
+  /** Saves the files of the accepted commit as one commit of the host with this message, and names it. */
+  save(commit: string, message: string): Promise<BuildSave>;
   preserve(reason: string): Promise<PreserveOutcome>;
   resume(): Promise<"applied" | "none" | "does-not-apply" | "too-large">;
   /** Applies this kept patch again after a crash. It remains available for another recovery. */

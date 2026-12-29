@@ -25,6 +25,7 @@ import type {
 import type { ConflictCheckout, ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
 import type { BuildCheckoutPort } from "../../pipeline/handlers/buildPorts.js";
+import type { PushDecision } from "../../security/gate.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
 import { readBaseChanges } from "../../workspace/baseChanges.js";
@@ -128,6 +129,7 @@ export interface CheckoutPortOptions {
   readonly testRuns?: LoneRunOptions["runsOf"];
   /** The configured test helper paths used when a build test is overlaid on its base. */
   readonly testPathsFor?: (repo: RepoRef) => readonly string[];
+  readonly scanBuildPush: (repo: RepoRef, diff: string) => PushDecision;
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
   /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
@@ -631,6 +633,7 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
       maxPatchBytes: options.maxPatchBytes,
       ...(buildTestRuns === undefined ? {} : { testRuns: buildTestRuns }),
       ...(buildTestPathsFor === undefined ? {} : { testPathsFor: buildTestPathsFor }),
+      scanPush: options.scanBuildPush,
       ...(buildRunChecks === undefined ? {} : { runFixChecks: buildRunChecks }),
       ...(buildRunSetup === undefined ? {} : { runFixSetup: buildRunSetup }),
     }),
@@ -733,6 +736,8 @@ export interface ComposeCheckoutsInput {
   pushPolicyFor(repo: RepoRef): PushPolicy;
   /** What the size limits of a repository leave out, from configuration only. */
   sizeExclusionsFor(repo: RepoRef): SizeExclusions;
+  /** Scans the full saved build diff before a new branch is published. */
+  scanBuildPush(repo: RepoRef, diff: string): PushDecision;
   readonly maxPatchBytes: number;
   /** The lockfiles of a repository, which no agent merges as text; see `toLockfileRules`. */
   lockfilesFor(repo: RepoRef): readonly LockfileRegeneration[];
@@ -838,6 +843,7 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
       ? {}
       : { testPathsFor: (repo: RepoRef) => input.claimTests?.settingsFor(repo).testPaths ?? [] }),
     sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
+    scanBuildPush: (repo, diff) => input.scanBuildPush(repo, diff),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     log,
     ...(runClaimedTest === undefined ? {} : { runClaimedTest }),

@@ -58,6 +58,18 @@ const unreadWait = duration.refine((value) => {
   return milliseconds !== null && milliseconds >= 5 * 60_000 && milliseconds <= 24 * 60 * 60_000;
 }, "must be from 5m to 24h");
 
+const pullTitle = text
+  .max(150, "must have at most 150 characters")
+  .refine((value) => !/[\r\n]/u.test(value), "must be one line")
+  .refine(
+    (value) =>
+      [...value.matchAll(/\{([^{}]*)\}/gu)].every(
+        ([, name]) => name === "title" || name === "issue",
+      ),
+    "may use only {title} and {issue}",
+  )
+  .refine((value) => value.includes("{issue}"), "must contain {issue}");
+
 /**
  * Whether a person must approve the plan before a build. `labels` is checked
  * on the merged repository: the list has to name a label, and that check
@@ -163,6 +175,8 @@ export const build = z
     unread_wait: unreadWait.default("1h"),
     /** Time a stored build waits for a place before one notice. */
     place_notice_after: placeNoticeAfter.default("2h"),
+    /** The title of the pull request, with `{title}` and `{issue}`. Nothing calls it yet. */
+    pr_title: pullTitle.default("{title} (#{issue})"),
     /** Paths that are never documentation for proof classification, whatever their file type. */
     never_documentation: globs
       .max(64, "must name at most 64 paths")

@@ -81,6 +81,7 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.build.max_replans", normal: 2 },
   { path: "repos.*.build.unread_wait", normal: "1h" },
   { path: "repos.*.build.place_notice_after", normal: "2h" },
+  { path: "repos.*.build.pr_title", normal: "{title} (#{issue})" },
   {
     path: "repos.*.build.never_documentation",
     normal: [
