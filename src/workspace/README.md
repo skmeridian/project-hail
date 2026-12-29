@@ -25,7 +25,7 @@
 - **Interrupted work is preserved** as one patch that records its base commit and is applied only to that commit, and only when it applies completely.
 - **An approval is carried across a base merge only when that is provable** (`decideCarry`): every commit between the approved commit and the head is a two-parent merge with exactly one parent on the base, its tree equals a clean merge of its parents, the base's files and the pull request's files are disjoint, the chain is bounded, and it starts at a commit an external review approved, never at an internally approved or a carried one. The facts are read in the host's git directory with no working tree, so attributes in the pull request cannot run a merge driver or forge a clean merge.
 - **Shared dependency stores are bounded.** A package manager's store may be shared between ephemeral workspaces through `DependencyStore`; each store is a ledger resource with a time-to-live and a size limit, and is removed whole when over it.
-- **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits.
+- **Removal stays inside the work root,** never deletes through a symbolic link or junction, retries busy entries and clears read-only bits. On Linux, sharing and removal reach entries through held directory descriptors so a swapped parent link cannot redirect the operation.
 
 | File                  | What it provides                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -41,6 +41,7 @@
 | `preflight.ts`        | `checkRootIsolation`: startup check that agents cannot write the host root                                                            |
 | `refs.ts`             | Validation of branch names, refs and commit ids                                                                                       |
 | `remove.ts`           | `removeTree`, `withScratch`, stale git lock cleanup                                                                                   |
+| `secureTree.ts`       | Linux descriptor-anchored directory walking and removal, without following links                                                      |
 | `agentRepo.ts`        | The host/agent repository split: the agent's throwaway repository, reading its head as data, the seal                                 |
 | `quarantine.ts`       | `importAgentCommit`: copies the objects of an agent's commit and takes over only what the agent made                                  |
 | `plainFile.ts`        | Reads files below a directory an agent can write, without following a link                                                            |
@@ -100,7 +101,7 @@ Layout under the work root:
 
 Tests under `test/workspace` use real temporary git repositories and fail if a test leaves its temporary directory behind. `HAIL_TEST_OBJECT_FORMAT=sha256` runs them against SHA-256 repositories.
 
-**What isolates the host's repository, and when it does not.** The separation of the two roots is the only thing the host relies on. It isolates in two cases: the runner is `sandboxed` (it confines an agent's writes to the directories it was handed, and none of them is under the host root), or agents run as a different operating-system account that has no write permission on the host root.
+**What isolates the host's repository, and when it does not.** The separation of the two roots is the only thing the host relies on. It isolates in two cases: the runner is `sandboxed` (it confines an agent's writes to the directories it was handed, and none of them is under the host root), or agents run as a different operating-system account (`workspace.run_as`) that has no write permission on the host root. That account can read the host's git objects and cannot read the rest of the host root.
 
 **An agent that runs as the host's own account, under a runner below `sandboxed`, can write the host root.** Nothing stops it: the runner does not, and the file permissions are the host's own. In that setup the seal and the object check before a push **detect** a change to the host's repository; they do not **prevent** one, and an agent that can write the directory can in principle also write what the checks read. `checkRootIsolation({ workRoot, hostRoot, runnerEnforcement, agentIdentity })` reports this at startup as a list of typed problems (`roots-overlap`, `host-root-missing`, `host-root-writable-by-agent`, `cannot-verify`), using only `stat` and `access`. Composition is expected to refuse roles that get a writable workspace while the list is not empty, unless the operator explicitly accepts running with detection only. An empty list means no problem was found, not a proof: access control lists, a writable parent directory and privileged agents are outside what it sees.
 

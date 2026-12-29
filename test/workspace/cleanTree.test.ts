@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
@@ -50,4 +50,43 @@ describe("the files of a commit with another commit's version of some", () => {
       assert.deepEqual(tracker.active(), []);
     });
   }
+
+  it("lets the agent user write the files, and never the folder that holds them", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("POSIX mode bits");
+      return;
+    }
+    const { git, dir } = root;
+    const at = (name: string): string => path.join(dir, `shared-${name}`);
+    const [repo, jobs, hostDir] = [at("repo"), at("jobs"), at("host")];
+    for (const made of [repo, jobs, hostDir]) await mkdir(made);
+    await git.run(["init", "--quiet", "--initial-branch=main"], { cwd: repo });
+    const commit = await commitFiles(git, repo, { "a.ts": "a\n" }, "base");
+    const gitDir = path.join(repo, ".git");
+    const workspace = { gitDir, gitDirSeal: await sealGitDir(gitDir), hostDir };
+    const modes = (runAs?: { user: string }) =>
+      withCleanTree(
+        {
+          ...{ git, tracker: new MemoryTracker(), clock: systemClock, hostname: "host-a" },
+          ...{ layout: { root: dir, jobs }, ...(runAs === undefined ? {} : { runAs }) },
+        },
+        {
+          workspace: workspace as unknown as Workspace,
+          ...{ commit, jobId: "1", signal: new AbortController().signal },
+        },
+        async ({ repoDir, scratchDir }) =>
+          Promise.all(
+            [path.dirname(repoDir), scratchDir, repoDir].map(
+              async (one) => (await stat(one)).mode & 0o022,
+            ),
+          ),
+      );
+    const before = process.umask(0o002);
+    try {
+      assert.deepEqual(await modes(), [0, 0, 0]);
+      assert.deepEqual(await modes({ user: "hail-agent" }), [0, 0, 0o020]);
+    } finally {
+      process.umask(before);
+    }
+  });
 });

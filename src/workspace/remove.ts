@@ -1,9 +1,11 @@
-import { chmod, lstat, readdir, rm, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, lstat, readdir, rm, unlink, chmod } from "node:fs/promises";
 import path from "node:path";
 
 import { TransientError } from "../core/types.js";
 
 import { isInside } from "./paths.js";
+import { removeSecureTreeUnder } from "./secureTree.js";
 
 /** How hard to try when a file is briefly held by another process. */
 export interface RemoveOptions {
@@ -11,6 +13,8 @@ export interface RemoveOptions {
   readonly retries?: number;
   /** Delay before the first retry; it grows linearly. Defaults to 100 ms. */
   readonly retryDelayMs?: number;
+  /** Test seam called after a held directory has been listed. */
+  readonly afterList?: (directory: string) => Promise<void>;
 }
 
 /**
@@ -36,6 +40,19 @@ export async function removeTree(
 ): Promise<void> {
   if (!isInside(root, target)) {
     throw new Error("refusing to remove a path outside the work root");
+  }
+  if (process.platform === "linux") {
+    const { afterList, retries = 8, retryDelayMs = 100 } = options;
+    // A program that still writes there leaves a folder that is not empty, and then the next try helps.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await removeSecureTreeUnder(root, target, afterList === undefined ? {} : { afterList });
+        return;
+      } catch (error) {
+        if (attempt > retries) throw error;
+        await new Promise((resolve) => setTimeout(resolve, attempt * retryDelayMs));
+      }
+    }
   }
   const attempt = (): Promise<void> =>
     rm(target, {
@@ -95,8 +112,51 @@ async function makeWritable(target: string): Promise<void> {
     return;
   }
   if (info.isSymbolicLink()) return;
-  await chmod(target, info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
-  if (!info.isDirectory()) return;
+  if (process.platform !== "linux") {
+    // Another user's agent runs on Linux only, so nobody can swap the entry here.
+    await chmod(target, info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
+    await makeEntriesWritable(target, info.isDirectory());
+    return;
+  }
+  let handle;
+  try {
+    handle = await open(
+      target,
+      constants.O_RDONLY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        (info.isDirectory() ? constants.O_DIRECTORY : 0),
+    );
+    const current = await handle.stat();
+    if (
+      current.dev === info.dev &&
+      current.ino === info.ino &&
+      current.isDirectory() === info.isDirectory()
+    )
+      await handle.chmod(info.isDirectory() ? 0o700 : 0o600).catch(() => undefined);
+  } catch {
+    if (!info.isDirectory()) return;
+    let pathHandle;
+    try {
+      pathHandle = await open(target, 0x200000 | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+      const current = await pathHandle.stat();
+      if (current.dev === info.dev && current.ino === info.ino && current.isDirectory()) {
+        // O_PATH pins this directory even when mode 000 prevents a normal open.
+        await chmod(`/proc/self/fd/${String(pathHandle.fd)}`, 0o700);
+      }
+    } catch {
+      return;
+    } finally {
+      await pathHandle?.close();
+    }
+  } finally {
+    await handle?.close();
+  }
+  await makeEntriesWritable(target, info.isDirectory());
+}
+
+async function makeEntriesWritable(target: string, directory: boolean): Promise<void> {
+  if (!directory) return;
   for (const name of await readdir(target).catch(() => [])) {
     await makeWritable(path.join(target, name));
   }
