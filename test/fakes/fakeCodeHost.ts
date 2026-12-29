@@ -246,11 +246,15 @@ export class FakeCodeHost implements CodeHost {
 
   /** Adds an issue. */
   addIssue(
-    seed: Partial<Omit<Issue, "ref" | "author">> & { slug?: string; author?: string } = {},
+    seed: Partial<Omit<Issue, "ref" | "author">> & {
+      slug?: string;
+      author?: string;
+      number?: number;
+    } = {},
   ): Issue {
     const repo = this.ensureRepo(seed.slug ?? "octo-org/widgets");
-    const number = repo.nextNumber;
-    repo.nextNumber += 1;
+    const number = seed.number ?? repo.nextNumber;
+    repo.nextNumber = Math.max(repo.nextNumber, number + 1);
     const issue: Issue = {
       ref: { repo: this.repoRef(repo.slug), number },
       state: seed.state ?? "open",
@@ -267,7 +271,7 @@ export class FakeCodeHost implements CodeHost {
   /** Adds a comment as if an account had written it on the forge. */
   addComment(target: Target, author: string | Actor, body: string): Comment {
     const comment: Comment = {
-      id: this.world.nextId("comment"),
+      id: this.world.commentId(target),
       author: asActor(author),
       body,
       createdAt: this.world.now(),

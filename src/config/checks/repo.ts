@@ -259,6 +259,7 @@ export function checkRepo(
     ["commands.retry", commands.retry],
     ["commands.extend", commands.extend],
     ["commands.approve", commands.approve],
+    ["commands.answer", commands.answer],
     ["commands.hold", commands.hold],
     ["commands.unhold", commands.unhold],
     ["commands.clear_review", commands.clear_review],

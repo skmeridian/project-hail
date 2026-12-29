@@ -328,6 +328,12 @@ export class World {
     };
   }
 
+  /** On an issue a plain number, as on a real host: the builder stores the id of its question. */
+  commentId(target: Target): string {
+    const id = this.nextId("comment");
+    return target.kind === "issue" ? id.replace(/^comment-/u, "") : id;
+  }
+
   /** The comment list of a target (the live array). Throws `not_found` for a missing target. */
   commentsOf(target: Target): Comment[] {
     const repo = this.repo(target.repo);

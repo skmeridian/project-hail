@@ -1,7 +1,7 @@
 /** Turns a checked planner answer into the state and reason for its issue row. Pure. */
 import type { Read } from "./facts.js";
 import { concerns, storedConcern } from "./concerns.js";
-import type { ConcernRules, FoundConcern } from "./concerns.js";
+import type { ConcernRules, FoundConcern, PlanApproval } from "./concerns.js";
 import { judgePlan, planFits } from "./judgePlan.js";
 import type { PlanRules } from "./judgePlan.js";
 import { changedPlanPaths, validatePlan } from "./validatePlan.js";
@@ -18,6 +18,8 @@ export interface DecidePlanInput {
   readonly labels: Read<readonly string[]>;
   readonly planDigest: string;
   readonly rules: PlanRules;
+  /** A maintainer approved exactly this plan, with the concerns it had then. Null: nobody did. */
+  readonly approval: PlanApproval | null;
   /** A part of an earlier split is never split again. */
   readonly isPart: boolean;
 }
@@ -64,14 +66,14 @@ export function decidePlan(input: DecidePlanInput): PlanLanding {
     labels: input.labels,
     text: read(`${input.issueText}\n${input.plan.change}`),
     added: read(input.plan.concerns),
-    approved: read(null),
+    approved: read(input.approval),
     planDigest: read(input.planDigest),
   });
   const facts = {
     ...checked.facts,
     needsApproval: read(concernRuling.outcome !== "clear"),
     approvalLabels: input.labels,
-    approval: read(null),
+    approval: read(input.approval),
     digest: read(input.planDigest),
   };
 

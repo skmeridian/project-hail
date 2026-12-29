@@ -1,0 +1,164 @@
+/** Bounded, defanged issue notices for the issue build flow. */
+import type { BuildItemState } from "../../core/buildItems.js";
+import { explainReason } from "../../core/statusReasons.js";
+import { redact } from "../../util/redact.js";
+import { defangTags } from "../../util/tags.js";
+import type { PlanAnswer } from "../types.js";
+import { APPROVAL_REASONS } from "./issueReply.js";
+import { defuseReferences } from "../protocol/defuseReferences.js";
+
+export interface IssueNoticeInput {
+  readonly reason: string;
+  readonly state: BuildItemState;
+  readonly planNumber: number;
+  readonly plan: PlanAnswer | null;
+  readonly ruling: {
+    readonly concerns: readonly { readonly kind: string; readonly text: string }[];
+  } | null;
+  readonly tags: { readonly approve: string; readonly answer: string };
+  readonly labelName: string;
+}
+
+const MAX_NOTICE = 6_000;
+const MAX_FIELD = 700;
+
+/** Make an untrusted value plain, bounded display text, never a Markdown block. */
+function field(value: string, tags: readonly string[], max = MAX_FIELD): string {
+  const plain = defuseReferences(redact(value))
+    .replace(/[\r\n\u2028\u2029]+/gu, " ")
+    // No link, no picture, no block: what an outsider wrote must not look like Hail's own.
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*/giu, " (link) ")
+    .replace(/[<>`#*_{}|@[\]\\]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const defanged = defangTags(plain, tags).replace(/[\r\n\u2028\u2029]+/gu, " ");
+  return Array.from(defanged).slice(0, max).join("").trim();
+}
+
+/** A name as code: nothing in it is Markdown, and no character of it is lost but a backtick. */
+function name(value: string, max = 200): string {
+  const plain = defuseReferences(redact(value))
+    .replace(/[`\p{C}\u2028\u2029]+/gu, " ")
+    .trim();
+  const shown = Array.from(plain).slice(0, max).join("");
+  return shown === "" ? "not available" : `\`${shown}\``;
+}
+
+function safeCount(value: number): string {
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : "not available";
+}
+
+function shortPlan(plan: PlanAnswer | null, tags: readonly string[]): string[] {
+  if (plan === null) return ["Plan details are not available."];
+  const lines = [
+    `Change: ${field(plan.change, tags)}.`,
+    `Files: ${
+      plan.files.length === 0
+        ? "none"
+        : plan.files
+            .slice(0, 10)
+            .map((file) => name(file))
+            .join(", ")
+    }${plan.files.length > 10 ? ` and ${plan.files.length - 10} more` : ""}.`,
+    `Estimated size: ${safeCount(plan.estimatedLines)} changed lines.`,
+    `Test: ${plan.test === undefined ? field(plan.noTest ?? "not available", tags) : `${name(plan.test.file)}, ${field(plan.test.name, tags, 300)}`}.`,
+  ];
+  if (plan.parts.length > 0) {
+    lines.push("Parts:");
+    plan.parts.slice(0, 10).forEach((part, index) => {
+      lines.push(
+        `${index + 1}. ${field(part.change, tags, 260)} (${safeCount(part.estimatedLines)} lines)`,
+      );
+    });
+    if (plan.parts.length > 10) lines.push(`and ${plan.parts.length - 10} more parts.`);
+  }
+  lines.push(
+    `Open question: ${plan.question === undefined ? "none" : `${field(plan.question, tags)}.`}`,
+  );
+  return lines;
+}
+
+function heading(state: BuildItemState): string {
+  if (state === "question") return "## A decision is needed";
+  if (state === "done") return "## This issue is already done";
+  if (state === "stopped") return "## This build stopped";
+  return "## Issue build update";
+}
+
+function action(input: IssueNoticeInput): string[] {
+  if (input.state === "question") {
+    const approval =
+      input.planNumber === 1 ? input.tags.approve : `${input.tags.approve} ${input.planNumber}`;
+    const answer = `Write \`${input.tags.answer}\` followed by your answer. Hail then plans again with it.`;
+    return APPROVAL_REASONS.has(input.reason)
+      ? [`Write \`${approval}\` to approve this plan.`, answer]
+      : [answer];
+  }
+  if (input.state === "stopped") {
+    return [
+      `A maintainer can remove the ${name(input.labelName, 100)} label and set it again to start a new round.`,
+    ];
+  }
+  if (input.state === "done") {
+    const evidence = input.plan?.evidence ?? [];
+    return [
+      evidence.length === 0
+        ? "The checked plan found that no work remains."
+        : `Evidence: ${evidence
+            .slice(0, 5)
+            .map(
+              (item) =>
+                `${name(item.file)} line ${safeCount(item.line)}: ${field(item.quote, [], 240)}`,
+            )
+            .join("; ")}${evidence.length > 5 ? ` and ${evidence.length - 5} more` : ""}.`,
+    ];
+  }
+  return [
+    `Hail goes on by itself when this has passed. To stop it, remove the ${name(input.labelName, 100)} label.`,
+  ];
+}
+
+/** Render a bounded notice; only command lines constructed here remain active. */
+export function renderIssueNotice(input: IssueNoticeInput): string {
+  const reason = explainReason(input.reason).sentence;
+  const tags = [input.tags.approve, input.tags.answer];
+  const lines = [heading(input.state), "", reason];
+  if (input.state === "question") {
+    lines.push("", ...shortPlan(input.plan, tags));
+    const concerns = input.ruling?.concerns ?? [];
+    if (concerns.length > 0) {
+      lines.push("Concerns:");
+      concerns.slice(0, 10).forEach((concern, index) => {
+        lines.push(
+          `${index + 1}. ${field(concern.kind, tags, 100)}: ${field(concern.text, tags, 300)}`,
+        );
+      });
+      if (concerns.length > 10) lines.push(`and ${concerns.length - 10} more concerns.`);
+    } else lines.push("Concerns: none.");
+  } else if (input.state === "done") {
+    lines.push("", ...shortPlan(input.plan, tags));
+  }
+  const prefix = lines.join("\n");
+  const ending = action(input).join("\n");
+  const available = MAX_NOTICE - ending.length - 2;
+  const shortened =
+    prefix.length <= available ? prefix : `${prefix.slice(0, available - 1).trimEnd()}…`;
+  return `${shortened}\n\n${ending}`;
+}
+
+/** Short replies for malformed or misplaced approval commands. */
+export function issueReplyText(
+  code: "build-approve-number" | "build-approve-question" | "build-approve-nothing",
+  input: {
+    readonly planNumber: number;
+    readonly tags: { readonly approve: string; readonly answer: string };
+  },
+): string {
+  const approve =
+    input.planNumber === 1 ? input.tags.approve : `${input.tags.approve} ${input.planNumber}`;
+  if (code === "build-approve-question")
+    return `This plan still has an open question. Write \`${input.tags.answer}\` followed by your answer; approval does not answer it.`;
+  if (code === "build-approve-nothing")
+    return "There is no approval to record for this issue state.";
+  return `To approve this plan, write \`${approve}\` on its own line.`;
+}

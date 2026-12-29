@@ -4,14 +4,22 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { ownershipWriteFence } from "../../src/core/ownershipFence.js";
 import { PgJobStore } from "../../src/core/queue.js";
 import { runTick } from "../../src/core/tick.js";
-import { createBuildLookTask, dueIssues } from "../../src/pipeline/buildLookTask.js";
+import { createBuildLookTask, dueIssues, knownRepos } from "../../src/pipeline/buildLookTask.js";
 import { openTestDb } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { FakeClock } from "../fakes/clock.js";
 import { MemoryLogger } from "../fakes/logger.js";
 
-const WIDGETS = { ref: { forgeId: "main", slug: "octo-org/widgets" }, maxOpenPrs: 2 };
-const GADGETS = { ref: { forgeId: "main", slug: "octo-org/gadgets" }, maxOpenPrs: 2 };
+const WIDGETS = {
+  ref: { forgeId: "main", slug: "octo-org/widgets" },
+  repoId: "4711",
+  maxOpenPrs: 2,
+};
+const GADGETS = {
+  ref: { forgeId: "main", slug: "octo-org/gadgets" },
+  repoId: "4712",
+  maxOpenPrs: 2,
+};
 
 describe("the regular look at issues that wait", () => {
   let scratch: TestDb;
@@ -110,13 +118,25 @@ describe("the regular look at issues that wait", () => {
     assert.deepEqual(await due(), [1, 2, 3, 5]);
   });
 
+  it("finds the issues of a renamed repository, and none of another one that took its name", async () => {
+    await item(1, "waiting", { tryIn: -5, repo: "octo-org/old-name" });
+    await item(2, "planning", { repo: "octo-org/old-name" });
+    await item(3, "planning", { repoId: "4799" });
+    assert.deepEqual(await due(), [2, 1]);
+    const { known, unread } = await knownRepos([WIDGETS, GADGETS], ({ slug }) =>
+      slug.endsWith("widgets") ? Promise.resolve("4711") : Promise.reject(new Error("no answer")),
+    );
+    assert.deepEqual([known.map(({ repoId }) => repoId), unread], [["4711"], 1]);
+  });
+
   it("queues each look once, also when two runs meet", async () => {
     await item(1, "planning");
     const jobs = new PgJobStore(scratch.db, {
       ...{ fence: ownershipWriteFence(() => null), onExhausted: () => [] },
     });
     const task = createBuildLookTask({
-      ...{ due: () => dueIssues(scratch.db, [WIDGETS]), jobs, defaultForgeId: "main" },
+      due: async () => ({ issues: await dueIssues(scratch.db, [WIDGETS]), unread: 0 }),
+      ...{ jobs, defaultForgeId: "main" },
     });
     const run = (clock: FakeClock) =>
       runTick([task], {
