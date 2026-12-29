@@ -22,11 +22,20 @@ export interface BriefComment {
 export interface BriefRuling {
   readonly instructions: readonly string[];
   readonly leftOut: readonly string[];
+  /**
+   * Something that decides whether a comment counts could not be read: an
+   * author's or editor's role, an id, or everything past the longest list.
+   * Wait and read again; a maintainer's decision may be among them.
+   */
+  readonly unread: boolean;
   readonly reason: string;
 }
 
-const SCAN = 200;
+const SCAN = 10_000;
 const ID = /^[A-Za-z0-9._:-]{1,80}$/u;
+
+const editorUnread = ({ lastEditor }: BriefComment): boolean =>
+  lastEditor.state === "unread" || (lastEditor.state === "account" && !lastEditor.account.ok);
 
 /**
  * Sorts comments into instructions and maintainer comments the brief left
@@ -55,6 +64,7 @@ export function commentBrief(comments: readonly BriefComment[]): BriefRuling {
         maintains(comment.lastEditor.account.value));
     if (!authorMaintainer || !editorMaintainer) {
       if (!comment.by.ok || authorMaintainer) leftOut.push(comment.id);
+      if (!comment.by.ok || (authorMaintainer && editorUnread(comment))) unread = true;
       continue;
     }
     if (comment.included) instructions.push(comment.id);
@@ -65,5 +75,5 @@ export function commentBrief(comments: readonly BriefComment[]): BriefRuling {
       ? "No maintainer comment was left out of the brief."
       : `Maintainer comments left out of the brief: ${leftOut.join(", ")}.`;
   const reason = unread ? `${named} A comment could not be read.` : named;
-  return { instructions, leftOut, reason };
+  return { instructions, leftOut, unread, reason };
 }
