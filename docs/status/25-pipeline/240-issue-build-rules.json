@@ -11,6 +11,8 @@
     "src/pipeline/build/rankBuilds.ts",
     "src/pipeline/build/mayStartNext.ts",
     "src/pipeline/build/judgePlan.ts",
+    "src/pipeline/build/validatePlan.ts",
+    "src/pipeline/build/decidePlan.ts",
     "src/pipeline/build/concerns.ts",
     "src/pipeline/build/judgeProof.ts",
     "src/pipeline/build/judgeBeforePush.ts",
@@ -21,8 +23,9 @@
     "test/pipeline/build/rules.test.ts",
     "test/pipeline/build/issueFacts.test.ts",
     "test/pipeline/build/decideLook.test.ts",
+    "test/pipeline/build/decidePlan.test.ts",
     "test/pipeline/build/gates.test.ts",
     "test/config/build.test.ts"
   ],
-  "limits": "Unit-tested pure rules and configuration. Covers opt-in history fact assembly, role lookup deduplication, repository issue ordering and planning-slot decisions, exact-digest approval, restored outsider edits in consent history, split completion and dependency states, comment author and last-editor provenance, proof path classification, total attempts, push-time repository/issue/cancel checks, branch-relevant unread waits with known stops taking precedence, and retained saved work. Nothing calls the rules. No issue is read by a handler and no pull request is created."
+  "limits": "Unit-tested pure rules and configuration. Covers opt-in history fact assembly, parent closure and parent-label provenance, row dependency fallback when the parent link is unread, repository issue ordering and planning-slot decisions, exact-digest approval, restored outsider edits in consent history, split completion and dependency states, comment author and last-editor provenance, proof path classification, total attempts, push-time repository/issue/cancel checks, branch-relevant unread waits with known stops taking precedence, retained saved work, and the plan-to-row ruling after host validation and concerns. The handler of run.build-look calls the rules up to the plan; nothing starts it while the intake is off. No pull request is created."
 }

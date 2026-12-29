@@ -87,6 +87,7 @@ describe("mayBuild", () => {
       mayBuild(
         facts({
           parentConsent: known({
+            open: true,
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
@@ -103,6 +104,7 @@ describe("mayBuild", () => {
       mayBuild(
         facts({
           parentConsent: known({
+            open: true,
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
@@ -119,6 +121,7 @@ describe("mayBuild", () => {
       mayBuild(
         facts({
           parentConsent: known({
+            open: true,
             labelOn: true,
             appliedBy: contributor,
             childCreatorId: "hail-1",
@@ -128,13 +131,14 @@ describe("mayBuild", () => {
           }),
         }),
       ).outcome,
-      "not yet",
+      "stopped",
     );
     assert.equal(
       mayBuild(
         facts({
           appliedBy: known(contributor),
           parentConsent: known({
+            open: true,
             labelOn: true,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
@@ -150,6 +154,7 @@ describe("mayBuild", () => {
       mayBuild(
         facts({
           parentConsent: known({
+            open: true,
             labelOn: false,
             appliedBy: maintainer,
             childCreatorId: "hail-1",
@@ -161,6 +166,39 @@ describe("mayBuild", () => {
         }),
       ).outcome,
       "stopped",
+    );
+  });
+
+  it("stops an unopted parent and applies the closed-parent rule to its child", () => {
+    const parent = {
+      open: false,
+      labelOn: true,
+      appliedBy: maintainer,
+      childCreatorId: "hail-1",
+      hailAccountId: "hail-1",
+      childMarker: "parent-1",
+      parentMarker: "parent-1",
+    };
+    assert.equal(
+      mayBuild(facts({ parentConsent: known({ ...parent, open: true, appliedBy: contributor }) }))
+        .code,
+      "parent-not-opted-in",
+    );
+    assert.equal(mayBuild(facts({ parentConsent: known(parent) })).code, "parent-closed");
+    assert.equal(
+      mayBuild(
+        facts({
+          parentConsent: known(parent),
+          openPullRequest: known({ state: "open", number: 88 }),
+        }),
+      ).code,
+      "has-pull-request",
+      "an open pull request lets later child rules decide",
+    );
+    assert.equal(
+      mayBuild(facts({ parentConsent: known({ ...parent, open: true, appliedBy: contributor }) }))
+        .code,
+      "parent-not-opted-in",
     );
   });
 

@@ -25,6 +25,8 @@ import type { RunnerAvailability } from "../../pipeline/exhaustion.js";
 import type { FixSettings } from "../../pipeline/handlers/fixPorts.js";
 import type { AgentStepPorts, TrustedInstructions } from "../../pipeline/handlers/ports.js";
 import { PROMPT_FILES } from "../../pipeline/prompts.js";
+import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
+import { leavePlanning } from "../../core/buildSlot.js";
 import { planAnswerStore } from "../../pipeline/stores/planAnswers.js";
 import type { StateStores } from "../../pipeline/stores/index.js";
 import { isSelf } from "../../pipeline/trust.js";
@@ -50,6 +52,7 @@ import {
   smallestRunOf,
   toAgentRepoSettings,
   toFixSettings,
+  toBuildSettings,
   toPlanSettings,
   toResolverSettings,
 } from "./agentSettings.js";
@@ -520,6 +523,19 @@ export async function composeAgentStep(input: AgentStepInput): Promise<AgentStep
       },
       checkouts: composed.baseCheckouts,
       answers: planAnswerStore(new PgPlanAnswers(db)),
+      buildFor: (repo) => {
+        const found = repoOf(repo);
+        return found === null ? null : toBuildSettings(found);
+      },
+      items: createPgBuildItemStore(db),
+      leavePlanning: (input) => leavePlanning(db, input),
+      // Only logged until Hail writes on issues.
+      notices: {
+        say: ({ key, state, reason, round }) => {
+          log.event("build.notice", { issue: key.issue, state, reason, round });
+          return Promise.resolve();
+        },
+      },
     },
     unpushedCheckouts: {
       acquire: async (request) => {

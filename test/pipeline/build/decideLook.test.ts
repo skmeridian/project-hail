@@ -95,6 +95,7 @@ function look(over: Partial<DecideLookInput> = {}, others: readonly LookRow[] = 
     slotTaken: yes(false),
     maxAttempts: 2,
     now: NOW,
+    closedIssues: new Set(),
     ...over,
   });
 }
@@ -156,6 +157,37 @@ describe("decideLook", () => {
     assert.deepEqual(absent({ ok: false }), ["wait", "issue-unreadable"]);
   });
 
+  it("maps parent closure and an unmaintained parent label to their own stops", () => {
+    const parent = {
+      open: false,
+      labelOn: true,
+      appliedBy: { accountId: "17", role: "maintainer" as const },
+      childCreatorId: "hail",
+      hailAccountId: "hail",
+      childMarker: "parent-marker",
+      parentMarker: "parent-marker",
+    };
+    assert.deepEqual(kindAndCode(look({ facts: { ...facts, parentConsent: yes(parent) } })), [
+      "stop",
+      "build-parent-closed",
+    ]);
+    assert.deepEqual(
+      kindAndCode(
+        look({
+          facts: {
+            ...facts,
+            parentConsent: yes({
+              ...parent,
+              open: true,
+              appliedBy: { accountId: "23", role: "contributor" as const },
+            }),
+          },
+        }),
+      ),
+      ["stop", "build-parent-not-opted-in"],
+    );
+  });
+
   it("waits for an unread fact, whatever it is", () => {
     const unread = { ok: false } as const;
     const facts7 = ["labelOn", "appliedBy", "optInHistory", "openPullRequest"] as const;
@@ -194,6 +226,13 @@ describe("decideLook", () => {
     assert.equal(again({ row: parent }, [other({ state: "stopped" })]).kind, "new round");
     const never = { ...part, issue: null, created: false, linked: false };
     assert.equal(again({ row: row("stopped", { parts: [never] }) }).kind, "new round");
+    const unknownCreated = { ...part, issue: null };
+    assert.equal(again({ row: row("stopped", { parts: [unknownCreated] }) }).kind, "keep");
+    assert.equal(
+      again({ row: row("stopped", { parts: [part] }), closedIssues: new Set([3]) }).kind,
+      "new round",
+      "a created child with no row counts as finished when the host read it closed",
+    );
   });
 
   it("plans what needs a plan, and says why", () => {

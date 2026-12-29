@@ -38,6 +38,8 @@ export interface DecideLookInput {
   /** `build.attempts`. */
   readonly maxAttempts: number;
   readonly now: Date;
+  /** Issues the host read as closed. A created part missing its row is finished only when listed here. */
+  readonly closedIssues: ReadonlySet<number>;
 }
 
 export type PlanCause = "first" | "again" | "answered" | "text changed" | "interrupted";
@@ -80,6 +82,8 @@ const CODES: Readonly<Record<Exclude<BuildCode, "go">, string>> = {
   "label-gone": "build-label-gone",
   "not-opted-in": "build-not-opted-in",
   "parent-gone": "build-parent-gone",
+  "parent-closed": "build-parent-closed",
+  "parent-not-opted-in": "build-parent-not-opted-in",
   "not-a-part": "build-not-a-part",
   "text-changed": "build-text-changed",
   "plan-outdated": "build-plan-outdated",
@@ -93,11 +97,16 @@ const keepAs = (row: BuildItem): LookDecision =>
   say("keep", `build-${row.state}`, `The issue stays ${row.state}.`);
 
 /** A created part of an earlier split that is still being worked on. */
-function partAtWork(row: BuildItem, rows: readonly LookRow[]): boolean {
+function partAtWork(
+  row: BuildItem,
+  rows: readonly LookRow[],
+  closedIssues: ReadonlySet<number>,
+): boolean {
   return row.parts.some((part) => {
     if (!part.created || part.done) return false;
+    if (part.issue === null) return true;
     const child = rows.find((item) => item.row.issue === part.issue)?.row;
-    return child === undefined || !finished(child);
+    return child === undefined ? !closedIssues.has(part.issue) : !finished(child);
   });
 }
 
@@ -110,7 +119,7 @@ function afterTheEnd(input: DecideLookInput, row: BuildItem): LookDecision {
   const consent = mayBuild({ ...facts, plannedDigest: { ok: true, value: null } });
   if (consent.code === "unread") return unreadWait(input, CODES.unread, consent.reason);
   if (consent.outcome !== "go") return keepAs(row);
-  if (partAtWork(row, input.rows))
+  if (partAtWork(row, input.rows, input.closedIssues))
     return say(
       "keep",
       "build-parts-at-work",
@@ -156,7 +165,7 @@ function unreadWait(input: DecideLookInput, code: string, sentence: string): Loo
 }
 
 /** Whether a row could take the slot now. Any other one has no place in the order. */
-function wantsSlot({ row }: LookRow, now: Date): boolean {
+export function wantsSlot({ row }: Pick<LookRow, "row">, now: Date): boolean {
   return (
     row.state !== "planning" &&
     causeOf(row, false) !== null &&

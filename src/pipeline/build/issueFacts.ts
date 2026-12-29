@@ -14,12 +14,16 @@ export interface IssueBuildSettings {
 }
 
 export interface ParentBuildFacts {
+  readonly parentOpen: Read<boolean>;
   readonly parentLabelOn: Read<boolean>;
   readonly parentLabelBy: Read<AccountRole>;
   readonly parentMarker: string;
   readonly childCreatorId: Read<string>;
   readonly childMarker: Read<string>;
-  /** The part before this one, when there is one. */
+  /**
+   * The part before this one, when there is one. The code host's own
+   * "blocked by" links are not read in this version.
+   */
   readonly waitsFor?: WaitFor;
 }
 
@@ -182,12 +186,14 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
   const parentConsent =
     input.parent === null
       ? read(null)
-      : !input.parent.parentLabelOn.ok ||
+      : !input.parent.parentOpen.ok ||
+          !input.parent.parentLabelOn.ok ||
           !input.parent.parentLabelBy.ok ||
           !input.parent.childCreatorId.ok ||
           !input.parent.childMarker.ok
         ? unread<{
             readonly labelOn: boolean;
+            readonly open: boolean;
             readonly appliedBy: AccountRole;
             readonly childCreatorId: string;
             readonly hailAccountId: string;
@@ -196,6 +202,7 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
           } | null>()
         : read({
             labelOn: input.parent.parentLabelOn.value,
+            open: input.parent.parentOpen.value,
             appliedBy: input.parent.parentLabelBy.value,
             childCreatorId: input.parent.childCreatorId.value,
             hailAccountId: input.hailAccountId,
@@ -242,7 +249,14 @@ export async function issueFacts(input: IssueFactsInput): Promise<IssueFacts> {
                   ? { kind: "position" as const, at: input.row.order.position ?? 0 }
                   : { kind: "next" as const },
           }),
-      ...(input.parent?.waitsFor === undefined ? {} : { waitsFor: input.parent.waitsFor }),
+      ...(input.row?.waitsFor === null || input.row?.waitsFor === undefined
+        ? {}
+        : {
+            waitsFor:
+              input.parent?.waitsFor?.number === input.row.waitsFor
+                ? input.parent.waitsFor
+                : { number: input.row.waitsFor, state: unread() },
+          }),
       ...(input.row?.held === undefined ? {} : { held: read(input.row.held) }),
     },
     comments,

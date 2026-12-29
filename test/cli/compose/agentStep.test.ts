@@ -7,6 +7,7 @@ import {
   toAgentRepoSettings,
   toCheckLogSettings,
   toFixSettings,
+  toBuildSettings,
   toPlanSettings,
 } from "../../../src/cli/compose/agentSettings.js";
 import {
@@ -221,6 +222,25 @@ describe("settings and instructions", () => {
     const own = planner({ build, roles: { plan: { ...review, model: "small", when } } });
     assert.deepEqual([own?.model, own?.when], ["small", when]);
     assert.equal(planner({ build, roles: {} }), undefined);
+  });
+
+  it("maps the build section with the limits and paths that bind a plan", () => {
+    const repo = widgets(minimal());
+    const order = { ...repo.build.order, top: "now" };
+    const settings = toBuildSettings({
+      ...repo,
+      build: { ...repo.build, max_open_prs: 2, unread_wait: "90m", max_share: 0.4, order },
+    });
+    assert.deepEqual(
+      [settings.enabled, settings.maxOpenPrs, settings.unreadWaitMs, settings.order.topLabel],
+      [false, 2, 90 * 60_000, "now"],
+    );
+    assert.deepEqual(settings.protectedPaths, repo.fix.protected_paths);
+    assert.deepEqual(
+      [settings.rules.maxChangedLines, settings.rules.maxFiles, settings.rules.maxShare],
+      [repo.limits.pr.max_changed_lines.max, repo.limits.pr.max_files.max, 0.4],
+    );
+    assert.equal("topLabel" in toBuildSettings(repo).order, false);
   });
 
   it("hands a check's log on within the configured limit, without the known credentials", () => {

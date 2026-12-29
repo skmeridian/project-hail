@@ -11,7 +11,7 @@ import type { ConfigNow } from "./configNow.js";
 import { NONE_ENDING } from "./endingRepos.js";
 import type { EndingRepos } from "./endingRepos.js";
 import { listedRepo, writeModeFor } from "./forges.js";
-import { repoOfJob } from "./jobRepo.js";
+import { repoOfJob } from "../../pipeline/jobRepo.js";
 import type { LastLook } from "./lastLooks.js";
 
 const STRICTNESS: Readonly<Record<WriteMode, number>> = { live: 0, shadow: 1, off: 2 };

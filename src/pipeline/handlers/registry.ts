@@ -1,6 +1,7 @@
 import { createHandlerRegistry } from "../../core/handlers.js";
 import type { Handler, HandlerRegistry, JobKind, Outcome } from "../../core/types.js";
 
+import { buildLookHandler } from "./buildLook.js";
 import { commandHandler } from "./command.js";
 import type { HandlerDeps } from "./deps.js";
 import { externalAgentHandler } from "./externalAgent.js";
@@ -90,8 +91,8 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "reconcile.repo": reconcileHandler,
 
   "run.notice": noticeHandler,
-  // No handler yet. Ingest does not enqueue this while BUILD_LOOK_INTAKE is off.
-  "run.build-look": notImplemented("run.build-look"),
+  // Ingest does not enqueue this while BUILD_LOOK_INTAKE is off.
+  "run.build-look": buildLookHandler,
 };
 
 /**

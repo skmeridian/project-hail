@@ -205,7 +205,7 @@ function allowance(limit: number, share: number): number {
   return Math.floor((limit * thousandths) / 1000);
 }
 
-function fits(lines: number, files: number, rules: PlanRules): boolean {
+export function planFits(lines: number, files: number, rules: PlanRules): boolean {
   return (
     lines <= allowance(rules.maxChangedLines, rules.maxShare) &&
     files <= allowance(rules.maxFiles, rules.maxShare)
@@ -224,7 +224,7 @@ function problemInParts(facts: PlanFacts, rules: PlanRules): string | null {
       part === undefined ||
       !whole(part.lines) ||
       !whole(part.files) ||
-      !fits(part.lines, part.files, rules)
+      !planFits(part.lines, part.files, rules)
     ) {
       return "A part does not fit in one pull request, so this is a question and it is not split again.";
     }
@@ -340,6 +340,6 @@ export function judgePlan(facts: PlanFacts, rules: PlanRules): PlanRuling {
   ) {
     return question("The estimate could not be read.");
   }
-  if (fits(facts.lines.value, facts.files.value, rules)) return approvalOrBuild(facts, rules);
+  if (planFits(facts.lines.value, facts.files.value, rules)) return approvalOrBuild(facts, rules);
   return tooBig(facts, rules);
 }

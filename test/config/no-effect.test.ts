@@ -10,6 +10,7 @@ import { toJsonSchema } from "../../src/config/jsonSchema.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { minimal } from "./fixtures.js";
 import type { Raw } from "./fixtures.js";
+import { BUILD_LOOK_INTAKE } from "../../src/forge/issueLook.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const table = readFileSync(path.join(root, "docs", "configuration.md"), "utf8").split(/\r?\n/u);
@@ -127,7 +128,11 @@ describe("the list of settings without effect", () => {
   });
 
   it("holds nothing the code names, unless the name is an ordinary word", () => {
-    const built = SETTINGS_WITHOUT_EFFECT.filter(({ blocks }) => blocks !== true)
+    // The handler of an issue reads its settings, and has no effect while nothing starts it.
+    const starts = (path: string) => BUILD_LOOK_INTAKE || !path.startsWith("repos.*.build.");
+    const built = SETTINGS_WITHOUT_EFFECT.filter(
+      ({ blocks, path }) => blocks !== true && starts(path),
+    )
       .map((entry) => nameOf(entry.path))
       .filter((name) => named(name) && !COMMON_NAMES.has(name));
     assert.deepEqual(built, [], "take these off SETTINGS_WITHOUT_EFFECT and unmark their rows");

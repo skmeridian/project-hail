@@ -14,7 +14,7 @@ Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/a
 
 ## Issue to pull request
 
-`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `build/validatePlan.ts` checks a parsed plan against the files at that commit. No handler calls them. The role `plan` is checked for read-only agent fit and reading-outside locks; `build` and a website remain unwired.
+`build/` holds the pure rules of [ADR 0008](../../docs/decisions/0008-issue-to-pull-request-builder.md). `handlers/planPrompt.ts` writes the planner's question, `handlers/planRun.ts` decides what one question came to and keeps the paid answer, and `handlers/planTurn.ts` runs the agent like every other one, in a read-only checkout of the base commit. `build/validatePlan.ts` checks a parsed plan against the files at that commit. `handlers/buildLook.ts` is the handler of `run.build-look`: it decides one issue, stores its row and plans it when it is first in line. The intake is off, so nothing starts it. The role `plan` is checked for read-only agent fit and reading-outside locks; `build` and a website remain unwired.
 
 | File                 | What it holds                                                                                                         |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- |

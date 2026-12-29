@@ -7,7 +7,7 @@ import { parsePlan } from "../protocol/build.js";
 import { repairPrompt } from "./reviewPrompt.js";
 import type { TicketRefusal } from "./agentTurn.js";
 
-export type PlanStop = "label-gone" | "closed" | "hold";
+export type PlanStop = "label-gone" | "closed" | "hold" | "text-changed";
 
 /** Stable id for one paid answer; every input that changes the question is part of the key. */
 export function planRunId(input: {
@@ -18,6 +18,8 @@ export function planRunId(input: {
   readonly base: string;
   readonly textDigest: string;
   readonly answerId: string | null;
+  /** The answer before was paid for and could not be used: names that failure, so the next attempt asks again. */
+  readonly after?: string;
 }): string {
   if (
     !Number.isSafeInteger(input.issue) ||
@@ -37,6 +39,7 @@ export function planRunId(input: {
         input.base,
         input.textDigest,
         input.answerId,
+        ...(input.after === undefined ? [] : [input.after]),
       ]),
       "utf8",
     )
