@@ -90,7 +90,11 @@ describe("the regular look at issues that wait", () => {
     await item(2, "ready");
     assert.deepEqual(await due(), [1]);
     await item(3, "open");
-    assert.deepEqual(await due(), [], "ready and open fill the two places");
+    assert.deepEqual(
+      await due(),
+      [2],
+      "ready and open fill the two places; the ready one has its own",
+    );
     await scratch.db.query("UPDATE build_item SET state = 'done' WHERE issue = 3");
     await item(4, "planning");
     await look(4, "claimed");
@@ -105,6 +109,27 @@ describe("the regular look at issues that wait", () => {
     await item(2, "planning");
     await look(2, 3);
     assert.deepEqual(await due(), [2, 1]);
+  });
+
+  it("takes up a build whose job is gone, and a ready issue that waited for its place", async () => {
+    const one = [{ ...WIDGETS, maxOpenPrs: 1 }];
+    await item(1, "building");
+    assert.deepEqual(await due(one), [1]);
+    await look(1, "claimed");
+    assert.deepEqual(await due(one), []);
+    await scratch.db.query("DELETE FROM job");
+    // A saved build waits for its pull request. It keeps the slot, and nothing is asked for.
+    await scratch.db.query(
+      `UPDATE build_item SET result = '{}', result_at = now() WHERE issue = 1`,
+    );
+    await item(2, "waiting");
+    assert.deepEqual(await due(one), []);
+    await scratch.db.query("DELETE FROM build_item WHERE issue = 1");
+    await item(3, "ready");
+    await look(3, 1);
+    assert.deepEqual(await due(one), [3], "its own place does not close the door on it");
+    await item(4, "open");
+    assert.deepEqual(await due(one), []);
   });
 
   it("asks for every issue whose next try has come, whatever it waits for", async () => {

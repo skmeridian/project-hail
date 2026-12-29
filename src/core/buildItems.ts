@@ -189,6 +189,10 @@ export interface BuildItem extends BuildItemKey {
   readonly buildTurn: PlanTurnUse | null;
   /** The commit the build began on, until it comes to an end. */
   readonly buildBase: string | null;
+  /** Since when the host cannot say whether the build is good. */
+  readonly uncheckedSince: Date | null;
+  /** How often it tried since a turn of the builder last began. */
+  readonly uncheckedTries: number;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -259,6 +263,8 @@ export interface BuildItemInsert extends BuildItemKey {
   readonly replans?: number;
   readonly buildTurn?: PlanTurnUse | null;
   readonly buildBase?: string | null;
+  readonly uncheckedSince?: Date | null;
+  readonly uncheckedTries?: number;
   readonly parentIssue?: number | null;
   readonly part?: number | null;
   readonly waitsFor?: number | null;
@@ -307,6 +313,8 @@ export interface BuildItemPatch {
   readonly replans?: number;
   readonly buildTurn?: PlanTurnUse | null;
   readonly buildBase?: string | null;
+  readonly uncheckedSince?: Date | null;
+  readonly uncheckedTries?: number;
   readonly unreadWaitAt?: Date | null;
   readonly pullNumber?: number | null;
   readonly branch?: string | null;
@@ -358,6 +366,8 @@ export function nextBuildRound(
     replans: 0,
     buildTurn: null,
     buildBase: null,
+    uncheckedSince: null,
+    uncheckedTries: 0,
     failure: null,
     plan: null,
     planDigest: null,
@@ -409,6 +419,10 @@ export interface BuildItemWrite {
   readonly buildTurn: PlanTurnUse | null;
   /** The commit the build began on, until it comes to an end. */
   readonly buildBase: string | null;
+  /** Since when the host cannot say whether the build is good. */
+  readonly uncheckedSince: Date | null;
+  /** How often it tried since a turn of the builder last began. */
+  readonly uncheckedTries: number;
   readonly pullNumber: number | null;
   readonly branch: string | null;
   readonly marker: string | null;
@@ -958,6 +972,7 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
     ["turns begun", patch.turnsBegun],
     ["runs lost", patch.runsLost],
     ["replans", patch.replans],
+    ["unchecked tries", patch.uncheckedTries],
   ] as const) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 1000))
       throw new TypeError(`build item: ${name} must be an integer from 0 to 1000`);
@@ -966,6 +981,7 @@ export function assertBuildPatch(patch: BuildItemPatch): void {
     checkText(patch.buildTurn?.of ?? null, "build turn");
     checkTime(patch.buildTurn?.at ?? null, "build turn time");
   }
+  if (patch.uncheckedSince !== undefined) checkTime(patch.uncheckedSince, "unchecked time");
   if (typeof patch.buildBase === "string" && !isFullCommitId(patch.buildBase))
     throw new TypeError("build item: build base must be a full commit id");
   if (patch.resultFacts !== undefined && patch.resultFacts !== null)
@@ -1087,12 +1103,14 @@ function checkBuildMemory(write: BuildItemWrite): void {
     ["turns begun", write.turnsBegun],
     ["runs lost", write.runsLost],
     ["replans", write.replans],
+    ["unchecked tries", write.uncheckedTries],
   ] as const) {
     if (!Number.isSafeInteger(value) || value < 0 || value > 1000)
       throw new TypeError(`build item: ${name} must be an integer from 0 to 1000`);
   }
   checkText(write.buildTurn?.of ?? null, "build turn");
   checkTime(write.buildTurn?.at ?? null, "build turn time");
+  checkTime(write.uncheckedSince, "unchecked time");
   if (write.buildBase !== null && !isFullCommitId(write.buildBase))
     throw new TypeError("build item: build base must be a full commit id");
   if (write.resultFacts !== null) checkResultFacts(write.resultFacts);
@@ -1128,6 +1146,8 @@ export function normaliseInsert(row: BuildItemInsert): BuildItemWrite {
     replans: row.replans ?? 0,
     buildTurn: row.buildTurn ?? null,
     buildBase: row.buildBase ?? null,
+    uncheckedSince: row.uncheckedSince ?? null,
+    uncheckedTries: row.uncheckedTries ?? 0,
     pullNumber: row.pullNumber ?? null,
     branch: row.branch ?? null,
     marker: row.marker ?? null,
@@ -1216,6 +1236,8 @@ export function normaliseTransition(
     replans: kept(patch.replans, current.replans),
     buildTurn: kept(patch.buildTurn, current.buildTurn),
     buildBase: kept(patch.buildBase, current.buildBase),
+    uncheckedSince: kept(patch.uncheckedSince, current.uncheckedSince),
+    uncheckedTries: kept(patch.uncheckedTries, current.uncheckedTries),
     pullNumber: kept(patch.pullNumber, current.pullNumber),
     branch: kept(patch.branch, current.branch),
     marker: kept(patch.marker, current.marker),

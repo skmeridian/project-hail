@@ -19,14 +19,28 @@ export type PlannerPrompt =
       readonly leftOut: readonly string[];
     };
 
-/** Only comments with a trusted author and last editor enter the quoted prompt. */
-export function renderPlannerPrompt(input: PlanPromptRequest): PlannerPrompt {
-  const ruling = commentBrief(input.issue.comments);
+/** The comments that the planner and the builder may read: a maintainer wrote them and nobody else changed them. */
+export function trustedComments(all: readonly PlanComment[]):
+  | { readonly kind: "unread"; readonly reason: string }
+  | {
+      readonly kind: "read";
+      readonly comments: IssueBrief["comments"];
+      readonly leftOut: readonly string[];
+    } {
+  const ruling = commentBrief(all);
   if (ruling.unread) return { kind: "unread", reason: ruling.reason };
   const trusted = new Set(ruling.instructions);
-  const comments = input.issue.comments
+  const comments = all
     .filter(({ id }) => trusted.has(id))
     .map(({ authorId, at, text }) => ({ authorId, at, text, maintainer: true }));
+  return { kind: "read", comments, leftOut: ruling.leftOut };
+}
+
+/** Only comments with a trusted author and last editor enter the quoted prompt. */
+export function renderPlannerPrompt(input: PlanPromptRequest): PlannerPrompt {
+  const brief = trustedComments(input.issue.comments);
+  if (brief.kind === "unread") return brief;
+  const { comments, leftOut } = brief;
   const rendered = renderPlanPrompt({
     ...input,
     issue: { title: input.issue.title, description: input.issue.description, comments },
@@ -38,6 +52,6 @@ export function renderPlannerPrompt(input: PlanPromptRequest): PlannerPrompt {
       ...rendered,
       text: `${rendered.text}\n\n${omitted} comment(s) were left out, because a maintainer did not write them or somebody else edited them.`,
     },
-    leftOut: ruling.leftOut,
+    leftOut,
   };
 }

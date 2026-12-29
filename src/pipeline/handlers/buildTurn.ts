@@ -1,6 +1,7 @@
 /** The builder's accounted turns and the checkout host operations required by runBuild. */
 import { TransientError } from "../../core/types.js";
 import type { HandlerContext } from "../../core/types.js";
+import { redact } from "../../util/redact.js";
 import type { RepoRef } from "../../forge/types.js";
 import type { BuildPromptInput } from "./issuePrompt.js";
 import { renderBuildPrompt, repairIssuePrompt } from "./issuePrompt.js";
@@ -77,7 +78,7 @@ export function createBuildTurns(options: BuildTurnOptions): BuildTurns {
       // Every turn is a new session: a correction gets the whole task again, and what failed.
       const failed =
         question.kind === "correct"
-          ? { failed: { code: question.code, output: question.tell } }
+          ? { failed: { code: question.code, output: redact(question.tell) } }
           : {};
       const rendered = renderBuildPrompt({ ...prompt, nonce, ...failed });
       if (!rendered.ok) return { kind: "failed", reason: "prompt-too-large", transient: false };

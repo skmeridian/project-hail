@@ -1,4 +1,4 @@
-/** The handler of `run.build-look`: one look at one issue, and the plan when it is the issue's turn. */
+/** The handler of `run.build-look`: one look at one issue, and its plan or its build when it is its turn. */
 import { nextBuildRound, buildPlanDigest } from "../../core/buildItems.js";
 import type { BuildItem, BuildItemPatch, BuildItemState } from "../../core/buildItems.js";
 import type { OutcomeWithFollowUps } from "../../core/followUps.js";
@@ -14,7 +14,7 @@ import {
   parseIssueThreadKey,
 } from "../../util/threadKey.js";
 import { decideLook, finished, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
-import type { LookDecision, PlanCause } from "../build/decideLook.js";
+import type { BuildCause, LookDecision, PlanCause } from "../build/decideLook.js";
 import { partsOfRound } from "../build/splitProgress.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
@@ -28,6 +28,7 @@ import { questionOf, readBuild } from "./buildFacts.js";
 import type { BuildQuestion, BuildReading, BuildScope } from "./buildFacts.js";
 import { ignore, ownership, ownershipLost } from "./common.js";
 import type { HandlerDeps } from "./deps.js";
+import { buildStep, NEW_BUILD, NO_BUILD } from "./buildStep.js";
 import { answerReply, commentDigest, readReplies, sayOnIssue } from "./issueTalk.js";
 import type { PostedComment } from "./issueTalk.js";
 import { renderPlannerPrompt } from "./planPrompt.js";
@@ -112,10 +113,9 @@ async function putOff(scope: BuildScope, ctx: HandlerContext): Promise<void> {
   if (row === null) return;
   const now = scope.now();
   const due = row.nextTryAt !== null && row.nextTryAt <= now;
-  const planning = row.state === "planning";
-  if (!planning && !due && !wantsSlot({ row }, now)) return;
+  if (!holdsSlot(row) && !due && !wantsSlot({ row }, now)) return;
   const look: Look = { ...NOTHING_READ, scope, ctx };
-  await move(look, row, planning ? "waiting" : row.state, { nextTryAt: after(now, REFUSED_MS) });
+  await move(look, row, besideSlot(row), { nextTryAt: after(now, REFUSED_MS) });
 }
 
 /** One look: what was read, and what this job already did about it. */
@@ -154,11 +154,15 @@ function done(ctx: HandlerContext, code: string, sentence: string, next?: NewJob
 const lookAt = ({ deps, repo, key }: BuildScope, issue: number): NewJob =>
   buildLookJob(repo, key.repoId, issue, deps.forges.defaultForgeId);
 
-/** A look for an issue that wants the slot now. That look finds the first one in line. */
+/**
+ * A look for an issue that wants the slot now. That look finds the first one
+ * in line. One that is ready comes before one that waits, which may find no place.
+ */
 function another({ scope }: Look, { input }: BuildQuestion): NewJob | null {
-  const found = input.rows.find(
+  const wanting = input.rows.filter(
     (item) => item.row.issue !== scope.key.issue && wantsSlot(item, input.now),
   );
+  const found = wanting.find(({ row }) => row.state === "ready") ?? wanting[0];
   return found === undefined ? null : lookAt(scope, found.row.issue);
 }
 
@@ -231,15 +235,11 @@ async function tell(look: Look, reason: string): Promise<void> {
   });
 }
 
-/** A new plan begins its build from nothing. */
-const NEW_BUILD = {
-  ...{ buildTurn: null, buildBase: null, result: null, resultFacts: null },
-} as const;
-/** What a real end leaves of a build: the limits count again from 0. */
-const NO_BUILD = { ...NEW_BUILD, turnsBegun: 0, runsLost: 0 } as const;
-
 /** Whether the row holds the one place of its repository. */
 const holdsSlot = ({ state }: BuildItem): boolean => state === "planning" || state === "building";
+/** Where a row goes that gives its place back without an end. */
+const besideSlot = ({ state }: BuildItem): BuildItemState =>
+  state === "planning" ? "waiting" : state === "building" ? "ready" : state;
 
 const isEnd = (state: BuildItemState): boolean =>
   state === "question" || state === "stopped" || state === "done";
@@ -294,12 +294,13 @@ async function wait(
     ...(own ? { reason: code } : {}),
     ...(at === undefined ? tried(row, now) : { nextTryAt: at }),
     unreadWaitAt: since,
+    // It waits for something else now, so the checks are not being tried.
+    ...(code === "build-retry-later" ? {} : { uncheckedSince: null }),
   };
   const slot = holdsSlot(row);
-  const destination = row.state === "building" ? "ready" : "waiting";
   // Without a time the refusal is the whole repository's, or the issue left the slot to the others.
   const next = at === undefined && !slot ? null : another(look, question);
-  if (!(await move(look, row, slot ? destination : row.state, patch, next))) return movedOn(look);
+  if (!(await move(look, row, besideSlot(row), patch, next))) return movedOn(look);
   if (missing && now.getTime() - (since ?? now).getTime() >= scope.build.unreadWaitMs) {
     await tell(look, code);
   }
@@ -576,21 +577,42 @@ async function setAside(look: Look, error: unknown): Promise<void> {
   if (row === null) return;
   const { retryClass } = classifyError(error);
   const planning = row.state === "planning";
+  const own = holdsSlot(row) && counted;
   if (retryClass === "paused" || retryClass === "rate-limited") {
-    if (planning && counted) await move(look, row, "waiting", { reason: "build-paused" });
+    if (own)
+      await move(look, row, besideSlot(row), { reason: "build-paused", uncheckedSince: null });
     return;
   }
   const now = scope.now();
   // One whose next try has come would be asked for again and again, whatever its state is.
   const due = row.nextTryAt !== null && row.nextTryAt <= now;
-  if (!planning && !due && !wantsSlot({ row }, now)) return;
+  if (!holdsSlot(row) && !due && !wantsSlot({ row }, now)) return;
   const nextTryAt = after(now, RETRY_MS * (row.attempts + 1));
   const next = look.question === null ? null : another(look, look.question);
-  if (planning && counted && retryClass === "fatal") {
+  // The answer of a build stays usable, so an error is no attempt. One that never ends is.
+  const since = row.uncheckedSince ?? now;
+  const lasts =
+    row.state === "building" && now.getTime() - since.getTime() >= scope.build.unreadWaitMs;
+  if (own && (retryClass === "fatal" || lasts)) {
     const reason = "build-look-failed";
     const run = row.failure?.reason === reason ? row.failure.run + 1 : 1;
     const patch = { reason, failure: { reason, run }, attempts: row.attempts + 1 };
-    await move(look, row, "waiting", { ...patch, nextTryAt, unreadWaitAt: null }, next);
+    const build = planning ? {} : NO_BUILD;
+    await move(
+      ...([look, row, besideSlot(row)] as const),
+      { ...patch, ...build, nextTryAt, unreadWaitAt: null },
+      next,
+    );
+    return;
+  }
+  if (own && !planning) {
+    await move(
+      look,
+      row,
+      "ready",
+      { reason: "build-paused", uncheckedSince: since, nextTryAt },
+      next,
+    );
     return;
   }
   if (planning && (!counted || look.asked)) {
@@ -600,8 +622,11 @@ async function setAside(look: Look, error: unknown): Promise<void> {
   }
   // Something could not be read. As for every such wait, a person hears of it when it lasts.
   const unreadWaitAt = row.unreadWaitAt ?? now;
-  const patch = { ...(planning ? { reason: "build-paused" } : {}), nextTryAt, unreadWaitAt };
-  await move(look, row, planning ? "waiting" : row.state, patch, next);
+  const patch = {
+    ...(holdsSlot(row) ? { reason: "build-paused" } : {}),
+    ...{ nextTryAt, unreadWaitAt },
+  };
+  await move(look, row, besideSlot(row), patch, next);
   if (now.getTime() - unreadWaitAt.getTime() >= scope.build.unreadWaitMs) {
     await tell(look, "issue-facts-unread");
   }
@@ -623,7 +648,97 @@ async function failed(
     unreadWaitAt: null,
   };
   const next = another(look, question);
-  return (await move(look, row, "waiting", patch, next)) ? null : movedOn(look);
+  const all = row.state === "building" ? { ...patch, ...NO_BUILD } : patch;
+  return (await move(look, row, besideSlot(row), all, next)) ? null : movedOn(look);
+}
+
+/** What is asked of a person now. Only what is written after it answers it, and it is said each time. */
+function asking(row: BuildItem, code: string): BuildItemPatch {
+  const { acceptedCommentId: before } = row;
+  return {
+    ...{ reason: code, nextTryAt: null, unreadWaitAt: null },
+    ...{ acceptedCommentId: null, acceptedTextDigest: null },
+    ...{ questionCommentId: null, questionAt: null },
+    // After an approval the same plan can lead to the same question. It is a new one all the same.
+    ...(before === null
+      ? {}
+      : {
+          ruling: {
+            ...(row.ruling as Record<string, JsonValue> | null),
+            askedAfter: before,
+          },
+        }),
+    notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
+  };
+}
+
+/** Builds the issue, or goes on with it, and writes what became of it. */
+async function buildIt(
+  look: Look,
+  question: BuildQuestion,
+  row: BuildItem,
+  cause: BuildCause,
+): Promise<Step> {
+  const { scope, ctx } = look;
+  if (cause === "interrupted" && !look.counted) {
+    // The worker is gone. That is no attempt: its paid answer is used again.
+    look.counted = true;
+    const patch = { runsLost: row.runsLost + 1 };
+    return (await move(look, row, "building", patch)) ? null : movedOn(look);
+  }
+  const end = await buildStep(
+    {
+      ...{ scope, ctx, chosenLabels },
+      move: (held, to, patch) =>
+        move(look, held, to, patch, another(look, look.question ?? question)),
+      reread: async (held) => {
+        look.reading = await readBuild(scope);
+        return questionOf(scope, look.reading, held, false);
+      },
+      checkStop: (digest) =>
+        stopCheck(look, digest, (reading, now) => questionOf(scope, reading, now, false)),
+      holds: () => {
+        look.counted = true;
+      },
+      asked: () => {
+        look.asked = true;
+      },
+      approval: (held) =>
+        held.planDigest === null || held.acceptedCommentId === null
+          ? null
+          : { digest: held.planDigest, concerns: concernsOf(held) },
+    },
+    question,
+    row,
+  );
+  if (end.kind === "again") return null;
+  const now = await scope.planning.items.get(scope.key);
+  if (now === null || (now.state !== "building" && now.state !== "ready")) return movedOn(look);
+  if (end.kind === "failed") return failed(look, question, now, end.reason);
+  if (end.kind === "unread") {
+    const at = after(scope.now(), RETRY_MS);
+    return wait(look, question, now, {
+      ...{ kind: "wait", code: end.reason, sentence: end.sentence, at },
+    });
+  }
+  if (now.state === "building") {
+    // The run took a while. A person's word that came meanwhile goes first; the build is found again.
+    look.reading = await readBuild(scope);
+    const { input } = await questionOf(scope, look.reading, now, false);
+    const decided = decideLook(input).kind;
+    if (decided !== "build" && decided !== "ask") return null;
+  }
+  const { to, reason, sentence, tell: say } = end;
+  const patch = {
+    ...(to === "question" ? asking(now, reason) : {}),
+    ...{ reason, unreadWaitAt: null, ...end.patch },
+  };
+  const next = another(look, question);
+  if (!(await move(look, now, to, patch, next))) return movedOn(look);
+  if (say) await tell(look, reason);
+  // Back in line without a wait: this job decides again.
+  if (to === "ready" && patch.nextTryAt === null) return null;
+  return done(ctx, reason, sentence);
 }
 
 /** Stores a new plan with its number, and what the rules make of it. */
@@ -791,21 +906,14 @@ async function carryOut(
       return wait(look, question, row, decision);
     case "ask": {
       if (row === null) return movedOn(look);
-      const patch: BuildItemPatch = {
-        ...{ reason: code, nextTryAt: null, unreadWaitAt: null, ...NO_BUILD },
-        ...{ acceptedCommentId: null, acceptedTextDigest: null },
-        // Only what is written after this question answers it, and it is said each time.
-        ...{ questionCommentId: null, questionAt: null },
-        notices: row.notices.filter((said) => said.reason !== code || said.round !== row.round),
-      };
       const next = another(look, question);
+      const patch = { ...asking(row, code), ...NO_BUILD };
       if (!(await move(look, row, "question", patch, next))) return movedOn(look);
       await tell(look, code);
       return done(ctx, code, sentence, holdsSlot(row) ? null : next);
     }
     case "build":
-      // Nothing builds yet: the plan stays as it is.
-      return keep(look, row, "build-ready", "The plan is ready to be built.");
+      return row === null ? movedOn(look) : buildIt(look, question, row, decision.cause);
     case "stop":
       return stop(look, question, row, decision);
     case "insert":
@@ -888,7 +996,9 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
     }
   }
   const row = await scope.planning.items.get(scope.key);
-  if (row?.state === "planning") await move(look, row, "waiting", { reason: "build-paused" });
+  // A saved build stays where it is until its pull request is opened.
+  if (row !== null && holdsSlot(row) && row.result === null)
+    await move(look, row, besideSlot(row), { reason: "build-paused" });
   return movedOn(look) ?? ignore(ctx, EVENT, "build-row-moved", "The issue changed meanwhile.");
 }
 

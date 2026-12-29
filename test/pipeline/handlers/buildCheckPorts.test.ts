@@ -17,7 +17,8 @@ function ports(options: Partial<BuildCheckPortOptions> = {}) {
   return createBuildCheckPorts({
     ...{ checkout, approval: null, planDigest: DIGEST, planText: "Change the price." },
     rules: { labels: [], paths: ["src/pay/**"], words: ["price"] },
-    ...{ neverDocumentation: ["**/prompts/**"] },
+    ...{ neverDocumentation: ["**/prompts/**"], isTestFile: () => true },
+    labels: () => Promise.resolve({ ok: true, value: [] }),
     ...{ maxChangedLines: 100, signal: new AbortController().signal },
     ...options,
   });
@@ -34,6 +35,19 @@ describe("build check ports", () => {
       { kind: "concern", text: "The text has a word the repository asks about first. (price)" },
     ]);
     assert.deepEqual(await ports({ planText: "Tidy up." }).holds(["src/other.ts"]), []);
+  });
+
+  it("hold for a label that was set while the build ran, and when the labels cannot be read", async () => {
+    const rules = { labels: ["ask-first"], paths: [], words: [] };
+    const given = { rules, planText: "" };
+    const set = ports({
+      ...given,
+      labels: () => Promise.resolve({ ok: true, value: ["Ask-First"] }),
+    });
+    assert.equal((await set.holds(["src/other.ts"])).length, 1);
+    const unread = ports({ ...given, labels: () => Promise.resolve({ ok: false }) });
+    assert.equal((await unread.holds(["src/other.ts"])).length, 1);
+    assert.deepEqual(await ports(given).holds(["src/other.ts"]), []);
   });
 
   it("do not hold for what a maintainer approved with exactly this plan", async () => {

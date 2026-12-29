@@ -1,6 +1,7 @@
 /**
  * The context a fixer is handed. Pure: text in, prompt out.
  */
+import { redact } from "../../util/redact.js";
 import type { ChangedFile, PullRequest } from "../../forge/types.js";
 import { renderPrompt } from "../prompts.js";
 import type { DataBlock, RenderedPrompt } from "../prompts.js";
@@ -127,7 +128,8 @@ export function renderFixPrompt(input: FixPromptInput): RenderedPrompt {
                 : [
                     `Not yours either, these tests fail without your commits too or only now and then: ${testNames(failedCheck.notItsFault)}`,
                   ]),
-              failedCheck.output,
+              // Whatever ran there can print a key from a file.
+              redact(failedCheck.output),
             ].join("\n"),
             maxChars: checkOutputRoom(settings.maxDataChars),
           },
