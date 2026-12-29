@@ -5,9 +5,19 @@ import type { ProofFacts, ProofRuling } from "../build/judgeProof.js";
 import type { ProvingTest } from "../types.js";
 import type { BuildCheckout, BuildTestProof } from "./buildPorts.js";
 
+/**
+ * Why the pull request is to be opened on hold. A person lifts `concern` and
+ * `protected-path`. `red-base` and `known-failures` say nothing against the
+ * change: they are over when the required checks of the pull request are
+ * green on the base as it is then. The text is for people, never for a log.
+ */
+export interface BuildHold {
+  readonly kind: "concern" | "protected-path" | "red-base" | "known-failures";
+  readonly text: string;
+}
+
 export type BuildCheckResult =
-  /** `holds`: why the pull request is to be opened on hold. Text for people, never for a log. */
-  | { readonly kind: "good"; readonly proof: ProofRuling; readonly holds: readonly string[] }
+  | { readonly kind: "good"; readonly proof: ProofRuling; readonly holds: readonly BuildHold[] }
   /** The agent may correct it. `tell` can hold output of the repository's code: untrusted text. */
   | {
       readonly kind: "again";
@@ -33,7 +43,7 @@ export interface BuildCheckPorts {
     commit: string,
   ) => Promise<{ readonly paths: readonly string[]; readonly added: readonly string[] } | null>;
   /** Concerns and protected paths of the changed files that the approved plan did not name. */
-  readonly holds: (paths: readonly string[]) => Promise<readonly string[]>;
+  readonly holds: (paths: readonly string[]) => Promise<readonly BuildHold[]>;
   readonly surroundings: (paths: readonly string[]) => Promise<ProofSurroundings>;
   /** The text of a file at the commit. Null: it is not a file there, or too large to read. */
   readonly textAt: (path: string, commit: string) => Promise<string | null>;
@@ -55,7 +65,7 @@ const refused = (code: string, rules: readonly string[] = []): BuildCheckResult 
 async function ownChecks(
   ports: BuildCheckPorts,
   commit: string,
-): Promise<BuildCheckResult | { readonly kind: "go"; readonly holds: readonly string[] }> {
+): Promise<BuildCheckResult | { readonly kind: "go"; readonly holds: readonly BuildHold[] }> {
   const run = await ports.checkout.runChecks(commit, ports.signal);
   switch (run.kind) {
     case "none":
@@ -64,9 +74,19 @@ async function ownChecks(
     case "failed":
       return { kind: "again", code: "build-checks-failed", tell: run.output };
     case "not-the-fix":
-      return { kind: "go", holds: [`The check "${run.name}" fails without this change as well.`] };
+      return {
+        kind: "go",
+        holds: [
+          { kind: "red-base", text: `The check "${run.name}" fails without this change as well.` },
+        ],
+      };
     case "held":
-      return { kind: "go", holds: ["Tests fail that failed before this change as well."] };
+      return {
+        kind: "go",
+        holds: [
+          { kind: "known-failures", text: "Tests fail that failed before this change as well." },
+        ],
+      };
     case "undecided":
     case "unknown":
       return unread("build-checks-unread");

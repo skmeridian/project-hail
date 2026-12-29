@@ -9,8 +9,9 @@ import { PlanStoppedError } from "../../../src/pipeline/handlers/planRun.js";
 import type { PlanStop, PlanTurn } from "../../../src/pipeline/handlers/planRun.js";
 
 const PLAN_TEST = { file: "test/widget.test.ts", name: "turns the widget" };
+const HOLD = { kind: "concern", text: "touches money" } as const;
 const proof = { outcome: "proven", reason: "It failed before." } as const;
-const GOOD: BuildCheckResult = { kind: "good", proof, holds: ["touches money"] };
+const GOOD: BuildCheckResult = { kind: "good", proof, holds: [HOLD] };
 const AGAIN: BuildCheckResult = { kind: "again", code: "build-checks-failed", tell: "1 failed" };
 const text = (nonce: string, outcome = "built", summary = "Done."): PlanTurn => {
   const partial = outcome === "blocked" || outcome === "too-large";
@@ -29,6 +30,8 @@ class World {
   answer: StoredBuildAnswer | null = null;
   readonly kept = new Map<string, string>();
   readonly saved = new Set<string>();
+  /** First turns that began. */
+  began = 0;
   /** The files that agents made; each turn makes new ones. */
   turns = 0;
 }
@@ -77,6 +80,9 @@ function worker(world: World, script: Script = {}, nonce = "build_nonce_0001") {
     storeAnswer: port("storeAnswer", (answer: StoredBuildAnswer) => {
       world.answer = answer;
     }),
+    began: port("began", () => {
+      world.began += 1;
+    }),
     resume: port("resume", (work: string) => {
       tree = world.kept.get(work) ?? null;
       return tree !== null;
@@ -120,11 +126,11 @@ describe("one attempt at building an issue", () => {
     const one = worker(world);
     const end = await one.run();
     assert.deepEqual(one.calls, [
-      ...["checkStop", "stored", "ask", "commit", "holdsSecret", "keep", "storeAnswer"],
+      ...["checkStop", "stored", "began", "ask", "commit", "holdsSecret", "keep", "storeAnswer"],
       ...["check", "checkStop", "save", "close"],
     ]);
     assert.ok(end.kind === "saved");
-    assert.deepEqual([end.commit, end.holds], ["files-1", ["touches money"]]);
+    assert.deepEqual([end.commit, end.holds], ["files-1", [HOLD]]);
     assert.deepEqual(world.answer?.work, "work-1");
   });
 
@@ -200,6 +206,19 @@ describe("one attempt at building an issue", () => {
     }
     assert.deepEqual(kinds, ["unchecked", "unchecked", "failed", "failed", "failed"]);
     assert.equal(paid, 2, "one build and one correction");
+  });
+
+  it("notes every first turn before the agent starts, also one that a worker dies in", async () => {
+    const world = new World();
+    const at = (point: string): void => {
+      if (point === "after ask") throw new Error("out of memory");
+    };
+    for (let run = 0; run < 3; run += 1) {
+      await assert.rejects(worker(world, { at }).run(), /memory/u);
+    }
+    assert.equal(world.began, 3);
+    await assert.rejects(worker(world, { paused: true }).run(), /paused/u);
+    assert.equal(world.began, 3, "a pause begins nothing");
   });
 
   it("counts a turn that a worker died in, and none that a pause kept from starting", async () => {

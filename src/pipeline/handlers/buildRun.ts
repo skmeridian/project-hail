@@ -3,7 +3,7 @@ import type { ProofRuling } from "../build/judgeProof.js";
 import { parseBuild } from "../protocol/build.js";
 import type { BuildAnswer, ParsedResult, ProvingTest } from "../types.js";
 import type { TicketRefusal } from "./agentTurn.js";
-import type { BuildCheckResult } from "./buildCheck.js";
+import type { BuildCheckResult, BuildHold } from "./buildCheck.js";
 import { PlanStoppedError } from "./planRun.js";
 import type { PlanStop, PlanTurn } from "./planRun.js";
 
@@ -35,7 +35,7 @@ export type BuildEnd =
       readonly commit: string;
       readonly answer: BuildAnswer;
       readonly proof: ProofRuling;
-      readonly holds: readonly string[];
+      readonly holds: readonly BuildHold[];
     }
   /** The agent did not build it and says why. Its work, if any, is kept. */
   | { readonly kind: "not-built"; readonly answer: BuildAnswer }
@@ -67,6 +67,11 @@ export interface BuildRunPorts {
    * did not pass, would be read again for ever.
    */
   readonly stored: () => Promise<StoredBuildAnswer | null>;
+  /**
+   * Notes for good that a first turn of this issue begins. It has no answer
+   * yet to be counted in, so the caller limits how many of them it allows.
+   */
+  readonly began: () => Promise<void>;
   /** Replaces the stored answer, in one statement. */
   readonly storeAnswer: (answer: StoredBuildAnswer) => Promise<void>;
   /** Puts exactly this kept work into the checkout. False: it is gone or does not apply. */
@@ -154,7 +159,7 @@ async function ask(
     repairs: (before?.repairs ?? 0) + (question.kind === "repair" ? 1 : 0),
   };
   const spend = async (): Promise<void> => {
-    if (before !== null) await ports.storeAnswer({ ...before, ...spent });
+    await (before === null ? ports.began() : ports.storeAnswer({ ...before, ...spent }));
   };
   let turn: PlanTurn | PlanStoppedError;
   try {
