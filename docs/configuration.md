@@ -137,12 +137,37 @@ repo octo-org/gadgets:
 | `policy`        | no       | Policy plugins supplied by the deployment.                   |
 | `supervisor`    | no       | Hot reload on long-lived hosts.                              |
 | `routing`       | no       | Which listed repositories this instance serves.              |
+| `website`       | no       | Optional website status snapshot publishing.                 |
 | `defaults`      | yes      | Per-repository settings applied to every repository.         |
 | `repos`         | yes      | The repositories Hail serves, each with its own overrides.   |
 
 ## `version`
 
 Must be `1`. A file without it, or with a version this build does not know, is rejected.
+
+## `website`
+
+Optional. Without `website.push` nothing is sent anywhere. The program that receives the report is not built yet.
+
+```yaml
+website:
+  push:
+    url: https://status.example.com/snapshot
+    every: 2m
+    readers:
+      - accounts: ["1001"]
+        repos: all
+```
+
+| Key                       | Default | What it does                                                                                                                                              |
+| ------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `push.url`                | none    | Where `hail publish-status` sends the report. HTTPS only, without user, password, query or fragment.                                                      |
+| `push.every`              | `2m`    | How often a report comes, from `1m` to `30m`. The page uses it to say when a report is late. It does not start anything; the timer does.                  |
+| `push.readers`            | none    | Who may see what. 1 to 100 entries, and each is one view of its own. Whoever is taken out sees nothing from the next report on.                           |
+| `push.readers[].accounts` | none    | 1 to 200 account ids (digits), all of one code host: the one the page signs people in with. An account can be in one entry only.                          |
+| `push.readers[].repos`    | none    | `all`, or a list of repositories under `repos`. `all` are the ones that are enabled and whose `mode` is not `off`; the others are left out of a list too. |
+
+The command needs two settings from the environment and never takes another: `HAIL_READ_DATABASE_URL`, the [account that only reads](ask-hail.md), and `HAIL_WEBSITE_PUSH_SECRET`, at least 32 characters, which signs each report.
 
 ## `secrets`
 

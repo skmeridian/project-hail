@@ -12,6 +12,16 @@
 
 version: 1
 
+# Optional one-shot website status publication. The receiving program is not
+# included yet; these invented values only demonstrate the configuration.
+website:
+  push:
+    url: https://status.example.com/snapshot
+    every: 2m
+    readers:
+      - accounts: ["1001"]
+        repos: all
+
 # Every secret is declared once, here, as the place it lives. The rest of the
 # file refers to a name with ${secret:NAME}; a value never appears.
 secrets:
