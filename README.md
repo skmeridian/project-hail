@@ -170,7 +170,7 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 | [docs/decisions/](docs/decisions/README.md)        | Architecture decision records: why Hail is built the way it is.                     |
 | [docs/README.md](docs/README.md)                   | The full documentation index.                                                       |
 
-These pages describe a design under construction, and say so where what they describe is not built. [Try Hail in shadow mode](docs/try-shadow-mode.md) is the short trial. [Install Hail](docs/setup.md) is the permanent install, for a service that stays up. The units in `deploy/systemd` were not used and are untested. A transient systemd unit did run a shadow poll; it is not those files.
+These pages describe a design under construction, and say so where what they describe is not built. [Try Hail in shadow mode](docs/try-shadow-mode.md) is the short trial. [Install Hail](docs/setup.md) is the permanent install, for a service that stays up. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. A transient systemd unit did run a shadow poll; it is not those files.
 
 ## How Hail compares
 

@@ -6,7 +6,7 @@ Project Hail is one codebase that runs in three shapes: on a virtual machine, as
 
 ## The simplest set-up
 
-**For a first trial follow [Try Hail in shadow mode](try-shadow-mode.md).** It has every step and a complete configuration. **For a service that stays up, follow [Install Hail](setup.md).** That page is the permanent install, from an empty Linux machine to a worker that can go live on GitHub. The units in `deploy/systemd` were not used and are untested. A transient systemd unit did run the shadow poll; it is not those files.
+**For a first trial follow [Try Hail in shadow mode](try-shadow-mode.md).** It has every step and a complete configuration. **For a service that stays up, follow [Install Hail](setup.md).** That page is the permanent install, from an empty Linux machine to a worker that can go live on GitHub. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. A transient systemd unit did run the shadow poll; it is not those files.
 
 One worker and a Postgres database are a whole installation:
 

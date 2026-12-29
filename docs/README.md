@@ -63,4 +63,4 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [../test/README.md](../test/README.md): how the tests are organised.
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute.
 
-[setup.md](setup.md) is the installation guide. The units in `deploy/systemd` that it describes were not used and are untested. A transient systemd unit did run a shadow poll; it is not those files.
+[setup.md](setup.md) is the installation guide. The units in `deploy/systemd` ran in an empty container with systemd, not on a real host. A transient systemd unit did run a shadow poll; it is not those files.
