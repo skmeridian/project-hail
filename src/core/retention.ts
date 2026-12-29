@@ -334,6 +334,17 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
       keepDays: days.usage,
     },
     { table: "preserved_work", timeColumn: "created_at", keepDays: days.preservedWork },
+    {
+      table: "build_result",
+      timeColumn: "created_at",
+      where: `EXISTS (
+                SELECT 1 FROM build_item i
+                WHERE i.forge = build_result.forge AND i.repo_id = build_result.repo_id
+                  AND i.issue = build_result.issue AND i.state IN ('done', 'stopped')
+                  AND i.updated_at < $1
+              )`,
+      keepDays: days.preservedWork,
+    },
     { table: "runtime_config_audit", timeColumn: "at", keepDays: days.audit },
     { table: "breaker_audit", timeColumn: "at", keepDays: days.audit },
     { table: "audit", timeColumn: "at", lift: "hail.audit_prune", keepDays: days.audit },

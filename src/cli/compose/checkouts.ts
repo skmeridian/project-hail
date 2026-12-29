@@ -4,6 +4,7 @@ import type { ArtifactStore } from "../../core/artifacts.js";
 import { SETTLED_CONFLICT_RUN } from "../../core/artifacts.js";
 import { MAX_SHADOW_BUNDLE_BYTES, MAX_SHADOW_PATCH_BYTES } from "../../core/shadowCommits.js";
 import type { ShadowCommitStore } from "../../core/shadowCommits.js";
+import type { BuildResultStore } from "../../core/buildResults.js";
 import type { Clock, Logger, ResourceTracker } from "../../core/types.js";
 import type { ForgeRegistry, RepoRef } from "../../forge/types.js";
 import type {
@@ -23,6 +24,7 @@ import type {
 } from "../../pipeline/handlers/ports.js";
 import type { ConflictCheckout, ResolvePorts } from "../../pipeline/handlers/syncPorts.js";
 import type { FixClaimObservation } from "../../pipeline/protocol/claims.js";
+import type { BuildCheckoutPort } from "../../pipeline/handlers/buildPorts.js";
 import { measureChange } from "../../pipeline/limits/measure.js";
 import type { SizeExclusions } from "../../pipeline/limits/sizeTypes.js";
 import { readBaseChanges } from "../../workspace/baseChanges.js";
@@ -72,6 +74,7 @@ import type { RebuildLockfile } from "./lockfileRebuild.js";
 import { createLoneRuns } from "./loneRuns.js";
 import type { LoneRunOptions } from "./loneRuns.js";
 import { isRepoPath } from "./repoPath.js";
+import { createBuildCheckoutPort } from "./buildCheckout.js";
 
 /** The message of the commit the host makes from what an agent left in its tree. Fixed: no agent text in it. */
 const LEFTOVERS_MESSAGE = "fix: address review findings";
@@ -108,11 +111,13 @@ export interface CheckoutPortOptions {
   /** The host's git for one repository, with that repository's push policy. Called once per checkout. */
   hostGitFor(repo: RepoRef): HostGit;
   readonly git: GitRunner;
-  readonly artifacts: Pick<ArtifactStore, "save">;
+  readonly artifacts: Pick<ArtifactStore, "save"> &
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
   /** What the size limits of a repository leave out. */
   sizeExclusionsFor(repo: RepoRef): SizeExclusions;
   /** Where the commit of a shadow run is kept. */
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
+  readonly buildResults?: BuildResultStore;
   readonly clock: Clock;
   readonly log: Logger;
   /** A larger patch is not stored. */
@@ -121,6 +126,8 @@ export interface CheckoutPortOptions {
   readonly runClaimedTest?: RunClaimedTest;
   /** Runs one test in the files of a commit; see `createTestRuns`. Absent: no `loneRuns`. */
   readonly testRuns?: LoneRunOptions["runsOf"];
+  /** The configured test helper paths used when a build test is overlaid on its base. */
+  readonly testPathsFor?: (repo: RepoRef) => readonly string[];
   /** Runs `checks.commands` on the commit a push would send. Absent: asking for the checks fails. */
   readonly runFixChecks?: RunFixChecks;
   /** Runs `checks.setup` in a fixer's checkout. Absent: the agent starts without it. */
@@ -134,6 +141,8 @@ export interface CheckoutPorts {
   readonly checkouts: CheckoutPort;
   readonly baseCheckouts: BaseCheckoutPort;
   readonly fixCheckouts: FixCheckoutPort;
+  /** Host-owned working copies and stored results for issue builds. */
+  readonly buildCheckouts: BuildCheckoutPort;
   /** Checkouts for a merge of the base branch. An agent works in one only on a conflict the host laid out. */
   readonly syncCheckouts: Pick<ResolvePorts, "acquire">;
   readonly unpushedCheckouts: UnpushedCheckoutPort;
@@ -142,7 +151,7 @@ export interface CheckoutPorts {
 }
 
 /** The host's answer to a push in the handler's words. A changed git directory is not an ordinary refusal. */
-function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
+export function toFixOutcome(outcome: PushOutcome): FixPushOutcome {
   switch (outcome.kind) {
     case "shadowed":
       return { kind: "would-push", head: outcome.head, files: outcome.files };
@@ -608,7 +617,23 @@ export function createCheckoutPorts(options: CheckoutPortOptions): CheckoutPorts
   };
 
   const { testRuns: runsOf, log } = options;
+  const buildTestRuns = options.testRuns;
+  const buildRunChecks = options.runFixChecks;
+  const buildRunSetup = options.runFixSetup;
+  const buildResults = options.buildResults;
+  const buildTestPathsFor = options.testPathsFor;
   return {
+    buildCheckouts: createBuildCheckoutPort({
+      ...{ forges, workspaces, git, artifacts, clock, log },
+      ...(buildResults === undefined ? {} : { results: buildResults }),
+      hostGitFor: (repo) => options.hostGitFor(repo),
+      sizeExclusionsFor: (repo) => options.sizeExclusionsFor(repo),
+      maxPatchBytes: options.maxPatchBytes,
+      ...(buildTestRuns === undefined ? {} : { testRuns: buildTestRuns }),
+      ...(buildTestPathsFor === undefined ? {} : { testPathsFor: buildTestPathsFor }),
+      ...(buildRunChecks === undefined ? {} : { runFixChecks: buildRunChecks }),
+      ...(buildRunSetup === undefined ? {} : { runFixSetup: buildRunSetup }),
+    }),
     unpushedCheckouts,
     loneRuns:
       runsOf === undefined
@@ -693,8 +718,10 @@ export interface ComposeCheckoutsInput {
   /** The guarded registry of `composeForges`. */
   readonly forges: Pick<ForgeRegistry, "get">;
   readonly tracker: ResourceTracker;
-  readonly artifacts: Pick<ArtifactStore, "save">;
+  readonly artifacts: Pick<ArtifactStore, "save"> &
+    Partial<Pick<ArtifactStore, "latestOpenOn" | "read" | "take">>;
   readonly shadowCommits: Pick<ShadowCommitStore, "save" | "read">;
+  readonly buildResults?: BuildResultStore;
   readonly clock: Clock;
   readonly log: Logger;
   readonly hostname: string;
@@ -738,6 +765,10 @@ export interface ComposeCheckoutsInput {
   >;
   /** Replaces the way a claim is checked. Tests only. */
   readonly runClaimedTest?: RunClaimedTest;
+  /** Replaces single-test runs in checkout tests. */
+  readonly testRuns?: LoneRunOptions["runsOf"];
+  /** The base configured test helper paths for issue proof overlays. */
+  readonly claimTestPathsFor?: (repo: RepoRef) => readonly string[];
   /** Replaces the process boundary git runs through. Tests only. */
   readonly exec?: Exec;
   /** Checkouts are group-writable for `workspace.run_as`. Absent: the host alone. */
@@ -772,12 +803,14 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
           ...input.claimTests,
         });
   const testRuns =
-    input.claimTests === undefined
-      ? undefined
-      : createTestRuns({
-          ...{ git, layout, clock, log, hostname, hostEnv, identity },
-          ...input.claimTests,
-        });
+    input.testRuns !== undefined
+      ? input.testRuns
+      : input.claimTests === undefined
+        ? undefined
+        : createTestRuns({
+            ...{ git, layout, clock, log, hostname, hostEnv, identity },
+            ...input.claimTests,
+          });
   const forChecks =
     input.fixChecks === undefined
       ? undefined
@@ -797,6 +830,13 @@ export async function composeCheckouts(input: ComposeCheckoutsInput): Promise<Ch
         pushPolicy: input.pushPolicyFor(repo),
       }),
     shadowCommits: input.shadowCommits,
+    ...(input.buildResults === undefined ? {} : { buildResults: input.buildResults }),
+    ...(input.claimTestPathsFor === undefined
+      ? {}
+      : { testPathsFor: (repo: RepoRef) => input.claimTestPathsFor?.(repo) ?? [] }),
+    ...(input.claimTests === undefined
+      ? {}
+      : { testPathsFor: (repo: RepoRef) => input.claimTests?.settingsFor(repo).testPaths ?? [] }),
     sizeExclusionsFor: (repo) => input.sizeExclusionsFor(repo),
     ...{ git, clock, artifacts: input.artifacts, maxPatchBytes: input.maxPatchBytes },
     log,
